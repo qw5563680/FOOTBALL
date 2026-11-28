@@ -13,9 +13,10 @@ from zucai.prematch.schema import (
     SIDES,
     cell,
     fixture,
-    formal,
+    league_scope,
     numeric,
     physical,
+    senior_club,
     slots,
     stamp,
 )
@@ -26,7 +27,16 @@ class History:
     def __init__(self, session):
         self.session = session
         self.tables = set(inspect(session.get_bind()).get_table_names())
-        names = dict(session.execute(select(Team.id, Team.name)).all())
+        teams = session.execute(select(Team.id, Team.name, Team.aliases)).all()
+        names = {row.id: row.name for row in teams}
+        self.aliases = {
+            row.name: sorted(
+                {alias for alias in row.aliases or [] if ":" not in alias and senior_club(alias)}
+            )
+            for row in teams
+            if senior_club(row.name)
+        }
+        self.league_teams = defaultdict(set)
         self.matches = {}
         self.groups = defaultdict(list)
         self.by_team = defaultdict(list)
@@ -43,9 +53,14 @@ class History:
             m["kickoff_utc"] = stamp(m["kickoff_utc"])
             self.matches[m["match_id"]] = m
             self.groups[physical(m)].append(m)
+            self.league_teams[m["league"]].update(m[side] for side in SIDES)
         for row in session.execute(select(Result.__table__)).mappings():
             m = self.matches[row["match_id"]]
-            if m["status"] != "finished" or not all(formal(m[k]) for k in ("league", *SIDES)):
+            if (
+                m["status"] != "finished"
+                or league_scope(m["league"]) is None
+                or not all(senior_club(m[side]) for side in SIDES)
+            ):
                 continue
             if row["available_source"] not in ("captured", "published") or not row["available_utc"]:
                 continue
@@ -57,9 +72,13 @@ class History:
             if any(m["match_id"] in self.results for m in group):
                 self.by_pair[identity[:3]].append(identity)
                 for team in (identity[1], identity[2]):
-                    self.by_team[team].append(identity)
+                    self.by_team[identity[0], team].append(identity)
         for rows in self.by_team.values():
             rows.sort(key=lambda v: v[3], reverse=True)
+
+    def source_names(self, league, teams=None):
+        teams = self.league_teams[league] if teams is None else teams
+        return {name: self.aliases.get(name, ()) for name in sorted(teams)}
 
     def kickoff_conflict(self, identity, cutoff):
         return any(
@@ -72,9 +91,9 @@ class History:
             for other in self.by_pair[identity[:3]]
         )
 
-    def recent(self, team, cutoff):
+    def recent(self, team, cutoff, *, league):
         games = []
-        for identity in self.by_team[team]:
+        for identity in self.by_team[league, team]:
             if instant(identity[3]) >= cutoff:
                 continue
             group = self.groups[identity]
@@ -101,6 +120,21 @@ class History:
                 for _, r in known
                 if r["ht_home_goals"] is not None and r["ht_away_goals"] is not None
             }
+            half_evidence = None
+            if len(halves) == 1:
+                half_match, half_result = min(
+                    (
+                        (m, r)
+                        for m, r in known
+                        if r["ht_home_goals"] is not None and r["ht_away_goals"] is not None
+                    ),
+                    key=lambda item: (item[1]["available_utc"], item[0]["match_id"]),
+                )
+                half_evidence = dict(
+                    score_source=half_match["result_provider"] or half_match["source"],
+                    score_captured_utc=half_result["available_utc"],
+                    score_clock_basis=half_result["available_source"],
+                )
             games.append(
                 dict(
                     **fixture(match),
@@ -108,7 +142,11 @@ class History:
                     half=list(next(iter(halves))) if len(halves) == 1 else None,
                     score_source=match["result_provider"] or match["source"],
                     score_captured_utc=result["available_utc"],
+                    score_clock_basis=result["available_source"],
+                    venue=None,
                     score_status="known" if len(scores) == 1 else "conflict",
+                    half_conflict=len(halves) > 1,
+                    half_archive_evidence=half_evidence,
                 )
             )
             if self.kickoff_conflict(identity, cutoff):
@@ -176,6 +214,7 @@ class History:
                 sha256=row["raw_sha256"],
                 captured_utc=stamp(row["captured_utc"]),
                 stat_id=row["id"],
+                period="first_half" if key == "first_half_corners" else "90",
             )
         # Select both sides from a single provider/fixture; a supplied zero stays zero.
         for (key, _, _), pair in sorted(

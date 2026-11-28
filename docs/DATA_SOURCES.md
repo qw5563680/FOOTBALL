@@ -2,9 +2,11 @@
 
 ## T70 DeepSeek 联网研究（2026-11-28 单场实测通过）
 
-赛前球队模型的 `predict --data-first` 复用本节两种服务端工具。检索结果没有带原页读取凭据时，
-它在同一批费用上限内打开已引用的页面。只有原页工具返回的摘录与数值、来源发布时间能对上才接收；
-其余逐条记录拒收原因。开发验证采用离线样本。新入口在真实场次能取得多少合格网页证据仍待验收。
+赛前球队模型的 `predict --data-first` 用 Chat Completions 获取候选网址及元数据，再以同一批费用上限的
+Fetch 接口获取原网页 Markdown。原页必须同时核对已核准的目标联赛、实际对阵、日期或开球时间和该字段的原文。
+本地事实缓存保留正文、原页哈希、发布时间与采集时间。REST Fetch 按成功取回的页面估算每次 $0.00075，纳入本批限额。
+下文 Chat Completions 自带工具按 token 计费。赛前模型新入口的真实自动调用仍待独立验收，离线验证使用接口样本。
+[Chat Completions 网页工具](https://api-docs.deepseek.com/guides/web_tools.md#chat-completions-api) · [Fetch 协议](https://api-docs.deepseek.com/api/fetch.md) · [Fetch 计费](https://api-docs.deepseek.com/guides/search.md#billing)
 
 - 接口：POST https://api.deepseek.com/chat/completions（OpenAI 兼容；适配器 src/zucai/web_research_provider.py）。
 - 模型：deepseek-flash。普通联网搜索需 thinking disabled（本项目固定使用）。

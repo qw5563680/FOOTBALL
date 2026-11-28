@@ -7,7 +7,7 @@ from scipy.optimize import minimize
 from scipy.special import logsumexp
 
 from zucai.predict.derive import had
-from zucai.prematch.schema import sha
+from zucai.prematch.schema import SCOPE_VERSION, sha
 
 
 @dataclass
@@ -132,6 +132,7 @@ def model_version(base_sha, adjustment):
     return sha(
         {
             "method": "dixon-coles-prematch-facts-v1",
+            "scope_version": SCOPE_VERSION,
             "base_sha256": base_sha,
             "adjustment": adjustment.document(),
         }

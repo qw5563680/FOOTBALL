@@ -8,28 +8,118 @@ from zucai.prematch.schema import (
     CONTEXT,
     METRICS,
     PERCENT,
+    RATE_COMPONENTS,
+    SCOPE_VERSION,
     SIDES,
     cell,
     fixture,
+    league_scope,
     physical,
+    senior_club,
     sha,
     stamp,
 )
+from zucai.prematch.web import recent_in_scope
 from zucai.sources.apif_stats import instant
 
+_SOURCE_FIELDS = (
+    "url",
+    "published_utc",
+    "captured_utc",
+    "quote",
+    "source_method",
+    "source_sha256",
+    "source_fetched_utc",
+    "supersedes_url",
+    "correction_quote",
+    "fixture_quote",
+    "league_quote",
+    "country_quote",
+    "kickoff_quote",
+)
 
-def query(kind, game, subject=None):
-    request = {"version": 1, "kind": kind, "identity": fixture(game)}
+
+def _source_evidence(row):
+    return {key: row[key] for key in _SOURCE_FIELDS if key in row}
+
+
+def _active_announcements(rows):
+    def superseded(old):
+        return (
+            old.get("url")
+            and old.get("published_utc")
+            and any(
+                new.get("supersedes_url") == old["url"]
+                and instant(new["published_utc"]) > instant(old["published_utc"])
+                for new in rows
+            )
+        )
+
+    return [row for row in rows if not superseded(row)]
+
+
+def query(kind, game, subject=None, *, team_names=None):
+    request = {
+        "version": SCOPE_VERSION,
+        "kind": kind,
+        "identity": fixture(game),
+        "scope": league_scope(game["league"]),
+    }
     if subject:
         request["subject"] = subject
+    if team_names and any(team_names.values()):
+        request["team_names"] = team_names
     return request
 
 
-def _merge_games(local, found, cutoff):
-    games = {physical(row): dict(row) for row in local}
-    conflicts = set()
+def _merge_details(game, row):
+    for field, prefix in (("goals", "score"), ("half", "half"), ("venue", "venue")):
+        value = row.get(field)
+        if (
+            value is None
+            or game.get(prefix + "_conflict")
+            or (field == "goals" and game["score_status"] == "conflict")
+        ):
+            continue
+        previous = game.get(field)
+        if previous is None or previous == value:
+            game[field] = value
+            evidence = _source_evidence(row)
+            if row.get(field + "_quote"):
+                evidence["quote"] = row[field + "_quote"]
+            game[prefix + "_web_evidence"] = evidence
+            if previous is None:
+                game[prefix + "_from_web"] = True
+        else:
+            game[field] = None
+            game[prefix + "_conflict"] = True
+            game.pop(prefix + "_from_web", None)
+            game.pop(prefix + "_web_evidence", None)
+            if field == "goals":
+                game["score_status"] = "conflict"
+    if (
+        game.get("half")
+        and game.get("goals")
+        and any(h > g for h, g in zip(game["half"], game["goals"], strict=True))
+    ):
+        game.update(half=None, half_conflict=True)
+        game.pop("half_from_web", None)
+        game.pop("half_web_evidence", None)
+
+
+def _merge_games(local, found, cutoff, *, scope):
+    league = scope["league"]
+    games = {
+        physical(row): dict(row, archived=dict(row), web=[])
+        for row in local
+        if row["league"] == league
+    }
     for row in found:
-        if instant(row["kickoff_utc"]) >= cutoff:
+        if (
+            not recent_in_scope(row, scope)
+            or instant(row["kickoff_utc"]) >= cutoff
+            or not all(senior_club(row[side]) for side in SIDES)
+        ):
             continue
         identity = physical(row)
         nearby = next(
@@ -43,55 +133,48 @@ def _merge_games(local, found, cutoff):
             None,
         )
         if nearby:
+            nearby["web"].append(row)
             nearby.update(goals=None, half=None, score_status="ambiguous_kickoff")
             continue
         if identity in games:
             previous = games[identity]
-            if previous["score_status"] == "ambiguous_kickoff":
-                continue
-            evidence = {key: row[key] for key in ("url", "quote", "published_utc", "captured_utc")}
-            if previous["goals"] != row["goals"] or identity in conflicts:
-                previous.update(goals=None, score_status="conflict")
-                previous.pop("score_web_evidence", None)
-                conflicts.add(identity)
-            else:
-                previous["score_web_evidence"] = evidence
-            if row.get("half") is not None and not previous.get("half_conflict"):
-                if previous["half"] is None or previous["half"] == row["half"]:
-                    if previous["half"] is None:
-                        previous["half_from_web"] = True
-                    previous.update(half=row["half"], half_web_evidence=evidence)
-                else:
-                    previous.update(half=None, half_conflict=True)
-                    previous.pop("half_from_web", None)
-                    previous.pop("half_web_evidence", None)
-            if row.get("venue"):
-                previous["venue"] = row["venue"]
+            previous["web"].append(row)
+            if previous["score_status"] != "ambiguous_kickoff":
+                _merge_details(previous, row)
         else:
-            games[identity] = dict(row)
+            games[identity] = dict(row, archived=None, web=[row])
     return sorted(
         games.values(), key=lambda r: (instant(r["kickoff_utc"]), r["match_id"]), reverse=True
     )[:10]
 
 
-def _add_web(cells, rows, kind):
+def _add_web(cells, rows, kind, web):
     alternatives = defaultdict(list)
     for row in rows:
         for side in SIDES if kind == "stats" else (row["side"],):
             value = row[side] if kind == "stats" else row["value"]
+            if value is None:
+                continue
             alternatives[side, row["key"]].append(
                 cell(
                     value,
                     row["provider"],
-                    url=row["url"],
-                    published_utc=row["published_utc"],
-                    captured_utc=row["captured_utc"],
-                    quote=row["quote"],
+                    period=row.get("period"),
+                    **_source_evidence(row),
                 )
             )
     conflicts = []
     for (side, key), values in alternatives.items():
+        web[side][key] = values
         previous = cells[side][key]
+        if kind == "context":
+            active = _active_announcements(([previous] if previous is not None else []) + values)
+            if previous is not None and previous not in active:
+                cells[side][key] = None
+                previous = None
+            values = [value for value in values if value in active]
+            if not values:
+                continue
         unique = {r["value"] for r in values}
         if previous is not None:
             unique.add(previous["value"])
@@ -118,10 +201,14 @@ def _add_web(cells, rows, kind):
 
 def assemble(history, collector, target, at, *, live=False):
     deadline = instant(target["kickoff_utc"])
+    scope = league_scope(target["league"])
+    if scope is None:
+        raise ValueError("缺少已核准的联赛身份")
     searches = {}
 
     def search(kind, game, team=None):
-        q = query(kind, game, team)
+        teams = None if kind == "recent" else (game["home"], game["away"])
+        q = query(kind, game, team, team_names=history.source_names(game["league"], teams))
         row = collector.get(q, cutoff=at, live=live, kickoff=deadline)
         searches[sha(q)] = {
             "kind": kind,
@@ -133,35 +220,74 @@ def assemble(history, collector, target, at, *, live=False):
         return row["facts"]
 
     context = history.context(target, at)
+    context_archived = {
+        side: {k: dict(c) if c else None for k, c in context[side].items()} for side in SIDES
+    }
+    context_web = {side: {} for side in SIDES}
     claims = search("context", target)
-    players = [claim for claim in claims if claim["key"] == "player"]
+    players_web = [claim for claim in claims if claim["key"] == "player"]
+    player_groups = defaultdict(list)
+    for player in players_web:
+        player_groups[player["side"], player["player"].casefold()].append(player)
+    players = [
+        player for group in player_groups.values() for player in _active_announcements(group)
+    ]
     notes = [claim for claim in claims if claim["key"] == "note"]
-    context_conflicts = _add_web(context, (c for c in claims if c["key"] in CONTEXT), "context")
+    context_conflicts = _add_web(
+        context, (c for c in claims if c["key"] in CONTEXT), "context", context_web
+    )
     recent = {}
     shared = {}
+    found = {
+        sha(row): row for side in SIDES for row in search("recent", target, target[side])
+    }.values()
     for side in SIDES:
         team = target[side]
-        found = search("recent", target, team)
-        games = _merge_games(history.recent(team, at), found, at)
+        games = _merge_games(
+            history.recent(team, at, league=scope["league"]),
+            (row for row in found if team in (row["home"], row["away"])),
+            at,
+            scope=scope,
+        )
         recent[side] = [g["match_id"] for g in games]
         for game in games:
             shared.setdefault(game["match_id"], game)
     for game in shared.values():
         stats = history.stats(game, at)
         game["statistics"] = stats
-        if game["score_status"] != "ambiguous_kickoff" and any(
-            v is None for side in SIDES for v in stats[side].values()
-        ):
-            game["conflicts"] = _add_web(stats, search("stats", game), "stats")
+        game["statistics_archived"] = {
+            side: {
+                key: dict(value) if value is not None else None
+                for key, value in stats[side].items()
+            }
+            for side in SIDES
+        }
+        web = game["statistics_web"] = {side: {} for side in SIDES}
+        claims = search("stats", game) if game["score_status"] != "ambiguous_kickoff" else []
+        details = game["details_web"] = [row for row in claims if row["key"] == "fixture_detail"]
+        for row in details:
+            _merge_details(game, row)
+        game["conflicts"] = _add_web(
+            stats, (row for row in claims if row["key"] in METRICS), "stats", web
+        )
     return dict(
-        schema=1,
+        schema=SCOPE_VERSION,
+        scope=scope,
         target=fixture(target),
         cutoff_utc=stamp(at),
         context=context,
+        context_archived=context_archived,
+        context_web=context_web,
         context_conflicts=context_conflicts,
         players=players,
+        players_web=players_web,
         notes=notes,
         recent=recent,
+        history_shortfalls={
+            side: "截止前可核实的同联赛已完赛记录不足 10 场"
+            for side in SIDES
+            if len(recent[side]) < 10
+        },
         games=shared,
         searches=searches,
     )
@@ -170,6 +296,8 @@ def assemble(history, collector, target, at, *, live=False):
 def team_features(packet, side):
     team = packet["target"][side]
     games = [packet["games"][i] for i in packet["recent"][side]]
+    if any(game["league"] != packet["target"]["league"] for game in games):
+        raise ValueError("模型输入含非目标联赛比赛")
     samples = defaultdict(list)
     web_counts = defaultdict(int)
     fractions = defaultdict(list)
@@ -185,15 +313,11 @@ def team_features(packet, side):
             stats = game["statistics"][SIDES[position]]
             for period, score in (("goals", game["goals"]), ("half_goals", game["half"])):
                 if score is not None:
-                    observed_online = game.get("url") or (
-                        period == "half_goals" and game.get("half_from_web")
+                    observed_online = game.get("url") or game.get(
+                        "half_from_web" if period == "half_goals" else "score_from_web"
                     )
                     add(f"{direction}.{period}", score[position], observed_online)
-            for rate, numerator, denominator in (
-                ("pass_accuracy", "passes_accurate", "passes"),
-                ("dribble_accuracy", "dribbles_won", "dribbles"),
-                ("tackle_accuracy", "tackles_won", "tackles"),
-            ):
+            for rate, numerator, denominator in RATE_COMPONENTS:
                 success, tries = stats[numerator], stats[denominator]
                 if (
                     success
@@ -218,10 +342,10 @@ def team_features(packet, side):
                         measurement.get("url"),
                     )
     if games and games[0]["score_status"] != "ambiguous_kickoff":
-        rest = instant(packet["target"]["kickoff_utc"]) - instant(games[0]["kickoff_utc"])
+        interval = instant(packet["target"]["kickoff_utc"]) - instant(games[0]["kickoff_utc"])
         add(
             "kickoff_interval_days",
-            rest.total_seconds() / 86400,
+            interval.total_seconds() / 86400,
             games[0].get("url"),
         )
     for key in CONTEXT:

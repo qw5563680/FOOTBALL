@@ -12,10 +12,21 @@ from sqlalchemy.orm import Session
 from zucai.db import get_engine
 from zucai.predict.base import utc
 from zucai.predict.dixon_coles import InsufficientHistory
+from zucai.prematch.audit import render_audit
 from zucai.prematch.history import History
 from zucai.prematch.inputs import assemble, model_inputs
 from zucai.prematch.model import fit, model_version, time_holdout
-from zucai.prematch.schema import SIDES, encoded, fixture, physical, sha, stamp
+from zucai.prematch.schema import (
+    SCOPE_VERSION,
+    SIDES,
+    encoded,
+    fixture,
+    league_scope,
+    physical,
+    senior_club,
+    sha,
+    stamp,
+)
 from zucai.prematch.training import learning_rows, observations, remember
 from zucai.prematch.web import Collector, SearchCache
 from zucai.report.batch import _models
@@ -57,6 +68,8 @@ def _eligible(m, at, replay, expected):
         return "kickoff_passed"
     if any(m[s].startswith(("apif:", "jc:", "fdorg:")) for s in SIDES):
         return "unresolved_team_identity"
+    if league_scope(m["league"]) is None or not all(senior_club(m[s]) for s in SIDES):
+        return "unverified_target_league"
     return None
 
 
@@ -66,6 +79,7 @@ def _report(batch):
         "unknown_fixture": "无法确认场次",
         "fixture_identity_mismatch": "场次身份冲突",
         "unresolved_team_identity": "球队身份待核实",
+        "unverified_target_league": "无法核实为项目已核准的一线队联赛场次",
         "not_scheduled": "当前赛程状态不适合赛前预测",
         "kickoff_passed": "已开赛",
         "no_compatible_team_model": "该来源或赛事缺少可用球队模型",
@@ -93,9 +107,12 @@ def _report(batch):
             cutoff = instant(row["cutoff_utc"]).astimezone(BEIJING)
             lines.append(
                 f"资料截至北京时间 {cutoff:%Y-%m-%d %H:%M:%S}。"
-                f"近十场有主队 {counts['home']}/10、客队 {counts['away']}/10 场记录。"
-                f"[逐场资料与来源]({row['input_file']})"
+                f"{target['league']}近十场有主队 {counts['home']}/10、"
+                f"客队 {counts['away']}/10 场记录。"
+                f"[逐场核对表]({row['audit_file']}) · [冻结输入]({row['input_file']})"
             )
+            if min(counts.values()) < 10:
+                lines.append("截止前可核实的同联赛已完赛资料不足，逐场表列出取数状态。")
         if row["status"] != "predicted":
             lines.extend(["", "未生成预测。" + reasons.get(row["reason"], row["reason"]) + "。"])
             continue
@@ -123,7 +140,11 @@ def _run(args, history, collector, stage, clock, started, cutoff, replay):
         sfc_only=True,
     )
     archive = Path(args.forecast_archive) if args.forecast_archive else None
-    leagues = {history.matches[k]["league"] for k in keys if k in history.matches}
+    leagues = {
+        history.matches[k]["league"]
+        for k in keys
+        if _eligible(history.matches.get(k), cutoff, replay, expected.get(k, {})) is None
+    }
     training, excluded = learning_rows(history, collector, archive, cutoff, leagues)
     fitted = {}
     for (_, league), (_, meta, _) in registry.items():
@@ -201,6 +222,7 @@ def _run(args, history, collector, stage, clock, started, cutoff, replay):
             continue
         definition = meta["model_definition_id"]
         sample = dict(
+            scope_version=SCOPE_VERSION,
             target=fixture(m),
             at=stamp(frozen),
             grid=base.tolist(),
@@ -316,6 +338,15 @@ def run(args, *, clock=lambda: datetime.now(UTC), provider=None):
                             **keep, status="not_generated", reason="kickoff_passed_before_freeze"
                         )
             batch["generated_utc"] = stamp(end)
+            for row in batch["predictions"]:
+                if "input_file" not in row:
+                    continue
+                packet = json.loads((stage / row["input_file"]).read_bytes())
+                audit_file = "audit-" + sha(row["match_id"])[:24] + ".md"
+                (stage / audit_file).write_text(
+                    render_audit(packet, row.get("feature_contributions")), encoding="utf-8"
+                )
+                row["audit_file"] = audit_file
             _save(stage / "forecast.json", batch)
             (stage / "report.md").write_text(_report(batch), encoding="utf-8")
             if output.exists():

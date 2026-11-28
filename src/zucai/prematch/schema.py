@@ -5,10 +5,14 @@ import json
 import math
 import re
 from datetime import UTC
+from functools import cache
+from unicodedata import normalize
 
+from zucai.league_registry import load_registry
 from zucai.sources.apif_stats import instant
 
 SIDES = ("home", "away")
+SCOPE_VERSION = 2
 METRICS = {
     "attacks": "进攻次数",
     "dangerous_attacks": "危险进攻次数",
@@ -63,9 +67,87 @@ CONTEXT = {
     "extra_time_matches_prior_10d": "开球前十日踢过加时的正式比赛数",
 }
 NOTE_TOPICS = {"tactics", "venue", "travel", "schedule", "coach", "eligibility", "lineup"}
+PLAYER_STATES = {
+    "out": "确认伤缺",
+    "suspended": "适用于本场的停赛",
+    "doubtful": "出战存疑",
+    "ineligible": "不具备本场参赛资格",
+    "eligible": "已核实本场参赛资格",
+    "confirmed_start": "官宣首发",
+    "expected_start": "预计首发",
+    "expected_rotation": "预计轮换",
+}
 IDENTITY = ("match_id", "league", "home", "away", "kickoff_utc")
 PERCENT = {k for k in METRICS if k.endswith("accuracy")} | {"possession"}
 XG = {"expected_goals", "non_penalty_xg"}
+RATE_COMPONENTS = (
+    ("pass_accuracy", "passes_accurate", "passes"),
+    ("dribble_accuracy", "dribbles_won", "dribbles"),
+    ("tackle_accuracy", "tackles_won", "tackles"),
+)
+_LEAGUE_TYPES = {"欧洲联赛及升降级", "欧洲以外联赛及升降级"}
+
+
+def competition_label(value):
+    return " ".join(normalize("NFKC", value).casefold().split())
+
+
+@cache
+def _league_scopes():
+    registry = load_registry()
+    owners = {}
+    scopes = {}
+    for row in registry["competitions"]:
+        identity = row["master_row_id"]
+        approved = {
+            item["provider"]: item["code"]
+            for item in row["mappings"]
+            if item["status"] == "verified"
+        }
+        names = {row["project_name"], row["master_name"], *row["source_names"]} - {""}
+        country = None
+        for provider, code in approved.items():
+            entry = registry["providers"][provider][code]["config"]
+            if entry.get("api_name"):
+                names.add(entry["api_name"])
+        for entry in row.get("api_catalogue_proposal", {}).get("entries", []):
+            # Ambiguous names stay ambiguous even when the other club competition
+            # enters by way of a different approved data provider.
+            owners.setdefault(competition_label(entry["name"]), set()).add(identity)
+            if entry["code"] == approved.get("apif") and entry["type"] == "League":
+                names.add(entry["name"])
+                country = entry["country"]
+        for name in names:
+            owners.setdefault(competition_label(name), set()).add(identity)
+        if approved and row["master_fields"]["赛事类型"] in _LEAGUE_TYPES:
+            league = row["project_name"]
+            scopes.setdefault(league, []).append(
+                dict(
+                    id=identity,
+                    league=league,
+                    names=sorted(names),
+                    providers=approved,
+                    country=country,
+                )
+            )
+    result = {}
+    for league, entries in scopes.items():
+        if not league or len(entries) != 1:
+            continue
+        [scope] = entries
+        qualified = [name for name in scope["names"] if len(owners[competition_label(name)]) > 1]
+        scope["names"] = [
+            name for name in scope["names"] if name == league or name not in qualified
+        ]
+        if scope["country"] and (choices := [name for name in qualified if name != league]):
+            scope["qualified_names"] = choices
+        result[league] = scope
+    return result
+
+
+def league_scope(league):
+    """The DB already stores the reviewed canonical label. Aliases are for source evidence."""
+    return _league_scopes().get(league)
 
 
 def stamp(value):
@@ -124,6 +206,15 @@ def formal(league):
         )
         and league != "国际赛"
     )
+
+
+def senior_club(name):
+    if not formal(name):
+        return False
+    label = competition_label(name)
+    return not any(
+        word in label for word in ("女足", "女队", "预备", "青年", "b队")
+    ) and not re.search(r"(?:^jong |\b(?:women|femenino|feminine|reserves?)\b|\s(?:b|ii)$)", label)
 
 
 def cell(value, provider, **evidence):

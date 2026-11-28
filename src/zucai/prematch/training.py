@@ -7,7 +7,15 @@ from zucai.cloud_feeds import digest
 from zucai.forecast_archive import _path
 from zucai.forecast_publication import publication_times
 from zucai.prematch.inputs import assemble, model_inputs
-from zucai.prematch.schema import encoded, fixture, physical, sha, stamp
+from zucai.prematch.schema import (
+    SCOPE_VERSION,
+    encoded,
+    fixture,
+    league_scope,
+    physical,
+    sha,
+    stamp,
+)
 from zucai.report.render import load_batch
 from zucai.sources.apif_stats import instant
 
@@ -68,10 +76,13 @@ def remember(cache, sample):
 
 
 def learning_rows(history, collector, directory, cutoff, leagues):
+    leagues = {league for league in leagues if league_scope(league) is not None}
+    if not leagues:
+        return [], {}
     selected = {}
     rejected = Counter()
 
-    def consider(row):
+    def consider(row, *, cached=False):
         target = row["target"]
         match = history.matches.get(target["match_id"])
         result = history.results.get(target["match_id"])
@@ -85,6 +96,11 @@ def learning_rows(history, collector, directory, cutoff, leagues):
             < instant(result["available_utc"])
             < cutoff
         ):
+            return
+        # Older stored inputs can contain matches from other competitions. Keep
+        # them on disk, but only reassemble published base grids or reuse scoped inputs.
+        if cached and row.get("scope_version") != SCOPE_VERSION:
+            rejected["unverified_observation_scope"] += 1
             return
         group = physical(match)
         if history.kickoff_conflict(group, cutoff):
@@ -114,13 +130,15 @@ def learning_rows(history, collector, directory, cutoff, leagues):
     for (blob,) in collector.cache.db.execute(
         "SELECT body FROM observations WHERE at<? ORDER BY at,id", (stamp(cutoff),)
     ):
-        consider(json.loads(blob))
+        consider(json.loads(blob), cached=True)
     history.prefetch(
         game
         for _, row, _ in selected.values()
         if "pair" not in row
         for side in ("home", "away")
-        for game in history.recent(row["target"][side], instant(row["at"]))
+        for game in history.recent(
+            row["target"][side], instant(row["at"]), league=row["target"]["league"]
+        )
     )
     samples = []
     for _, row, goals in sorted(selected.values(), key=lambda r: (r[0], physical(r[1]["target"]))):
@@ -138,6 +156,7 @@ def learning_rows(history, collector, directory, cutoff, leagues):
                 at=row["at"],
                 available_utc=history.results[match["match_id"]]["available_utc"],
                 kickoff_utc=match["kickoff_utc"],
+                scope_version=SCOPE_VERSION,
                 grid=row["grid"],
                 pair=pair,
                 goals=goals,

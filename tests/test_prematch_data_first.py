@@ -1,9 +1,9 @@
 import hashlib
 import json
-from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
+from shutil import copyfile
 
 import numpy as np
 import pytest
@@ -14,6 +14,7 @@ from zucai.db import session_scope
 from zucai.models import Match, MatchStat, Result
 from zucai.predict.base import utc
 from zucai.predict.dixon_coles import DixonColes
+from zucai.prematch import schema
 from zucai.prematch.command import run
 from zucai.prematch.history import History
 from zucai.prematch.inputs import query
@@ -26,28 +27,61 @@ from zucai.web_research_provider import Step
 URL = "https://example.org/team-news"
 
 
-def source_read(row):
+@pytest.fixture(autouse=True)
+def synthetic_league_registry(monkeypatch):
+    verified = schema._league_scopes()
+    fixture_scopes = {
+        name: dict(id=name, league=name, names=[name], providers={}, country=None)
+        for name in ("L", "M", "New league")
+    }
+    monkeypatch.setattr(schema, "_league_scopes", lambda: verified | fixture_scopes)
+
+
+def source_search(row):
     template = (
-        Path(__file__).resolve().parents[1] / "data/fixtures/prematch/source-read.synthetic.json"
+        Path(__file__).resolve().parents[1]
+        / "data/fixtures/prematch/provider-contract.synthetic.json"
     )
-    raw = json.loads(template.read_text(encoding="utf-8"))
-    source = raw["choices"][0]["message"]["server_tool_calls"][0]["calls"][0]["sources"][0]
-    source.update(text=row["quote"], published_at=row["published_utc"])
-    return raw
+    call = json.loads(template.read_text(encoding="utf-8"))["search"]
+    call["sources"][0].update(
+        url=row["url"], snippet=row["quote"], published_at=row["published_utc"]
+    )
+    return {"choices": [{"message": {"server_tool_calls": [{"calls": [call]}]}}]}
+
+
+def witness(target):
+    return dict(
+        league=target["league"],
+        league_quote="League: " + target["league"],
+        fixture_quote=f"{target['home']} vs {target['away']}",
+        kickoff_quote="Kickoff: " + target["kickoff_utc"],
+    )
+
+
+def source_body(row):
+    return "\n".join(
+        row[key] for key in ("league_quote", "fixture_quote", "kickoff_quote", "quote")
+    )
 
 
 class FixtureSearch:
     def __init__(self, missing=2):
         self.missing = missing
         self.calls = []
+        self.requests = []
+        self.pages = {}
+        self.fetches = []
 
     def research_reserve(self, prompt, material):
         return Decimal("0.01")
 
     def research(self, prompt, material):
         self.calls.append(material["kind"])
+        self.requests.append(material)
         assert not ({"probabilities", "odds", "forecast", "score_matrix"} & material.keys())
         facts = []
+        identity = material["identity"]
+        url = URL + "/" + identity["match_id"]
         if material["kind"] == "context":
             facts = [
                 dict(
@@ -55,9 +89,10 @@ class FixtureSearch:
                     side="home",
                     value=self.missing,
                     complete=True,
-                    url=URL,
+                    url=url,
                     published_utc=stamp(CUTOFF - timedelta(hours=1)),
                     quote=f"Home suspensions: {self.missing}",
+                    **witness(identity),
                 )
             ]
         elif material["kind"] == "stats":
@@ -68,15 +103,22 @@ class FixtureSearch:
                     home=0,
                     away=1,
                     provider="example",
-                    url=URL,
+                    url=url,
                     published_utc=stamp(CUTOFF - timedelta(hours=2)),
                     quote="First-half corners: 0–1",
+                    **witness(identity),
                 )
             ]
         body = json.dumps({"identity": material["identity"], "facts": facts}, ensure_ascii=False)
+        if facts:
+            self.pages[url] = source_body(facts[0])
         return Step(
-            body, [{"url": URL}], {}, 1, Decimal("0.002"), source_read(facts[0]) if facts else {}
+            body, [{"url": url}], {}, 1, Decimal("0.002"), source_search(facts[0]) if facts else {}
         )
+
+    def fetch_page(self, url):
+        self.fetches.append(url)
+        return Step(self.pages[url], [], {}, 0, Decimal("0.00075"), {})
 
 
 def prepare(setup_batch, tmp_path):  # noqa: F811
@@ -114,12 +156,23 @@ def prepare(setup_batch, tmp_path):  # noqa: F811
             )
             count = 2 * (n % 2)
             pair = [
-                {"team/context.suspended_n": count, "opponent/context.suspended_n": 0},
-                {"team/context.suspended_n": 0, "opponent/context.suspended_n": count},
+                {
+                    "team/context.suspended_n": count,
+                    "opponent/context.suspended_n": 0,
+                    "team/for.half_goals": count,
+                    "team/for.goals": 2 if n % 2 == 0 else 0,
+                },
+                {
+                    "team/context.suspended_n": 0,
+                    "opponent/context.suspended_n": count,
+                    "opponent/for.half_goals": count,
+                    "opponent/for.goals": 2 if n % 2 == 0 else 0,
+                },
             ]
             remember(
                 cache,
                 dict(
+                    scope_version=schema.SCOPE_VERSION,
                     target=ident,
                     at=stamp(kickoff - timedelta(hours=1)),
                     pair=pair,
@@ -205,25 +258,112 @@ def test_counterfactual_and_historical_cutoff(setup_batch, tmp_path):  # noqa: F
     assert replay["predictions"][0]["probabilities"] == one["predictions"][0]["probabilities"]
 
 
-def test_read_followup_consumes_budget_and_source_receipt(setup_batch, tmp_path):  # noqa: F811
-    class SearchThenRead(FixtureSearch):
-        def research(self, prompt, material):
-            step = super().research(prompt, material)
-            self.original = step
-            return replace(step, raw={})
-
-        def reading_payload(self, urls):
-            assert urls == [URL]
-            return {"max_tokens": 12, "urls": urls}
-
-        def read_pages(self, payload):
-            return replace(self.original, estimated_cost=Decimal("0.000001"))
-
+def test_same_league_window_skips_newer_cups_and_deduplicates_before_stats(
+    setup_batch,  # noqa: F811
+    tmp_path,
+):
     args = prepare(setup_batch, tmp_path)
-    web = SearchThenRead()
+    with session_scope(setup_batch[0]) as session:
+        for n in range(7, 14):
+            session.get(Match, f"jc:past{n}").league = "西国王杯" if n % 2 else "英冠"
+        duplicate = session.get(Match, "jc:past6")
+        session.add(
+            Match(
+                match_id="fdorg:past6",
+                source="fdorg",
+                league=duplicate.league,
+                home_team_id=duplicate.home_team_id,
+                away_team_id=duplicate.away_team_id,
+                kickoff_utc=duplicate.kickoff_utc,
+                status="finished",
+            )
+        )
+        session.flush()
+        session.add(
+            Result(
+                match_id="fdorg:past6",
+                home_goals=2,
+                away_goals=1,
+                available_source="captured",
+                available_utc=session.get(Result, "jc:past6").available_utc,
+            )
+        )
+    provider = FixtureSearch()
+    [row] = run(args, clock=lambda: CUTOFF, provider=provider)["predictions"]
+    assert row["history_counts"] == {"home": 7, "away": 7}
+    packet = json.loads((Path(args.out) / row["input_file"]).read_bytes())
+    assert len(packet["games"]) == 7
+    assert all(game["league"] == "L" for game in packet["games"].values())
+    assert all(game["statistics"]["home"]["corners"] is None for game in packet["games"].values())
+    stats = [r["identity"]["match_id"] for r in provider.requests if r["kind"] == "stats"]
+    assert len(stats) == 7 and set(stats) == set(packet["games"])
+    assert "7/10" in (Path(args.out) / "report.md").read_text()
+
+
+def test_fetch_followup_consumes_budget_and_source_receipt(setup_batch, tmp_path):  # noqa: F811
+    args = prepare(setup_batch, tmp_path)
+    web = FixtureSearch()
     batch = run(args, clock=lambda: CUTOFF, provider=web)
     assert batch["predictions"][0]["status"] == "predicted"
-    assert batch["provider_requests"] == len(web.calls) + 11
+    assert len(web.fetches) == 11
+    assert batch["provider_requests"] == len(web.calls) + len(web.fetches)
+    assert Decimal(batch["estimated_usd"]) == Decimal("0.002") * len(web.calls) + Decimal(
+        "0.00075"
+    ) * len(web.fetches)
+
+
+def test_automatic_origin_read_fills_same_league_half_score_and_uses_it(setup_batch, tmp_path):  # noqa: F811
+    class SameLeagueHalf(FixtureSearch):
+        def research(self, prompt, material):
+            generic = super().research(prompt, material)
+            target = material["identity"]
+            if material["kind"] != "stats" or target["match_id"] != "jc:past12":
+                # The only fact supplied by this test is the half score.
+                return Step(json.dumps(dict(identity=target, facts=[])), [], {}, 1, Decimal(0), {})
+            row = dict(
+                **witness(target),
+                key="fixture_detail",
+                home=target["home"],
+                away=target["away"],
+                kickoff_utc=target["kickoff_utc"],
+                quote="A vs B",
+                half_quote="Half time: 2–1",
+                half=[2, 1],
+                url=URL,
+                published_utc=stamp(CUTOFF - timedelta(days=1)),
+            )
+            self.pages[URL] = "\n".join(
+                row[key] for key in ("league_quote", "fixture_quote", "kickoff_quote", "half_quote")
+            )
+            return Step(
+                json.dumps(dict(identity=target, facts=[row])),
+                [{"url": URL}],
+                {},
+                generic.tool_calls,
+                generic.estimated_cost,
+                source_search(row),
+            )
+
+    args = prepare(setup_batch, tmp_path)
+    without_cache = tmp_path / "without.db"
+    copyfile(args.fact_store, without_cache)
+    web = SameLeagueHalf()
+    [enriched] = run(args, clock=lambda: CUTOFF, provider=web)["predictions"]
+    assert web.fetches == [URL]
+    assert enriched["status"] == "predicted"
+    assert enriched["feature_contributions"]["home"]["team/for.half_goals"]["value"] == 2
+    packet = json.loads((Path(args.out) / enriched["input_file"]).read_bytes())
+    game = packet["games"]["jc:past12"]
+    assert game["archived"]["half"] is None and game["half"] == [2, 1]
+    assert game["half_web_evidence"]["quote"] == "Half time: 2–1"
+    assert game["half_web_evidence"]["source_method"] == "deepseek_fetch"
+    assert "team/for.half_goals" in (Path(args.out) / enriched["audit_file"]).read_text()
+
+    args.replay, args.as_of = True, stamp(CUTOFF)
+    args.out, args.fact_store = tmp_path / "without", without_cache
+    [baseline] = run(args, clock=lambda: CUTOFF)["predictions"]
+    assert baseline["model_version"] == enriched["model_version"]
+    assert baseline["probabilities"] != enriched["probabilities"]
 
 
 def test_collection_only_when_model_missing(setup_batch, tmp_path):  # noqa: F811
@@ -348,10 +488,12 @@ def test_excludes_unverified_and_market_facts(change, why):
         url=URL,
         published_utc=stamp(CUTOFF - timedelta(days=1)),
         quote="First-half corners: 0–1",
+        **witness(target),
     )
     obj = {"identity": target, "facts": [row | change]}
-    step = Step("First-half corners: 0–1", [{"url": URL}], {}, 1, Decimal(0), source_read(row))
-    facts, rejected = validated(query("stats", target), obj, step, CUTOFF)
+    step = Step(source_body(row), [{"url": URL}], {}, 1, Decimal(0), source_search(row))
+    receipt = {URL: {"opened": True, "text": [source_body(row)], "dates": [row["published_utc"]]}}
+    facts, rejected = validated(query("stats", target), obj, step, CUTOFF, receipt)
     assert not facts and rejected == [why]
     with pytest.raises(ValueError, match="identity"):
         validated(
@@ -377,17 +519,15 @@ def test_search_summary_alone_never_passes_as_a_verified_web_fact():
         quote="One player unavailable",
     )
     obj = dict(identity=target, facts=[row])
-    raw = source_read(row)
-    c = raw["choices"][0]["message"]["server_tool_calls"][0]["calls"][0]
-    c.update(type="deepseek_web_search", action={"type": "search"})
+    raw = source_search(row)
     step = Step(row["quote"], [{"url": URL}], {}, 1, Decimal(0), raw)
     assert validated(query("context", target), obj, step, CUTOFF) == (
         [],
         ["source_page_not_opened"],
     )
-    c.update(type="deepseek_read_url", action={"type": "open", "url": URL})
-    c["sources"][0]["published_at"] = stamp(CUTOFF - timedelta(hours=1))
-    assert validated(query("context", target), obj, step, CUTOFF) == (
+    wrong_time = stamp(CUTOFF - timedelta(hours=1))
+    receipt = {URL: {"opened": True, "text": [row["quote"]], "dates": [wrong_time]}}
+    assert validated(query("context", target), obj, step, CUTOFF, receipt) == (
         [],
         ["publication_time_not_in_source_receipt"],
     )
@@ -411,7 +551,7 @@ def test_history_rejects_future_scores(setup_batch, tmp_path):  # noqa: F811
         result.available_utc = CUTOFF + timedelta(hours=1)
     with session_scope(setup_batch[0]) as session:
         history = History(session)
-        assert "jc:past13" not in {r["match_id"] for r in history.recent("A", CUTOFF)}
+        assert "jc:past13" not in {r["match_id"] for r in history.recent("A", CUTOFF, league="L")}
         assert fixture(history.matches["jc:1"])["home"] == "A"
 
 
@@ -446,7 +586,7 @@ def test_archived_api_measurement_uses_version_available_before_cutoff(setup_bat
                 session.add(MatchStat(**row))
     with session_scope(setup_batch[0]) as session:
         history = History(session)
-        game = history.recent("A", CUTOFF)[0]
+        game = history.recent("A", CUTOFF, league="L")[0]
         for at, expected in [(CUTOFF, 0), (CUTOFF + timedelta(hours=2), 9)]:
             stats = history.stats(game, at)
             assert [stats[s]["shots_on_target"]["value"] for s in SIDES] == [expected, expected]
