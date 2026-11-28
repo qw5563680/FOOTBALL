@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from zucai.web_research_validation import parse
+from zucai.web_research_validation import STRUCTURE_INSTRUCTIONS, parse
 
 FIXTURE = Path(__file__).resolve().parents[1] / "data/fixtures/t70/validation_synthetic.json"
 
@@ -33,6 +33,33 @@ def check(case, *, odds_threshold=0.05):
         report_text=case["report"],
         odds_threshold=odds_threshold,
     )
+
+
+def test_structure_prompt_requires_one_basis_type():
+    assert "只写权重最高的一个" in STRUCTURE_INSTRUCTIONS
+    assert '"basis_type": "状态"' in STRUCTURE_INSTRUCTIONS
+
+
+@pytest.mark.parametrize(
+    ("basis_type", "expected"),
+    [
+        ("状态 / 交锋主客 / 伤停首发（客队客场数据与主队主场状态权重最高）", "unparsed"),
+        ("状态", "ok"),
+        (None, "ok"),
+    ],
+)
+def test_basis_type_accepts_one_enum_value_or_null(case, basis_type, expected):
+    case["structure"]["basis_type"] = basis_type
+
+    status, row, checks = check(case)
+
+    assert checks["identity_evidence"]["result"] == "matched"
+    assert status == expected
+    if expected == "ok":
+        assert row["basis_type"] == basis_type
+    else:
+        assert row is None
+        assert checks["reason"] == "invalid_structure"
 
 
 @pytest.mark.parametrize(

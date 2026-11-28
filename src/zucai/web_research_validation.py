@@ -48,7 +48,9 @@ STRUCTURE_INSTRUCTIONS = """把给定的原始研报转换为一个严格 JSON �
 - probabilities：原文明确给出且合计为 1 的 {h,d,a} 小数，或 null；不从赔率推导。
 - market：outcome（h/d/a/null）、probability（0–1 或 null）、odds（十进制 {h,d,a} 或 null）、
   operator（报告明确是竞彩官方赔率写 jc，其他写 other，不明写 null）、urls、published_utc。
-- basis_type：伤停首发、赛程体能、状态、战意、交锋主客、市场、其他，或 null。
+- basis_type：只填以下固定词中的一个：伤停首发、赛程体能、状态、战意、交锋主客、市场、其他。
+  多个因素并存时只写权重最高的一个。禁止用斜杠连接多个词，禁止附括号说明。没有把握写 null。
+  字段示例："basis_type": "状态"。
 - injuries_lineups：对象必须有 home、away 两个事实数组，缺少一侧的内容时该侧写 []。
 - basis、counterevidence 必须出现，均为事实数组。没有相应内容时写 []，不得省略。
 - recent：原文里引用的逐场近期比分数组，每项写 date_beijing、home、away、home_goals、
