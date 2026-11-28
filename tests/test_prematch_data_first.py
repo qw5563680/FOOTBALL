@@ -251,6 +251,77 @@ def test_no_history_or_finished_is_not_enhanced(setup_batch, tmp_path):  # noqa:
 
 
 @pytest.mark.parametrize(
+    ("different_definition", "reason", "validation_status"),
+    [
+        (True, "no_supported_training_features", "insufficient_history"),
+        (False, "training_fit_failed", "fit_failed"),
+    ],
+)
+def test_unusable_training_scope_preserves_other_league(
+    setup_batch,  # noqa: F811
+    tmp_path,
+    different_definition,
+    reason,
+    validation_status,
+):
+    args = prepare(setup_batch, tmp_path)
+    engine, _, model, _ = setup_batch
+    other_model = tmp_path / "other-league.pkl"
+    model.league = "M"
+    model.save(other_model)
+    definition = _models([other_model], CUTOFF)[("jc", "M")][1]["model_definition_id"]
+    args.model_file = [str(other_model), *args.model_file]
+    args.match_id = ["jc:other", "jc:1"]
+    with session_scope(engine) as session:
+        target = session.get(Match, "jc:1")
+        session.add(
+            Match(
+                match_id="jc:other",
+                source="jc",
+                league="M",
+                home_team_id=target.home_team_id,
+                away_team_id=target.away_team_id,
+                kickoff_utc=CUTOFF + timedelta(hours=2),
+                status="scheduled",
+            )
+        )
+        for i in range(2):
+            session.get(Match, f"jc:past{i}").league = "M"
+    cache = SearchCache(Path(args.fact_store))
+    try:
+        known_samples = cache.db.execute("SELECT body FROM observations").fetchall()
+        for (blob,) in known_samples:
+            sample = json.loads(blob)
+            match_id = sample["target"]["match_id"]
+            if match_id not in {"jc:past0", "jc:past1"}:
+                continue
+            sample["target"]["league"] = "M"
+            sample["definition"] = (
+                "previous-model-definition" if different_definition else definition
+            )
+            if match_id == "jc:past1":
+                sample["grid"] = (np.ones((4, 4)) / 16).tolist()
+            remember(cache, sample)
+    finally:
+        cache.close()
+
+    batch = run(args, clock=lambda: CUTOFF, provider=FixtureSearch())
+    unavailable, predicted = batch["predictions"]
+    assert unavailable["status"] == "not_generated"
+    assert unavailable["reason"] == reason
+    assert "probabilities" not in unavailable
+    assert predicted["status"] == "predicted"
+    assert predicted["training_n"] == 12
+    training = json.loads(
+        (Path(args.out) / ("training-" + sha(("M", definition))[:18] + ".json")).read_bytes()
+    )
+    assert training["model"] is None
+    assert training["validation"]["status"] == validation_status
+    if not different_definition:
+        assert "shape" in training["validation"]["detail"]
+
+
+@pytest.mark.parametrize(
     ("change", "why"),
     [
         ({"published_utc": None}, "技术数据时间须含时区"),

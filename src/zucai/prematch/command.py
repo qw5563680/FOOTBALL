@@ -70,6 +70,7 @@ def _report(batch):
         "kickoff_passed": "已开赛",
         "no_compatible_team_model": "该来源或赛事缺少可用球队模型",
         "no_supported_training_features": "历史资料不足以学习这些指标的影响",
+        "training_fit_failed": "该赛事与模型定义的历史拟合或留出检查失败，详见训练记录",
         "no_fitted_features_for_target": "本场可核实资料与已训练指标没有交集",
         "no_verified_web_input_for_model": "本场已训练的指标缺少可核实的联网资料",
         "kickoff_passed_during_collection": "取数结束时已开赛",
@@ -130,7 +131,15 @@ def _run(args, history, collector, stage, clock, started, cutoff, replay):
         scope = (league, definition)
         if league in leagues and scope not in fitted:
             rows = [r for r in training if r["definition"] == definition and r["league"] == league]
-            fitted[scope] = fit(rows)
+            try:
+                adjustment = fit(rows)
+                validation = time_holdout(rows)
+                reason = "no_supported_training_features" if adjustment is None else None
+            except ValueError as exc:
+                adjustment = None
+                reason = "training_fit_failed"
+                validation = dict(status="fit_failed", paired_matches=0, detail=str(exc))
+            fitted[scope] = adjustment, reason
             _save(
                 stage / ("training-" + sha(scope)[:18] + ".json"),
                 dict(
@@ -138,9 +147,9 @@ def _run(args, history, collector, stage, clock, started, cutoff, replay):
                     definition=definition,
                     as_of_utc=stamp(cutoff),
                     exclusions=excluded,
-                    validation=time_holdout(rows),
+                    validation=validation,
                     rows=[{k: v for k, v in r.items() if k not in ("pair", "grid")} for r in rows],
-                    model=fitted[scope].document() if fitted[scope] else None,
+                    model=adjustment.document() if adjustment else None,
                 ),
             )
     out = []
@@ -202,12 +211,15 @@ def _run(args, history, collector, stage, clock, started, cutoff, replay):
             source_sha256=meta["artifact_sha256"],
         )
         pending.append(sample)
-        adjustment = fitted[m["league"], definition]
-        predicted = adjustment.forecast(base, pair) if adjustment else None
+        adjustment, reason = fitted.get(
+            (m["league"], definition), (None, "no_fitted_features_for_target")
+        )
+        if adjustment is None:
+            result["reason"] = reason
+            continue
+        predicted = adjustment.forecast(base, pair)
         if predicted is None:
-            result["reason"] = (
-                "no_fitted_features_for_target" if adjustment else "no_supported_training_features"
-            )
+            result["reason"] = "no_fitted_features_for_target"
             continue
         web_features = sorted(
             k

@@ -49,16 +49,22 @@ def _merge_games(local, found, cutoff):
             previous = games[identity]
             if previous["score_status"] == "ambiguous_kickoff":
                 continue
+            evidence = {key: row[key] for key in ("url", "quote", "published_utc", "captured_utc")}
             if previous["goals"] != row["goals"] or identity in conflicts:
                 previous.update(goals=None, score_status="conflict")
+                previous.pop("score_web_evidence", None)
                 conflicts.add(identity)
             else:
-                previous["score_web_source"] = row["url"]
+                previous["score_web_evidence"] = evidence
             if row.get("half") is not None and not previous.get("half_conflict"):
                 if previous["half"] is None or previous["half"] == row["half"]:
-                    previous.update(half=row["half"], half_source=row["url"])
+                    if previous["half"] is None:
+                        previous["half_from_web"] = True
+                    previous.update(half=row["half"], half_web_evidence=evidence)
                 else:
                     previous.update(half=None, half_conflict=True)
+                    previous.pop("half_from_web", None)
+                    previous.pop("half_web_evidence", None)
             if row.get("venue"):
                 previous["venue"] = row["venue"]
         else:
@@ -100,8 +106,13 @@ def _add_web(cells, rows, kind):
             ]
             if compatible:
                 cells[side][key] = compatible[0]
-        elif kind == "context" or any(v["provider"] == previous["provider"] for v in values):
-            previous["web_confirmation"] = values[0]["url"]
+        else:
+            confirmation = next(
+                (v for v in values if kind == "context" or v["provider"] == previous["provider"]),
+                None,
+            )
+            if confirmation is not None:
+                previous["web_confirmation"] = confirmation
     return conflicts
 
 
@@ -174,8 +185,8 @@ def team_features(packet, side):
             stats = game["statistics"][SIDES[position]]
             for period, score in (("goals", game["goals"]), ("half_goals", game["half"])):
                 if score is not None:
-                    observed_online = game.get("url") or game.get(
-                        "score_web_source" if period == "goals" else "half_source"
+                    observed_online = game.get("url") or (
+                        period == "half_goals" and game.get("half_from_web")
                     )
                     add(f"{direction}.{period}", score[position], observed_online)
             for rate, numerator, denominator in (
@@ -194,10 +205,7 @@ def team_features(packet, side):
                         (
                             success["value"],
                             tries["value"],
-                            any(
-                                (m.get("url") or m.get("web_confirmation"))
-                                for m in (success, tries)
-                            ),
+                            any(m.get("url") for m in (success, tries)),
                         )
                     )
             for key in METRICS:
@@ -207,19 +215,19 @@ def team_features(packet, side):
                     add(
                         f"{direction}.{name}.{measurement['provider']}",
                         measurement["value"],
-                        measurement.get("url") or measurement.get("web_confirmation"),
+                        measurement.get("url"),
                     )
     if games and games[0]["score_status"] != "ambiguous_kickoff":
         rest = instant(packet["target"]["kickoff_utc"]) - instant(games[0]["kickoff_utc"])
         add(
             "kickoff_interval_days",
             rest.total_seconds() / 86400,
-            games[0].get("url") or games[0].get("score_web_source"),
+            games[0].get("url"),
         )
     for key in CONTEXT:
         value = packet["context"][side][key]
         if value is not None:
-            add(f"context.{key}", value["value"], value.get("url") or value.get("web_confirmation"))
+            add(f"context.{key}", value["value"], value.get("url"))
     statuses = defaultdict(set)
     evidence = defaultdict(set)
     for person in packet.get("players", []):
