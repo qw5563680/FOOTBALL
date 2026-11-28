@@ -88,6 +88,22 @@ T34a 起 strict 按真实捕获时刻判断，已在截点前抓到的回填可�
 
 ## 快速开始
 
+### 赛前联网取数后运行球队模型（开发验证）
+
+选定一场已核实、尚未开赛的比赛，程序先查双方各自最近 10 场正式比赛、39 项逐场指标、伤停、停赛和首发等事实。它把带时间和出处的输入写入文件，再由项目自己的 Dixon–Coles 球队模型计算 90 分钟胜平负与一个主比分。缺值保留为空。联网资料的影响由过去比赛学习，能核实但还没有训练依据的指标只供查阅。
+
+```bash
+# 在可用既有凭据的验收环境设置 MATCH_ID、MODEL_FILE、WEB_BUDGET_USD。金额是整批获批的美元估算上限。
+zucai predict --data-first --db data/zucai.db --match-id "$MATCH_ID" --model-file "$MODEL_FILE" \
+  --forecast-archive ../cloud-data --fact-store work/prematch-facts.db --max-web-cost "$WEB_BUDGET_USD" --out work/prematch-live
+
+# 历史回放只读截至指定时刻已捕获的资料。每次验收使用一个新的输出目录。
+zucai predict --data-first --db data/zucai.db --match-id "$MATCH_ID" --model-file "$MODEL_FILE" \
+  --forecast-archive ../cloud-data --fact-store work/prematch-facts.db --replay --as-of "$AS_OF_ISO" --out work/prematch-replay
+```
+
+输入库沿用已恢复的赛程、赛果和技术行。技术行存于 Release 的归档按下文 `stats restore-rows` 恢复。模型文件须在所选截点前已训练，历史预测归档须保留完整的发布与文件校验记录。打开输出中的 `report.md` 看结果和资料覆盖，逐场输入文件可查具体来源，`forecast.json` 标出实际入模项及贡献，`training-*.json` 给出训练场次、参数与按时间留出的对照成绩。日常任务继续使用现有入口，上线由所有者在验证后决定。
+
 T70 联网研究线由审查者在 `main` 的 Football cloud feeds 选择 `operation=web-research`，在 `options` 填入 `web_research_max_cost`（本次获批的估算上限）做单场试跑。每日默认关闭，配置与证据见[运行说明](docs/ARCHITECTURE.md#t70-联网研究线)。
 
 澳客足彩只读探测在 Football cloud feeds 中选择本分支、`operation=probe`，选项填 `{"probe_kind":"okooo-sfc","issues":"26169,26170"}`。运行后打开 `okooo-public-*` 附件逐场核对。

@@ -2,6 +2,10 @@
 
 ## T70 DeepSeek 联网研究（2026-11-28 单场实测通过）
 
+赛前球队模型的 `predict --data-first` 复用本节两种服务端工具。检索结果没有带原页读取凭据时，
+它在同一批费用上限内打开已引用的页面。只有原页工具返回的摘录与数值、来源发布时间能对上才接收；
+其余逐条记录拒收原因。开发验证采用离线样本。新入口在真实场次能取得多少合格网页证据仍待验收。
+
 - 接口：POST https://api.deepseek.com/chat/completions（OpenAI 兼容；适配器 src/zucai/web_research_provider.py）。
 - 模型：deepseek-flash。普通联网搜索需 thinking disabled（本项目固定使用）。
 - 工具：deepseek_web_search、deepseek_read_url。Chat Completions 下声明为
