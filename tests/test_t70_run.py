@@ -121,7 +121,7 @@ def test_research_then_structure_freezes_originals_and_cost(tmp_path, freeze):
     assert result["prompt_version"] == "v2"
     assert (
         result["prompt_sha256"]
-        == "26d1134c00016afd335da511d5596bf5dc75069f09ace329e19c6ddfec21ee54"
+        == "284753ffbb21e28f4edb5390f19c587850e6affaebae569ae9d29c75e07282ed"
     )
     assert result["valid_record_count"] == 1
     assert result["artifacts"]["jc:1"]["report_text"] == "fixture"
