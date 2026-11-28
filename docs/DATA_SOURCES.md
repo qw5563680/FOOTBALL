@@ -1,10 +1,30 @@
 # 数据源说明
 
-## T70 DeepSeek 联网研究（待单场实测）
+## T70 DeepSeek 联网研究（2026-11-28 单场实测通过）
 
-适配器按任务单中的待核文档使用 `https://api.deepseek.com/chat/completions` 和 `deepseek-flash`。研究步骤传服务端 `deepseek_web_search` / `deepseek_read_url`，结构化步骤关闭联网工具。工具参数、`safety_check`、模型权限、调用次数、价格和币种等以真实试跑为准。离线样本为合成接口协议样本。应用只请求 DeepSeek API，由服务端工具读取网页。程序记录源链接用于出处核对。
-
-费用采用文档高峰价估算。每步发送前先检查剩余预算，预留本请求估算费用。失败留出该笔预留，缺用量或超预留即停，保留已收到的证据。本接口暂未核实有服务端工具次数硬上限。程序上限约束下一次请求的准入，单次已送出的请求可能超过估算。有币种与金额字段时另存提供方报告值。正式开关保持关闭，先由审查者核对单场真实用量和账单。
+- 接口：POST https://api.deepseek.com/chat/completions（OpenAI 兼容；适配器 src/zucai/web_research_provider.py）。
+- 模型：deepseek-flash。普通联网搜索需 thinking disabled（本项目固定使用）。
+- 工具：deepseek_web_search、deepseek_read_url。Chat Completions 下声明为
+  {"type": "deepseek_web_search"} / {"type": "deepseek_read_url"}（type 即工具名，
+  不可用 builtin_function/function 嵌套，tool_choice 不可点名这两个工具）；
+  结构步不传工具。
+- safety_check 实际要求：必须是对象 {"level": "high"}（布尔值会被 422 拒绝）；
+  只能与联网工具一起出现在研究请求中；不能与 response_format（json_object）
+  同请求（400：only text is supported together with deepseek_web_search,
+  deepseek_read_url, safety_check or title）。本项目不注入 title。
+- 响应：工具调用在 message.server_tool_calls（steps[].calls[]）；引用在
+  message.annotations（url_citation）；服务端工具次数在 usage.server_tool_use
+  .{tool_search,tool_fetch,tool_image_search}；安全审查 token 计入 completion
+  （completion_tokens_details.safety_tokens）。
+- 计费：服务端工具不单独计费，只按 token；本地估算按 deepseek-flash 美元
+  峰值价（输入 $0.3/M、输出 $1.2/M，非峰值减半）。接口 usage 不返回实际账单
+  （billed_cost/billed_currency 为 null），manifest 的 estimated_spend/budget_charged
+  均为本地估算，真实费用以 DeepSeek 平台账单为准。实测单场：研究步 16,478 +
+  结构步 4,110 = 20,588 tokens，估算 $0.0092292（约 ¥0.066）。
+- 实测（run 46144898949，周六005 西甲 贝蒂斯 vs 巴列卡诺）：1 次
+  deepseek_web_search（服务端 6 次 tool_search）、身份核对 matched（贝蒂斯→126、
+  巴列卡诺→178）、报告 15 条引用、无逐场比分引用、18 条告警全部为事实缺
+  published_utc（unknown_publication，不阻断）、record status=ok。
 
 ## T79 胜负彩官方公告
 
