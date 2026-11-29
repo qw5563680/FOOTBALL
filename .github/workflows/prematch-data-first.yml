@@ -1,0 +1,124 @@
+name: 赛前同联赛取数实测
+run-name: 赛前实测 ${{ inputs.match_id }} · ${{ github.run_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      match_id:
+        description: 一场未开赛、已登记联赛的比赛编号，例如 jc:2043117
+        required: true
+        type: string
+      max_web_cost:
+        description: 本场联网估算上限（美元，最多 1）
+        required: true
+        type: string
+        default: '1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prematch-data-first-${{ inputs.match_id }}
+  cancel-in-progress: false
+
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    env:
+      MATCH_ID: ${{ inputs.match_id }}
+      MAX_WEB_COST: ${{ inputs.max_web_cost }}
+      REVIEWED_SHA: 4d176a045619d641e8713c3f9493a203c99077a0
+    steps:
+      - name: 检查手动输入
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          from decimal import Decimal
+          e = os.environ
+          if e["GITHUB_REF"] != "refs/heads/" + e["DEFAULT_BRANCH"] or e["GITHUB_RUN_ATTEMPT"] != "1":
+              raise SystemExit("请从默认分支发起一次新实测。重新执行旧任务不会重新付费。")
+          if not re.fullmatch(r"[a-zA-Z0-9_-]{1,24}:[a-zA-Z0-9_-]{1,80}", e["MATCH_ID"]):
+              raise SystemExit("请输入单个有效比赛编号")
+          if not re.fullmatch(r"[0-9](?:\.[0-9]{1,8})?", e["MAX_WEB_COST"]) or not 0 < Decimal(e["MAX_WEB_COST"]) <= 1:
+              raise SystemExit("单次估算上限必须大于 0 且不超过 1 美元")
+          PY
+      - uses: actions/checkout@v4
+        with:
+          path: entry
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REVIEWED_SHA }}
+          path: reviewed
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: data/football-feeds
+          path: archive
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 安装已审版本
+        run: |
+          test "$(git -C reviewed rev-parse HEAD)" = "$REVIEWED_SHA"
+          python -m pip install -e './reviewed[model]'
+      - name: 恢复只读归档及对应联赛的冻结模型
+        id: prepare
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/result"
+          git -C reviewed rev-parse HEAD > "$RUNNER_TEMP/result/code-sha.txt"
+          git -C archive rev-parse HEAD > "$RUNNER_TEMP/result/archive-sha.txt"
+          python entry/scripts/prematch_trial_prepare.py --archive archive \
+            --work "$RUNNER_TEMP/prepared" --match-id "$MATCH_ID"
+          cp "$RUNNER_TEMP/prepared/preparation.json" "$RUNNER_TEMP/result/"
+      - name: 只用归档算一次基线，确认有可补的已训练指标
+        env:
+          DB: ${{ steps.prepare.outputs.database }}
+          MODEL: ${{ steps.prepare.outputs.model }}
+          ARCHIVE: ${{ steps.prepare.outputs.archive }}
+        run: |
+          zucai predict --data-first --replay --as-of "$(date -u +%FT%TZ)" \
+            --db "$DB" --model-file "$MODEL" --params-file reviewed/data/model/params.json \
+            --forecast-archive "$ARCHIVE" --match-id "$MATCH_ID" \
+            --fact-store "$RUNNER_TEMP/baseline.sqlite" --out "$RUNNER_TEMP/result/baseline"
+          python entry/scripts/prematch_trial_gaps.py "$RUNNER_TEMP/result/baseline" "$MATCH_ID"
+      - name: 单场自动联网并用球队模型预测
+        id: live
+        timeout-minutes: 32
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DB: ${{ steps.prepare.outputs.database }}
+          MODEL: ${{ steps.prepare.outputs.model }}
+          ARCHIVE: ${{ steps.prepare.outputs.archive }}
+        run: |
+          if [[ -z "$DEEPSEEK_API_KEY" ]]; then
+            echo '仓库密钥 DEEPSEEK_API_KEY 未配置。'
+            exit 1
+          fi
+          zucai predict --data-first \
+            --db "$DB" --model-file "$MODEL" --params-file reviewed/data/model/params.json \
+            --forecast-archive "$ARCHIVE" --match-id "$MATCH_ID" \
+            --fact-store "$RUNNER_TEMP/live.sqlite" --max-web-cost "$MAX_WEB_COST" \
+            --out "$RUNNER_TEMP/result/prediction"
+      - name: 核实原页、新增数据与赛前模型输入
+        if: ${{ !cancelled() && (steps.live.outcome == 'success' || steps.live.outcome == 'failure') }}
+        run: |
+          python entry/scripts/prematch_trial_evidence.py --match-id "$MATCH_ID" \
+            --fact-store "$RUNNER_TEMP/live.sqlite" --prediction-dir "$RUNNER_TEMP/result/prediction" \
+            --evidence-dir "$RUNNER_TEMP/result/evidence"
+      - name: 保留本次预测及核验材料
+        if: ${{ !cancelled() && steps.prepare.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: prematch-data-first-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/result/
+          retention-days: 30
+          if-no-files-found: error

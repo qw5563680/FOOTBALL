@@ -138,6 +138,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     predict = sub.add_parser("predict", help="运行纯模型批量预测并冻结报告，P2实验")
     predict.add_argument("--model", choices=["dixon-coles"], default="dixon-coles")
+    predict.add_argument("--data-first", action="store_true", help="先取赛前事实再预测（开发验证）")
+    predict.add_argument("--fact-store", help="赛前事实与历史输入缓存 SQLite 文件")
+    predict.add_argument(
+        "--forecast-archive", help="data/football-feeds 归档，用历史冻结预测学习特征"
+    )
+    predict.add_argument("--max-web-cost", help="本批联网总费用估算上限（美元）")
     predict.add_argument("--db", help="数据库路径，默认 ZUCAI_DB 或 data/zucai.db")
     predict.add_argument("--params-file", help="P2门槛配置；不会修改已拟合的模型权重")
     predict.add_argument("--model-file", action="append", help="可信模型文件，可按联赛重复指定")
@@ -239,7 +245,13 @@ def main(argv: list[str] | None = None) -> int:
         try:
             from zucai.report.command import run_predict, run_report
 
-            if args.command == "predict":
+            if args.command == "predict" and args.data_first:
+                from zucai.prematch.command import run
+
+                run(args)
+            elif args.command == "predict":
+                if args.fact_store or args.forecast_archive or args.max_web_cost is not None:
+                    raise ValueError("联网事实参数需要 --data-first")
                 run_predict(args)
             elif args.report_kind == "sfc":
                 from zucai.report.sfc import run_sfc_report

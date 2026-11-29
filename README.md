@@ -88,6 +88,24 @@ T34a 起 strict 按真实捕获时刻判断，已在截点前抓到的回填可�
 
 ## 快速开始
 
+### 赛前联网取数后运行球队模型（开发验证）
+
+选定一场已核实、尚未开赛的联赛比赛，程序按已核准的赛事标识筛选，再取双方各自最近 10 场同联赛已结束比赛，合并各队的主客场。杯赛、欧战、其他级别及非一线队数据跳过，缺统计的合格场次仍保留。每场核对双方 39 项技术指标、分时段比分和场地，目标场另查伤停、停赛、参赛资格、官宣首发和预计轮换。它先写入带出处和时间的冻结输入，再由项目的 Dixon–Coles 球队模型计算 90 分钟胜平负和一个主比分。有效数据不足时报告原因。
+
+```bash
+# 在可用既有凭据的验收环境设置 MATCH_ID、MODEL_FILE、WEB_BUDGET_USD。金额是整批获批的美元估算上限。
+zucai predict --data-first --db data/zucai.db --match-id "$MATCH_ID" --model-file "$MODEL_FILE" \
+  --forecast-archive ../cloud-data --fact-store work/prematch-facts.db --max-web-cost "$WEB_BUDGET_USD" --out work/prematch-live
+
+# 历史回放只读截至指定时刻已捕获的资料。每次验收使用一个新的输出目录。
+zucai predict --data-first --db data/zucai.db --match-id "$MATCH_ID" --model-file "$MODEL_FILE" \
+  --forecast-archive ../cloud-data --fact-store work/prematch-facts.db --replay --as-of "$AS_OF_ISO" --out work/prematch-replay
+```
+
+输入库沿用已恢复的赛程、赛果和技术行。技术行存于 Release 的归档按下文 `stats restore-rows` 恢复。模型文件须在所选截点前已训练，历史预测归档须保留完整的发布与文件校验记录。打开 `report.md` 查看覆盖和模型结果，`audit-*.md` 逐场列原库值、网页值、出处、时间及是否实际入模。`forecast.json` 记录用到的字段及贡献，`training-*.json` 记录同联赛训练范围与留出成绩。比赛间隔按「两场同联赛开球间隔」展示。独立事实缓存保留原网页证据和时间，旧跨赛事缓存与旧训练特征留存供查阅。
+
+巴伦西亚国王杯 6–0 是西甲预测的排除例。复跑时加入或拿掉这条记录，两队的西甲近十场、均值和模型概率完全一致。日职的真实缺项和原页自动读取的离线结果见[赛前同联赛取数验收](reports/prematch-data-first/README.md)。真实自动联网由 DeepSeek 在授权环境独立验证，上线由小梁决定。
+
 T70 联网研究线由审查者在 `main` 的 Football cloud feeds 选择 `operation=web-research`，在 `options` 填入 `web_research_max_cost`（本次获批的估算上限）做单场试跑。每日默认关闭，配置与证据见[运行说明](docs/ARCHITECTURE.md#t70-联网研究线)。
 
 澳客足彩只读探测在 Football cloud feeds 中选择本分支、`operation=probe`，选项填 `{"probe_kind":"okooo-sfc","issues":"26169,26170"}`。运行后打开 `okooo-public-*` 附件逐场核对。
