@@ -4,12 +4,13 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import sqlite3
+from collections import Counter
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+
+from zucai.prematch.schema import apif_attribution
 
 
 class EvidenceError(ValueError):
@@ -38,6 +39,7 @@ def export_cache(cache, destination):
                 "status": row.get("status", "incomplete"),
                 "kind": query.get("kind"),
                 "identity": query.get("identity"),
+                "missing_fields": query.get("missing_fields", []),
                 "reason": row.get("reason"),
                 "error_code": error.get("code"),
                 "http_status": error.get("http_status"),
@@ -74,25 +76,6 @@ def export_cache(cache, destination):
                 item["file"] = "pages/" + file.name
             print(json.dumps(record, ensure_ascii=False), file=log)
     return receipts
-
-
-def apif_attribution(url, body):
-    """An API-Football model column requires evidence of the same data supplier."""
-    host = (urlsplit(url).hostname or "").lower()
-    if any(
-        host == domain or host.endswith("." + domain)
-        for domain in ("api-football.com", "api-sports.io")
-    ):
-        return True
-    return bool(
-        re.search(
-            r"(?:data (?:provided |supplied )?by|powered by|data (?:provider|source)\s*:"
-            r"|estadísticas (?:proporcionadas |suministradas )?por|数据来源[：:])"
-            r"\s*(?:\*{1,2})?api[- ](?:football|sports)\b",
-            body,
-            re.IGNORECASE,
-        )
-    )
 
 
 def added_measurements(packet, contributions):
@@ -243,6 +226,15 @@ def main():
             "forecast: " + (str(exc) if isinstance(exc, EvidenceError) else type(exc).__name__)
         )
     summary["fetched_receipts"] = len(receipts)
+    request_log = args.evidence_dir / "requests.jsonl"
+    stops = Counter()
+    if request_log.exists():
+        for line in request_log.read_text(encoding="utf-8").splitlines():
+            request = json.loads(line)
+            stops.update(request["rejections"])
+            if not request["accepted_count"] and not request["rejections"]:
+                stops[request["reason"] or request["error_code"] or request["status"]] += 1
+    summary["rejection_counts"] = dict(stops)
     if summary["unverified_provider_fields"]:
         summary["reason"] = "model_used_field_with_unverified_provider"
     summary["verified"] = bool(
@@ -260,6 +252,11 @@ def main():
                 file=out,
             )
             print(f"\n本地估算费用（美元） {charge}。实际扣款以平台账单为准。", file=out)
+            if stops:
+                print(
+                    "\n未采纳原因及次数：" + "，".join(f"{k} × {n}" for k, n in stops.items()),
+                    file=out,
+                )
             if summary["verified"]:
                 probs = summary["probabilities"]
                 print(

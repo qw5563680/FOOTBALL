@@ -27,7 +27,7 @@ jobs:
     env:
       MATCH_ID: ${{ inputs.match_id }}
       MAX_WEB_COST: ${{ inputs.max_web_cost }}
-      REVIEWED_SHA: 4d176a045619d641e8713c3f9493a203c99077a0
+      REVIEWED_SHA: f9e20e4e117aa898a047a69777478a68b2f5f87a
     steps:
       - name: 检查手动输入
         env:
@@ -103,7 +103,7 @@ jobs:
             echo '仓库密钥 DEEPSEEK_API_KEY 未配置。'
             exit 1
           fi
-          zucai predict --data-first \
+          zucai predict --data-first --trained-history-only \
             --db "$DB" --model-file "$MODEL" --params-file reviewed/data/model/params.json \
             --forecast-archive "$ARCHIVE" --match-id "$MATCH_ID" \
             --fact-store "$RUNNER_TEMP/live.sqlite" --max-web-cost "$MAX_WEB_COST" \

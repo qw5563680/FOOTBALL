@@ -42,8 +42,12 @@ class CostBudget:
         self.charged = Decimal(0)
         self.reserved = Decimal(0)
         self.requests = 0
+        self._peak_web_estimate = Decimal(0)
 
-    def request(self, reserve, call):
+    def request(self, reserve, call, *, web_research=False):
+        if web_research:
+            # Server-side search results add input tokens not visible in our prompt.
+            reserve = max(reserve, self._peak_web_estimate)
         if self.charged + self.reserved + reserve > self.limit:
             return None, "cost_limit", None
         self.requests += 1
@@ -60,6 +64,11 @@ class CostBudget:
             self.reserved += reserve
             return step, "unknown_cost", None
         self.charged += estimate
+        if web_research:
+            self._peak_web_estimate = max(self._peak_web_estimate, estimate)
+            if self.charged + self.reserved > self.limit:
+                return step, "cost_limit", None
+            return step, None, None
         return step, "reserve_exceeded" if estimate > reserve else None, None
 
 

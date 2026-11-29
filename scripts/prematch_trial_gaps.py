@@ -4,41 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from zucai.prematch.schema import METRICS, RATE_COMPONENTS, SIDES
-
-
-def candidate_gaps(packet, trained):
-    components = {key: (num, den) for key, num, den in RATE_COMPONENTS}
-    for side in SIDES:
-        recent = packet["recent"][side]
-        team = packet["target"][side]
-        for feature in sorted(trained):
-            _, field = feature.split("/", maxsplit=1)
-            parts = field.split(".", maxsplit=2)
-            if len(parts) < 2 or parts[0] not in {"for", "against"}:
-                continue
-            direction, kind = parts[:2]
-            if len(recent) < 10:
-                yield dict(team=team, field=feature, reason="同联赛已完赛场次不足十场")
-            for match_id in recent:
-                game = packet["games"][match_id]
-                if kind in {"goals", "half_goals"}:
-                    missing = game["goals" if kind == "goals" else "half"] is None
-                elif len(parts) == 3:
-                    measured = "home" if (game["home"] == team) == (direction == "for") else "away"
-                    stats = game["statistics"][measured]
-                    keys = components.get(kind, (kind.removesuffix("_mean_reported_pct"),))
-                    missing = (
-                        all(key in METRICS for key in keys)
-                        and any(stats.get(key) is None for key in keys)
-                        and all(
-                            not stats.get(key) or stats[key]["provider"] == parts[2] for key in keys
-                        )
-                    )
-                else:
-                    missing = False
-                if missing:
-                    yield dict(team=team, match_id=match_id, field=feature, reason="库值缺失")
+from zucai.prematch.gaps import candidate_gaps
 
 
 def main():
@@ -63,6 +29,10 @@ def main():
     (args.baseline / "eligible-gaps.json").write_text(
         json.dumps(gaps, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
+    if min(len(packet["recent"][side]) for side in ("home", "away")) < 10:
+        raise SystemExit(
+            f"两队须各有十场同联赛已完赛记录，实际 {row['history_counts']}，免费预检结束"
+        )
     if not gaps:
         raise SystemExit("本场未找到可补的已训练历史指标，预检结束")
     print(

@@ -13,6 +13,7 @@ from zucai.db import get_engine
 from zucai.predict.base import utc
 from zucai.predict.dixon_coles import InsufficientHistory
 from zucai.prematch.audit import render_audit
+from zucai.prematch.gaps import history_search_plan
 from zucai.prematch.history import History
 from zucai.prematch.inputs import assemble, model_inputs
 from zucai.prematch.model import fit, model_version, time_holdout
@@ -184,13 +185,22 @@ def _run(args, history, collector, stage, clock, started, cutoff, replay):
         if reason:
             continue
         result.update(target=fixture(m))
+        candidate = registry.get((m["source"], m["league"]))
+        plan = None
+        if args.trained_history_only:
+            archive_packet = assemble(history, collector, m, at)
+            adjustment = None
+            if candidate and not candidate[2]:
+                definition = candidate[1]["model_definition_id"]
+                adjustment, _ = fitted.get((m["league"], definition), (None, None))
+            plan = history_search_plan(archive_packet, adjustment.names if adjustment else [])
         if not replay:
-            assemble(history, collector, m, at, live=True)
+            assemble(history, collector, m, at, live=True, history_plan=plan)
         frozen = cutoff if replay else clock()
         if frozen >= instant(m["kickoff_utc"]):
             result["reason"] = "kickoff_passed_during_collection"
             continue
-        packet = assemble(history, collector, m, frozen)
+        packet = assemble(history, collector, m, frozen, history_plan=plan)
         input_file = "input-" + sha(key)[:24] + ".json"
         _save(stage / input_file, packet)
         # Consume the exact serialized packet that the reviewer will receive.
@@ -204,7 +214,6 @@ def _run(args, history, collector, stage, clock, started, cutoff, replay):
             search_statuses=sorted({s["status"] for s in packet["searches"].values()}),
             history_counts={side: len(packet["recent"][side]) for side in SIDES},
         )
-        candidate = registry.get((m["source"], m["league"]))
         if candidate is None or candidate[2]:
             result["reason"] = candidate[2] if candidate else "no_compatible_team_model"
             continue

@@ -7,6 +7,7 @@ import re
 from datetime import UTC
 from functools import cache
 from unicodedata import normalize
+from urllib.parse import urlsplit
 
 from zucai.league_registry import load_registry
 from zucai.sources.apif_stats import instant
@@ -86,6 +87,25 @@ RATE_COMPONENTS = (
     ("tackle_accuracy", "tackles_won", "tackles"),
 )
 _LEAGUE_TYPES = {"欧洲联赛及升降级", "欧洲以外联赛及升降级"}
+
+
+def apif_attribution(url, body):
+    """An API-Football model column requires evidence of the same data supplier."""
+    host = (urlsplit(url).hostname or "").lower()
+    if any(
+        host == domain or host.endswith("." + domain)
+        for domain in ("api-football.com", "api-sports.io")
+    ):
+        return True
+    return bool(
+        re.search(
+            r"(?:data (?:provided |supplied )?by|powered by|data (?:provider|source)\s*:"
+            r"|estadísticas (?:proporcionadas |suministradas )?por|数据来源[：:])"
+            r"\s*(?:\*{1,2})?api[- ](?:football|sports)\b",
+            body,
+            re.IGNORECASE,
+        )
+    )
 
 
 def competition_label(value):

@@ -312,7 +312,12 @@ def test_fetch_followup_consumes_budget_and_source_receipt(setup_batch, tmp_path
     ) * len(web.fetches)
 
 
-def test_automatic_origin_read_fills_same_league_half_score_and_uses_it(setup_batch, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("targeted", [False, True])
+def test_automatic_origin_read_fills_same_league_half_score_and_uses_it(
+    setup_batch,  # noqa: F811
+    tmp_path,
+    targeted,
+):
     class SameLeagueHalf(FixtureSearch):
         def research(self, prompt, material):
             generic = super().research(prompt, material)
@@ -347,8 +352,12 @@ def test_automatic_origin_read_fills_same_league_half_score_and_uses_it(setup_ba
     args = prepare(setup_batch, tmp_path)
     without_cache = tmp_path / "without.db"
     copyfile(args.fact_store, without_cache)
+    args.trained_history_only = targeted
     web = SameLeagueHalf()
     [enriched] = run(args, clock=lambda: CUTOFF, provider=web)["predictions"]
+    if targeted:
+        assert web.calls == ["stats"] * 10
+        assert all(q["missing_fields"] == [{"key": "half", "side": "match"}] for q in web.requests)
     assert web.fetches == [URL]
     assert enriched["status"] == "predicted"
     assert enriched["feature_contributions"]["home"]["team/for.half_goals"]["value"] == 2
@@ -360,6 +369,12 @@ def test_automatic_origin_read_fills_same_league_half_score_and_uses_it(setup_ba
     assert "team/for.half_goals" in (Path(args.out) / enriched["audit_file"]).read_text()
 
     args.replay, args.as_of = True, stamp(CUTOFF)
+    if targeted:
+        args.out = tmp_path / "replay-targeted"
+        replay = run(args, clock=lambda: CUTOFF, provider=object())
+        assert replay["provider_requests"] == 0
+        assert replay["predictions"][0]["probabilities"] == enriched["probabilities"]
+        assert replay["predictions"][0]["web_input_features"] == enriched["web_input_features"]
     args.out, args.fact_store = tmp_path / "without", without_cache
     [baseline] = run(args, clock=lambda: CUTOFF)["predictions"]
     assert baseline["model_version"] == enriched["model_version"]

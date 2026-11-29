@@ -61,10 +61,12 @@
 
 ## 独立实测交接
 
+11 月 29 日的[西甲单场运行](https://github.com/qw5563680/FOOTBALL/actions/runs/46254651548)收录了两队各十场西甲比赛。实际取回原页 11 次，新增入模的历史字段为 0，联网预测未生成。修复版手动入口先用冻结模型找出缺项，按历史比赛合并相同请求，先查可补字段最多的比赛。只有符合原页、发布时间、联赛及数据商要求的字段才用于预测。逐条查询的目标字段和拒收原因保存在 `evidence/requests.jsonl`，运行结果保存在 `evidence/summary.json`。
+
 由 DeepSeek 在项目授权环境、已有权限与负责人批准的美元上限内选一场还未开赛的登记联赛。若本节日职样本已经开球，重新选场。仍走相同命令，选择新事实缓存和输出目录，保留本批请求、实际取回时间、原页哈希、逐场对照表和模型结果。核对至少一条网页原文新补的同联赛记录及相关特征是否实际被使用。接口拒绝、证据不足或未训练的项按真实原因记录。正式采用由小梁决定。
 
 ```bash
-zucai predict --data-first --db "$ISOLATED_DB" --model-file "$MODEL_FILE" \
+zucai predict --data-first --trained-history-only --db "$ISOLATED_DB" --model-file "$MODEL_FILE" \
   --forecast-archive "$ARCHIVE" --match-id "$UNSTARTED_MATCH_ID" \
   --fact-store "$NEW_FACT_STORE" --max-web-cost "$APPROVED_USD" --out "$NEW_OUTPUT"
 ```
