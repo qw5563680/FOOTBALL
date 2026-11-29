@@ -7,6 +7,7 @@ import json
 import logging
 import sys
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -149,6 +150,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="单场实测只联网查两队同联赛近十场内缺失、且模型已训练的历史字段",
     )
     predict.add_argument("--max-web-cost", help="本批联网总费用估算上限（美元）")
+    predict.add_argument(
+        "--apif-statistics-raw",
+        action="append",
+        type=Path,
+        default=[],
+        help="使用已归档的 API-Football 统计原件及其 .meta.json，优先核对已训练缺项",
+    )
+    predict.add_argument(
+        "--apif-statistics-requests",
+        type=int,
+        choices=(0, 1),
+        default=0,
+        help="单场赛前允许额外使用的 API-Football 统计请求数，默认 0",
+    )
     predict.add_argument("--db", help="数据库路径，默认 ZUCAI_DB 或 data/zucai.db")
     predict.add_argument("--params-file", help="P2门槛配置；不会修改已拟合的模型权重")
     predict.add_argument("--model-file", action="append", help="可信模型文件，可按联赛重复指定")
@@ -257,6 +272,8 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "predict":
                 if (
                     args.trained_history_only
+                    or args.apif_statistics_raw
+                    or args.apif_statistics_requests
                     or args.fact_store
                     or args.forecast_archive
                     or args.max_web_cost is not None

@@ -12,11 +12,12 @@ from sqlalchemy.orm import Session
 from zucai.db import get_engine
 from zucai.predict.base import utc
 from zucai.predict.dixon_coles import InsufficientHistory
-from zucai.prematch.audit import render_audit
+from zucai.prematch.audit import historical_supplements, render_audit
 from zucai.prematch.gaps import history_search_plan
 from zucai.prematch.history import History
 from zucai.prematch.inputs import assemble, model_inputs
 from zucai.prematch.model import fit, model_version, time_holdout
+from zucai.prematch.official import OfficialStatistics
 from zucai.prematch.schema import (
     SCOPE_VERSION,
     SIDES,
@@ -33,7 +34,9 @@ from zucai.prematch.web import Collector, SearchCache
 from zucai.report.batch import _models
 from zucai.report.command import _csv_ids
 from zucai.sources.apif_stats import instant
+from zucai.sources.base import RawStore
 from zucai.sources.sporttery import BEIJING
+from zucai.stats_client import StatsClient
 
 
 def _save(path, obj):
@@ -96,8 +99,9 @@ def _report(batch):
     lines = [
         "# 赛前资料与球队模型预测",
         "",
-        f"本批为{mode}。实验结果待验证。联网请求 {batch['provider_requests']} 次，"
-        f"估算费用 {batch['estimated_usd']} 美元。",
+        f"本批为{mode}。实验结果待验证。网页服务请求 {batch['provider_requests']} 次，"
+        f"估算费用 {batch['estimated_usd']} 美元。"
+        f"API-Football 请求 {batch.get('api_football_requests', 0)} 次。",
     ]
     for row in batch["predictions"]:
         target = row.get("target")
@@ -114,6 +118,12 @@ def _report(batch):
             )
             if min(counts.values()) < 10:
                 lines.append("截止前可核实的同联赛已完赛资料不足，逐场表列出取数状态。")
+        if supplements := row.get("historical_supplements"):
+            api, web = supplements["apif"], supplements["web"]
+            lines.append(
+                f"历史缺项补充：官方接口 {api['added']} 项，实际入模 {api['used']} 项。"
+                f"网页 {web['added']} 项，实际入模 {web['used']} 项。"
+            )
         if row["status"] != "predicted":
             lines.extend(["", "未生成预测。" + reasons.get(row["reason"], row["reason"]) + "。"])
             continue
@@ -126,13 +136,14 @@ def _report(batch):
                 "",
                 f"{values}。模型首选{outcomes[row['outcome']]}，主比分 {h}–{a}。",
                 f"历史拟合 {row['training_n']} 场，实际使用 {len(row['used_features'])} 个特征。"
-                f"其中有联网依据的特征 {len(row['web_input_features'])} 个。详见 forecast.json。",
+                f"其中官方接口新增涉及 {len(row.get('apif_input_features', []))} 个，"
+                f"网页新增涉及 {len(row['web_input_features'])} 个。详见 forecast.json。",
             ]
         )
     return "\n".join(lines) + "\n"
 
 
-def _run(args, history, collector, stage, clock, started, cutoff, replay):
+def _run(args, history, collector, stage, clock, started, cutoff, replay, official):
     keys, expected = _targets(args, history, cutoff)
     registry = _models(
         [Path(p) for p in args.model_file or ["models/dixon-coles.pkl"]],
@@ -187,20 +198,24 @@ def _run(args, history, collector, stage, clock, started, cutoff, replay):
         result.update(target=fixture(m))
         candidate = registry.get((m["source"], m["league"]))
         plan = None
-        if args.trained_history_only:
+        if args.trained_history_only or official is not None:
             archive_packet = assemble(history, collector, m, at)
             adjustment = None
             if candidate and not candidate[2]:
                 definition = candidate[1]["model_definition_id"]
                 adjustment, _ = fitted.get((m["league"], definition), (None, None))
-            plan = history_search_plan(archive_packet, adjustment.names if adjustment else [])
+            plan = history_search_plan(
+                archive_packet,
+                adjustment.names if adjustment else [],
+                archive_only=official is not None,
+            )
         if not replay:
-            assemble(history, collector, m, at, live=True, history_plan=plan)
+            assemble(history, collector, m, at, live=True, history_plan=plan, official=official)
         frozen = cutoff if replay else clock()
         if frozen >= instant(m["kickoff_utc"]):
             result["reason"] = "kickoff_passed_during_collection"
             continue
-        packet = assemble(history, collector, m, frozen, history_plan=plan)
+        packet = assemble(history, collector, m, frozen, history_plan=plan, official=official)
         input_file = "input-" + sha(key)[:24] + ".json"
         _save(stage / input_file, packet)
         # Consume the exact serialized packet that the reviewer will receive.
@@ -213,6 +228,7 @@ def _run(args, history, collector, stage, clock, started, cutoff, replay):
             cutoff_utc=stamp(frozen),
             search_statuses=sorted({s["status"] for s in packet["searches"].values()}),
             history_counts={side: len(packet["recent"][side]) for side in SIDES},
+            historical_supplements=historical_supplements(frozen_packet, {}),
         )
         if candidate is None or candidate[2]:
             result["reason"] = candidate[2] if candidate else "no_compatible_team_model"
@@ -258,7 +274,13 @@ def _run(args, history, collector, stage, clock, started, cutoff, replay):
             if any(side.get(k, {}).get("web_n") for side in evidence)
         )
         result["web_input_features"] = web_features
-        if not replay and not web_features:
+        apif_features = sorted(
+            k
+            for k in predicted["used_features"]
+            if any(side.get(k, {}).get("apif_n") for side in evidence)
+        )
+        result["apif_input_features"] = apif_features
+        if not replay and not (web_features or apif_features):
             result["reason"] = "no_verified_web_input_for_model"
             continue
         result.update(
@@ -269,6 +291,9 @@ def _run(args, history, collector, stage, clock, started, cutoff, replay):
             model_version=model_version(meta["artifact_sha256"], adjustment),
             base_model_sha256=meta["artifact_sha256"],
             training_n=len(adjustment.training_ids),
+            historical_supplements=historical_supplements(
+                frozen_packet, predicted["feature_contributions"]
+            ),
         )
     return dict(
         schema=1,
@@ -278,6 +303,7 @@ def _run(args, history, collector, stage, clock, started, cutoff, replay):
         started_utc=stamp(started),
         predictions=out,
         provider_requests=collector.budget.requests if collector.budget else 0,
+        api_football_requests=official.requests if official is not None else 0,
         estimated_usd=str(collector.budget.charged) if collector.budget else "0",
     ), pending
 
@@ -291,6 +317,8 @@ def run(args, *, clock=lambda: datetime.now(UTC), provider=None):
         raise ValueError("截点不能晚于现在；赛前球队模型仅接受非市场事实")
     if not args.replay and args.max_web_cost is None:
         raise ValueError("实时联网须显式设置 --max-web-cost 美元估算上限")
+    if args.apif_statistics_requests and (args.replay or len(args.match_id or []) != 1):
+        raise ValueError("官方统计实时请求只允许非回放的一场明确比赛")
     database = Path(args.db or os.environ.get("ZUCAI_DB", "data/zucai.db")).resolve()
     if not database.is_file():
         raise ValueError("须先恢复已有赛程、赛果与可用技术数据")
@@ -302,6 +330,19 @@ def run(args, *, clock=lambda: datetime.now(UTC), provider=None):
     if cache_path == database:
         raise ValueError("事实缓存与输入数据库不能相同")
     cache_path.parent.mkdir(parents=True, exist_ok=True)
+    official = None
+    if args.apif_statistics_raw or args.apif_statistics_requests:
+        client = (
+            StatsClient(
+                max_requests=args.apif_statistics_requests,
+                quota_path=database.parent / "state/api_football_quota.json",
+                store=RawStore(cache_path.with_name(cache_path.name + ".apif")),
+                now=clock,
+            )
+            if args.apif_statistics_requests
+            else None
+        )
+        official = OfficialStatistics(args.apif_statistics_raw, clock=clock, client=client)
     cache = SearchCache(cache_path)
     engine = get_engine(database)
     try:
@@ -323,6 +364,7 @@ def run(args, *, clock=lambda: datetime.now(UTC), provider=None):
                         started,
                         cutoff,
                         args.replay,
+                        official,
                     )
             end = clock()
             if not args.replay:
