@@ -199,17 +199,21 @@ def _add_web(cells, rows, kind, web):
     return conflicts
 
 
-def assemble(history, collector, target, at, *, live=False):
+def assemble(history, collector, target, at, *, live=False, history_plan=None):
     deadline = instant(target["kickoff_utc"])
     scope = league_scope(target["league"])
     if scope is None:
         raise ValueError("缺少已核准的联赛身份")
     searches = {}
 
-    def search(kind, game, team=None):
+    def search(kind, game, team=None, *, missing_fields=None):
         teams = None if kind == "recent" else (game["home"], game["away"])
         q = query(kind, game, team, team_names=history.source_names(game["league"], teams))
-        row = collector.get(q, cutoff=at, live=live, kickoff=deadline)
+        if missing_fields:
+            q["missing_fields"] = missing_fields
+        # During a targeted trial, generic facts can be reused from cache at no cost.
+        paid = live and (history_plan is None or missing_fields is not None)
+        row = collector.get(q, cutoff=at, live=paid, kickoff=deadline)
         searches[sha(q)] = {
             "kind": kind,
             "match_id": game["match_id"],
@@ -252,7 +256,11 @@ def assemble(history, collector, target, at, *, live=False):
         recent[side] = [g["match_id"] for g in games]
         for game in games:
             shared.setdefault(game["match_id"], game)
-    for game in shared.values():
+    order = shared if history_plan is None else dict.fromkeys((*history_plan, *shared))
+    for match_id in order:
+        if match_id not in shared:
+            continue
+        game = shared[match_id]
         stats = history.stats(game, at)
         game["statistics"] = stats
         game["statistics_archived"] = {
@@ -264,6 +272,12 @@ def assemble(history, collector, target, at, *, live=False):
         }
         web = game["statistics_web"] = {side: {} for side in SIDES}
         claims = search("stats", game) if game["score_status"] != "ambiguous_kickoff" else []
+        if (
+            history_plan
+            and match_id in history_plan
+            and game["score_status"] != "ambiguous_kickoff"
+        ):
+            claims = [*claims, *search("stats", game, missing_fields=history_plan[match_id])]
         details = game["details_web"] = [row for row in claims if row["key"] == "fixture_detail"]
         for row in details:
             _merge_details(game, row)

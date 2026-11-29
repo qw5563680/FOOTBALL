@@ -143,6 +143,11 @@ def build_parser() -> argparse.ArgumentParser:
     predict.add_argument(
         "--forecast-archive", help="data/football-feeds 归档，用历史冻结预测学习特征"
     )
+    predict.add_argument(
+        "--trained-history-only",
+        action="store_true",
+        help="单场实测只联网查两队同联赛近十场内缺失、且模型已训练的历史字段",
+    )
     predict.add_argument("--max-web-cost", help="本批联网总费用估算上限（美元）")
     predict.add_argument("--db", help="数据库路径，默认 ZUCAI_DB 或 data/zucai.db")
     predict.add_argument("--params-file", help="P2门槛配置；不会修改已拟合的模型权重")
@@ -250,7 +255,12 @@ def main(argv: list[str] | None = None) -> int:
 
                 run(args)
             elif args.command == "predict":
-                if args.fact_store or args.forecast_archive or args.max_web_cost is not None:
+                if (
+                    args.trained_history_only
+                    or args.fact_store
+                    or args.forecast_archive
+                    or args.max_web_cost is not None
+                ):
                     raise ValueError("联网事实参数需要 --data-first")
                 run_predict(args)
             elif args.report_kind == "sfc":

@@ -18,10 +18,10 @@ from zucai.prematch.schema import (
     NOTE_TOPICS,
     PLAYER_STATES,
     SIDES,
+    apif_attribution,
     cell,
     competition_label,
     encoded,
-    fixture,
     formal,
     numeric,
     senior_club,
@@ -49,8 +49,11 @@ SEARCH = """联网搜索并打开原始出处，只采集足球事实。不要�
 核对实际比赛双方、联赛、开球时刻及主客身份；同名队或不符时留空。仅采用在查询时已发表的
 官方或可靠专业比赛中心资料。不得用其他赛季/双方历史交锋页、新闻推算数值或把缺失写成零。
 每条给原网页 URL、含时区的实际发布时间 published_utc、可在来源核对的 quote 原文（研究正文中保留）。
-返回一个 JSON 对象，identity 逐项填实际核对的比赛身份
-（含 match_id、league、home、away、kickoff_utc），
+返回一个 JSON 对象。identity 是本次查询的比赛，字段为 match_id、league、home、away、kickoff_utc。
+match_id 是请求中的内部编号，逐字回填，不用网站编号代替。核对联赛、主客队、含时区开球时刻；
+相符时使用请求中的标准名，网页原名和证明写在 facts 中。发现实际身份不同就留空，不要改成请求值。
+recent 的 identity 指请求的目标比赛，每场历史比赛的身份分别填入 facts；
+stats 的 identity 指本次查询的那场已完赛比赛。
 facts 为数组。每条证据都要用联网工具引用原 URL。不可核实的留空。
 kind=context：搜双方伤停、停赛资格、首发与预计轮换、场地。每条含 key、side、value（数值）、
 complete=true、
@@ -353,18 +356,22 @@ def recent_in_scope(row, scope):
     )
 
 
-def _source_teams(query, teams):
-    known = query.get("team_names")
-    if known is None:
-        return teams
+def _team_aliases(query):
     candidates = defaultdict(set)
-    for canonical, aliases in known.items():
+    for canonical, aliases in query.get("team_names", {}).items():
         for alias in (canonical, *aliases):
             if senior_club(alias):
                 candidates[competition_label(alias)].add(canonical)
     for side in SIDES:
         canonical = query["identity"][side]
         candidates[competition_label(canonical)].add(canonical)
+    return candidates
+
+
+def _source_teams(query, teams):
+    if "team_names" not in query:
+        return teams
+    candidates = _team_aliases(query)
     resolved = {}
     for side, source in teams.items():
         choices = candidates[competition_label(source)]
@@ -554,12 +561,51 @@ def _player_status(row, fields):
     return {"status_quote": raw}
 
 
+def _identity_error(query, observed):
+    """Only normalize registered names and equivalent instants. Never infer missing fields."""
+    target = query["identity"]
+    if not isinstance(observed, dict):
+        return "identity_mismatch:missing_identity"
+    mismatches = []
+    if observed.get("match_id") != target["match_id"]:
+        mismatches.append("match_id")
+    scope = query.get("scope") or {}
+    leagues = {target["league"]}
+    if scope.get("league") == target["league"]:
+        leagues.update(scope.get("names", []))  # excludes ambiguous, country-qualified aliases
+    league = observed.get("league")
+    if not isinstance(league, str) or competition_label(league) not in {
+        competition_label(name) for name in leagues
+    }:
+        mismatches.append("league")
+    aliases = _team_aliases(query)
+    for side in SIDES:
+        name = observed.get(side)
+        if not senior_club(name) or aliases[competition_label(name)] != {target[side]}:
+            mismatches.append(side)
+    try:
+        same_time = stamp(observed.get("kickoff_utc")) == target["kickoff_utc"]
+    except (ValueError, TypeError, OverflowError):
+        same_time = False
+    if not same_time:
+        mismatches.append("kickoff_utc")
+    return "identity_mismatch:" + ",".join(mismatches) if mismatches else None
+
+
 def validated(query, obj, step, captured, receipts=None):
-    if not obj or fixture(obj["identity"]) != query["identity"]:
-        raise ValueError("identity_mismatch")
+    if problem := _identity_error(query, (obj or {}).get("identity")):
+        raise ValueError(problem)
     rows, rejected = [], []
     receipts = _receipts(step) if receipts is None else receipts
     urls = _urls(step.citations) | set(receipts)
+    # JSON allows escaped Unicode (and slashes). Compare decoded quotes only from
+    # the original research response; a second-stage extraction cannot supply evidence.
+    research = _object(step.text) or {}
+    original_quotes = {
+        row["quote"]
+        for row in research.get("facts", [])[:128]
+        if isinstance(row, dict) and isinstance(row.get("quote"), str)
+    }
     for row in obj["facts"][:128]:
         try:
             if not isinstance(row, dict) or row.get("url") not in urls:
@@ -571,7 +617,11 @@ def validated(query, obj, step, captured, receipts=None):
             if (
                 not isinstance(quote, str)
                 or not quote.strip()
-                or (quote not in step.text and _json(quote)[1:-1] not in step.text)
+                or (
+                    quote not in original_quotes
+                    and quote not in step.text
+                    and _json(quote)[1:-1] not in step.text
+                )
             ):
                 raise ValueError("missing_evidence_quote")
             receipt = receipts.get(row["url"], {})
@@ -664,6 +714,14 @@ def validated(query, obj, step, captured, receipts=None):
                 detail = _fixture_detail(query, row, receipt)
                 if not any(detail[k] is not None for k in ("goals", "half", "venue")):
                     raise ValueError("fixture_details_unavailable")
+                if "missing_fields" in query:
+                    requested = {f["key"] for f in query["missing_fields"] if f["side"] == "match"}
+                    for field in ("goals", "half", "venue"):
+                        if field not in requested:
+                            detail[field] = None
+                            detail.pop(field + "_quote", None)
+                    if not any(detail.get(field) is not None for field in requested):
+                        raise ValueError("no_requested_fixture_field")
                 rows.append(dict(key=key, **detail, **source))
             elif query["kind"] == "stats":
                 period = "first_half" if key == "first_half_corners" else "90"
@@ -679,12 +737,30 @@ def validated(query, obj, step, captured, receipts=None):
                 ):
                     raise ValueError("stat_definition_or_period")
                 _stat_quote(row, teams)
+                values = {s: row.get(s) for s in SIDES}
+                provider = provider.strip().lower()
+                if "missing_fields" in query:
+                    if provider in {"api-football", "api-sports", "api football", "api sports"}:
+                        provider = "apif"
+                    # Verify the full printed pair before keeping only the required cells.
+                    wanted = {
+                        f["side"]
+                        for f in query["missing_fields"]
+                        if f["key"] == key and f.get("provider") == provider
+                    }
+                    if not any(values[s] is not None for s in SIDES if s in wanted):
+                        raise ValueError("stat_outside_requested_fields_or_provider")
+                    if provider == "apif" and not any(
+                        apif_attribution(row["url"], body) for body in receipt["text"]
+                    ):
+                        raise ValueError("stat_provider_not_in_source")
+                    values = {s: values[s] if s in wanted else None for s in SIDES}
                 rows.append(
                     {
                         "key": key,
-                        "provider": provider.lower(),
+                        "provider": provider,
                         "period": period,
-                        **{s: row.get(s) for s in SIDES},
+                        **values,
                         **source,
                     }
                 )
@@ -809,10 +885,21 @@ class Collector:
             prompt["identity_aliases"] = {
                 side: query["team_names"].get(query["identity"][side], []) for side in SIDES
             }
+        if "missing_fields" in query:
+            prompt["fields"] = {
+                f["key"]: METRICS[f["key"]] for f in query["missing_fields"] if f["key"] in METRICS
+            }
+            prompt["focus"] = (
+                "只检索 missing_fields 所列的这场历史比赛的缺项、主客方和数据商；"
+                "goals/half 用 fixture_detail。apif 指 API-Football/API-Sports，"
+                "来源原页须为其官网或明确署名由其提供数据，确认后填 provider=apif；"
+                "有主客双方同一行时抄整行。没有合格数据就返回空 facts。"
+            )
         before_requests = self.budget.requests
         step, stop, error = self.budget.request(
             self.provider.research_reserve(SEARCH, prompt),
             lambda: self.provider.research(SEARCH, prompt),
+            web_research=True,
         )
         if step:
             data.update(report=step.text, citations=step.citations, usage=step.usage)
@@ -826,6 +913,10 @@ class Collector:
                 if structured:
                     data["extraction"] = structured.text
                     obj = _object(structured.text) if structured.finish_reason == "stop" else None
+            if obj is not None and (problem := _identity_error(query, obj.get("identity"))):
+                # Reject the wrong fixture before paying to fetch pages.
+                data.update(status="invalid_response", reason=problem)
+                obj = None
             if obj is not None and not stop:
                 receipts = _receipts(step)
                 to_read = sorted(
