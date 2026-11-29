@@ -16,6 +16,7 @@ def main():
     (row,) = batch["predictions"]
     if (
         batch["provider_requests"]
+        or batch.get("api_football_requests", 0)
         or batch["mode"] != "historical_replay"
         or row["match_id"] != args.match_id
     ):

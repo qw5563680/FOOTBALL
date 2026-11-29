@@ -36,6 +36,8 @@ _SOURCE_FIELDS = (
     "league_quote",
     "country_quote",
     "kickoff_quote",
+    "raw_location",
+    "provider_fixture_id",
 )
 
 
@@ -148,7 +150,7 @@ def _merge_games(local, found, cutoff, *, scope):
     )[:10]
 
 
-def _add_web(cells, rows, kind, web):
+def _add_web(cells, rows, kind, web, apif=None):
     alternatives = defaultdict(list)
     for row in rows:
         for side in SIDES if kind == "stats" else (row["side"],):
@@ -165,7 +167,12 @@ def _add_web(cells, rows, kind, web):
             )
     conflicts = []
     for (side, key), values in alternatives.items():
-        web[side][key] = values
+        if apif is None:
+            web[side][key] = values
+        else:
+            for value in values:
+                source = apif if value.get("source_method") == "apif_api" else web
+                source[side].setdefault(key, []).append(value)
         previous = cells[side][key]
         if kind == "context":
             active = _active_announcements(([previous] if previous is not None else []) + values)
@@ -179,7 +186,10 @@ def _add_web(cells, rows, kind, web):
         if previous is not None:
             unique.add(previous["value"])
         if len(unique) > 1:
-            conflicts.append(dict(side=side, key=key, archived=previous, web=values))
+            conflict = dict(side=side, key=key, archived=previous, web=values)
+            if apif is not None and key in apif[side]:
+                conflict.update(apif=apif[side][key], web=web[side].get(key, []))
+            conflicts.append(conflict)
         elif previous is None:
             other = "away" if side == "home" else "home"
             partner = cells[other][key] if kind == "stats" else None
@@ -199,20 +209,20 @@ def _add_web(cells, rows, kind, web):
     return conflicts
 
 
-def assemble(history, collector, target, at, *, live=False, history_plan=None):
+def assemble(history, collector, target, at, *, live=False, history_plan=None, official=None):
     deadline = instant(target["kickoff_utc"])
     scope = league_scope(target["league"])
     if scope is None:
         raise ValueError("缺少已核准的联赛身份")
     searches = {}
 
-    def search(kind, game, team=None, *, missing_fields=None):
+    def search(kind, game, team=None, *, missing_fields=None, cached_only=False):
         teams = None if kind == "recent" else (game["home"], game["away"])
         q = query(kind, game, team, team_names=history.source_names(game["league"], teams))
         if missing_fields:
             q["missing_fields"] = missing_fields
         # During a targeted trial, generic facts can be reused from cache at no cost.
-        paid = live and (history_plan is None or missing_fields is not None)
+        paid = live and not cached_only and (history_plan is None or missing_fields is not None)
         row = collector.get(q, cutoff=at, live=paid, kickoff=deadline)
         searches[sha(q)] = {
             "kind": kind,
@@ -271,19 +281,51 @@ def assemble(history, collector, target, at, *, live=False, history_plan=None):
             for side in SIDES
         }
         web = game["statistics_web"] = {side: {} for side in SIDES}
+        apif = {side: {} for side in SIDES}
+        if official is not None:
+            game["statistics_apif"] = apif
         claims = search("stats", game) if game["score_status"] != "ambiguous_kickoff" else []
+        api_facts = []
         if (
             history_plan
             and match_id in history_plan
             and game["score_status"] != "ambiguous_kickoff"
         ):
-            claims = [*claims, *search("stats", game, missing_fields=history_plan[match_id])]
+            wanted = history_plan[match_id]
+            residual = wanted
+            if official is not None:
+                receipt = official.collect(
+                    history, game, wanted, at=at, live=live, deadline=deadline
+                )
+                api_facts = receipt["facts"]
+                searches[sha(("apif_statistics", match_id))] = {
+                    "kind": "apif_statistics",
+                    "match_id": match_id,
+                    **{k: v for k, v in receipt.items() if k != "facts"},
+                }
+                filled = {
+                    (row["key"], side, row["provider"])
+                    for row in api_facts
+                    for side in SIDES
+                    if row[side] is not None
+                }
+                residual = [
+                    item
+                    for item in wanted
+                    if (item["key"], item["side"], item.get("provider")) not in filled
+                ]
+                if residual != wanted:
+                    claims = [
+                        *claims,
+                        *search("stats", game, missing_fields=wanted, cached_only=True),
+                    ]
+            if residual:
+                claims = [*claims, *search("stats", game, missing_fields=residual)]
         details = game["details_web"] = [row for row in claims if row["key"] == "fixture_detail"]
         for row in details:
             _merge_details(game, row)
-        game["conflicts"] = _add_web(
-            stats, (row for row in claims if row["key"] in METRICS), "stats", web
-        )
+        stat_claims = {sha(row): row for row in (*api_facts, *claims) if row["key"] in METRICS}
+        game["conflicts"] = _add_web(stats, stat_claims.values(), "stats", web, apif)
     return dict(
         schema=SCOPE_VERSION,
         scope=scope,
@@ -314,12 +356,14 @@ def team_features(packet, side):
         raise ValueError("模型输入含非目标联赛比赛")
     samples = defaultdict(list)
     web_counts = defaultdict(int)
+    apif_counts = defaultdict(int)
     fractions = defaultdict(list)
 
-    def add(key, value, web=False):
+    def add(key, value, web=False, apif=False):
         if value is not None:
             samples[key].append(value)
             web_counts[key] += bool(web)
+            apif_counts[key] += bool(apif)
 
     for game in games:
         idx = 0 if game["home"] == team else 1
@@ -353,7 +397,8 @@ def team_features(packet, side):
                     add(
                         f"{direction}.{name}.{measurement['provider']}",
                         measurement["value"],
-                        measurement.get("url"),
+                        measurement.get("url") and measurement.get("source_method") != "apif_api",
+                        measurement.get("source_method") == "apif_api",
                     )
     if games and games[0]["score_status"] != "ambiguous_kickoff":
         interval = instant(packet["target"]["kickoff_utc"]) - instant(games[0]["kickoff_utc"])
@@ -387,6 +432,9 @@ def team_features(packet, side):
         key: {"value": fmean(vals), "n": len(vals), "web_n": web_counts[key]}
         for key, vals in sorted(samples.items())
     }
+    for key, count in apif_counts.items():
+        if count:
+            output[key]["apif_n"] = count
     for key, pairs in fractions.items():
         total = sum(v[1] for v in pairs)
         if total > 0:

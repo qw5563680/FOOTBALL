@@ -106,6 +106,8 @@ zucai predict --data-first --db data/zucai.db --match-id "$MATCH_ID" --model-fil
 
 巴伦西亚国王杯 6–0 是西甲预测的排除例。复跑时加入或拿掉这条记录，两队的西甲近十场、均值和模型概率完全一致。日职的真实缺项和原页自动读取的离线结果见[赛前同联赛取数验收](reports/prematch-data-first/README.md)。真实自动联网由 DeepSeek 在授权环境独立验证，上线由小梁决定。
 
+核对同联赛历史里的 API-Football 角球、射门和射正时，可用 `--apif-statistics-raw <原件.json>` 加载已有原件，旁边须有原来的 `.meta.json`。复用上面的 `--replay` 命令即可零请求演练。实时 `--apif-statistics-requests` 默认为 0，经授权的单场试跑可显式设为 1。官方来源优先补合格缺项，网页只查询其余缺项，已经取得的网页证据仍参与冲突核对。详细证据见 [#283 官方统计离线复现](reports/prematch-official-statistics/README.md)。
+
 T70 联网研究线由审查者在 `main` 的 Football cloud feeds 选择 `operation=web-research`，在 `options` 填入 `web_research_max_cost`（本次获批的估算上限）做单场试跑。每日默认关闭，配置与证据见[运行说明](docs/ARCHITECTURE.md#t70-联网研究线)。
 
 澳客足彩只读探测在 Football cloud feeds 中选择本分支、`operation=probe`，选项填 `{"probe_kind":"okooo-sfc","issues":"26169,26170"}`。运行后打开 `okooo-public-*` 附件逐场核对。

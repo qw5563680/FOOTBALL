@@ -27,10 +27,21 @@ SEARCH_STATUS = {
     "in_progress": "采集尚未完成",
     "budget_exhausted": "预算用尽",
     "kickoff_passed": "已过开球截点",
+    "archive": "已核对官方接口归档原件",
+    "api": "已核对官方接口返回值",
+    "not_requested": "没有对应的官方接口原件或本批可用请求",
+    "fixture_unverified": "官方接口比赛身份待核",
+    "request_failed": "官方接口请求或原件核验失败",
 }
-SEARCH_KIND = {"context": "赛前情况", "recent": "近期比赛", "stats": "技术统计", "details": "赛况"}
+SEARCH_KIND = {
+    "context": "赛前情况",
+    "recent": "近期比赛",
+    "stats": "技术统计",
+    "details": "赛况",
+    "apif_statistics": "API-Football 技术统计",
+}
 HEADER = (
-    "| 对象 | 字段 | 统计时段 | 库里原值 | 网页查到的值 | 核对结果 | 来源 | "
+    "| 对象 | 字段 | 统计时段 | 库里原值 | 接口／网页查到的值 | 核对结果 | 来源 | "
     "发布时间（北京时间） | 采集时间（北京时间） | 是否实际入模 |"
 )
 SEPARATOR = "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
@@ -108,7 +119,7 @@ def _comparison(original, web, current, missing, conflict=False):
     ):
         return "冲突（保留库值）" if current else "冲突（保留缺失）"
     if current is None:
-        return "缺失（网页值未满足采用条件）" if web else f"缺失（{missing}）"
+        return "缺失（取回值未满足采用条件）" if web else f"缺失（{missing}）"
     if web:
         return "复核（值一致）" if known is not None else "新增"
     return "原库"
@@ -116,7 +127,11 @@ def _comparison(original, web, current, missing, conflict=False):
 
 def _row(subject, field, period, original, web, current, used, missing, *, conflict=False):
     records = [("原库", original)] if original else []
-    records.extend((f"网页 {index}", item) for index, item in enumerate(web, 1))
+    observations = [
+        (f"{'官方接口' if item.get('source_method') == 'apif_api' else '网页'} {index}", item)
+        for index, item in enumerate(web, 1)
+    ]
+    records.extend(observations)
 
     def trace(to_text):
         entries = []
@@ -128,9 +143,7 @@ def _row(subject, field, period, original, web, current, used, missing, *, confl
 
     old = _value(original["value"], field) if original else "—"
     online = (
-        "<br>".join(
-            f"网页 {index} {_value(item['value'], field)}" for index, item in enumerate(web, 1)
-        )
+        "<br>".join(f"{label} {_value(item['value'], field)}" for label, item in observations)
         or "—"
     )
     result = _comparison(original, web, current, missing, conflict)
@@ -163,6 +176,8 @@ def _display_use(contributions, current, used, reason=None):
             clean = key.replace("|", "&#124;").replace("`", "&#96;")
             names.append(f"{SIDE[side]}计算 `{clean}` = {value:.6g}")
         fields = "、".join(names)
+        if current.get("source_method") == "apif_api":
+            return f"是（官方接口值参与，{fields}）"
         if current.get("url"):
             return f"是（网页值参与，{fields}）"
         return f"是（库值参与，{fields}）"
@@ -298,6 +313,7 @@ def _historical_rows(packet, game, contributions):
         statistics = game["statistics"][side]
         archived = game.get("statistics_archived", {}).get(side, {})
         web = game.get("statistics_web", {}).get(side, {})
+        apif = game.get("statistics_apif", {}).get(side, {})
         for key, label in METRICS.items():
             current = statistics.get(key)
             used = _historical_uses(
@@ -308,11 +324,38 @@ def _historical_rows(packet, game, contributions):
                 label,
                 "上半场" if key == "first_half_corners" else "90 分钟",
                 archived.get(key),
-                web.get(key, []),
+                [*apif.get(key, []), *web.get(key, [])],
                 current,
                 _display_use(contributions, current, used),
                 "没有截至截点且符合时段及指标定义的统计",
             )
+
+
+def historical_supplements(packet, contributions):
+    """One filled measurement per historical game/side/field, not per model feature."""
+    totals = {source: {"added": 0, "used": 0} for source in ("apif", "web")}
+    for game in packet["games"].values():
+        archived = game.get("archived") or {}
+        for key, feature in (("goals", "goals"), ("half", "half_goals")):
+            current = _match_cell(game, key)
+            if current and current.get("url") and archived.get(key) is None:
+                totals["web"]["added"] += 1
+                totals["web"]["used"] += any(
+                    _historical_uses(packet, game, side, [feature], contributions) for side in SIDES
+                )
+        for side in SIDES:
+            stats = game["statistics"][side]
+            for key, current in stats.items():
+                if not current or not current.get("url") or game["statistics_archived"][side][key]:
+                    continue
+                source = "apif" if current.get("source_method") == "apif_api" else "web"
+                totals[source]["added"] += 1
+                totals[source]["used"] += bool(
+                    _historical_uses(
+                        packet, game, side, _stat_features(stats, key, current), contributions
+                    )
+                )
+    return totals
 
 
 def _context_rows(packet, contributions):
