@@ -48,4 +48,32 @@ zucai predict --data-first --trained-history-only --replay --as-of 2026-11-29T11
   --apif-statistics-raw "$API_RAW" --fact-store "$FACT_STORE" --out "$NEW_OUTPUT"
 ```
 
-本轮没有触发任何付费实测，原手动工作流及其已审提交号保持原样。
+## #284 手动入口与离线回放
+
+手动工作流固定检出一个完整提交。准备脚本、免费预检、预测入口和证据核对都使用该次检出的代码。运行附件的 `code-sha.txt` 会记录这个提交。API-Football 请求上限默认 **0**，经授权的单场实测可选择 **1**。官方接口仍遵守现有配额检查，网页继续受单场美元估算上限约束。免费预检要求两类请求均为零。
+
+在同一个手动预测入口断网重放 `jc:2043117`。以原运行截点北京时间 11 月 29 日 19:58:43 为准，使用上面的冻结模型与数据，两队各取 10 场西甲。测试副本暂移出奥萨苏纳对马拉加主队的两格数据，原归档保留。角球用上面的官方原件。射偏用合成网页原文和凭据模拟回退，数值取自原库留存的射偏记录。它用于检验网页路径和分计。
+
+| 来源 | 补入的历史值 | 补齐 | 模型使用 | 预测所用的近况均值 |
+| --- | --- | ---: | ---: | --- |
+| API-Football 归档原件 | 全场主队角球 `corners` = 4 | 1 | 1 | 3.125 → 3.222222 |
+| 离线网页样本 | 全场主队射偏 `shots_off_target` = 3 | 1 | 1 | 4 → 3.888889 |
+
+每格会同时参与奥萨苏纳的 `team/for` 与巴伦西亚的 `opponent/for`，分计按实际补入的历史值去重。基线两种来源各补入和使用 0 格。两轮使用同一个已拟合模型 `934f75496540dd9a61c6388964b429019b6d612206b7acf623eb31d34e7d1b40`。主胜／平／客胜由 **48.1884%／20.2933%／31.5184%** 变为 **48.2909%／20.1446%／31.5645%**，主比分均为 2–1。API-Football、网页实际请求各 **0** 次，估算费用 **0 美元**。预测前后测试库与原库的哈希各自一致。用保留完整技术统计的原库副本重复传入这两种凭据时，两个来源均新增 0 格，模型输入和胜平负概率与该副本自身的无凭据基线一致。
+
+离线复查请使用工作流固定检出的 `reviewed` 目录，`API_RAW_DIR` 指向官方原件及 sidecar 所在的隔离目录，`FACT_STORE` 使用测试网页缓存副本。`OUTPUT` 与 `EVIDENCE` 使用新目录。
+
+```bash
+python reviewed/scripts/prematch_trial_run.py --reviewed-sha "$REVIEWED_SHA" \
+  --replay --as-of 2026-11-29T11:58:43Z --apif-statistics-requests 0 \
+  --db "$ISOLATED_DB" --model-file "$MODEL_FILE" --params-file reviewed/data/model/params.json \
+  --forecast-archive "$ARCHIVE" --match-id jc:2043117 \
+  --apif-statistics-raw "$API_RAW_DIR/official.json" --fact-store "$FACT_STORE" --out "$OUTPUT"
+python reviewed/scripts/prematch_trial_evidence.py --offline --match-id jc:2043117 \
+  --db "$ISOLATED_DB" --apif-raw-dir "$API_RAW_DIR" --fact-store "$FACT_STORE" \
+  --prediction-dir "$OUTPUT" --evidence-dir "$EVIDENCE"
+```
+
+离线核验拒绝了错误提交号、改写的官方原件和网页哈希、伪造的入模均值，以及把离线产物提交为实时实测的尝试。
+
+预测的 `forecast.json` 记录来源分计。`evidence/summary.json` 记录每个来源请求数、补齐和实际入模数，并链接相应原件。正式实测留待 DeepSeek 审查及授权，本次两种来源均未发请求。

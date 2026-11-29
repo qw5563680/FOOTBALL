@@ -12,6 +12,14 @@ on:
         required: true
         type: string
         default: '1'
+      max_api_football_requests:
+        description: API-Football 历史技术统计请求上限，默认 0
+        required: true
+        type: choice
+        default: '0'
+        options:
+          - '0'
+          - '1'
 
 permissions:
   contents: read
@@ -27,6 +35,7 @@ jobs:
     env:
       MATCH_ID: ${{ inputs.match_id }}
       MAX_WEB_COST: ${{ inputs.max_web_cost }}
+      MAX_API_FOOTBALL_REQUESTS: ${{ inputs.max_api_football_requests }}
       REVIEWED_SHA: f9e20e4e117aa898a047a69777478a68b2f5f87a
     steps:
       - name: 检查手动输入
@@ -44,11 +53,9 @@ jobs:
               raise SystemExit("请输入单个有效比赛编号")
           if not re.fullmatch(r"[0-9](?:\.[0-9]{1,8})?", e["MAX_WEB_COST"]) or not 0 < Decimal(e["MAX_WEB_COST"]) <= 1:
               raise SystemExit("单次估算上限必须大于 0 且不超过 1 美元")
+          if e["MAX_API_FOOTBALL_REQUESTS"] not in ("0", "1"):
+              raise SystemExit("API-Football 历史技术统计请求上限须为 0 或 1")
           PY
-      - uses: actions/checkout@v4
-        with:
-          path: entry
-          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.REVIEWED_SHA }}
@@ -76,7 +83,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/result"
           git -C reviewed rev-parse HEAD > "$RUNNER_TEMP/result/code-sha.txt"
           git -C archive rev-parse HEAD > "$RUNNER_TEMP/result/archive-sha.txt"
-          python entry/scripts/prematch_trial_prepare.py --archive archive \
+          python reviewed/scripts/prematch_trial_prepare.py --archive archive \
             --work "$RUNNER_TEMP/prepared" --match-id "$MATCH_ID"
           cp "$RUNNER_TEMP/prepared/preparation.json" "$RUNNER_TEMP/result/"
       - name: 只用归档算一次基线，确认有可补的已训练指标
@@ -89,12 +96,14 @@ jobs:
             --db "$DB" --model-file "$MODEL" --params-file reviewed/data/model/params.json \
             --forecast-archive "$ARCHIVE" --match-id "$MATCH_ID" \
             --fact-store "$RUNNER_TEMP/baseline.sqlite" --out "$RUNNER_TEMP/result/baseline"
-          python entry/scripts/prematch_trial_gaps.py "$RUNNER_TEMP/result/baseline" "$MATCH_ID"
+          python reviewed/scripts/prematch_trial_gaps.py "$RUNNER_TEMP/result/baseline" "$MATCH_ID"
       - name: 单场自动联网并用球队模型预测
         id: live
         timeout-minutes: 32
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          API_FOOTBALL_KEY: ${{ inputs.max_api_football_requests == '1' && secrets.API_FOOTBALL_KEY || '' }}
+          ZUCAI_APIF_DAILY_CAP: ${{ vars.ZUCAI_APIF_DAILY_CAP }}
           DB: ${{ steps.prepare.outputs.database }}
           MODEL: ${{ steps.prepare.outputs.model }}
           ARCHIVE: ${{ steps.prepare.outputs.archive }}
@@ -103,15 +112,23 @@ jobs:
             echo '仓库密钥 DEEPSEEK_API_KEY 未配置。'
             exit 1
           fi
-          zucai predict --data-first --trained-history-only \
+          if [[ "$MAX_API_FOOTBALL_REQUESTS" == "1" && -z "$API_FOOTBALL_KEY" ]]; then
+            echo '已启用 API-Football 请求，但仓库密钥 API_FOOTBALL_KEY 未配置。'
+            exit 1
+          fi
+          python reviewed/scripts/prematch_trial_run.py --reviewed-sha "$REVIEWED_SHA" \
             --db "$DB" --model-file "$MODEL" --params-file reviewed/data/model/params.json \
             --forecast-archive "$ARCHIVE" --match-id "$MATCH_ID" \
             --fact-store "$RUNNER_TEMP/live.sqlite" --max-web-cost "$MAX_WEB_COST" \
+            --apif-statistics-requests "$MAX_API_FOOTBALL_REQUESTS" \
             --out "$RUNNER_TEMP/result/prediction"
       - name: 核实原页、新增数据与赛前模型输入
         if: ${{ !cancelled() && (steps.live.outcome == 'success' || steps.live.outcome == 'failure') }}
+        env:
+          DB: ${{ steps.prepare.outputs.database }}
         run: |
-          python entry/scripts/prematch_trial_evidence.py --match-id "$MATCH_ID" \
+          python reviewed/scripts/prematch_trial_evidence.py --match-id "$MATCH_ID" \
+            --db "$DB" --apif-raw-dir "$RUNNER_TEMP/live.sqlite.apif" \
             --fact-store "$RUNNER_TEMP/live.sqlite" --prediction-dir "$RUNNER_TEMP/result/prediction" \
             --evidence-dir "$RUNNER_TEMP/result/evidence"
       - name: 保留本次预测及核验材料
