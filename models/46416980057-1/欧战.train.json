@@ -1,0 +1,40 @@
+{
+  "model_definition_id": "a3076c58108d3fa9c29e1a3d03df6c74ad06eb4620877b2ee0ef172de5385565",
+  "model_definition": {
+    "league": "欧战",
+    "model_family": "dixon-coles",
+    "training_sources": [
+      "apif",
+      "fd",
+      "fdorg",
+      "jc"
+    ],
+    "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+    "prior_method": "weakest_quartile_half_shrinkage",
+    "calibration_method": "draw_log_odds_intercept",
+    "selection_protocol": {
+      "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+      "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+      "selection_method": "monthly_walk_forward_season_S",
+      "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+    }
+  },
+  "source_variant": "current",
+  "training_json_path": "models/46416980057-1/欧战.train.json",
+  "training_cutoff_utc": "2026-11-30T13:05:53.064740+00:00",
+  "training_database_sha256": "6bb3780c00a8814adf23ec026c7dc6e98687c65a101b7c8805bbb274f59b7d26",
+  "sources": [
+    "apif",
+    "fd",
+    "fdorg",
+    "jc"
+  ],
+  "half_life_days": 730.0,
+  "parameter_source": "params.json",
+  "predicted": 0,
+  "p2_ready": false,
+  "p2_label": "P2 实验",
+  "paper_eligible": false,
+  "status": "failed",
+  "reason": "ValueError: 同联赛三小时内存在跨来源重复或待核对的身份重叠：fdorg:567361 / fd:P1:20261127:maritimo:nacional"
+}
