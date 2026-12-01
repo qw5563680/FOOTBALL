@@ -42,7 +42,7 @@ def install_scoreboard(archive, fixture="summary.json", *, scored_fixture="score
     (board / "summary.json").write_text(json.dumps(summary, ensure_ascii=False))
 
 
-def add_forecasts(archive, stage, run_id, generated, *, empty=False):
+def add_forecasts(archive, stage, run_id, generated, *, empty=False, failed=None):
     batch = json.loads((FIXTURES / "forecast.json").read_bytes())
     batch["generated_utc"] = batch["as_of_utc"] = generated
     model_path = f"models/{run_id}/测试联赛.pkl"
@@ -50,6 +50,12 @@ def add_forecasts(archive, stage, run_id, generated, *, empty=False):
     (stage / model_path).parent.mkdir(parents=True)
     (stage / model_path).write_bytes(b"t25-offline-model")
     (stage / train_path).write_text("{}")
+    failures = {}
+    for league, reason in (failed or {}).items():
+        path = f"models/{run_id}/{league}.train.json"
+        result = {"status": "failed", "training_json_path": path, "reason": reason}
+        (stage / path).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        failures[league] = result
     forecasts = {}
     for day in ("2026-11-03", "2026-11-04"):
         frozen = deepcopy(batch)
@@ -78,7 +84,8 @@ def add_forecasts(archive, stage, run_id, generated, *, empty=False):
                     "training_json_path": train_path,
                     "sha256": batch["models"][0]["model_version"],
                     "training_database_sha256": "b" * 64,
-                }
+                },
+                **failures,
             },
             "forecasts": forecasts,
         },
@@ -142,6 +149,41 @@ def test_expected_markdown_and_inputs_unchanged(digest_archive, tmp_path, scenar
     assert path.read_text().splitlines()[0] == "非购买建议 · BET 禁用"
     assert "建议购买" not in path.read_text() and "推荐" not in path.read_text()
     assert "由当日 1 场逐场评分平均，非记分板原字段" in path.read_text()
+
+
+@pytest.mark.parametrize(
+    ("run_id", "at", "shown"),
+    [
+        ("failed-run", NOW, True),
+        ("digest-late", NOW, False),
+        ("failed-run", datetime(2026, 11, 3, 9, 46, tzinfo=UTC), False),
+    ],
+)
+def test_top_warning_uses_only_this_visible_run(digest_archive, tmp_path, run_id, at, shown):
+    from zucai.daily_digest import generate
+
+    archive = digest_archive
+    add_forecasts(
+        archive,
+        tmp_path / "failed-stage",
+        "failed-run",
+        "2026-11-03T09:50:00+00:00",
+        failed={
+            "欧战": "ValueError: 同联赛三小时内存在跨来源重复\n诊断第二行",
+            "荷甲": "历史样本不足",
+        },
+    )
+    before = snapshot(archive)
+    text = generate(archive, tmp_path / "daily", now=at, run_id=run_id).read_text()
+    header = text.split("## ", 1)[0]
+    warnings = [line for line in header.splitlines() if line.startswith("模型训练失败：")]
+    assert warnings == (
+        ["模型训练失败：欧战（ValueError: 同联赛三小时内存在跨来源重复）、荷甲（历史样本不足）"]
+        if shown
+        else []
+    )
+    assert "诊断第二行" not in text
+    assert snapshot(archive) == before
 
 
 @pytest.mark.parametrize("has_yesterday", [True, False])
