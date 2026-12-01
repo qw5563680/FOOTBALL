@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from statistics import fmean
 
+from zucai.archive_originals import scan as scan_originals
 from zucai.cloud_feeds import archive_info, daily_collection
 from zucai.digest_aliases import pending_name_lines
 from zucai.digest_context import (
@@ -382,6 +383,7 @@ def generate(
     at = _instant(now or datetime.now(UTC))
     today = _day(at)
     feed = archive_info(archive)
+    originals = scan_originals(archive)
     manifest = verify_forecasts(archive, allow_unknown_odds_time=True)
     scored, ledger, summary, _ = read_state(archive)
     # Experimental scores share the append-only score file but never the original
@@ -615,6 +617,11 @@ def generate(
         "",
         watchdog_line(watchdog),
         "",
+        *(
+            [f"存档原件校验不符：{originals['mismatch_count']} 份。"]
+            if originals["mismatch_count"]
+            else []
+        ),
         *training_failure_lines((manifest or {}).get("runs", {}).get(run_id), at),
         *coverage_header,
         f"本日第 {update} 次更新；本次 run ID：{_text(run_id)}；摘要生成 UTC：{at.isoformat()}。",

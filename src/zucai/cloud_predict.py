@@ -13,6 +13,8 @@ from tempfile import TemporaryDirectory
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from zucai.archive_originals import scan as scan_originals
+from zucai.archive_originals import write_summary as write_originals_summary
 from zucai.cloud_feeds import archive_info, digest, restore_feeds
 from zucai.db import get_engine
 from zucai.digest_context import audit_rows, jc_coverage
@@ -218,6 +220,7 @@ def run(
         stage = Path(temporary)
         database = (production_state or stage / "work/data") / "zucai.db"
         feed = restore_feeds(archive, database)
+        write_originals_summary(scan_originals(archive), os.environ.get("GITHUB_STEP_SUMMARY"))
         backup_state = read_backup_state(database.parent)
         jc_backup = backup_state["active"]
         database_sha = digest(database)

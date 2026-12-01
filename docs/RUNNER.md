@@ -93,6 +93,13 @@ Remove-Variable runnerRegistrationToken
 两条任务通过工作流共用 concurrency 串行写入 `data/football-feeds`。写回 rebase 冲突时不强推；
 原始响应和审计状态保留为 90 天 Actions artifact，先核查远端变更再重跑。
 
+## 存档原件变更导致拒绝提交
+
+先在 Actions 打开本班 `Publish verified data` 日志，记下列出的路径与原因码，再下载同班 `sporttery-recovery-*` 或 `apis-source-*` 附件。
+原件保护拒绝时，附件有校验报告和待核对的差异；如果失败发生在已提交后的网络阶段，按原流程查 `unpublished.bundle`。
+把运行链接、失败路径和附件交给审查者。旧原件须保留原样，先查明是本班误改、采集程序要替换旧路径，还是数据分支已经损坏，再重跑采集。
+核实数据分支损坏后，由经授权的审查者手动运行 `repair-originals`，从可信历史恢复。采集机上的待核对现场留存到审查完成。
+
 ## 采集机闹钟（T101）
 
 采集机开机、联网并以当前运行器的 Windows 账号登录时，闹钟每天在北京时间 **11:05、11:35、16:05、16:35、18:05、18:35** 检查一次。

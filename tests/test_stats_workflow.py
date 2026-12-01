@@ -53,6 +53,7 @@ def evaluate(expression, **overrides):
         "fromJSON(inputs.options || '{}').probe_kind": "",
         "github.ref_name": "main",
         "github.ref_type": "branch",
+        "github.event.repository.default_branch": "main",
         "vars.FOOTBALL_FEEDS_RUNNER": "configured",
         "vars.FOOTBALL_WEB_RESEARCH_ENABLED": "",
         "needs.apis.result": "success",
@@ -102,7 +103,7 @@ def test_dispatch_has_exactly_ten_inputs_and_legacy_options_mapping():
     assert re.findall(r"- cron: '(.*?)'", text) == ["40 2 * * *", "40 7 * * *", "40 9 * * *"]
 
 
-@pytest.mark.parametrize("operation", OPERATIONS)
+@pytest.mark.parametrize("operation", (*OPERATIONS, "repair-originals"))
 def test_all_dispatch_operation_job_conditions(operation):
     expected = {
         "schedule-gate": False,
@@ -122,6 +123,7 @@ def test_all_dispatch_operation_job_conditions(operation):
         "scoreboard": operation in {"predict", "scoreboard"},
         "digest": operation in {"predict", "scoreboard", "digest"},
         "stats-backfill": operation == "stats-backfill",
+        "repair-originals": operation == "repair-originals",
         "candidate-review": False,
         "jc-catalogue": False,
         "okooo-public-probe": False,
@@ -140,6 +142,22 @@ def test_manual_stats_dispatch_runs_only_its_own_job_even_on_legacy_tag(ref):
         name for name, job in jobs().items() if evaluate(condition(job), **{"github.ref_name": ref})
     } == {"stats-backfill"}
     assert not evaluate(condition(jobs()["stats-backfill"]), **{"github.event_name": "schedule"})
+
+
+@pytest.mark.parametrize(
+    "ref", ["feature", "football-ingest-verify-test", "football-ingest-run-test"]
+)
+def test_original_repair_dispatch_skips_other_jobs_and_requires_default_branch(ref):
+    workflow = jobs()
+    assert not any(
+        evaluate(condition(job), **{"inputs.operation": "repair-originals", "github.ref_name": ref})
+        for job in workflow.values()
+    )
+    repair = workflow["repair-originals"]
+    assert "fetch-depth: 0" in repair
+    assert "PUBLISH_EXPECTED_BASE:" in repair
+    assert "--run-id" in repair and "--report" in repair
+    assert "API_FOOTBALL_KEY" not in repair and "FOOTBALL_DATA_ORG_TOKEN" not in repair
     assert not evaluate(condition(jobs()["stats-backfill"]), **{"github.event_name": "push"})
 
 
