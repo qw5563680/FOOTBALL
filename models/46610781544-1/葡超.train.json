@@ -1,0 +1,3591 @@
+{
+  "model_definition_id": "6f5c10c1575e039d90df914a5a68c09115c825ef9f7cdb5ef2524d8e5f9f76a6",
+  "model_definition": {
+    "league": "葡超",
+    "model_family": "dixon-coles",
+    "training_sources": [
+      "fd",
+      "jc"
+    ],
+    "fitting_method": "penaltyblog_slsqp",
+    "prior_method": "weakest_quartile_half_shrinkage",
+    "calibration_method": "draw_log_odds_intercept",
+    "selection_protocol": {
+      "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+      "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+      "selection_method": "monthly_walk_forward_season_S",
+      "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+    }
+  },
+  "source_variant": "legacy",
+  "model_name": "dixon-coles",
+  "engine": "penaltyblog 1.13.1",
+  "league": "葡超",
+  "sources": [
+    "fd",
+    "jc"
+  ],
+  "training_source_counts": {
+    "fd": 1605,
+    "jc": 32
+  },
+  "training_rows": 1637,
+  "half_share_training": {
+    "share": 0.44244521337946946,
+    "ht_matches": 1637,
+    "ht_goals": 1918,
+    "full_goals": 4335
+  },
+  "availability_basis": "mixed",
+  "assumed_training_share": 0.9804520464263897,
+  "replayed_training_share": 0.0,
+  "replayed_eval_share": 0.0,
+  "replay_delay": null,
+  "strict_availability": false,
+  "cutoff_utc": "2026-12-01T09:03:24.373800+00:00",
+  "last_available_utc": "2026-12-01T06:58:26.724223+00:00",
+  "half_life_days": 730.0,
+  "parameter_source": "params.json",
+  "parameter_provenance": {
+    "half_life_days": 730.0,
+    "source": "params.json",
+    "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+    "params_sha256": "12cafa6c60adc19a6629da74f6cc40d360cb8c34ef3997da1f26a01099dfa888",
+    "selection_as_of_utc": "2026-07-01T00:00:00+00:00",
+    "draw_calibration": true,
+    "draw_calibration_source": "params.json"
+  },
+  "draw_calibration": true,
+  "draw_calibration_source": "params.json",
+  "draw_offset": 0.15597044058244777,
+  "calibration_training_rows": 1637,
+  "evaluation_parameters": {
+    "2425": 180.0,
+    "2526": 180.0,
+    "2627": 730.0
+  },
+  "evaluation_calibration": {
+    "2425": true,
+    "2526": false,
+    "2627": true
+  },
+  "evaluation_fallback_half_life_days": 90,
+  "database_sha256": "a4536873a97f9d23cccd21a175dfb7cd1185b2f2ea2c8ea8e69c2d1910b5b590",
+  "training_database_sha256": "a4536873a97f9d23cccd21a175dfb7cd1185b2f2ea2c8ea8e69c2d1910b5b590",
+  "evaluation_database_sha256": "043ffdcc0cf337a94369fd105a3500033c9e6bbb1c8684410b525eb5fdb31e09",
+  "market_source": "pre-kickoff had snapshots",
+  "closing_source": "publisher closing; B365 > PS > Avg; comparison only",
+  "model_path": "models/46610781544-1/葡超.pkl",
+  "backtest": {
+    "model": {
+      "n": 45,
+      "log_loss": 0.9147591389568466,
+      "brier": 0.5318779604586905,
+      "calibration": [
+        {
+          "lower": 0.0,
+          "n": 7,
+          "mean_p": 0.07889664532190628,
+          "observed": 0.0
+        },
+        {
+          "lower": 0.1,
+          "n": 20,
+          "mean_p": 0.16145160146681442,
+          "observed": 0.2
+        },
+        {
+          "lower": 0.2,
+          "n": 46,
+          "mean_p": 0.25842722366676263,
+          "observed": 0.1956521739130435
+        },
+        {
+          "lower": 0.3,
+          "n": 25,
+          "mean_p": 0.3340814773838904,
+          "observed": 0.28
+        },
+        {
+          "lower": 0.4,
+          "n": 13,
+          "mean_p": 0.45103147467263754,
+          "observed": 0.6923076923076923
+        },
+        {
+          "lower": 0.5,
+          "n": 14,
+          "mean_p": 0.5552666195114041,
+          "observed": 0.5
+        },
+        {
+          "lower": 0.6,
+          "n": 3,
+          "mean_p": 0.67383610878227,
+          "observed": 1.0
+        },
+        {
+          "lower": 0.7,
+          "n": 5,
+          "mean_p": 0.7430965556064564,
+          "observed": 0.8
+        },
+        {
+          "lower": 0.8,
+          "n": 2,
+          "mean_p": 0.8024346409294958,
+          "observed": 1.0
+        }
+      ],
+      "draw_mean": 0.25658657138910995,
+      "draw_rate": 0.1111111111111111,
+      "draw_bias": 0.14547546027799885
+    },
+    "uniform": {
+      "n": 45,
+      "log_loss": 1.0986122886681096,
+      "brier": 0.6666666666666669,
+      "calibration": [
+        {
+          "lower": 0.3,
+          "n": 135,
+          "mean_p": 0.3333333333333332,
+          "observed": 0.3333333333333333
+        }
+      ],
+      "draw_mean": 0.33333333333333337,
+      "draw_rate": 0.1111111111111111,
+      "draw_bias": 0.22222222222222227
+    },
+    "without_prior": {
+      "n": 45,
+      "log_loss": 0.9147591389568466,
+      "brier": 0.5318779604586905,
+      "calibration": [
+        {
+          "lower": 0.0,
+          "n": 7,
+          "mean_p": 0.07889664532190628,
+          "observed": 0.0
+        },
+        {
+          "lower": 0.1,
+          "n": 20,
+          "mean_p": 0.16145160146681442,
+          "observed": 0.2
+        },
+        {
+          "lower": 0.2,
+          "n": 46,
+          "mean_p": 0.25842722366676263,
+          "observed": 0.1956521739130435
+        },
+        {
+          "lower": 0.3,
+          "n": 25,
+          "mean_p": 0.3340814773838904,
+          "observed": 0.28
+        },
+        {
+          "lower": 0.4,
+          "n": 13,
+          "mean_p": 0.45103147467263754,
+          "observed": 0.6923076923076923
+        },
+        {
+          "lower": 0.5,
+          "n": 14,
+          "mean_p": 0.5552666195114041,
+          "observed": 0.5
+        },
+        {
+          "lower": 0.6,
+          "n": 3,
+          "mean_p": 0.67383610878227,
+          "observed": 1.0
+        },
+        {
+          "lower": 0.7,
+          "n": 5,
+          "mean_p": 0.7430965556064564,
+          "observed": 0.8
+        },
+        {
+          "lower": 0.8,
+          "n": 2,
+          "mean_p": 0.8024346409294958,
+          "observed": 1.0
+        }
+      ],
+      "draw_mean": 0.25658657138910995,
+      "draw_rate": 0.1111111111111111,
+      "draw_bias": 0.14547546027799885
+    },
+    "unknown_team": {
+      "n": 0,
+      "log_loss": null,
+      "brier": null,
+      "calibration": [],
+      "draw_mean": null,
+      "draw_rate": null,
+      "draw_bias": null
+    },
+    "jc_linked": {
+      "n": 20,
+      "log_loss": 0.860384443192905,
+      "brier": 0.4897292264862195,
+      "calibration": [
+        {
+          "lower": 0.0,
+          "n": 4,
+          "mean_p": 0.08362637408950459,
+          "observed": 0.0
+        },
+        {
+          "lower": 0.1,
+          "n": 13,
+          "mean_p": 0.15625960213097745,
+          "observed": 0.15384615384615385
+        },
+        {
+          "lower": 0.2,
+          "n": 19,
+          "mean_p": 0.25538675127552446,
+          "observed": 0.21052631578947367
+        },
+        {
+          "lower": 0.3,
+          "n": 5,
+          "mean_p": 0.3222588540701087,
+          "observed": 0.2
+        },
+        {
+          "lower": 0.4,
+          "n": 5,
+          "mean_p": 0.445031061685005,
+          "observed": 0.6
+        },
+        {
+          "lower": 0.5,
+          "n": 7,
+          "mean_p": 0.5625988708775507,
+          "observed": 0.5714285714285714
+        },
+        {
+          "lower": 0.6,
+          "n": 3,
+          "mean_p": 0.67383610878227,
+          "observed": 1.0
+        },
+        {
+          "lower": 0.7,
+          "n": 3,
+          "mean_p": 0.7274924611433659,
+          "observed": 0.6666666666666666
+        },
+        {
+          "lower": 0.8,
+          "n": 1,
+          "mean_p": 0.8031440170089797,
+          "observed": 1.0
+        }
+      ],
+      "draw_mean": 0.24328134363602044,
+      "draw_rate": 0.1,
+      "draw_bias": 0.14328134363602044
+    },
+    "unknown_team_share": 0.0,
+    "market": {
+      "n": 7,
+      "log_loss": 0.9434345303489005,
+      "brier": 0.5735925291258798,
+      "calibration": [
+        {
+          "lower": 0.1,
+          "n": 5,
+          "mean_p": 0.1685856928523396,
+          "observed": 0.2
+        },
+        {
+          "lower": 0.2,
+          "n": 7,
+          "mean_p": 0.25366328079620365,
+          "observed": 0.14285714285714285
+        },
+        {
+          "lower": 0.3,
+          "n": 3,
+          "mean_p": 0.3333333333333333,
+          "observed": 0.3333333333333333
+        },
+        {
+          "lower": 0.4,
+          "n": 2,
+          "mean_p": 0.46917707047500234,
+          "observed": 1.0
+        },
+        {
+          "lower": 0.5,
+          "n": 2,
+          "mean_p": 0.5486001152636988,
+          "observed": 0.5
+        },
+        {
+          "lower": 0.6,
+          "n": 2,
+          "mean_p": 0.6729370993437374,
+          "observed": 0.5
+        }
+      ],
+      "draw_mean": 0.25553756797953525,
+      "draw_rate": 0.2857142857142857,
+      "draw_bias": -0.030176717734750447
+    },
+    "paired_model": {
+      "n": 7,
+      "log_loss": 0.9274053830499691,
+      "brier": 0.5525994768485346,
+      "calibration": [
+        {
+          "lower": 0.1,
+          "n": 3,
+          "mean_p": 0.1676755154406321,
+          "observed": 0.0
+        },
+        {
+          "lower": 0.2,
+          "n": 8,
+          "mean_p": 0.26218635324118206,
+          "observed": 0.25
+        },
+        {
+          "lower": 0.3,
+          "n": 4,
+          "mean_p": 0.3262041137871328,
+          "observed": 0.25
+        },
+        {
+          "lower": 0.4,
+          "n": 3,
+          "mean_p": 0.447877739510176,
+          "observed": 0.6666666666666666
+        },
+        {
+          "lower": 0.5,
+          "n": 3,
+          "mean_p": 0.5836776513565294,
+          "observed": 0.6666666666666666
+        }
+      ],
+      "draw_mean": 0.2739775014052517,
+      "draw_rate": 0.2857142857142857,
+      "draw_bias": -0.01173678430903402
+    },
+    "closing": {
+      "n": 43,
+      "log_loss": 0.89522277590033,
+      "brier": 0.5176853678204172,
+      "calibration": [
+        {
+          "lower": 0.0,
+          "n": 7,
+          "mean_p": 0.07428004059134732,
+          "observed": 0.14285714285714285
+        },
+        {
+          "lower": 0.1,
+          "n": 19,
+          "mean_p": 0.15230174394055943,
+          "observed": 0.10526315789473684
+        },
+        {
+          "lower": 0.2,
+          "n": 49,
+          "mean_p": 0.25824711627218405,
+          "observed": 0.1836734693877551
+        },
+        {
+          "lower": 0.3,
+          "n": 19,
+          "mean_p": 0.3453785890354753,
+          "observed": 0.3684210526315789
+        },
+        {
+          "lower": 0.4,
+          "n": 11,
+          "mean_p": 0.4535502867570049,
+          "observed": 0.6363636363636364
+        },
+        {
+          "lower": 0.5,
+          "n": 11,
+          "mean_p": 0.5405327667785144,
+          "observed": 0.5454545454545454
+        },
+        {
+          "lower": 0.6,
+          "n": 5,
+          "mean_p": 0.6442022124456732,
+          "observed": 0.8
+        },
+        {
+          "lower": 0.7,
+          "n": 5,
+          "mean_p": 0.7415915615342713,
+          "observed": 0.8
+        },
+        {
+          "lower": 0.8,
+          "n": 3,
+          "mean_p": 0.8353740777294858,
+          "observed": 1.0
+        }
+      ],
+      "draw_mean": 0.24313143004060273,
+      "draw_rate": 0.09302325581395349,
+      "draw_bias": 0.15010817422664924
+    },
+    "closing_paired_model": {
+      "n": 43,
+      "log_loss": 0.9163622499233915,
+      "brier": 0.5316745841857774,
+      "calibration": [
+        {
+          "lower": 0.0,
+          "n": 7,
+          "mean_p": 0.07889664532190628,
+          "observed": 0.0
+        },
+        {
+          "lower": 0.1,
+          "n": 17,
+          "mean_p": 0.16161190274170148,
+          "observed": 0.23529411764705882
+        },
+        {
+          "lower": 0.2,
+          "n": 45,
+          "mean_p": 0.2586743881653682,
+          "observed": 0.17777777777777778
+        },
+        {
+          "lower": 0.3,
+          "n": 25,
+          "mean_p": 0.3340814773838904,
+          "observed": 0.28
+        },
+        {
+          "lower": 0.4,
+          "n": 13,
+          "mean_p": 0.45103147467263754,
+          "observed": 0.6923076923076923
+        },
+        {
+          "lower": 0.5,
+          "n": 13,
+          "mean_p": 0.553687695642716,
+          "observed": 0.5384615384615384
+        },
+        {
+          "lower": 0.6,
+          "n": 2,
+          "mean_p": 0.6631177300540178,
+          "observed": 1.0
+        },
+        {
+          "lower": 0.7,
+          "n": 5,
+          "mean_p": 0.7430965556064564,
+          "observed": 0.8
+        },
+        {
+          "lower": 0.8,
+          "n": 2,
+          "mean_p": 0.8024346409294958,
+          "observed": 1.0
+        }
+      ],
+      "draw_mean": 0.2582083312203481,
+      "draw_rate": 0.09302325581395349,
+      "draw_bias": 0.1651850754063946
+    },
+    "half_full_time": {
+      "model": {
+        "n": 45,
+        "log_loss": 1.9406234509541889,
+        "brier": 0.815662395474887,
+        "calibration": [
+          {
+            "lower": 0.0,
+            "n": 233,
+            "mean_p": 0.04082402064459614,
+            "observed": 0.05150214592274678
+          },
+          {
+            "lower": 0.1,
+            "n": 113,
+            "mean_p": 0.15489378479625512,
+            "observed": 0.1504424778761062
+          },
+          {
+            "lower": 0.2,
+            "n": 33,
+            "mean_p": 0.2281283173592891,
+            "observed": 0.21212121212121213
+          },
+          {
+            "lower": 0.3,
+            "n": 16,
+            "mean_p": 0.3394245287990937,
+            "observed": 0.25
+          },
+          {
+            "lower": 0.4,
+            "n": 5,
+            "mean_p": 0.45847121660004514,
+            "observed": 0.4
+          },
+          {
+            "lower": 0.5,
+            "n": 5,
+            "mean_p": 0.5467244982380037,
+            "observed": 0.6
+          }
+        ],
+        "outcomes": [
+          {
+            "outcome": "hh",
+            "label": "胜/胜",
+            "n": 45,
+            "mean_p": 0.25475917852897273,
+            "actual": 9,
+            "observed": 0.2
+          },
+          {
+            "outcome": "hd",
+            "label": "胜/平",
+            "n": 45,
+            "mean_p": 0.04737189269795131,
+            "actual": 1,
+            "observed": 0.022222222222222223
+          },
+          {
+            "outcome": "ha",
+            "label": "胜/负",
+            "n": 45,
+            "mean_p": 0.016003640902559266,
+            "actual": 4,
+            "observed": 0.08888888888888889
+          },
+          {
+            "outcome": "dh",
+            "label": "平/胜",
+            "n": 45,
+            "mean_p": 0.14081440759264693,
+            "actual": 8,
+            "observed": 0.17777777777777778
+          },
+          {
+            "outcome": "dd",
+            "label": "平/平",
+            "n": 45,
+            "mean_p": 0.16184278599320734,
+            "actual": 3,
+            "observed": 0.06666666666666667
+          },
+          {
+            "outcome": "da",
+            "label": "平/负",
+            "n": 45,
+            "mean_p": 0.11735891320400077,
+            "actual": 7,
+            "observed": 0.15555555555555556
+          },
+          {
+            "outcome": "ah",
+            "label": "负/胜",
+            "n": 45,
+            "mean_p": 0.01950209239298119,
+            "actual": 1,
+            "observed": 0.022222222222222223
+          },
+          {
+            "outcome": "ad",
+            "label": "负/平",
+            "n": 45,
+            "mean_p": 0.04737189269795129,
+            "actual": 1,
+            "observed": 0.022222222222222223
+          },
+          {
+            "outcome": "aa",
+            "label": "负/负",
+            "n": 45,
+            "mean_p": 0.19497519598972937,
+            "actual": 11,
+            "observed": 0.24444444444444444
+          }
+        ]
+      },
+      "fixed_half_share": {
+        "n": 45,
+        "log_loss": 1.9620716598533503,
+        "brier": 0.8220923140240384,
+        "calibration": [
+          {
+            "lower": 0.0,
+            "n": 232,
+            "mean_p": 0.03941494068852056,
+            "observed": 0.04310344827586207
+          },
+          {
+            "lower": 0.1,
+            "n": 118,
+            "mean_p": 0.1497755009573326,
+            "observed": 0.1694915254237288
+          },
+          {
+            "lower": 0.2,
+            "n": 27,
+            "mean_p": 0.2374930951902941,
+            "observed": 0.2222222222222222
+          },
+          {
+            "lower": 0.3,
+            "n": 17,
+            "mean_p": 0.3549420819915005,
+            "observed": 0.23529411764705882
+          },
+          {
+            "lower": 0.4,
+            "n": 4,
+            "mean_p": 0.4535378396745943,
+            "observed": 0.25
+          },
+          {
+            "lower": 0.5,
+            "n": 5,
+            "mean_p": 0.5421956474486136,
+            "observed": 0.8
+          },
+          {
+            "lower": 0.6,
+            "n": 2,
+            "mean_p": 0.6053830436815486,
+            "observed": 0.0
+          }
+        ],
+        "outcomes": [
+          {
+            "outcome": "hh",
+            "label": "胜/胜",
+            "n": 45,
+            "mean_p": 0.2729028079238252,
+            "actual": 9,
+            "observed": 0.2
+          },
+          {
+            "outcome": "hd",
+            "label": "胜/平",
+            "n": 45,
+            "mean_p": 0.04782501196734889,
+            "actual": 1,
+            "observed": 0.022222222222222223
+          },
+          {
+            "outcome": "ha",
+            "label": "胜/负",
+            "n": 45,
+            "mean_p": 0.014339834706162801,
+            "actual": 4,
+            "observed": 0.08888888888888889
+          },
+          {
+            "outcome": "dh",
+            "label": "平/胜",
+            "n": 45,
+            "mean_p": 0.12478038789977995,
+            "actual": 8,
+            "observed": 0.17777777777777778
+          },
+          {
+            "outcome": "dd",
+            "label": "平/平",
+            "n": 45,
+            "mean_p": 0.1609365474544122,
+            "actual": 3,
+            "observed": 0.06666666666666667
+          },
+          {
+            "outcome": "da",
+            "label": "平/负",
+            "n": 45,
+            "mean_p": 0.10453607317626121,
+            "actual": 7,
+            "observed": 0.15555555555555556
+          },
+          {
+            "outcome": "ah",
+            "label": "负/胜",
+            "n": 45,
+            "mean_p": 0.017392482690995782,
+            "actual": 1,
+            "observed": 0.022222222222222223
+          },
+          {
+            "outcome": "ad",
+            "label": "负/平",
+            "n": 45,
+            "mean_p": 0.04782501196734889,
+            "actual": 1,
+            "observed": 0.022222222222222223
+          },
+          {
+            "outcome": "aa",
+            "label": "负/负",
+            "n": 45,
+            "mean_p": 0.2094618422138653,
+            "actual": 11,
+            "observed": 0.24444444444444444
+          }
+        ]
+      },
+      "market_benchmark": {
+        "n": 9,
+        "log_loss": 1.954601140610258,
+        "brier": 0.8046087079003268,
+        "calibration": [
+          {
+            "lower": 0.0,
+            "n": 49,
+            "mean_p": 0.04060116682510722,
+            "observed": 0.061224489795918366
+          },
+          {
+            "lower": 0.1,
+            "n": 20,
+            "mean_p": 0.15145984480769398,
+            "observed": 0.1
+          },
+          {
+            "lower": 0.2,
+            "n": 6,
+            "mean_p": 0.23442978413689822,
+            "observed": 0.3333333333333333
+          },
+          {
+            "lower": 0.3,
+            "n": 3,
+            "mean_p": 0.32703402556264755,
+            "observed": 0.3333333333333333
+          },
+          {
+            "lower": 0.4,
+            "n": 1,
+            "mean_p": 0.4198732599352091,
+            "observed": 0.0
+          },
+          {
+            "lower": 0.5,
+            "n": 1,
+            "mean_p": 0.5698964488853365,
+            "observed": 0.0
+          },
+          {
+            "lower": 0.6,
+            "n": 1,
+            "mean_p": 0.6038954390859893,
+            "observed": 1.0
+          }
+        ],
+        "outcomes": [
+          {
+            "outcome": "hh",
+            "label": "胜/胜",
+            "n": 9,
+            "mean_p": 0.29004169169289795,
+            "actual": 2,
+            "observed": 0.2222222222222222
+          },
+          {
+            "outcome": "hd",
+            "label": "胜/平",
+            "n": 9,
+            "mean_p": 0.04459388389379911,
+            "actual": 1,
+            "observed": 0.1111111111111111
+          },
+          {
+            "outcome": "ha",
+            "label": "胜/负",
+            "n": 9,
+            "mean_p": 0.022593573053528812,
+            "actual": 0,
+            "observed": 0.0
+          },
+          {
+            "outcome": "dh",
+            "label": "平/胜",
+            "n": 9,
+            "mean_p": 0.15430533044762704,
+            "actual": 2,
+            "observed": 0.2222222222222222
+          },
+          {
+            "outcome": "dd",
+            "label": "平/平",
+            "n": 9,
+            "mean_p": 0.13583911860224795,
+            "actual": 0,
+            "observed": 0.0
+          },
+          {
+            "outcome": "da",
+            "label": "平/负",
+            "n": 9,
+            "mean_p": 0.11331319274811184,
+            "actual": 0,
+            "observed": 0.0
+          },
+          {
+            "outcome": "ah",
+            "label": "负/胜",
+            "n": 9,
+            "mean_p": 0.02869188010514167,
+            "actual": 1,
+            "observed": 0.1111111111111111
+          },
+          {
+            "outcome": "ad",
+            "label": "负/平",
+            "n": 9,
+            "mean_p": 0.04459388389379911,
+            "actual": 1,
+            "observed": 0.1111111111111111
+          },
+          {
+            "outcome": "aa",
+            "label": "负/负",
+            "n": 9,
+            "mean_p": 0.16602744556284652,
+            "actual": 2,
+            "observed": 0.2222222222222222
+          }
+        ]
+      },
+      "market_paired_model": {
+        "n": 9,
+        "log_loss": 1.9981667448175604,
+        "brier": 0.833824302846551,
+        "calibration": [
+          {
+            "lower": 0.0,
+            "n": 48,
+            "mean_p": 0.0404210709801346,
+            "observed": 0.0625
+          },
+          {
+            "lower": 0.1,
+            "n": 21,
+            "mean_p": 0.1572906406394963,
+            "observed": 0.09523809523809523
+          },
+          {
+            "lower": 0.2,
+            "n": 7,
+            "mean_p": 0.2325845963210777,
+            "observed": 0.2857142857142857
+          },
+          {
+            "lower": 0.3,
+            "n": 3,
+            "mean_p": 0.36530808004591386,
+            "observed": 0.3333333333333333
+          },
+          {
+            "lower": 0.4,
+            "n": 1,
+            "mean_p": 0.4598246302277608,
+            "observed": 1.0
+          },
+          {
+            "lower": 0.5,
+            "n": 1,
+            "mean_p": 0.5728440949110714,
+            "observed": 0.0
+          }
+        ],
+        "outcomes": [
+          {
+            "outcome": "hh",
+            "label": "胜/胜",
+            "n": 9,
+            "mean_p": 0.28702610892206215,
+            "actual": 2,
+            "observed": 0.2222222222222222
+          },
+          {
+            "outcome": "hd",
+            "label": "胜/平",
+            "n": 9,
+            "mean_p": 0.04536430193701669,
+            "actual": 1,
+            "observed": 0.1111111111111111
+          },
+          {
+            "outcome": "ha",
+            "label": "胜/负",
+            "n": 9,
+            "mean_p": 0.014152270545573692,
+            "actual": 0,
+            "observed": 0.0
+          },
+          {
+            "outcome": "dh",
+            "label": "平/胜",
+            "n": 9,
+            "mean_p": 0.15175556951170355,
+            "actual": 2,
+            "observed": 0.2222222222222222
+          },
+          {
+            "outcome": "dd",
+            "label": "平/平",
+            "n": 9,
+            "mean_p": 0.15906272236045682,
+            "actual": 0,
+            "observed": 0.0
+          },
+          {
+            "outcome": "da",
+            "label": "平/负",
+            "n": 9,
+            "mean_p": 0.1083802100865772,
+            "actual": 0,
+            "observed": 0.0
+          },
+          {
+            "outcome": "ah",
+            "label": "负/胜",
+            "n": 9,
+            "mean_p": 0.02038965901141578,
+            "actual": 1,
+            "observed": 0.1111111111111111
+          },
+          {
+            "outcome": "ad",
+            "label": "负/平",
+            "n": 9,
+            "mean_p": 0.04536430193701669,
+            "actual": 1,
+            "observed": 0.1111111111111111
+          },
+          {
+            "outcome": "aa",
+            "label": "负/负",
+            "n": 9,
+            "mean_p": 0.16850485568817755,
+            "actual": 2,
+            "observed": 0.2222222222222222
+          }
+        ]
+      },
+      "excluded": {},
+      "note": "半全场九分类计分：Log Loss 为主、Brier 为辅；固定占比 1/2 与开赛前最后一次竞彩半全场赔率去水隐含概率仅作对照基准，不进入任何估计或模型。回测折内带半场比分的训练行不足 300 场时整折不计分（fold_share_insufficient）；线上每日预测在同类情况下会回退到当次运行全部模型的训练行，因此低覆盖联赛的线上回退路径在回测里没有被评估。"
+    },
+    "availability_basis": "mixed",
+    "assumed_training_share": 0.9928686040292387,
+    "assumed_eval_share": 0.5555555555555556,
+    "replayed_training_share": 0.0,
+    "replayed_eval_share": 0.0,
+    "replay_delay": null,
+    "since_utc": "2026-10-06T09:03:24.373800+00:00",
+    "as_of_utc": "2026-12-01T09:03:24.373800+00:00",
+    "fold": "weekly",
+    "in_period": 45,
+    "unavailable_labels": 0,
+    "skipped": {},
+    "folds": [
+      {
+        "season": "2627",
+        "cutoff_utc": "2026-10-04T23:59:59.999999+00:00",
+        "half_life_days": 730.0,
+        "draw_calibration": true,
+        "eligible": 8,
+        "skipped": {},
+        "status": "fitted",
+        "training_games": 1580,
+        "last_available_utc": "2026-09-20T20:00:00+00:00",
+        "assumed_training_share": 1.0,
+        "replayed_training_share": 0.0,
+        "draw_offset": 0.19404563930574395,
+        "calibration_training_rows": 1580,
+        "calibration_skipped_training_rows": 0,
+        "half_share": {
+          "tier": "league",
+          "share": 0.4456651540482446,
+          "ht_matches": 1580,
+          "ht_goals": 1866,
+          "full_goals": 4187
+        },
+        "model": {
+          "n": 8,
+          "log_loss": 0.7286604389587013,
+          "brier": 0.4033465954864903,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 2,
+              "mean_p": 0.09544656703918221,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 1,
+              "mean_p": 0.18313857006118883,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 8,
+              "mean_p": 0.24683377989166008,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.3,
+              "n": 7,
+              "mean_p": 0.32919657226792837,
+              "observed": 0.2857142857142857
+            },
+            {
+              "lower": 0.4,
+              "n": 3,
+              "mean_p": 0.46010159233872455,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.5,
+              "n": 1,
+              "mean_p": 0.545840160749111,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.6,
+              "n": 1,
+              "mean_p": 0.695278463723907,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.7,
+              "n": 1,
+              "mean_p": 0.7254986493624758,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.2653638103130997,
+          "draw_rate": 0.0,
+          "draw_bias": 0.2653638103130997
+        },
+        "uniform": {
+          "n": 8,
+          "log_loss": 1.0986122886681098,
+          "brier": 0.6666666666666667,
+          "calibration": [
+            {
+              "lower": 0.3,
+              "n": 24,
+              "mean_p": 0.3333333333333333,
+              "observed": 0.3333333333333333
+            }
+          ],
+          "draw_mean": 0.3333333333333333,
+          "draw_rate": 0.0,
+          "draw_bias": 0.3333333333333333
+        },
+        "without_prior": {
+          "n": 8,
+          "log_loss": 0.7286604389587013,
+          "brier": 0.4033465954864903,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 2,
+              "mean_p": 0.09544656703918221,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 1,
+              "mean_p": 0.18313857006118883,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 8,
+              "mean_p": 0.24683377989166008,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.3,
+              "n": 7,
+              "mean_p": 0.32919657226792837,
+              "observed": 0.2857142857142857
+            },
+            {
+              "lower": 0.4,
+              "n": 3,
+              "mean_p": 0.46010159233872455,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.5,
+              "n": 1,
+              "mean_p": 0.545840160749111,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.6,
+              "n": 1,
+              "mean_p": 0.695278463723907,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.7,
+              "n": 1,
+              "mean_p": 0.7254986493624758,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.2653638103130997,
+          "draw_rate": 0.0,
+          "draw_bias": 0.2653638103130997
+        },
+        "unknown_team": {
+          "n": 0,
+          "log_loss": null,
+          "brier": null,
+          "calibration": [],
+          "draw_mean": null,
+          "draw_rate": null,
+          "draw_bias": null
+        },
+        "jc_linked": {
+          "n": 3,
+          "log_loss": 0.4717494770037243,
+          "brier": 0.22180753207829396,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 2,
+              "mean_p": 0.09544656703918221,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 1,
+              "mean_p": 0.18313857006118883,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 3,
+              "mean_p": 0.2412400991602607,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.4,
+              "n": 1,
+              "mean_p": 0.48147088529328125,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.6,
+              "n": 1,
+              "mean_p": 0.695278463723907,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.7,
+              "n": 1,
+              "mean_p": 0.7254986493624758,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.21507879615746264,
+          "draw_rate": 0.0,
+          "draw_bias": 0.21507879615746264
+        },
+        "unknown_team_share": 0.0,
+        "market": {
+          "n": 0,
+          "log_loss": null,
+          "brier": null,
+          "calibration": [],
+          "draw_mean": null,
+          "draw_rate": null,
+          "draw_bias": null
+        },
+        "paired_model": {
+          "n": 0,
+          "log_loss": null,
+          "brier": null,
+          "calibration": [],
+          "draw_mean": null,
+          "draw_rate": null,
+          "draw_bias": null
+        },
+        "closing": {
+          "n": 8,
+          "log_loss": 0.7042004875959083,
+          "brier": 0.38858830838645464,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 1,
+              "mean_p": 0.07642903018625562,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 3,
+              "mean_p": 0.14694424797227168,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 10,
+              "mean_p": 0.2768868685642977,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.3,
+              "n": 3,
+              "mean_p": 0.3333333333333333,
+              "observed": 0.3333333333333333
+            },
+            {
+              "lower": 0.4,
+              "n": 5,
+              "mean_p": 0.4462262628714046,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.7,
+              "n": 2,
+              "mean_p": 0.7413691129484647,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.2573627183434316,
+          "draw_rate": 0.0,
+          "draw_bias": 0.2573627183434316
+        },
+        "closing_paired_model": {
+          "n": 8,
+          "log_loss": 0.7286604389587013,
+          "brier": 0.4033465954864903,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 2,
+              "mean_p": 0.09544656703918221,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 1,
+              "mean_p": 0.18313857006118883,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 8,
+              "mean_p": 0.24683377989166008,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.3,
+              "n": 7,
+              "mean_p": 0.32919657226792837,
+              "observed": 0.2857142857142857
+            },
+            {
+              "lower": 0.4,
+              "n": 3,
+              "mean_p": 0.46010159233872455,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.5,
+              "n": 1,
+              "mean_p": 0.545840160749111,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.6,
+              "n": 1,
+              "mean_p": 0.695278463723907,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.7,
+              "n": 1,
+              "mean_p": 0.7254986493624758,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.2653638103130997,
+          "draw_rate": 0.0,
+          "draw_bias": 0.2653638103130997
+        },
+        "assumed_eval_share": 0.625,
+        "replayed_eval_share": 0.0,
+        "availability_basis": "mixed"
+      },
+      {
+        "season": "2627",
+        "cutoff_utc": "2026-10-11T23:59:59.999999+00:00",
+        "half_life_days": 730.0,
+        "draw_calibration": true,
+        "eligible": 1,
+        "skipped": {},
+        "status": "fitted",
+        "training_games": 1585,
+        "last_available_utc": "2026-10-11T22:30:00+00:00",
+        "assumed_training_share": 1.0,
+        "replayed_training_share": 0.0,
+        "draw_offset": 0.19369342777977377,
+        "calibration_training_rows": 1585,
+        "calibration_skipped_training_rows": 0,
+        "half_share": {
+          "tier": "league",
+          "share": 0.4454502143878037,
+          "ht_matches": 1585,
+          "ht_goals": 1870,
+          "full_goals": 4198
+        },
+        "model": {
+          "n": 1,
+          "log_loss": 1.565054992665743,
+          "brier": 0.9612524074946402,
+          "calibration": [
+            {
+              "lower": 0.2,
+              "n": 2,
+              "mean_p": 0.2487522281470372,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.5,
+              "n": 1,
+              "mean_p": 0.5024955437059256,
+              "observed": 0.0
+            }
+          ],
+          "draw_mean": 0.2884279411118553,
+          "draw_rate": 0.0,
+          "draw_bias": 0.2884279411118553
+        },
+        "uniform": {
+          "n": 1,
+          "log_loss": 1.0986122886681098,
+          "brier": 0.6666666666666667,
+          "calibration": [
+            {
+              "lower": 0.3,
+              "n": 3,
+              "mean_p": 0.3333333333333333,
+              "observed": 0.3333333333333333
+            }
+          ],
+          "draw_mean": 0.3333333333333333,
+          "draw_rate": 0.0,
+          "draw_bias": 0.3333333333333333
+        },
+        "without_prior": {
+          "n": 1,
+          "log_loss": 1.565054992665743,
+          "brier": 0.9612524074946402,
+          "calibration": [
+            {
+              "lower": 0.2,
+              "n": 2,
+              "mean_p": 0.2487522281470372,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.5,
+              "n": 1,
+              "mean_p": 0.5024955437059256,
+              "observed": 0.0
+            }
+          ],
+          "draw_mean": 0.2884279411118553,
+          "draw_rate": 0.0,
+          "draw_bias": 0.2884279411118553
+        },
+        "unknown_team": {
+          "n": 0,
+          "log_loss": null,
+          "brier": null,
+          "calibration": [],
+          "draw_mean": null,
+          "draw_rate": null,
+          "draw_bias": null
+        },
+        "jc_linked": {
+          "n": 1,
+          "log_loss": 1.565054992665743,
+          "brier": 0.9612524074946402,
+          "calibration": [
+            {
+              "lower": 0.2,
+              "n": 2,
+              "mean_p": 0.2487522281470372,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.5,
+              "n": 1,
+              "mean_p": 0.5024955437059256,
+              "observed": 0.0
+            }
+          ],
+          "draw_mean": 0.2884279411118553,
+          "draw_rate": 0.0,
+          "draw_bias": 0.2884279411118553
+        },
+        "unknown_team_share": 0.0,
+        "market": {
+          "n": 0,
+          "log_loss": null,
+          "brier": null,
+          "calibration": [],
+          "draw_mean": null,
+          "draw_rate": null,
+          "draw_bias": null
+        },
+        "paired_model": {
+          "n": 0,
+          "log_loss": null,
+          "brier": null,
+          "calibration": [],
+          "draw_mean": null,
+          "draw_rate": null,
+          "draw_bias": null
+        },
+        "closing": {
+          "n": 1,
+          "log_loss": 1.5108967120483292,
+          "brier": 0.934582587111572,
+          "calibration": [
+            {
+              "lower": 0.2,
+              "n": 2,
+              "mean_p": 0.2508090614886731,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.4,
+              "n": 1,
+              "mean_p": 0.4983818770226537,
+              "observed": 0.0
+            }
+          ],
+          "draw_mean": 0.2809061488673139,
+          "draw_rate": 0.0,
+          "draw_bias": 0.2809061488673139
+        },
+        "closing_paired_model": {
+          "n": 1,
+          "log_loss": 1.565054992665743,
+          "brier": 0.9612524074946402,
+          "calibration": [
+            {
+              "lower": 0.2,
+              "n": 2,
+              "mean_p": 0.2487522281470372,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.5,
+              "n": 1,
+              "mean_p": 0.5024955437059256,
+              "observed": 0.0
+            }
+          ],
+          "draw_mean": 0.2884279411118553,
+          "draw_rate": 0.0,
+          "draw_bias": 0.2884279411118553
+        },
+        "assumed_eval_share": 0.0,
+        "replayed_eval_share": 0.0,
+        "availability_basis": "mixed"
+      },
+      {
+        "season": "2627",
+        "cutoff_utc": "2026-10-18T23:59:59.999999+00:00",
+        "half_life_days": 730.0,
+        "draw_calibration": true,
+        "eligible": 9,
+        "skipped": {},
+        "status": "fitted",
+        "training_games": 1585,
+        "last_available_utc": "2026-10-11T22:30:00+00:00",
+        "assumed_training_share": 1.0,
+        "replayed_training_share": 0.0,
+        "draw_offset": 0.19387407335280588,
+        "calibration_training_rows": 1585,
+        "calibration_skipped_training_rows": 0,
+        "half_share": {
+          "tier": "league",
+          "share": 0.4454502143878037,
+          "ht_matches": 1585,
+          "ht_goals": 1870,
+          "full_goals": 4198
+        },
+        "model": {
+          "n": 9,
+          "log_loss": 1.260256240985116,
+          "brier": 0.7567856116792547,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 5,
+              "mean_p": 0.15907721660065222,
+              "observed": 0.6
+            },
+            {
+              "lower": 0.2,
+              "n": 10,
+              "mean_p": 0.2677148974668028,
+              "observed": 0.2
+            },
+            {
+              "lower": 0.3,
+              "n": 4,
+              "mean_p": 0.33227294332223095,
+              "observed": 0.25
+            },
+            {
+              "lower": 0.4,
+              "n": 3,
+              "mean_p": 0.4143746738390573,
+              "observed": 0.3333333333333333
+            },
+            {
+              "lower": 0.5,
+              "n": 4,
+              "mean_p": 0.5631797401968848,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.7,
+              "n": 1,
+              "mean_p": 0.7025301867350747,
+              "observed": 0.0
+            }
+          ],
+          "draw_mean": 0.26623978910552465,
+          "draw_rate": 0.0,
+          "draw_bias": 0.26623978910552465
+        },
+        "uniform": {
+          "n": 9,
+          "log_loss": 1.0986122886681098,
+          "brier": 0.6666666666666667,
+          "calibration": [
+            {
+              "lower": 0.3,
+              "n": 27,
+              "mean_p": 0.3333333333333334,
+              "observed": 0.3333333333333333
+            }
+          ],
+          "draw_mean": 0.3333333333333333,
+          "draw_rate": 0.0,
+          "draw_bias": 0.3333333333333333
+        },
+        "without_prior": {
+          "n": 9,
+          "log_loss": 1.260256240985116,
+          "brier": 0.7567856116792547,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 5,
+              "mean_p": 0.15907721660065222,
+              "observed": 0.6
+            },
+            {
+              "lower": 0.2,
+              "n": 10,
+              "mean_p": 0.2677148974668028,
+              "observed": 0.2
+            },
+            {
+              "lower": 0.3,
+              "n": 4,
+              "mean_p": 0.33227294332223095,
+              "observed": 0.25
+            },
+            {
+              "lower": 0.4,
+              "n": 3,
+              "mean_p": 0.4143746738390573,
+              "observed": 0.3333333333333333
+            },
+            {
+              "lower": 0.5,
+              "n": 4,
+              "mean_p": 0.5631797401968848,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.7,
+              "n": 1,
+              "mean_p": 0.7025301867350747,
+              "observed": 0.0
+            }
+          ],
+          "draw_mean": 0.26623978910552465,
+          "draw_rate": 0.0,
+          "draw_bias": 0.26623978910552465
+        },
+        "unknown_team": {
+          "n": 0,
+          "log_loss": null,
+          "brier": null,
+          "calibration": [],
+          "draw_mean": null,
+          "draw_rate": null,
+          "draw_bias": null
+        },
+        "jc_linked": {
+          "n": 5,
+          "log_loss": 1.282117972291618,
+          "brier": 0.7583436883366987,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 4,
+              "mean_p": 0.15293455746485204,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.2,
+              "n": 5,
+              "mean_p": 0.25890779304698947,
+              "observed": 0.2
+            },
+            {
+              "lower": 0.3,
+              "n": 1,
+              "mean_p": 0.3064778152020122,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.4,
+              "n": 1,
+              "mean_p": 0.40005120460121557,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.5,
+              "n": 3,
+              "mean_p": 0.5615545327891138,
+              "observed": 0.6666666666666666
+            },
+            {
+              "lower": 0.7,
+              "n": 1,
+              "mean_p": 0.7025301867350747,
+              "observed": 0.0
+            }
+          ],
+          "draw_mean": 0.2560197163638822,
+          "draw_rate": 0.0,
+          "draw_bias": 0.2560197163638822
+        },
+        "unknown_team_share": 0.0,
+        "market": {
+          "n": 0,
+          "log_loss": null,
+          "brier": null,
+          "calibration": [],
+          "draw_mean": null,
+          "draw_rate": null,
+          "draw_bias": null
+        },
+        "paired_model": {
+          "n": 0,
+          "log_loss": null,
+          "brier": null,
+          "calibration": [],
+          "draw_mean": null,
+          "draw_rate": null,
+          "draw_bias": null
+        },
+        "closing": {
+          "n": 9,
+          "log_loss": 1.3114731245041698,
+          "brier": 0.784338398105509,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 1,
+              "mean_p": 0.09683098591549295,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.1,
+              "n": 5,
+              "mean_p": 0.16220099930867832,
+              "observed": 0.4
+            },
+            {
+              "lower": 0.2,
+              "n": 12,
+              "mean_p": 0.25099280464201124,
+              "observed": 0.25
+            },
+            {
+              "lower": 0.4,
+              "n": 2,
+              "mean_p": 0.4526261117509678,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.5,
+              "n": 4,
+              "mean_p": 0.5416189817876886,
+              "observed": 0.25
+            },
+            {
+              "lower": 0.6,
+              "n": 2,
+              "mean_p": 0.6363033591132718,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.7,
+              "n": 1,
+              "mean_p": 0.7359154929577465,
+              "observed": 0.0
+            }
+          ],
+          "draw_mean": 0.24499565164622147,
+          "draw_rate": 0.0,
+          "draw_bias": 0.24499565164622147
+        },
+        "closing_paired_model": {
+          "n": 9,
+          "log_loss": 1.260256240985116,
+          "brier": 0.7567856116792547,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 5,
+              "mean_p": 0.15907721660065222,
+              "observed": 0.6
+            },
+            {
+              "lower": 0.2,
+              "n": 10,
+              "mean_p": 0.2677148974668028,
+              "observed": 0.2
+            },
+            {
+              "lower": 0.3,
+              "n": 4,
+              "mean_p": 0.33227294332223095,
+              "observed": 0.25
+            },
+            {
+              "lower": 0.4,
+              "n": 3,
+              "mean_p": 0.4143746738390573,
+              "observed": 0.3333333333333333
+            },
+            {
+              "lower": 0.5,
+              "n": 4,
+              "mean_p": 0.5631797401968848,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.7,
+              "n": 1,
+              "mean_p": 0.7025301867350747,
+              "observed": 0.0
+            }
+          ],
+          "draw_mean": 0.26623978910552465,
+          "draw_rate": 0.0,
+          "draw_bias": 0.26623978910552465
+        },
+        "assumed_eval_share": 0.4444444444444444,
+        "replayed_eval_share": 0.0,
+        "availability_basis": "mixed"
+      },
+      {
+        "season": "2627",
+        "cutoff_utc": "2026-10-25T23:59:59.999999+00:00",
+        "half_life_days": 730.0,
+        "draw_calibration": true,
+        "eligible": 8,
+        "skipped": {},
+        "status": "fitted",
+        "training_games": 1589,
+        "last_available_utc": "2026-10-25T21:00:00+00:00",
+        "assumed_training_share": 1.0,
+        "replayed_training_share": 0.0,
+        "draw_offset": 0.19443881393344392,
+        "calibration_training_rows": 1589,
+        "calibration_skipped_training_rows": 0,
+        "half_share": {
+          "tier": "league",
+          "share": 0.4455798479087453,
+          "ht_matches": 1589,
+          "ht_goals": 1875,
+          "full_goals": 4208
+        },
+        "model": {
+          "n": 8,
+          "log_loss": 0.5954303151380924,
+          "brier": 0.3100726197567049,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 2,
+              "mean_p": 0.0761535552534173,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 4,
+              "mean_p": 0.1540071833101554,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 8,
+              "mean_p": 0.25273460626440547,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.3,
+              "n": 3,
+              "mean_p": 0.3333333333333333,
+              "observed": 0.3333333333333333
+            },
+            {
+              "lower": 0.4,
+              "n": 2,
+              "mean_p": 0.4674242929368807,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.5,
+              "n": 2,
+              "mean_p": 0.5574065731400507,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.6,
+              "n": 1,
+              "mean_p": 0.6309569963841285,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.7,
+              "n": 2,
+              "mean_p": 0.7645842887996547,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.24348134468624708,
+          "draw_rate": 0.0,
+          "draw_bias": 0.24348134468624708
+        },
+        "uniform": {
+          "n": 8,
+          "log_loss": 1.0986122886681098,
+          "brier": 0.6666666666666667,
+          "calibration": [
+            {
+              "lower": 0.3,
+              "n": 24,
+              "mean_p": 0.3333333333333333,
+              "observed": 0.3333333333333333
+            }
+          ],
+          "draw_mean": 0.3333333333333333,
+          "draw_rate": 0.0,
+          "draw_bias": 0.3333333333333333
+        },
+        "without_prior": {
+          "n": 8,
+          "log_loss": 0.5954303151380924,
+          "brier": 0.3100726197567049,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 2,
+              "mean_p": 0.0761535552534173,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 4,
+              "mean_p": 0.1540071833101554,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 8,
+              "mean_p": 0.25273460626440547,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.3,
+              "n": 3,
+              "mean_p": 0.3333333333333333,
+              "observed": 0.3333333333333333
+            },
+            {
+              "lower": 0.4,
+              "n": 2,
+              "mean_p": 0.4674242929368807,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.5,
+              "n": 2,
+              "mean_p": 0.5574065731400507,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.6,
+              "n": 1,
+              "mean_p": 0.6309569963841285,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.7,
+              "n": 2,
+              "mean_p": 0.7645842887996547,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.24348134468624708,
+          "draw_rate": 0.0,
+          "draw_bias": 0.24348134468624708
+        },
+        "unknown_team": {
+          "n": 0,
+          "log_loss": null,
+          "brier": null,
+          "calibration": [],
+          "draw_mean": null,
+          "draw_rate": null,
+          "draw_bias": null
+        },
+        "jc_linked": {
+          "n": 3,
+          "log_loss": 0.4213036189917805,
+          "brier": 0.18484521731630457,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 1,
+              "mean_p": 0.08090315675681481,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 3,
+              "mean_p": 0.15405090575246802,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 2,
+              "mean_p": 0.23899169930075853,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.5,
+              "n": 1,
+              "mean_p": 0.5935551836675892,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.6,
+              "n": 1,
+              "mean_p": 0.6309569963841285,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.7,
+              "n": 1,
+              "mean_p": 0.7544485473325468,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.21421056483738513,
+          "draw_rate": 0.0,
+          "draw_bias": 0.21421056483738513
+        },
+        "unknown_team_share": 0.0,
+        "market": {
+          "n": 1,
+          "log_loss": 0.6007064431835734,
+          "brier": 0.3072710404676481,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 1,
+              "mean_p": 0.1994269340974212,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 1,
+              "mean_p": 0.2521489971346705,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.5,
+              "n": 1,
+              "mean_p": 0.5484240687679083,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.2521489971346705,
+          "draw_rate": 0.0,
+          "draw_bias": 0.2521489971346705
+        },
+        "paired_model": {
+          "n": 1,
+          "log_loss": 0.5216250891914577,
+          "brier": 0.25034039011963277,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 1,
+              "mean_p": 0.1675551470265975,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 1,
+              "mean_p": 0.23888966930581348,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.5,
+              "n": 1,
+              "mean_p": 0.5935551836675892,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.23888966930581348,
+          "draw_rate": 0.0,
+          "draw_bias": 0.23888966930581348
+        },
+        "closing": {
+          "n": 8,
+          "log_loss": 0.5850180871150056,
+          "brier": 0.3037694204281967,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 1,
+              "mean_p": 0.05459911460895229,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 6,
+              "mean_p": 0.14733937700151592,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 8,
+              "mean_p": 0.256874654235137,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.3,
+              "n": 2,
+              "mean_p": 0.36290155440414507,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.4,
+              "n": 1,
+              "mean_p": 0.4005167958656331,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.5,
+              "n": 3,
+              "mean_p": 0.5497365830020297,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.6,
+              "n": 1,
+              "mean_p": 0.6797691170156943,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.7,
+              "n": 1,
+              "mean_p": 0.7148659626320064,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.8,
+              "n": 1,
+              "mean_p": 0.836202656173143,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.22308664674184647,
+          "draw_rate": 0.0,
+          "draw_bias": 0.22308664674184647
+        },
+        "closing_paired_model": {
+          "n": 8,
+          "log_loss": 0.5954303151380924,
+          "brier": 0.3100726197567049,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 2,
+              "mean_p": 0.0761535552534173,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 4,
+              "mean_p": 0.1540071833101554,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 8,
+              "mean_p": 0.25273460626440547,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.3,
+              "n": 3,
+              "mean_p": 0.3333333333333333,
+              "observed": 0.3333333333333333
+            },
+            {
+              "lower": 0.4,
+              "n": 2,
+              "mean_p": 0.4674242929368807,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.5,
+              "n": 2,
+              "mean_p": 0.5574065731400507,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.6,
+              "n": 1,
+              "mean_p": 0.6309569963841285,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.7,
+              "n": 2,
+              "mean_p": 0.7645842887996547,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.24348134468624708,
+          "draw_rate": 0.0,
+          "draw_bias": 0.24348134468624708
+        },
+        "assumed_eval_share": 0.625,
+        "replayed_eval_share": 0.0,
+        "availability_basis": "mixed"
+      },
+      {
+        "season": "2627",
+        "cutoff_utc": "2026-11-01T23:59:59.999999+00:00",
+        "half_life_days": 730.0,
+        "draw_calibration": true,
+        "eligible": 10,
+        "skipped": {},
+        "status": "fitted",
+        "training_games": 1617,
+        "last_available_utc": "2026-11-01T23:30:00+00:00",
+        "assumed_training_share": 0.9857761286332715,
+        "replayed_training_share": 0.0,
+        "draw_offset": 0.1630010915866441,
+        "calibration_training_rows": 1617,
+        "calibration_skipped_training_rows": 0,
+        "half_share": {
+          "tier": "league",
+          "share": 0.4434863668142624,
+          "ht_matches": 1617,
+          "ht_goals": 1903,
+          "full_goals": 4291
+        },
+        "model": {
+          "n": 10,
+          "log_loss": 0.7746277472615346,
+          "brier": 0.4373837329781084,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 3,
+              "mean_p": 0.06969209088938165,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 5,
+              "mean_p": 0.15369148562058504,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 9,
+              "mean_p": 0.26056850933773584,
+              "observed": 0.3333333333333333
+            },
+            {
+              "lower": 0.3,
+              "n": 5,
+              "mean_p": 0.34024198452905663,
+              "observed": 0.2
+            },
+            {
+              "lower": 0.4,
+              "n": 2,
+              "mean_p": 0.4642172755081797,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.5,
+              "n": 3,
+              "mean_p": 0.5615168651110841,
+              "observed": 0.6666666666666666
+            },
+            {
+              "lower": 0.7,
+              "n": 1,
+              "mean_p": 0.7582853643354222,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.8,
+              "n": 2,
+              "mean_p": 0.8024346409294958,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.24064948633331013,
+          "draw_rate": 0.2,
+          "draw_bias": 0.040649486333310114
+        },
+        "uniform": {
+          "n": 10,
+          "log_loss": 1.0986122886681096,
+          "brier": 0.6666666666666667,
+          "calibration": [
+            {
+              "lower": 0.3,
+              "n": 30,
+              "mean_p": 0.3333333333333334,
+              "observed": 0.3333333333333333
+            }
+          ],
+          "draw_mean": 0.33333333333333337,
+          "draw_rate": 0.2,
+          "draw_bias": 0.13333333333333336
+        },
+        "without_prior": {
+          "n": 10,
+          "log_loss": 0.7746277472615346,
+          "brier": 0.4373837329781084,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 3,
+              "mean_p": 0.06969209088938165,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 5,
+              "mean_p": 0.15369148562058504,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 9,
+              "mean_p": 0.26056850933773584,
+              "observed": 0.3333333333333333
+            },
+            {
+              "lower": 0.3,
+              "n": 5,
+              "mean_p": 0.34024198452905663,
+              "observed": 0.2
+            },
+            {
+              "lower": 0.4,
+              "n": 2,
+              "mean_p": 0.4642172755081797,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.5,
+              "n": 3,
+              "mean_p": 0.5615168651110841,
+              "observed": 0.6666666666666666
+            },
+            {
+              "lower": 0.7,
+              "n": 1,
+              "mean_p": 0.7582853643354222,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.8,
+              "n": 2,
+              "mean_p": 0.8024346409294958,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.24064948633331013,
+          "draw_rate": 0.2,
+          "draw_bias": 0.040649486333310114
+        },
+        "unknown_team": {
+          "n": 0,
+          "log_loss": null,
+          "brier": null,
+          "calibration": [],
+          "draw_mean": null,
+          "draw_rate": null,
+          "draw_bias": null
+        },
+        "jc_linked": {
+          "n": 4,
+          "log_loss": 0.6911902047396474,
+          "brier": 0.3838813212594171,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 1,
+              "mean_p": 0.06270920552283914,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 2,
+              "mean_p": 0.14635781389867114,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 5,
+              "mean_p": 0.2662622916113659,
+              "observed": 0.2
+            },
+            {
+              "lower": 0.4,
+              "n": 2,
+              "mean_p": 0.4642172755081797,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.5,
+              "n": 1,
+              "mean_p": 0.5816851405976499,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.8,
+              "n": 1,
+              "mean_p": 0.8031440170089797,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.24109356879515287,
+          "draw_rate": 0.25,
+          "draw_bias": -0.008906431204847132
+        },
+        "unknown_team_share": 0.0,
+        "market": {
+          "n": 3,
+          "log_loss": 0.8665198612455355,
+          "brier": 0.5135484700916627,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 2,
+              "mean_p": 0.16725571083836044,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 4,
+              "mean_p": 0.25561760674633144,
+              "observed": 0.25
+            },
+            {
+              "lower": 0.4,
+              "n": 1,
+              "mean_p": 0.4393776824034335,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.5,
+              "n": 1,
+              "mean_p": 0.5487761617594892,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.6,
+              "n": 1,
+              "mean_p": 0.6548643071750306,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.2469393554901014,
+          "draw_rate": 0.3333333333333333,
+          "draw_bias": -0.08639397784323191
+        },
+        "paired_model": {
+          "n": 3,
+          "log_loss": 0.8485131955152481,
+          "brier": 0.491615068211968,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 1,
+              "mean_p": 0.1585688503291612,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 5,
+              "mean_p": 0.2662622916113659,
+              "observed": 0.2
+            },
+            {
+              "lower": 0.4,
+              "n": 2,
+              "mean_p": 0.4642172755081797,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.5,
+              "n": 1,
+              "mean_p": 0.5816851405976499,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.2767424992374768,
+          "draw_rate": 0.3333333333333333,
+          "draw_bias": -0.056590834095856524
+        },
+        "closing": {
+          "n": 10,
+          "log_loss": 0.740366967457305,
+          "brier": 0.4188440050752901,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 4,
+              "mean_p": 0.07302528835718262,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 4,
+              "mean_p": 0.14122178131355373,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 7,
+              "mean_p": 0.2558973872015605,
+              "observed": 0.2857142857142857
+            },
+            {
+              "lower": 0.3,
+              "n": 9,
+              "mean_p": 0.34742008781812234,
+              "observed": 0.3333333333333333
+            },
+            {
+              "lower": 0.5,
+              "n": 1,
+              "mean_p": 0.5119562903569148,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.6,
+              "n": 2,
+              "mean_p": 0.6343176134930639,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.7,
+              "n": 1,
+              "mean_p": 0.7744381261846738,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.8,
+              "n": 2,
+              "mean_p": 0.8349597885076571,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.22184951267586359,
+          "draw_rate": 0.2,
+          "draw_bias": 0.021849512675863575
+        },
+        "closing_paired_model": {
+          "n": 10,
+          "log_loss": 0.7746277472615346,
+          "brier": 0.4373837329781084,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 3,
+              "mean_p": 0.06969209088938165,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 5,
+              "mean_p": 0.15369148562058504,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 9,
+              "mean_p": 0.26056850933773584,
+              "observed": 0.3333333333333333
+            },
+            {
+              "lower": 0.3,
+              "n": 5,
+              "mean_p": 0.34024198452905663,
+              "observed": 0.2
+            },
+            {
+              "lower": 0.4,
+              "n": 2,
+              "mean_p": 0.4642172755081797,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.5,
+              "n": 3,
+              "mean_p": 0.5615168651110841,
+              "observed": 0.6666666666666666
+            },
+            {
+              "lower": 0.7,
+              "n": 1,
+              "mean_p": 0.7582853643354222,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.8,
+              "n": 2,
+              "mean_p": 0.8024346409294958,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.24064948633331013,
+          "draw_rate": 0.2,
+          "draw_bias": 0.040649486333310114
+        },
+        "assumed_eval_share": 0.6,
+        "replayed_eval_share": 0.0,
+        "availability_basis": "mixed"
+      },
+      {
+        "season": "2627",
+        "cutoff_utc": "2026-11-22T23:59:59.999999+00:00",
+        "half_life_days": 730.0,
+        "draw_calibration": true,
+        "eligible": 7,
+        "skipped": {},
+        "status": "fitted",
+        "training_games": 1628,
+        "last_available_utc": "2026-11-10T20:14:29.953697+00:00",
+        "assumed_training_share": 0.9828009828009828,
+        "replayed_training_share": 0.0,
+        "draw_offset": 0.16423031423406037,
+        "calibration_training_rows": 1628,
+        "calibration_skipped_training_rows": 0,
+        "half_share": {
+          "tier": "league",
+          "share": 0.4424860853432282,
+          "ht_matches": 1628,
+          "ht_goals": 1908,
+          "full_goals": 4312
+        },
+        "model": {
+          "n": 7,
+          "log_loss": 1.1653160113977645,
+          "brier": 0.7154990222362646,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 2,
+              "mean_p": 0.19219576610046396,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.2,
+              "n": 8,
+              "mean_p": 0.26550379539891467,
+              "observed": 0.25
+            },
+            {
+              "lower": 0.3,
+              "n": 6,
+              "mean_p": 0.33622653879792574,
+              "observed": 0.3333333333333333
+            },
+            {
+              "lower": 0.4,
+              "n": 3,
+              "mean_p": 0.45889907844027406,
+              "observed": 0.6666666666666666
+            },
+            {
+              "lower": 0.5,
+              "n": 2,
+              "mean_p": 0.5487608182496893,
+              "observed": 0.0
+            }
+          ],
+          "draw_mean": 0.2773022994407877,
+          "draw_rate": 0.2857142857142857,
+          "draw_bias": -0.008411986273497984
+        },
+        "uniform": {
+          "n": 7,
+          "log_loss": 1.0986122886681098,
+          "brier": 0.6666666666666669,
+          "calibration": [
+            {
+              "lower": 0.3,
+              "n": 21,
+              "mean_p": 0.33333333333333326,
+              "observed": 0.3333333333333333
+            }
+          ],
+          "draw_mean": 0.3333333333333333,
+          "draw_rate": 0.2857142857142857,
+          "draw_bias": 0.047619047619047616
+        },
+        "without_prior": {
+          "n": 7,
+          "log_loss": 1.1653160113977645,
+          "brier": 0.7154990222362646,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 2,
+              "mean_p": 0.19219576610046396,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.2,
+              "n": 8,
+              "mean_p": 0.26550379539891467,
+              "observed": 0.25
+            },
+            {
+              "lower": 0.3,
+              "n": 6,
+              "mean_p": 0.33622653879792574,
+              "observed": 0.3333333333333333
+            },
+            {
+              "lower": 0.4,
+              "n": 3,
+              "mean_p": 0.45889907844027406,
+              "observed": 0.6666666666666666
+            },
+            {
+              "lower": 0.5,
+              "n": 2,
+              "mean_p": 0.5487608182496893,
+              "observed": 0.0
+            }
+          ],
+          "draw_mean": 0.2773022994407877,
+          "draw_rate": 0.2857142857142857,
+          "draw_bias": -0.008411986273497984
+        },
+        "unknown_team": {
+          "n": 0,
+          "log_loss": null,
+          "brier": null,
+          "calibration": [],
+          "draw_mean": null,
+          "draw_rate": null,
+          "draw_bias": null
+        },
+        "jc_linked": {
+          "n": 2,
+          "log_loss": 1.0137696982184503,
+          "brier": 0.6068145233360724,
+          "calibration": [
+            {
+              "lower": 0.2,
+              "n": 1,
+              "mean_p": 0.27998487733730015,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.3,
+              "n": 4,
+              "mean_p": 0.3262041137871328,
+              "observed": 0.25
+            },
+            {
+              "lower": 0.4,
+              "n": 1,
+              "mean_p": 0.4151986675141686,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.30071026079450225,
+          "draw_rate": 0.0,
+          "draw_bias": 0.30071026079450225
+        },
+        "unknown_team_share": 0.0,
+        "market": {
+          "n": 2,
+          "log_loss": 0.8845570243393258,
+          "brier": 0.5143757795908434,
+          "calibration": [
+            {
+              "lower": 0.2,
+              "n": 2,
+              "mean_p": 0.25051177072671443,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.3,
+              "n": 3,
+              "mean_p": 0.3333333333333333,
+              "observed": 0.3333333333333333
+            },
+            {
+              "lower": 0.4,
+              "n": 1,
+              "mean_p": 0.49897645854657124,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.3003887825457967,
+          "draw_rate": 0.0,
+          "draw_bias": 0.3003887825457967
+        },
+        "paired_model": {
+          "n": 2,
+          "log_loss": 1.0137696982184503,
+          "brier": 0.6068145233360724,
+          "calibration": [
+            {
+              "lower": 0.2,
+              "n": 1,
+              "mean_p": 0.27998487733730015,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.3,
+              "n": 4,
+              "mean_p": 0.3262041137871328,
+              "observed": 0.25
+            },
+            {
+              "lower": 0.4,
+              "n": 1,
+              "mean_p": 0.4151986675141686,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.30071026079450225,
+          "draw_rate": 0.0,
+          "draw_bias": 0.30071026079450225
+        },
+        "closing": {
+          "n": 7,
+          "log_loss": 1.0661437512668512,
+          "brier": 0.6485058235638111,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 1,
+              "mean_p": 0.19297200714711138,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 10,
+              "mean_p": 0.25254292887205404,
+              "observed": 0.3
+            },
+            {
+              "lower": 0.3,
+              "n": 5,
+              "mean_p": 0.341921858500528,
+              "observed": 0.4
+            },
+            {
+              "lower": 0.4,
+              "n": 2,
+              "mean_p": 0.47688547178990404,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.5,
+              "n": 3,
+              "mean_p": 0.5394061560166333,
+              "observed": 0.6666666666666666
+            }
+          ],
+          "draw_mean": 0.27238491866024966,
+          "draw_rate": 0.2857142857142857,
+          "draw_bias": -0.013329367054036034
+        },
+        "closing_paired_model": {
+          "n": 7,
+          "log_loss": 1.1653160113977645,
+          "brier": 0.7154990222362646,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 2,
+              "mean_p": 0.19219576610046396,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.2,
+              "n": 8,
+              "mean_p": 0.26550379539891467,
+              "observed": 0.25
+            },
+            {
+              "lower": 0.3,
+              "n": 6,
+              "mean_p": 0.33622653879792574,
+              "observed": 0.3333333333333333
+            },
+            {
+              "lower": 0.4,
+              "n": 3,
+              "mean_p": 0.45889907844027406,
+              "observed": 0.6666666666666666
+            },
+            {
+              "lower": 0.5,
+              "n": 2,
+              "mean_p": 0.5487608182496893,
+              "observed": 0.0
+            }
+          ],
+          "draw_mean": 0.2773022994407877,
+          "draw_rate": 0.2857142857142857,
+          "draw_bias": -0.008411986273497984
+        },
+        "assumed_eval_share": 0.7142857142857143,
+        "replayed_eval_share": 0.0,
+        "availability_basis": "mixed"
+      },
+      {
+        "season": "2627",
+        "cutoff_utc": "2026-11-29T23:59:59.999999+00:00",
+        "half_life_days": 730.0,
+        "draw_calibration": true,
+        "eligible": 2,
+        "skipped": {},
+        "status": "fitted",
+        "training_games": 1634,
+        "last_available_utc": "2026-11-29T21:00:00+00:00",
+        "assumed_training_share": 0.9822521419828641,
+        "replayed_training_share": 0.0,
+        "draw_offset": 0.1572545237588904,
+        "calibration_training_rows": 1634,
+        "calibration_skipped_training_rows": 0,
+        "half_share": {
+          "tier": "league",
+          "share": 0.44233880286572685,
+          "ht_matches": 1634,
+          "ht_goals": 1914,
+          "full_goals": 4327
+        },
+        "model": {
+          "n": 2,
+          "log_loss": 0.8802922531761288,
+          "brier": 0.5362505503263237,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 3,
+              "mean_p": 0.1605432275757878,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 1,
+              "mean_p": 0.24730482122951317,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.5,
+              "n": 1,
+              "mean_p": 0.5757926298043491,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.6,
+              "n": 1,
+              "mean_p": 0.6952728662387746,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.22171873501749112,
+          "draw_rate": 0.5,
+          "draw_bias": -0.2782812649825089
+        },
+        "uniform": {
+          "n": 2,
+          "log_loss": 1.0986122886681098,
+          "brier": 0.6666666666666667,
+          "calibration": [
+            {
+              "lower": 0.3,
+              "n": 6,
+              "mean_p": 0.3333333333333333,
+              "observed": 0.3333333333333333
+            }
+          ],
+          "draw_mean": 0.3333333333333333,
+          "draw_rate": 0.5,
+          "draw_bias": -0.16666666666666669
+        },
+        "without_prior": {
+          "n": 2,
+          "log_loss": 0.8802922531761288,
+          "brier": 0.5362505503263237,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 3,
+              "mean_p": 0.1605432275757878,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 1,
+              "mean_p": 0.24730482122951317,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.5,
+              "n": 1,
+              "mean_p": 0.5757926298043491,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.6,
+              "n": 1,
+              "mean_p": 0.6952728662387746,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.22171873501749112,
+          "draw_rate": 0.5,
+          "draw_bias": -0.2782812649825089
+        },
+        "unknown_team": {
+          "n": 0,
+          "log_loss": null,
+          "brier": null,
+          "calibration": [],
+          "draw_mean": null,
+          "draw_rate": null,
+          "draw_bias": null
+        },
+        "jc_linked": {
+          "n": 2,
+          "log_loss": 0.8802922531761288,
+          "brier": 0.5362505503263237,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 3,
+              "mean_p": 0.1605432275757878,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 1,
+              "mean_p": 0.24730482122951317,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.5,
+              "n": 1,
+              "mean_p": 0.5757926298043491,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.6,
+              "n": 1,
+              "mean_p": 0.6952728662387746,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.22171873501749112,
+          "draw_rate": 0.5,
+          "draw_bias": -0.2782812649825089
+        },
+        "unknown_team_share": 0.0,
+        "market": {
+          "n": 1,
+          "log_loss": 1.634661636843472,
+          "brier": 1.1384796939568351,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 2,
+              "mean_p": 0.15449505424377794,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.6,
+              "n": 1,
+              "mean_p": 0.6910098915124442,
+              "observed": 0.0
+            }
+          ],
+          "draw_mean": 0.1950183471601787,
+          "draw_rate": 1.0,
+          "draw_bias": -0.8049816528398213
+        },
+        "paired_model": {
+          "n": 1,
+          "log_loss": 1.3971336091756816,
+          "brier": 0.9293816965120602,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 1,
+              "mean_p": 0.17690254896613772,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 1,
+              "mean_p": 0.24730482122951317,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.5,
+              "n": 1,
+              "mean_p": 0.5757926298043491,
+              "observed": 0.0
+            }
+          ],
+          "draw_mean": 0.24730482122951317,
+          "draw_rate": 1.0,
+          "draw_bias": -0.7526951787704869
+        },
+        "closing": {
+          "n": 0,
+          "log_loss": null,
+          "brier": null,
+          "calibration": [],
+          "draw_mean": null,
+          "draw_rate": null,
+          "draw_bias": null
+        },
+        "closing_paired_model": {
+          "n": 0,
+          "log_loss": null,
+          "brier": null,
+          "calibration": [],
+          "draw_mean": null,
+          "draw_rate": null,
+          "draw_bias": null
+        },
+        "assumed_eval_share": 0.0,
+        "replayed_eval_share": 0.0,
+        "availability_basis": "mixed"
+      }
+    ],
+    "seasons": {
+      "2627": {
+        "model": {
+          "n": 45,
+          "log_loss": 0.9147591389568466,
+          "brier": 0.5318779604586905,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 7,
+              "mean_p": 0.07889664532190628,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 20,
+              "mean_p": 0.16145160146681442,
+              "observed": 0.2
+            },
+            {
+              "lower": 0.2,
+              "n": 46,
+              "mean_p": 0.25842722366676263,
+              "observed": 0.1956521739130435
+            },
+            {
+              "lower": 0.3,
+              "n": 25,
+              "mean_p": 0.3340814773838904,
+              "observed": 0.28
+            },
+            {
+              "lower": 0.4,
+              "n": 13,
+              "mean_p": 0.45103147467263754,
+              "observed": 0.6923076923076923
+            },
+            {
+              "lower": 0.5,
+              "n": 14,
+              "mean_p": 0.5552666195114041,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.6,
+              "n": 3,
+              "mean_p": 0.67383610878227,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.7,
+              "n": 5,
+              "mean_p": 0.7430965556064564,
+              "observed": 0.8
+            },
+            {
+              "lower": 0.8,
+              "n": 2,
+              "mean_p": 0.8024346409294958,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.25658657138910995,
+          "draw_rate": 0.1111111111111111,
+          "draw_bias": 0.14547546027799885
+        },
+        "uniform": {
+          "n": 45,
+          "log_loss": 1.0986122886681096,
+          "brier": 0.6666666666666669,
+          "calibration": [
+            {
+              "lower": 0.3,
+              "n": 135,
+              "mean_p": 0.3333333333333332,
+              "observed": 0.3333333333333333
+            }
+          ],
+          "draw_mean": 0.33333333333333337,
+          "draw_rate": 0.1111111111111111,
+          "draw_bias": 0.22222222222222227
+        },
+        "without_prior": {
+          "n": 45,
+          "log_loss": 0.9147591389568466,
+          "brier": 0.5318779604586905,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 7,
+              "mean_p": 0.07889664532190628,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 20,
+              "mean_p": 0.16145160146681442,
+              "observed": 0.2
+            },
+            {
+              "lower": 0.2,
+              "n": 46,
+              "mean_p": 0.25842722366676263,
+              "observed": 0.1956521739130435
+            },
+            {
+              "lower": 0.3,
+              "n": 25,
+              "mean_p": 0.3340814773838904,
+              "observed": 0.28
+            },
+            {
+              "lower": 0.4,
+              "n": 13,
+              "mean_p": 0.45103147467263754,
+              "observed": 0.6923076923076923
+            },
+            {
+              "lower": 0.5,
+              "n": 14,
+              "mean_p": 0.5552666195114041,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.6,
+              "n": 3,
+              "mean_p": 0.67383610878227,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.7,
+              "n": 5,
+              "mean_p": 0.7430965556064564,
+              "observed": 0.8
+            },
+            {
+              "lower": 0.8,
+              "n": 2,
+              "mean_p": 0.8024346409294958,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.25658657138910995,
+          "draw_rate": 0.1111111111111111,
+          "draw_bias": 0.14547546027799885
+        },
+        "unknown_team": {
+          "n": 0,
+          "log_loss": null,
+          "brier": null,
+          "calibration": [],
+          "draw_mean": null,
+          "draw_rate": null,
+          "draw_bias": null
+        },
+        "jc_linked": {
+          "n": 20,
+          "log_loss": 0.860384443192905,
+          "brier": 0.4897292264862195,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 4,
+              "mean_p": 0.08362637408950459,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 13,
+              "mean_p": 0.15625960213097745,
+              "observed": 0.15384615384615385
+            },
+            {
+              "lower": 0.2,
+              "n": 19,
+              "mean_p": 0.25538675127552446,
+              "observed": 0.21052631578947367
+            },
+            {
+              "lower": 0.3,
+              "n": 5,
+              "mean_p": 0.3222588540701087,
+              "observed": 0.2
+            },
+            {
+              "lower": 0.4,
+              "n": 5,
+              "mean_p": 0.445031061685005,
+              "observed": 0.6
+            },
+            {
+              "lower": 0.5,
+              "n": 7,
+              "mean_p": 0.5625988708775507,
+              "observed": 0.5714285714285714
+            },
+            {
+              "lower": 0.6,
+              "n": 3,
+              "mean_p": 0.67383610878227,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.7,
+              "n": 3,
+              "mean_p": 0.7274924611433659,
+              "observed": 0.6666666666666666
+            },
+            {
+              "lower": 0.8,
+              "n": 1,
+              "mean_p": 0.8031440170089797,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.24328134363602044,
+          "draw_rate": 0.1,
+          "draw_bias": 0.14328134363602044
+        },
+        "unknown_team_share": 0.0,
+        "market": {
+          "n": 7,
+          "log_loss": 0.9434345303489005,
+          "brier": 0.5735925291258798,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 5,
+              "mean_p": 0.1685856928523396,
+              "observed": 0.2
+            },
+            {
+              "lower": 0.2,
+              "n": 7,
+              "mean_p": 0.25366328079620365,
+              "observed": 0.14285714285714285
+            },
+            {
+              "lower": 0.3,
+              "n": 3,
+              "mean_p": 0.3333333333333333,
+              "observed": 0.3333333333333333
+            },
+            {
+              "lower": 0.4,
+              "n": 2,
+              "mean_p": 0.46917707047500234,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.5,
+              "n": 2,
+              "mean_p": 0.5486001152636988,
+              "observed": 0.5
+            },
+            {
+              "lower": 0.6,
+              "n": 2,
+              "mean_p": 0.6729370993437374,
+              "observed": 0.5
+            }
+          ],
+          "draw_mean": 0.25553756797953525,
+          "draw_rate": 0.2857142857142857,
+          "draw_bias": -0.030176717734750447
+        },
+        "paired_model": {
+          "n": 7,
+          "log_loss": 0.9274053830499691,
+          "brier": 0.5525994768485346,
+          "calibration": [
+            {
+              "lower": 0.1,
+              "n": 3,
+              "mean_p": 0.1676755154406321,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.2,
+              "n": 8,
+              "mean_p": 0.26218635324118206,
+              "observed": 0.25
+            },
+            {
+              "lower": 0.3,
+              "n": 4,
+              "mean_p": 0.3262041137871328,
+              "observed": 0.25
+            },
+            {
+              "lower": 0.4,
+              "n": 3,
+              "mean_p": 0.447877739510176,
+              "observed": 0.6666666666666666
+            },
+            {
+              "lower": 0.5,
+              "n": 3,
+              "mean_p": 0.5836776513565294,
+              "observed": 0.6666666666666666
+            }
+          ],
+          "draw_mean": 0.2739775014052517,
+          "draw_rate": 0.2857142857142857,
+          "draw_bias": -0.01173678430903402
+        },
+        "closing": {
+          "n": 43,
+          "log_loss": 0.89522277590033,
+          "brier": 0.5176853678204172,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 7,
+              "mean_p": 0.07428004059134732,
+              "observed": 0.14285714285714285
+            },
+            {
+              "lower": 0.1,
+              "n": 19,
+              "mean_p": 0.15230174394055943,
+              "observed": 0.10526315789473684
+            },
+            {
+              "lower": 0.2,
+              "n": 49,
+              "mean_p": 0.25824711627218405,
+              "observed": 0.1836734693877551
+            },
+            {
+              "lower": 0.3,
+              "n": 19,
+              "mean_p": 0.3453785890354753,
+              "observed": 0.3684210526315789
+            },
+            {
+              "lower": 0.4,
+              "n": 11,
+              "mean_p": 0.4535502867570049,
+              "observed": 0.6363636363636364
+            },
+            {
+              "lower": 0.5,
+              "n": 11,
+              "mean_p": 0.5405327667785144,
+              "observed": 0.5454545454545454
+            },
+            {
+              "lower": 0.6,
+              "n": 5,
+              "mean_p": 0.6442022124456732,
+              "observed": 0.8
+            },
+            {
+              "lower": 0.7,
+              "n": 5,
+              "mean_p": 0.7415915615342713,
+              "observed": 0.8
+            },
+            {
+              "lower": 0.8,
+              "n": 3,
+              "mean_p": 0.8353740777294858,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.24313143004060273,
+          "draw_rate": 0.09302325581395349,
+          "draw_bias": 0.15010817422664924
+        },
+        "closing_paired_model": {
+          "n": 43,
+          "log_loss": 0.9163622499233915,
+          "brier": 0.5316745841857774,
+          "calibration": [
+            {
+              "lower": 0.0,
+              "n": 7,
+              "mean_p": 0.07889664532190628,
+              "observed": 0.0
+            },
+            {
+              "lower": 0.1,
+              "n": 17,
+              "mean_p": 0.16161190274170148,
+              "observed": 0.23529411764705882
+            },
+            {
+              "lower": 0.2,
+              "n": 45,
+              "mean_p": 0.2586743881653682,
+              "observed": 0.17777777777777778
+            },
+            {
+              "lower": 0.3,
+              "n": 25,
+              "mean_p": 0.3340814773838904,
+              "observed": 0.28
+            },
+            {
+              "lower": 0.4,
+              "n": 13,
+              "mean_p": 0.45103147467263754,
+              "observed": 0.6923076923076923
+            },
+            {
+              "lower": 0.5,
+              "n": 13,
+              "mean_p": 0.553687695642716,
+              "observed": 0.5384615384615384
+            },
+            {
+              "lower": 0.6,
+              "n": 2,
+              "mean_p": 0.6631177300540178,
+              "observed": 1.0
+            },
+            {
+              "lower": 0.7,
+              "n": 5,
+              "mean_p": 0.7430965556064564,
+              "observed": 0.8
+            },
+            {
+              "lower": 0.8,
+              "n": 2,
+              "mean_p": 0.8024346409294958,
+              "observed": 1.0
+            }
+          ],
+          "draw_mean": 0.2582083312203481,
+          "draw_rate": 0.09302325581395349,
+          "draw_bias": 0.1651850754063946
+        },
+        "complete": false,
+        "skipped": {},
+        "in_period": 45,
+        "unavailable_labels": 0
+      }
+    },
+    "closing_note": "收盘价是赛前最后报价，由出版方赛后发布，仅作参照上限"
+  },
+  "strict_backtest": null,
+  "smoke_backtest_since_utc": "2026-10-06T09:03:24.373800+00:00",
+  "smoke_backtest_is_p2_evidence": false
+}
