@@ -228,7 +228,7 @@ def daily_database(tmp_path, monkeypatch):
     return path, now
 
 
-def test_daily_only_previous_beijing_day_finished_linked_games_and_explicit_sale_links(
+def test_daily_all_past_finished_linked_games_and_explicit_sale_links(
     daily_database,
 ):
     from zucai.stats_schedule import match_units
@@ -237,8 +237,8 @@ def test_daily_only_previous_beijing_day_finished_linked_games_and_explicit_sale
     selection = plan("39", "2026", "statistics,events,lineups,players", now)
     rows = list(match_units(database, selection, now, daily=True))
     historical = [row for row, context in rows if row["phase"] == "history"]
-    assert len(historical) == 8
-    assert {row["fixture_id"] for row in historical} == {"201", "202"}
+    assert len(historical) == 16
+    assert {row["fixture_id"] for row in historical} == {"201", "202", "203", "204"}
     assert {row["endpoint"] for row in historical} == {"statistics", "events", "lineups", "players"}
     pregame = [row for row, context in rows if row["phase"] == "pregame"]
     assert {row["fixture_id"] for row in pregame if not row.get("missed")} == {"301", "302", "303"}

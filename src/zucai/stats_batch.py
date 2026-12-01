@@ -5,18 +5,20 @@ import json
 import logging
 import os
 import shutil
+import sqlite3
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from zucai.cloud_apis import failure_reason
 from zucai.cloud_feeds import MANIFEST, archive_info, daily_collection, export_feeds
-from zucai.sources.apif_stats import instant
+from zucai.sources.apif_stats import instant, parse_endpoint
 from zucai.sources.base import RawStore, _atomic_write
 from zucai.sources.football_data import CONFIG_ROOT, FootballDataCoUk
 from zucai.sources.sporttery import BEIJING
 from zucai.stats_client import LineupWindowMissed, StatsClient, StatsStopped
 from zucai.stats_context import refresh_context
+from zucai.stats_failures import add_issue, reason_code
 from zucai.stats_identity import reconcile_fd_aliases
 from zucai.stats_probe import parse_response
 from zucai.stats_release import publish_raw
@@ -36,6 +38,23 @@ from zucai.stats_schedule import (
 from zucai.stats_storage import ingest_apif, ingest_fd, link_archive
 
 LOG = logging.getLogger(__name__)
+
+
+def _complete_xg(database):
+    """Latest stored sides, including genuine zeroes, reopen legacy partial `ok` units."""
+    latest = {}
+    with sqlite3.connect(database) as db:
+        for fixture, side, value in db.execute(
+            "SELECT provider_fixture_id,side,value FROM match_stats "
+            "WHERE provider='apif' AND endpoint='statistics' AND stat_key='expected_goals' "
+            "ORDER BY provider_fixture_id,side,version DESC"
+        ):
+            latest.setdefault((fixture, side), value)
+    return {
+        fixture
+        for fixture, _ in latest
+        if all(latest.get((fixture, side)) is not None for side in ("home", "away"))
+    }
 
 
 def save_json(path, value):
@@ -148,6 +167,14 @@ def collect_batch(
             store=RawStore(raw_root), quota_path=quota_path, max_requests=max_requests
         )
         stopped = False
+        complete_xg = set()
+        stage = "collection"
+        if daily and "statistics" in selection["endpoints"]:
+            from zucai.predict.experiments.parallel import XG_WINDOWS
+
+            xg_leagues = set(XG_WINDOWS)
+        else:
+            xg_leagues = set()
 
         def location(path):
             relative = Path(path).relative_to(raw_root).as_posix()
@@ -155,13 +182,30 @@ def collect_batch(
 
         def handle(item, context=None):
             nonlocal stopped
+            if daily and stopped:
+                return  # Unattempted work remains discoverable; do not grow an unbounded cursor.
+            old = cursor["records"].get(item["key"], {})
+            needs_xg = (
+                daily
+                and item["endpoint"] == "statistics"
+                and item["league"] in xg_leagues
+                and item["season"] >= 2024
+            )
+            if needs_xg and old.get("outcome") == "ok" and item["fixture_id"] not in complete_xg:
+                record(cursor, item, "pending", now, reason="XG_MISSING")
             if item["key"] not in cursor["records"]:
                 record(cursor, item, "pending", now)
-            if not due(item, cursor, now):
+            if not due(item, cursor, now, daily=daily):
                 return
             reason = unsupported(item, cursor, context)
             if reason:
                 record(cursor, item, "unsupported", now, reason=reason)
+                if (
+                    f"{item['league_id']}:{item['season']}:*" in cursor["unsupported"]
+                    or f"{item['league_id']}:{item['season']}:{item['endpoint']}"
+                    in cursor["unsupported"]
+                ):
+                    add_issue(report, item["provider"], item["endpoint"], "AUTHORIZATION_DENIED")
                 return
             if item.get("missed"):
                 record(cursor, item, "missed", now, reason="本班未处于开球前 60–30 分钟窗口")
@@ -173,6 +217,7 @@ def collect_batch(
                 record(
                     cursor, item, "error", now, reason="索引缺少已归档 fixture 上下文；先运行 index"
                 )
+                add_issue(report, item["provider"], endpoint, "FIXTURE_CONTEXT_MISSING")
                 return
             if (
                 endpoint in ("statistics", "events", "lineups", "players")
@@ -180,6 +225,7 @@ def collect_batch(
                 and context["fixture"]["status"]["short"] not in {"FT", "AET", "PEN"}
             ):
                 record(cursor, item, "error", now, reason="完赛 fixture 状态尚未取得，不推断 FT")
+                add_issue(report, item["provider"], endpoint, "FIXTURE_NOT_FINISHED")
                 return
             count, page_count = source.request_count, len(source.pages)
             path, metadata = None, {}
@@ -210,6 +256,8 @@ def collect_batch(
                         raw_location=location(path),
                         rejected_rows=result.get("rejected", 0),
                     )
+                    if daily and result.get("rejected"):
+                        add_issue(report, "fd", "fd", "INGEST_REJECTED")
                 else:
                     name = "fixtures" if endpoint == "index" else endpoint
                     path = source.fetch(
@@ -276,6 +324,34 @@ def collect_batch(
                             parsed.update(
                                 outcome="error", reason="技术行解析或身份校验拒绝，详见审计"
                             )
+                        elif needs_xg and parsed["outcome"] == "ok":
+                            rows = parse_endpoint(
+                                path.read_bytes(),
+                                endpoint=endpoint,
+                                fixture=context,
+                                captured_utc=metadata["fetched_at_utc"],
+                            )
+                            sides = {
+                                row["side"]
+                                for row in rows
+                                if row.get("stat_key") == "expected_goals"
+                                and row["value"] is not None
+                            }
+                            if sides == {"home", "away"}:
+                                complete_xg.add(item["fixture_id"])
+                            else:
+                                parsed.update(outcome="empty", reason="XG_MISSING")
+                    if parsed["outcome"] == "error":
+                        add_issue(report, "apif", endpoint, "RESPONSE_INVALID")
+                    elif parsed["outcome"] == "unsupported":
+                        add_issue(report, "apif", endpoint, "AUTHORIZATION_DENIED")
+                    elif daily and parsed["outcome"] == "empty":
+                        add_issue(
+                            report,
+                            "apif",
+                            endpoint,
+                            "XG_MISSING" if parsed["reason"] == "XG_MISSING" else "RESPONSE_EMPTY",
+                        )
                     record(
                         cursor,
                         item,
@@ -298,6 +374,7 @@ def collect_batch(
                 stopped = True
                 report["status"] = "partial"
                 report["errors"].append(str(exc))
+                add_issue(report, item["provider"], endpoint, reason_code(exc))
                 if source.request_count > count:
                     record(
                         cursor,
@@ -341,16 +418,45 @@ def collect_batch(
                 )
                 report["status"] = "partial"
                 report["errors"].append(f"{item['key']}: {failure_reason(exc)}")
+                add_issue(
+                    report,
+                    item["provider"],
+                    endpoint,
+                    reason_code(exc, "fd_raw" if endpoint == "fd" else "collection"),
+                )
 
         try:
+            stage = "restore_rows"
             if original.get("technical_data", {}).get("version") in (2, 3):
                 restore_rows(staged, archive, release=release, shard_cache=shard_cache)
+            if xg_leagues:
+                complete_xg = _complete_xg(staged)
+                # Reopen old `ok` statistics before queue ordering, so missing
+                # xG is retried alongside other unfinished work under the same cap.
+                for entry in list(cursor["records"].values()):
+                    item = entry["unit"]
+                    if (
+                        entry["outcome"] == "ok"
+                        and item["endpoint"] == "statistics"
+                        and item["league"] in xg_leagues
+                        and item["league_id"] in selection["leagues"]
+                        and item["season"] in selection["seasons"]
+                        and item["season"] >= 2024
+                        and item["fixture_id"] not in complete_xg
+                    ):
+                        record(cursor, item, "pending", now, reason="XG_MISSING")
+            stage = "collection"
             report["identity"] = reconcile_fd_aliases(staged, run_id)
             if daily:
                 from zucai.stats_captured_fd import ingest_captured_files
 
+                stage = "fd_raw"
                 cached = ingest_captured_files(staged, raw_root, selection, now, cursor, location)
                 report.update(cached)
+                if cached.get("rejected_rows"):
+                    add_issue(report, "fd", "fd", "INGEST_REJECTED")
+                if cached.get("unavailable_files"):
+                    add_issue(report, "fd", "fd", "FD_RAW_UNAVAILABLE")
             if not daily:
                 for item, _ in resume_units(
                     ((row, None) for row in index_units(selection)), cursor, resume
@@ -360,9 +466,11 @@ def collect_batch(
                     ((row, None) for row in fd_units(selection)), cursor, resume
                 ):
                     handle(item)
+            stage = "context_refresh"
             report["context_updates"] = refresh_context(staged, raw_root, location)
+            stage = "collection"
             for item, context in resume_units(
-                match_units(staged, selection, now, daily=daily), cursor, resume
+                match_units(staged, selection, now, daily=daily), cursor, resume, daily=daily
             ):
                 handle(item, context)
             injuries = list(injury_units(selection, now=now if daily else None))
@@ -381,8 +489,10 @@ def collect_batch(
             report["requests"] = source.request_count
             report["remaining_quota"] = source.quota.describe()["remaining_quota"]
             source.session.close()
-            if any(row["outcome"] == "error" for row in cursor["records"].values()):
+            if not daily and any(row["outcome"] == "error" for row in cursor["records"].values()):
                 report["status"] = "partial"
+                if not report.get("reason_codes"):
+                    add_issue(report, "all", "all", "COLLECTION_FAILED")
             summary = coverage(cursor, now)
             from zucai.stats_availability import annotate_coverage
 
@@ -405,6 +515,7 @@ def collect_batch(
                 or report["identity"]["merged_teams"]
                 or previous is None
             ):
+                stage = "archive_upload"
                 raw_archives = []
                 if raw_root.exists() and any(path.is_file() for path in raw_root.rglob("*")):
                     raw = publish_raw(raw_root, assets, release=release, tag=tag, run_id=run_id)
@@ -425,6 +536,7 @@ def collect_batch(
             feed = root / "feed"
             feed.mkdir()
             collection = {**original.get("collection", {}), "stats": report}
+            stage = "archive_validation"
             meta = export_feeds(
                 staged,
                 feed,
@@ -443,6 +555,14 @@ def collect_batch(
             # Name the kind of failure in the run log. Only the class name: the text of a
             # request error can carry a signed download address.
             LOG.warning("技术归档失败，错误类型：%s", type(exc).__name__)
+            if stage == "archive_upload" and isinstance(exc, ValueError):
+                from zucai.stats_release import ReleaseHttpError
+
+                if not isinstance(exc, ReleaseHttpError):
+                    stage = "archive_validation"
+            add_issue(
+                report, "fd" if stage == "fd_raw" else "archive", stage, reason_code(exc, stage)
+            )
             _copy_evidence(raw_root, database.parent / "raw")
             _copy_evidence(assets, database.parent / "stats_assets")
             report.update(

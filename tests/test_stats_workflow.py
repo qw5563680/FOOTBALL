@@ -189,16 +189,16 @@ def test_stats_publish_preserves_charged_quota_after_collector_failure(outcome, 
     "mode,slot,expected",
     [
         ("apis", "late", True),
-        ("apis", "early", False),
+        ("apis", "early", True),
         ("verify", "late", False),
         ("backfill", "late", False),
         ("relink-jc", "late", False),
-        ("apis", "", False),
+        ("apis", "", True),
     ],
 )
-def test_daily_stats_only_runs_after_normal_late_collection(mode, slot, expected):
+def test_daily_stats_runs_after_normal_collection_in_either_slot(mode, slot, expected):
     job = jobs()["apis"]
-    daily = step("Collect late technical data", job)
+    daily = step("Collect technical data", job)
     assert (
         bool(
             evaluate(
@@ -385,7 +385,7 @@ def test_windows_sporttery_does_not_validate_unused_dispatch_options():
 
 
 def test_daily_shell_reuses_existing_workdir_and_passes_fixed_budget(tmp_path):
-    daily = step("Collect late technical data", jobs()["apis"])
+    daily = step("Collect technical data", jobs()["apis"])
     recorder = tmp_path / "python"
     recorder.write_text('#!/bin/bash\nprintf "%s\\0" "$@" > "$CAPTURE_ARGS"\n')
     recorder.chmod(0o755)

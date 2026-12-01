@@ -990,6 +990,12 @@ captured/available 保留，不改写库中历史行。captured 行仍要求捕�
 本任务无新的真实HTTP/robots权限核验；请求端点、路径和频率沿本节已记录的T30/T32结论，
 开发环境没有读取正式key或触发Actions。真实captured覆盖与连续前瞻结果由审查者后续回填。
 
+T107 用 #328 的 FD 原件重放时发现，留档的 HTTP 302 空响应排在 HTTP 200 CSV 之前，旧每日入库因此提前退出。
+新版保留跳转原件，复用同班通过 URL、状态、SHA 与 sidecar 校验的最终文件，沿用文件的真实采集 UTC。
+API-Football 则按已关联完赛比赛分班补取，旧班缺口在后续班次继续排队，每班上限仍为 300 次。
+身份和终场状态需由现有归档证据确认。数据来源、统计口径和实验特征截点沿用本节约定。
+[离线复现与三个周末逐场缺口](../reports/t107-stats-collection/README.md)。
+
 T32 使用 `data/api_football/stats_coverage.json` 的初始 unsupported 规则：players 对 3/848 **资格赛**、
 芬超 244 的 2022/2024、韩职 292 的 2024；injuries 对 98/292/169/94/848。这些是探测空响应的
 调度依据，不是永久权限结论；不排除 3/848 联赛阶段的 players。T31 没有实现 injuries 入库。

@@ -15,6 +15,7 @@ def ingest_captured_files(database, raw_root, selection, now, cursor, location):
     if "fd" not in selection["endpoints"]:
         return result
     leagues = read_json(LEAGUES_PATH)
+    observed, successful = set(), set()
     for path in sorted((raw_root / "football-data-co-uk").rglob("*.csv")):
         meta = json.loads(path.with_suffix(path.suffix + ".meta.json").read_bytes())
         scope = re.fullmatch(
@@ -26,6 +27,12 @@ def ingest_captured_files(database, raw_root, selection, now, cursor, location):
         season, code = scope.groups()
         if code not in selection["fd_codes"] or 2000 + int(season[:2]) not in selection["seasons"]:
             continue
+        observed.add((code, season))
+        if meta.get("status_code") != 200:
+            # RawStore preserves every redirect hop. A redirect is evidence of
+            # transport, never a CSV; retain it and use its later HTTP200 original.
+            continue
+        successful.add((code, season))
         item = unit(
             "fd",
             code,
@@ -53,4 +60,6 @@ def ingest_captured_files(database, raw_root, selection, now, cursor, location):
             raw_sha256=meta["sha256"],
             raw_location=location(path),
         )
+    if observed - successful:
+        result["unavailable_files"] = len(observed - successful)
     return result

@@ -114,6 +114,10 @@ jobs:
     timeout-minutes: 60
     outputs:
       slot: ${{ steps.collect.outputs.slot }}
+      stats_apif_status: ${{ steps.collect_apif_stats.outputs.status || steps.collect_apif_stats.outcome }}
+      stats_apif_reason_codes: ${{ steps.collect_apif_stats.outputs.reason_codes }}
+      stats_fd_status: ${{ steps.collect_fd_stats.outputs.status || steps.collect_fd_stats.outcome }}
+      stats_fd_reason_codes: ${{ steps.collect_fd_stats.outputs.reason_codes }}
     env:
       ZUCAI_GITHUB_RESERVE: '25'
       WORK_DIR: work-apis-${{ github.run_id }}-${{ github.run_attempt }}
@@ -340,8 +344,9 @@ jobs:
           mkdir "$WORK_DIR"
           cd "$WORK_DIR"
           python -m zucai.cloud_feeds backfill --relink-jc --archive ../cloud-data --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-      - name: Collect late technical data from linked fixtures
-        if: ${{ env.FEED_MODE == 'apis' && steps.collect.outputs.slot == 'late' }}
+      - name: Collect technical data from linked fixtures
+        id: collect_apif_stats
+        if: ${{ env.FEED_MODE == 'apis' }}
         continue-on-error: true
         env:
           API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
@@ -350,6 +355,7 @@ jobs:
           cd "$WORK_DIR"
           python -m zucai.cloud_stats daily --archive ../cloud-data --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --max-requests 300
       - name: Preserve captured statistics from already downloaded fd files
+        id: collect_fd_stats
         if: ${{ env.FEED_MODE == 'apis' }}
         continue-on-error: true
         env:
@@ -995,7 +1001,7 @@ jobs:
       contents: write
       issues: write
       actions: read
-    needs: [schedule-gate, scoreboard, sporttery]
+    needs: [schedule-gate, apis, scoreboard, sporttery]
     # Report the available frozen state even if upstream work failed; never rescore here.
     if: ${{ !cancelled() && (needs.schedule-gate.result != 'success' || needs.schedule-gate.outputs.run_early != 'false') && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.operation == 'daily' || inputs.operation == 'predict' || inputs.operation == 'scoreboard' || inputs.operation == 'digest'))) }}
     runs-on: ubuntu-latest
@@ -1034,6 +1040,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SPORTTERY_STATUS: ${{ needs.sporttery.result }}
           SPORTTERY_PUBLISH_STATUS: ${{ needs.sporttery.outputs.publish_status }}
+          STATS_APIF_STATUS: ${{ needs.apis.outputs.stats_apif_status }}
+          STATS_APIF_REASON_CODES: ${{ needs.apis.outputs.stats_apif_reason_codes }}
+          STATS_FD_STATUS: ${{ needs.apis.outputs.stats_fd_status }}
+          STATS_FD_REASON_CODES: ${{ needs.apis.outputs.stats_fd_reason_codes }}
         run: python -m zucai.daily_digest --archive cloud-data --out cloud-data/daily --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --jc-sync-status "$SPORTTERY_STATUS" --jc-sync-run-id "$GITHUB_RUN_ID" --require-notified-history
       - name: Publish daily Markdown
         if: ${{ !env.DIGEST_DATE && !env.DIGEST_VERSION }}

@@ -66,12 +66,12 @@ def test_late_stats_export_keeps_current_failures_and_excludes_history(batch, ca
             cursor = json.loads((database.parent / "state/stats_backfill_cursor.json").read_bytes())
             assert {row["outcome"] for row in cursor["records"].values()} == {"error"}
         else:
-            if case == "backfill":
-                register(http, 102)
-                register(http, 103)
+            # T107 daily also collects unfinished historical statistics work.
+            register(http, 102)
+            register(http, 103)
             result = run_stats(batch, run_id="late-stats", daily=case != "backfill")
             assert result["status"] == "complete"
-            assert len(http.calls) == (2 if case == "backfill" else 0)
+            assert len(http.calls) == 2
     assert not result.get("archive_failed"), result
     after = archive_info(archive)
     assert all(after["collection"][source] == row for source, row in {**daily, **history}.items())
