@@ -58,3 +58,9 @@ T32（原件与游标）、T33（特征层与实验框架）、T34a（可知时�
 
 ## 完成标准
 pytest / ruff 通过；PR 描述给出全部指标表与结论（含「无改善」）；审查记录归档。
+
+
+## 增补（2026-12-01）
+
+v2 协议（`docs/experiments/T38-evaluation-protocol.json`，`t38-injuries-v2`）不再执行：宿主 `dc-sot-v1` 自 11-09 起停摆，评估截止 2026-07-01 也不现实。
+伤停进模型改由 `docs/research/2026-12-01-prematch-facts-mainline.md` 的主线负责，回放协议见 T110。本单的采集表与特征代码保留，由 T112 修通读取。
