@@ -160,6 +160,7 @@ def open_national_fixtures(session, now, schedule=None):
                 or row.get("mapping") != "matched"
                 or not row.get("match_id")
                 or row.get("kickoff_basis") == "placeholder"
+                or not row.get("kickoff_utc")
             ):
                 continue
             if row["league"] != NATIONS_LEAGUE and issue.issue_no not in in_line:
