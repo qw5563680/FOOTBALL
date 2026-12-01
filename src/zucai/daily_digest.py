@@ -42,6 +42,7 @@ from zucai.digest_views import (
     market_status_section,
     pending_sections,
     review_sections,
+    training_failure_lines,
 )
 from zucai.digest_watchdog import header_line as watchdog_line
 from zucai.digest_watchdog import read as read_watchdog
@@ -614,6 +615,7 @@ def generate(
         "",
         watchdog_line(watchdog),
         "",
+        *training_failure_lines((manifest or {}).get("runs", {}).get(run_id), at),
         *coverage_header,
         f"本日第 {update} 次更新；本次 run ID：{_text(run_id)}；摘要生成 UTC：{at.isoformat()}。",
         *header_lines(

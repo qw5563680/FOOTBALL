@@ -13,8 +13,8 @@ from sqlalchemy import or_, select, text
 from zucai.cup_history import PROVISIONAL, coverage_lines, history_metrics
 from zucai.db import get_engine, session_scope
 from zucai.league_registry import daily_codes, provider_config, provider_entries
-from zucai.models import Match, Team
-from zucai.sources import jc_counterpart
+from zucai.models import Match, Result, SfcIssue, SfcIssueMatch, Team
+from zucai.sources import fd_counterpart, jc_counterpart
 from zucai.sources.api_football import LEAGUES as APIF_LEAGUES
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
 from zucai.sources.apif_command import ALIASES
@@ -153,10 +153,74 @@ def _daily_domestic_leagues():
     }
 
 
+def _sfc_projection(session, match, game, pair):
+    """An evidenced, empty SFC list row is not a second historical fixture."""
+    if not (
+        match.source == "c500"
+        and match.match_id.startswith("c500:")
+        and match.status == "scheduled"
+        and match.league == game.league
+        and (match.home_team_id, match.away_team_id) == pair
+        and _utc(match.kickoff_utc) == _utc(game.kickoff_utc)
+        and match.counterpart_id is None
+        and session.scalar(select(Result.match_id).where(Result.match_id == match.match_id)) is None
+        and session.scalar(select(Match.match_id).where(Match.counterpart_id == match.match_id))
+        is None
+    ):
+        return False
+    mappings = list(
+        session.execute(
+            select(SfcIssueMatch.seq, SfcIssue.snapshot)
+            .join(SfcIssue, SfcIssue.issue_no == SfcIssueMatch.issue_no)
+            .where(SfcIssueMatch.match_id == match.match_id)
+        )
+    )
+    if not mappings:
+        return False
+    home, away = (session.get(Team, team_id).name for team_id in pair)
+    for seq, snapshot in mappings:
+        if not isinstance(snapshot, list):
+            return False
+        entries = [row for row in snapshot if isinstance(row, dict) and row.get("seq") == seq]
+        if len(entries) != 1:
+            return False
+        row = entries[0]
+        evidence, identity = row.get("mapping_evidence"), row.get("matched_identity")
+        if not isinstance(evidence, dict) or not isinstance(identity, dict):
+            return False
+        if (
+            row.get("match_id") != match.match_id
+            or str(row.get("fixture_id")) != match.match_id.removeprefix("c500:")
+            or row.get("mapping") != "matched"
+            or row.get("league") != game.league
+            or evidence.get("basis") != "sfc_own_fixture"
+            or identity.get("source") != "c500"
+            or identity.get("league") != game.league
+            or (identity.get("home"), identity.get("away")) != (home, away)
+        ):
+            return False
+        try:
+            if any(
+                _utc(value) != _utc(game.kickoff_utc)
+                for value in (row.get("kickoff_utc"), identity.get("kickoff_utc"))
+            ):
+                return False
+        except (AttributeError, TypeError, ValueError):
+            return False
+    return True
+
+
 def _jc_links(session, games, existing, temporary_id, target_id):
-    """Preflight every move; only a unique, unclaimed exact JC conflict can be linked."""
+    """Preflight every move; preserve JC checks and narrowly allow exact FDORG/FD pairs."""
     links = []
     reason = "同联赛三小时内规范身份已有比赛"
+    projected = {
+        game.match_id: tuple(
+            target_id if team == temporary_id else team
+            for team in (game.home_team_id, game.away_team_id)
+        )
+        for game in games
+    }
     for game in games:
         conflicts = [
             match
@@ -165,12 +229,28 @@ def _jc_links(session, games, existing, temporary_id, target_id):
         ]
         if not conflicts:
             continue
+        pair = projected[game.match_id]
+        if game.source == "fdorg" and any(match.source == "fd" for match in conflicts):
+            conflicts = [
+                match for match in conflicts if not _sfc_projection(session, match, game, pair)
+            ]
+            if len(conflicts) != 1 or conflicts[0].source != "fd":
+                raise ValueError(reason)
+            fd = conflicts[0]
+            if _utc(game.kickoff_utc) != _utc(fd.kickoff_utc):
+                raise ValueError("fd/fdorg 开球时刻不同")
+            try:
+                candidate = fd_counterpart.fdorg_candidate(
+                    session, fd, projected_teams=projected, allow_apif_claims=False
+                )
+            except fd_counterpart.CounterpartConflict as exc:
+                raise ValueError(str(exc)) from exc
+            if candidate is None or candidate.match_id != game.match_id:
+                raise ValueError("fdorg 候选无法唯一复核")
+            links.append((game, fd))
+            continue
         if len(conflicts) != 1 or conflicts[0].source != "jc":
             raise ValueError(reason)
-        pair = tuple(
-            target_id if team == temporary_id else team
-            for team in (game.home_team_id, game.away_team_id)
-        )
         try:
             candidate = jc_counterpart.late_jc_candidate(session, game, team_ids=pair)
         except jc_counterpart.CounterpartConflict as exc:
@@ -182,6 +262,10 @@ def _jc_links(session, games, existing, temporary_id, target_id):
         ):
             raise ValueError(reason)
         links.append((game, candidate))
+    if {counterpart.source for _, counterpart in links} == {"jc", "fd"}:
+        # T41's mixed conflict case remains conservative; T105 only adds the
+        # FD exception without changing a league plan that also needs JC linking.
+        raise ValueError(reason)
     return links
 
 
@@ -213,6 +297,7 @@ def reconcile(database, run_id):
     merged, rekeyed = set(), set()
     audits = {provider: [] for provider in paths}
     relinks = []
+    fd_relinks = []
     previous_audits = {}
     try:
         with session_scope(engine) as session:
@@ -226,7 +311,11 @@ def reconcile(database, run_id):
             for temporary in provisional:
                 provider, key = PROVISIONAL.fullmatch(temporary.name).groups()
                 aliases = formal[provider]
-                leagues = sorted({m.league for m in _references(session, temporary.id)})
+                all_games = _references(session, temporary.id)
+                leagues = sorted({m.league for m in all_games})
+                plans, targets = [], {}
+                existing_by_target_league = {}
+                blocked = False
                 for league in leagues:
                     # T68 guard: only leagues present as keys in the formal alias
                     # table may participate in stock merges. Other competitions'
@@ -236,6 +325,7 @@ def reconcile(database, run_id):
                     # alert instead of a silent skip.
                     if league not in aliases and league not in daily_leagues[provider]:
                         report["skipped_unlisted_leagues"] += 1
+                        blocked = True
                         continue
                     row = dict(
                         run_id=run_id,
@@ -252,6 +342,7 @@ def reconcile(database, run_id):
                         entry, origins = _formal_entry(session, aliases, league, key)
                         if entry is None:
                             report["unresolved_pairs"] += 1
+                            blocked = True
                             continue
                         entries = {**aliases.get(league, {}), key: entry}
                         canonical = _canonical({league: entries}, league, key)
@@ -292,6 +383,7 @@ def reconcile(database, run_id):
                             raise ValueError("规范球队在库中缺失")
                         if target.id == temporary.id or PROVISIONAL.fullmatch(target.name):
                             raise ValueError("规范身份仍为临时球队")
+                        targets[target.id] = target
                         if temporary.aliases:
                             raise ValueError("临时身份 aliases 非空")
                         prefix = f"{provider}:{league}:team:"
@@ -310,41 +402,93 @@ def reconcile(database, run_id):
                         if any(m.source != provider for m in games):
                             raise ValueError(f"临时身份被非 {provider.upper()} 比赛引用")
                         existing = _references(session, target.id, league)
+                        existing_by_target_league[target.id, league] = existing
                         links = _jc_links(session, games, existing, temporary.id, target.id)
-                        # All checks precede the first mutation for this league/ID.
-                        for game in games:
-                            if game.home_team_id == temporary.id:
-                                game.home_team_id = target.id
-                            if game.away_team_id == temporary.id:
-                                game.away_team_id = target.id
-                            rekeyed.add(game.match_id)
-                        for game, jc in links:
-                            jc.counterpart_id = game.match_id
-                            relinks.append(
-                                dict(
-                                    api_id=game.match_id,
-                                    jc_id=jc.match_id,
-                                    league=game.league,
-                                    api_kickoff_utc=game.kickoff_utc,
-                                    jc_kickoff_utc=jc.kickoff_utc,
-                                    outcome="linked",
-                                    reason="reconcile",
-                                    candidates=[jc.match_id],
-                                )
-                            )
-                        if binding not in target.aliases:
-                            target.aliases.append(binding)
-                        session.flush()
-                        merged.add(temporary.id)
-                        row.update(
-                            matches_rekeyed=len(games),
-                            reason="merged_and_linked" if links else "merged",
-                        )
+                        plans.append((target, binding, games, links, row))
                     except ValueError as exc:
                         row["reason"] = str(exc)
                         report["skipped_conflicts"] += 1
                         report["status"] = "partial"
+                        blocked = True
                     audits[provider].append(row)
+                # The new FD exception is atomic for the entire placeholder team,
+                # including unlisted leagues and failures before link preflight.
+                # Keep T29/T41/T68 per-league behavior for all unrelated old paths.
+                uses_fd = False
+                if provider == "fdorg":
+                    for target in targets.values():
+                        for league in leagues:
+                            cache_key = target.id, league
+                            if cache_key not in existing_by_target_league:
+                                existing_by_target_league[cache_key] = _references(
+                                    session, target.id, league
+                                )
+                            fd_times = [
+                                _utc(match.kickoff_utc)
+                                for match in existing_by_target_league[cache_key]
+                                if match.source == "fd"
+                            ]
+                            if any(
+                                abs(_utc(game.kickoff_utc) - when) <= WINDOW
+                                for game in all_games
+                                if game.league == league
+                                for when in fd_times
+                            ):
+                                uses_fd = True
+                                break
+                        if uses_fd:
+                            break
+                if uses_fd and blocked:
+                    for _, _, _, _, row in plans:
+                        row["reason"] = "FD 同场例外要求整支球队全部比赛检查通过"
+                        report["skipped_conflicts"] += 1
+                    report["status"] = "partial"
+                    plans = []
+                for target, binding, games, links, row in plans:
+                    for game in games:
+                        if game.home_team_id == temporary.id:
+                            game.home_team_id = target.id
+                        if game.away_team_id == temporary.id:
+                            game.away_team_id = target.id
+                        rekeyed.add(game.match_id)
+                    for game, counterpart in links:
+                        if counterpart.source == "fd":
+                            if game.counterpart_id != counterpart.match_id:
+                                game.counterpart_id = counterpart.match_id
+                                fd_relinks.append(
+                                    dict(
+                                        fdorg_id=game.match_id,
+                                        fd_id=counterpart.match_id,
+                                        league=game.league,
+                                        fdorg_kickoff_utc=game.kickoff_utc,
+                                        fd_kickoff_utc=counterpart.kickoff_utc,
+                                        outcome="linked",
+                                        reason="reconcile",
+                                        candidates=[counterpart.match_id],
+                                    )
+                                )
+                        else:
+                            counterpart.counterpart_id = game.match_id
+                            relinks.append(
+                                dict(
+                                    api_id=game.match_id,
+                                    jc_id=counterpart.match_id,
+                                    league=game.league,
+                                    api_kickoff_utc=game.kickoff_utc,
+                                    jc_kickoff_utc=counterpart.kickoff_utc,
+                                    outcome="linked",
+                                    reason="reconcile",
+                                    candidates=[counterpart.match_id],
+                                )
+                            )
+                    if binding not in target.aliases:
+                        target.aliases.append(binding)
+                    session.flush()
+                    merged.add(temporary.id)
+                    row.update(
+                        matches_rekeyed=len(games),
+                        reason="merged_and_linked" if links else "merged",
+                    )
                 if temporary.id in merged and not _references(session, temporary.id):
                     session.delete(temporary)
                     report["deleted_teams"] += 1
@@ -364,6 +508,12 @@ def reconcile(database, run_id):
                     audit_path.read_bytes() if audit_path.exists() else None
                 )
                 jc_counterpart._write_audit(audit_path, relinks)
+            if fd_relinks:
+                audit_path = database.parent / "state/audit/fdorg_relink.csv"
+                previous_audits[audit_path] = (
+                    audit_path.read_bytes() if audit_path.exists() else None
+                )
+                fd_counterpart._write_audit(audit_path, fd_relinks)
     except Exception:
         # session_scope has rolled back; don't leave a successful audit of a failed commit.
         for audit_path, previous_audit in previous_audits.items():
