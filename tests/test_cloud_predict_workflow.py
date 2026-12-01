@@ -389,7 +389,8 @@ def test_production_publication_is_complete_before_optional_experiments():
     digest = text.split("  digest:\n", 1)[1].split("  sporttery:\n", 1)[0]
     assert "needs: [schedule-gate, predict, web-research]" in scoreboard
     assert "!cancelled()" in scoreboard
-    assert "needs: [schedule-gate, scoreboard, sporttery]" in digest and "!cancelled()" in digest
+    assert "needs: [schedule-gate, apis, scoreboard, sporttery]" in digest
+    assert "!cancelled()" in digest
     assert "needs.predict.result" not in scoreboard and "needs.scoreboard.result" not in digest
 
 

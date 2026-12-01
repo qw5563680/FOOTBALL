@@ -33,6 +33,7 @@ from zucai.digest_display import (
     _probabilities,
     _text,
 )
+from zucai.digest_experimental_activity import activity as experimental_activity
 from zucai.digest_history import source_hashes, version_context
 from zucai.digest_views import (
     forecast_sections as _forecast_sections,
@@ -56,6 +57,7 @@ from zucai.scoreboard.score import enrich_prior_disclosures
 from zucai.sfc_digest import published_reports
 from zucai.sfc_digest import section as sfc_section
 from zucai.sources.base import _atomic_write
+from zucai.stats_failures import REASON_CODES
 from zucai.upset_review import sfc_known_outcomes, sfc_prematch_rows
 from zucai.web_research_digest import section as web_research_section
 
@@ -355,6 +357,27 @@ def _sales_catalog_with_backup(archive, feed, catalog, forecast_rows, at):
     return catalog, replacement_reasons
 
 
+def _stats_collection_warnings(collection):
+    lines = []
+    for provider, label in (("apif", "API-Football"), ("fd", "FD")):
+        row = (collection or {}).get(provider, {})
+        status = {"failure": "失败", "failed": "失败", "partial": "不完整"}.get(row.get("status"))
+        if status is None:
+            continue
+        try:
+            codes = json.loads(row.get("reason_codes") or "[]")
+        except (TypeError, ValueError):
+            codes = []
+        reasons = (
+            sorted({code for code in codes if isinstance(code, str) and code in REASON_CODES})
+            if isinstance(codes, list)
+            else []
+        )
+        reason = "、".join(reasons) or "COLLECTION_FAILED"
+        lines.append(f"技术统计采集：{label} {status}（{reason}）。")
+    return lines
+
+
 def generate(
     archive,
     out,
@@ -367,6 +390,7 @@ def generate(
     jc_publish_status=None,
     require_notified_history=False,
     watchdog_token=None,
+    stats_collection=None,
 ):
     """Return dated Markdown path; the only permitted in-archive output is daily/."""
     archive, out = Path(archive).absolute(), Path(out).absolute()
@@ -394,6 +418,10 @@ def generate(
 
     pending_history = {}
     publications = publication_times(archive, manifest, pending=pending_history)
+    stats_warnings = _stats_collection_warnings(stats_collection)
+    experiment_details, experiment_warnings = experimental_activity(
+        archive, manifest, at, publications=publications
+    )
     batches, forecast_rows = [], []
     for run in (manifest or {}).get("runs", {}).values():
         for day, entry in run["forecasts"].items():
@@ -543,6 +571,7 @@ def generate(
     inputs = {
         **input_hashes,
         **({"web_research": research_hashes} if research_hashes else {}),
+        **({"stats_collection": stats_warnings} if stats_warnings else {}),
         "jc_sync_status": jc_sync_status,
         "jc_sync_run_id": jc_sync_run_id,
         "jc_publish_status": jc_publish_status,
@@ -608,6 +637,11 @@ def generate(
         ),
         repository,
     )
+    experiment_lines = render_experiments(
+        (summary or {}).get("experiments"), include_comparison=False
+    ).splitlines()
+    if experiment_details and not experiment_lines:
+        experiment_lines = ["", "## 实验模型"]
     displayed_ids = set()
     lines = [
         DISCLAIMER,
@@ -623,6 +657,8 @@ def generate(
             else []
         ),
         *training_failure_lines((manifest or {}).get("runs", {}).get(run_id), at),
+        *stats_warnings,
+        *experiment_warnings,
         *coverage_header,
         f"本日第 {update} 次更新；本次 run ID：{_text(run_id)}；摘要生成 UTC：{at.isoformat()}。",
         *header_lines(
@@ -701,9 +737,8 @@ def generate(
         ),
         *_account_sections(ledger, summary, today - timedelta(days=1), repository),
         *pending_sections(pending, ledger, previous, at),
-        *render_experiments(
-            (summary or {}).get("experiments"), include_comparison=False
-        ).splitlines(),
+        *experiment_lines,
+        *experiment_details,
         *_anomaly_sections(feed, summary, quota, repository, coverage),
     ]
     text = "\n".join(lines)
@@ -787,6 +822,13 @@ def main(argv=None):
             watchdog_token=os.environ.get("GITHUB_TOKEN")
             if os.environ.get("GITHUB_ACTIONS") == "true"
             else None,
+            stats_collection={
+                key: {
+                    "status": os.environ.get(f"STATS_{label}_STATUS"),
+                    "reason_codes": os.environ.get(f"STATS_{label}_REASON_CODES"),
+                }
+                for key, label in (("apif", "APIF"), ("fd", "FD"))
+            },
         )
     except (OSError, ValueError, KeyError, TypeError) as exc:
         LOG.error("摘要未生成：%s", exc)

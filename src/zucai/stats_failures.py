@@ -1,0 +1,140 @@
+"""Fixed technical-collection reason codes, without external addresses or exception text."""
+
+import logging
+import re
+
+import requests
+
+from zucai.github_api import GitHubRateLimited
+from zucai.request_budget import DeferredRequestBudget
+from zucai.sources.api_common import CredentialError
+from zucai.sources.apif_quota import QuotaExceeded
+from zucai.stats_client import StatsStopped
+from zucai.stats_release import ReleaseHttpError
+
+LOG = logging.getLogger(__name__)
+REASON_CODES = frozenset(
+    {
+        "RESTORE_ROWS_FAILED",
+        "FD_RAW_INVALID",
+        "FD_RAW_MISSING_COLUMNS",
+        "FD_RAW_UNAVAILABLE",
+        "CONTEXT_REFRESH_FAILED",
+        "ARCHIVE_UPLOAD_FAILED",
+        "ARCHIVE_VALIDATION_FAILED",
+        "COLLECTION_FAILED",
+        "REQUEST_LIMIT_REACHED",
+        "QUOTA_UNAVAILABLE",
+        "RATE_LIMITED",
+        "AUTHORIZATION_DENIED",
+        "NETWORK_FAILED",
+        "FIXTURE_CONTEXT_MISSING",
+        "FIXTURE_NOT_FINISHED",
+        "RESPONSE_EMPTY",
+        "XG_MISSING",
+        "RESPONSE_INVALID",
+        "INGEST_REJECTED",
+        "UNSUPPORTED_SCOPE",
+        "MATCH_UNLINKED",
+    }
+)
+PROVIDERS = frozenset({"fd", "apif", "archive", "all"})
+ENDPOINTS = frozenset(
+    {
+        "all",
+        "fd",
+        "index",
+        "statistics",
+        "statistics_half",
+        "events",
+        "lineups",
+        "players",
+        "injuries",
+        "restore_rows",
+        "fd_raw",
+        "context_refresh",
+        "archive_upload",
+        "archive_validation",
+        "collection",
+    }
+)
+_STAGE_CODES = {
+    "restore_rows": "RESTORE_ROWS_FAILED",
+    "context_refresh": "CONTEXT_REFRESH_FAILED",
+    "archive_upload": "ARCHIVE_UPLOAD_FAILED",
+    "archive_validation": "ARCHIVE_VALIDATION_FAILED",
+}
+
+
+def _message(exc):
+    """Read only for matching known local error categories; never return it to a report."""
+    try:
+        return str(exc)
+    except Exception:
+        return ""
+
+
+def _http_code(status):
+    if status == 429:
+        return "RATE_LIMITED"
+    if status in (401, 403):
+        return "AUTHORIZATION_DENIED"
+    return None
+
+
+def reason_code(exc, stage="collection"):
+    """Classify the operation that failed, then known collection transport/quota causes.
+
+    Canonical stages are restore_rows, fd_raw (or fd), context_refresh,
+    archive_upload, archive_validation and collection. A declared archive/restore
+    stage remains distinguishable even if its underlying exception is a transport error.
+    """
+    if stage in _STAGE_CODES:
+        return _STAGE_CODES[stage]
+    if stage in {"fd", "fd_raw"}:
+        if _message(exc).startswith(("CSV列头缺少", "原件缺列")):
+            return "FD_RAW_MISSING_COLUMNS"
+        return "FD_RAW_INVALID"
+    if isinstance(exc, QuotaExceeded):
+        return "QUOTA_UNAVAILABLE"
+    if isinstance(exc, DeferredRequestBudget):
+        return "REQUEST_LIMIT_REACHED"
+    if isinstance(exc, GitHubRateLimited):
+        return "RATE_LIMITED"
+    if isinstance(exc, CredentialError):
+        return "AUTHORIZATION_DENIED"
+    if isinstance(exc, StatsStopped):
+        message = _message(exc)
+        if message.startswith(("已达 max_requests", "已达本批请求上限")):
+            return "REQUEST_LIMIT_REACHED"
+        if message.startswith(("剩余配额", "技术数据分钟配额头无效")):
+            return "QUOTA_UNAVAILABLE"
+        status = re.match(r"HTTP\s+(401|403|429)\b", message)
+        return _http_code(int(status[1])) if status else "COLLECTION_FAILED"
+    if isinstance(exc, ReleaseHttpError):
+        status = re.match(r"Release HTTP (\d{3}):", exc.summary)
+        if status and (code := _http_code(int(status[1]))):
+            return code
+    if isinstance(exc, requests.HTTPError):
+        response = exc.response
+        if response is not None and (code := _http_code(response.status_code)):
+            return code
+    if isinstance(exc, (requests.RequestException, ConnectionError, TimeoutError)):
+        return "NETWORK_FAILED"
+    return "COLLECTION_FAILED"
+
+
+def add_issue(report, provider, endpoint, code):
+    """Mark one safe, distinct issue; successful reports stay unchanged until this is called."""
+    provider = provider if provider in PROVIDERS else "all"
+    endpoint = endpoint if endpoint in ENDPOINTS else "all"
+    code = code if code in REASON_CODES else "COLLECTION_FAILED"
+    report["status"] = "partial"
+    codes = report.setdefault("reason_codes", [])
+    if code not in codes:
+        codes.append(code)
+    issue = {"provider": provider, "endpoint": endpoint, "code": code}
+    issues = report.setdefault("issues", [])
+    if issue not in issues:
+        issues.append(issue)
+        LOG.warning("技术统计采集原因码：%s", code)
