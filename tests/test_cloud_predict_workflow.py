@@ -60,7 +60,7 @@ def test_prediction_job_runs_after_every_schedule_or_explicit_dispatch(
     assert (
         "options: [apis, sync, verify, predict, backfill, scoreboard, probe, "
         "identity, reconcile, relink-fdorg, relink-jc, digest, stats-backfill, "
-        "candidate-review, web-research, daily]" in text
+        "candidate-review, web-research, repair-originals, daily]" in text
     )
 
 
@@ -98,7 +98,7 @@ def test_backfill_is_dispatch_only_apis_job_with_existing_publish_and_artifact(o
     assert (
         "options: [apis, sync, verify, predict, backfill, scoreboard, probe, "
         "identity, reconcile, relink-fdorg, relink-jc, digest, stats-backfill, "
-        "candidate-review, web-research, daily]" in text
+        "candidate-review, web-research, repair-originals, daily]" in text
     )
     jobs = dict(
         re.findall(r"^  (apis|sporttery|predict):\n(.*?)(?=^  \w+:\n|\Z)", text, re.M | re.S)
@@ -410,7 +410,9 @@ def test_optional_shell_keeps_production_and_confirms_only_published_evidence(
 ):
     import os
     import subprocess
+    import sys
     import time
+    from shlex import quote
     from textwrap import dedent
 
     publisher = WORKFLOW.parents[2] / "scripts/publish-football-experiments.sh"
@@ -453,6 +455,9 @@ def test_optional_shell_keeps_production_and_confirms_only_published_evidence(
         dedent(f"""\
         #!/bin/bash
         set -eu
+            if [[ "$1" == -I && "$4" == */archive_originals.py ]]; then
+                exec {quote(sys.executable)} "$@"
+            fi
         if [[ "$2" == zucai.forecast_publication ]]; then
             candidate=$4
             git -C "$candidate" cat-file -e "$6:{path}"

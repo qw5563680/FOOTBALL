@@ -114,6 +114,7 @@ STATE_FILE = (
     r"state/(?:(?:api_football_quota|nations_league|fd_collection|t68_cross_day_receipts|jc_fixture_backup)\.json|stats_(?:rows_manifest|coverage|backfill_cursor)\.json|"
     rf"audit/jc_(?:catalog|skipped)/{MONTH}\.csv|"
     r"audit/(?:jc|fd|fdorg|apif|sfc|stats|injuries)_[a-z_]+\.csv|"
+    r"audit/archive_originals_repairs\.csv|"
     r"alias_candidates/(?:fdorg|apif|jc)\.json|publication/(?:forecast|sfc)_history\.json)"
     rf"|{CANDIDATE_REVIEW_FILE}|{CATALOGUE_FILE}"
 )
@@ -650,6 +651,7 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             "state/jc_fixture_backup.json",
             "state/audit/jc_identity_merges.csv",
             "state/audit/fdorg_relink.csv",
+            "state/audit/archive_originals_repairs.csv",
             "state/audit/stats_ingest_audit.csv",
             "state/audit/injuries_ingest_audit.csv",
             "state/audit/stats_link_audit.csv",
@@ -1069,6 +1071,10 @@ def main():
         if target.parent != Path("data").resolve():
             parser.error("云端同步请在隔离的工作目录运行，数据库放在该目录的 data 下")
         meta = restore_feeds(archive, target)
+        if args.command in {"sync", "apis", "verify"}:
+            from zucai.archive_originals import scan, write_summary
+
+            write_summary(scan(archive), os.environ.get("GITHUB_STEP_SUMMARY"))
         if args.command == "verify":
             from zucai.apif_budget import normalize_quota
             from zucai.forecast_archive import verify_forecasts

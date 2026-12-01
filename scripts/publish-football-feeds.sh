@@ -2,6 +2,49 @@
 # Run from the data-branch checkout. Conflicts leave the remote untouched.
 set -euo pipefail
 
+archive_guard="$(cd "$(dirname "${BASH_SOURCE[0]}")/../src/zucai" && pwd -P)/archive_originals.py"
+logs=$(mktemp -d)
+trap 'rm -rf -- "$logs"' EXIT
+push_errors="$logs/publish.log"
+
+guard_archived_originals() {
+  local base=$1 candidate=$2 phase=$3 status
+  local report="$logs/archived-originals.json" output="$logs/archived-originals.log"
+  rm -f -- "$report"
+  if python -I -X utf8 "$archive_guard" guard --archive . --base "$base" \
+    --candidate "$candidate" --report "$report" >"$output" 2>&1; then
+    return 0
+  else
+    status=$?
+  fi
+
+  printf '存档原件校验拒绝发布（%s）。\n' "$phase" >&2
+  cat "$output" >&2
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    {
+      printf '\n存档原件校验拒绝发布（%s）。\n\n~~~~text\n' "$phase"
+      cat "$output"
+      printf '\n~~~~\n'
+    } >> "$GITHUB_STEP_SUMMARY"
+  fi
+  if [[ -n "${PUBLISH_RECOVERY_DIR:-}" ]]; then
+    mkdir -p "$PUBLISH_RECOVERY_DIR"
+    cp "$output" "$PUBLISH_RECOVERY_DIR/rejected-originals.txt"
+    if [[ -s "$report" ]]; then
+      cp "$report" "$PUBLISH_RECOVERY_DIR/rejected-originals.json"
+    fi
+    # A rejected index is evidence, not a commit. Preserve the staged bytes in a patch.
+    if [[ "$candidate" == INDEX ]]; then
+      git diff --cached --binary --full-index --no-ext-diff --no-textconv "$base" -- \
+        > "$PUBLISH_RECOVERY_DIR/rejected.patch"
+    else
+      git diff --binary --full-index --no-ext-diff --no-textconv "$base" "$candidate" -- \
+        > "$PUBLISH_RECOVERY_DIR/rejected.patch"
+    fi
+  fi
+  return "$status"
+}
+
 git config user.name 'github-actions[bot]'
 git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 # Frozen hashes cover exact bytes, including T06 CSV CRLF on Windows checkouts.
@@ -40,6 +83,7 @@ for path in .gitattributes models forecasts forecast_manifest.json scoreboard da
   fi
 done
 if ! git diff --cached --quiet; then
+  guard_archived_originals HEAD INDEX 暂存区
   git commit -m "Update football feeds from Actions run ${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}"
 fi
 # Save the committed collection before any network operation or rebase can fail.
@@ -58,8 +102,6 @@ if [[ -n "${PUBLISH_RECOVERY_DIR:-}" ]]; then
     (cd "$PUBLISH_RECOVERY_DIR" && sha256sum unpublished.bundle > SHA256SUMS)
   fi
 fi
-push_errors=$(mktemp)
-trap 'rm -f "$push_errors"' EXIT
 network_error() {
   grep -Eiq 'returned error: 5[0-9]{2}|HTTP[^[:alnum:]]+5[0-9]{2}|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout|timed? out|timeout|Could not resolve host|Failed to connect|Connection (reset|refused|closed)|remote end hung up unexpectedly|Recv failure|Send failure|Empty reply from server|Network is unreachable|TLS connection was non-properly terminated' "$push_errors"
 }
@@ -110,7 +152,10 @@ for attempt in 1 2 3; do
     failed_attempt 变基
     failed_publication "$rebase_status"
   fi
-  if git push origin HEAD:refs/heads/data/football-feeds 2>"$push_errors"; then
+  # Validate the resulting tree against the freshly fetched data before each push.
+  candidate=$(git rev-parse --verify HEAD)
+  guard_archived_originals "$(git rev-parse --verify FETCH_HEAD)" "$candidate" 待推送提交
+  if git push origin "$candidate:refs/heads/data/football-feeds" 2>"$push_errors"; then
     cat "$push_errors" >&2
     if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
       printf '\n推送 %s/3 成功\n' "$attempt" >> "$GITHUB_STEP_SUMMARY"
