@@ -649,6 +649,7 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             "state/alias_candidates/jc.json",
             "state/jc_fixture_backup.json",
             "state/audit/jc_identity_merges.csv",
+            "state/audit/fdorg_relink.csv",
             "state/audit/stats_ingest_audit.csv",
             "state/audit/injuries_ingest_audit.csv",
             "state/audit/stats_link_audit.csv",

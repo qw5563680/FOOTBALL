@@ -879,6 +879,17 @@ def _backup_header_lines(
     return lines
 
 
+def training_failure_lines(run, now):
+    if not run or _instant(run["generated_utc"]) > now:
+        return []
+    failures = []
+    for name, result in sorted(run["leagues"].items()):
+        if result["status"] == "failed":
+            reason = str(result.get("reason") or "").strip().split("\n", 1)[0]
+            failures.append(f"{_text(name)}（{_text(reason or '未记录原因')}）")
+    return ["模型训练失败：" + "、".join(failures)] if failures else []
+
+
 def header_lines(
     feed,
     latest,
