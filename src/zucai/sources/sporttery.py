@@ -73,7 +73,10 @@ def sale_end_fields(row):
 
 
 def official_value(raw: bytes) -> dict:
-    body = json.loads(raw)
+    return _official_value(json.loads(raw))
+
+
+def _official_value(body: dict) -> dict:
     if body.get("success") is not True or str(body.get("errorCode")) != "0":
         raise ValueError(f"体彩接口失败：{body.get('errorMessage', '响应异常')}")
     if not isinstance(body.get("value"), dict):
@@ -155,6 +158,7 @@ class SportteryCalculator(Source[JcMatch]):
         self.catalog: list[dict[str, str]] = []
         self.skipped: list[dict[str, str]] = []
         self.captured_utc = ""
+        self.official_empty_roster = False
 
     def fetch_raw(self) -> Path:
         self.limiter.wait()
@@ -167,15 +171,20 @@ class SportteryCalculator(Source[JcMatch]):
         response.raise_for_status()
         return path
 
-    def parse(self, raw: bytes, *, captured: datetime | None = None) -> list[JcMatch]:
+    def parse(
+        self, raw: bytes, *, captured: datetime | None = None, status_code: int | None = 200
+    ) -> list[JcMatch]:
         """Expose every raw row in catalog; return the existing sale-eligible matches only."""
         self.catalog = []
         self.skipped = []
+        self.official_empty_roster = False
         captured_utc = utc_stamp(captured) if captured is not None else ""
         self.captured_utc = captured_utc
-        value = official_value(raw)
+        body = json.loads(raw)
+        value = _official_value(body)
         if "matchInfoList" not in value:
-            if value == {}:
+            if status_code == 200 and body["errorCode"] == "0" and value.keys() <= {"vtoolsConfig"}:
+                self.official_empty_roster = True
                 return []
             raise ValueError("体彩响应缺少 matchInfoList")
         matches = []
@@ -459,8 +468,11 @@ def fetch_schedule(
     feed = SportteryCalculator()
     try:
         path = feed.fetch_raw()
-        captured = datetime.fromisoformat(feed.store.load_metadata(path)["fetched_at_utc"])
-        games = feed.parse(feed.store.load(path), captured=captured)
+        raw_meta = feed.store.load_metadata(path)
+        captured = datetime.fromisoformat(raw_meta["fetched_at_utc"])
+        games = feed.parse(
+            feed.store.load(path), captured=captured, status_code=raw_meta.get("status_code")
+        )
     finally:
         feed.session.close()
     if number_date is not None:
@@ -493,6 +505,8 @@ def fetch_schedule(
         engine.dispose()
     if metadata is not None:
         metadata["captured_utc"] = utc_stamp(captured)
+        if feed.official_empty_roster:
+            metadata["official_empty_roster"] = True
         if reconciled:
             metadata["backup_reconciliations"] = reconciled
     LOGGER.info("赛程 %d 场，新增报价 %d 项，快照 %s", matches, quotes, path)

@@ -1983,6 +1983,16 @@ sync 另写 collection.jc（赛程处理数、赔率快照数、结果窗口数�
 冻结行用 `jc_backup` 标出当时来源。球队模型沿用原流程，市场参考与融合显示缺少官方报价，账户与纸面串关
 读取冻结来源判断资格。日报核对官方与备用身份的区别，官方更正队伍或赛事后旧冻件留供复盘。
 
+T114 将 HTTP 200 且 `success: true`、`errorCode: "0"`、`value` 为空对象或仅含
+`vtoolsConfig` 的赛程应答记为官方当前没有在售名单。归档保存 `collection.jc.official_empty_roster=true`、
+`schedule_status=complete` 和场数 0，`schedule_updated_utc` 记本次官方接口读取时刻。日报说明
+官方当前没有在售名单。本次采集与发布成功且归档水位为当日时，预测批次的新鲜度检查通过。
+
+官方没有名单时，仅用本班 14 场已读的 500 网竞彩根页核对备用赛程。启用备用时，
+`collection.jc_backup` 保存 `root_rows`（T98 解析到的当前销售赛程行数）、
+`root_raw_sha256`（原件 SHA256）、`root_observed_utc`（读取时刻）。无法核实的字段记 `null`。
+日报将成功解析的零行写作「500 网备用名单同样为空」，根页未取得或无法解析时写「缺口数未确认」。
+
 `sfc_state.py` 从数据库导出 `state/sfc/<issue>.json`，含 schema_version=1、issue 全字段及 mapped matches；
 纳入 feed_manifest 的路径/哈希清单。恢复时在临时数据库原表数据恢复之后校验14序号、fixture唯一性、
 外键及快照/关联表一致性，再恢复现有 SfcIssue 表；不增加 schema，不改变原 TABLES 或旧归档兼容性。

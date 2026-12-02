@@ -830,10 +830,12 @@ def _backup_header_lines(
         and same_collection_attempt(backup_run, run_id, jc_sync_run_id)
     )
     label = "本次" if current else "归档最近一次"
+    official_empty = False
     if backup_run == jc.get("run_id") and jc:
         official = (
             "failed" if "schedule" in (jc.get("failed_stages") or []) else jc.get("schedule_status")
         )
+        official_empty = official == "complete" and jc.get("official_empty_roster") is True
     else:
         official = backup.get("official_schedule_status")
     lines = []
@@ -843,14 +845,18 @@ def _backup_header_lines(
             "failed": "采集失败",
             "complete": "采集成功，名单有缺位",
         }.get(official, "采集状态未确认")
-        missing = (
-            "缺口数未确认"
-            if not gaps and (backup["status"] == "unavailable" or backup.get("reason"))
-            else f"仍缺 {gaps} 场"
-        )
-        lines.append(
-            f"{label}竞彩官方赛程{status}；500 网备用名单补入 {backup['inserted']} 场，{missing}。"
-        )
+        if backup.get("root_rows") == 0:
+            detail = "500 网备用名单同样为空"
+        else:
+            unavailable = (
+                backup["status"] == "unavailable"
+                or backup.get("reason")
+                or (official_empty and backup.get("root_rows") is None)
+            )
+            missing = "缺口数未确认" if not gaps and unavailable else f"仍缺 {gaps} 场"
+            detail = f"500 网备用名单补入 {backup['inserted']} 场，{missing}"
+        prefix = label if official_empty else f"{label}竞彩官方赛程{status}；"
+        lines.append(f"{prefix}{detail}。")
         if backup.get("active"):
             lines.append(f"该次归档有 {backup['active']} 场使用 500 网备用赛程。")
     reconciled = backup.get("reconciled") or []
@@ -921,6 +927,20 @@ def header_lines(
     schedule_failed = jc.get("schedule_status") == "failed" or "schedule" in failed_stages
     results_failed = jc.get("results_status") == "failed" or "results" in failed_stages
     run = jc.get("run_id")
+    checked = jc.get("schedule_updated_utc")
+    if (
+        not schedule_failed
+        and jc.get("official_empty_roster") is True
+        and checked
+        and _instant(checked) <= now
+    ):
+        current = (
+            jc_sync_status != "skipped"
+            and jc_publish_status == "success"
+            and same_collection_attempt(run, run_id, jc_sync_run_id)
+        )
+        label = "本次" if current else "归档最近一次"
+        lines.append(f"{label}竞彩官方当前没有在售名单。")
     backup = collection.get("jc_backup") or {}
     backup_lines = _backup_header_lines(
         backup,
