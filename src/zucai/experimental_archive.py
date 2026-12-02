@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from zucai.db import get_engine
 from zucai.forecast_archive import attach_experiments
+from zucai.injuries_storage import AUDIT_NAME
 from zucai.predict.experiments.global_rating_contract import (
     RATING_RUN_KEY,
     RATING_VERSION,
@@ -135,11 +136,16 @@ def freeze_parallel(
             if feed.get("technical_data", {}).get("version") in (2, 3):
                 release = release_factory()
                 restore_rows(working, archive, release=release)
-            if on_restored is not None:
-                try:
-                    on_restored(working)
-                except Exception:
-                    LOG.exception("纸面复式伤停证据读取失败；实验计算继续，缺口保持未知")
+                if on_restored is not None:
+                    try:
+                        audit = f"state/audit/{AUDIT_NAME}"
+                        if audit in feed["files"]:
+                            destination = working.parent / audit
+                            destination.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copyfile(Path(archive) / audit, destination)
+                        on_restored(working)
+                    except Exception:
+                        LOG.exception("赛前缺阵证据读取失败；实验计算继续，缺口保持未知")
             engine = get_engine(working)
             try:
                 with engine.connect() as connection:

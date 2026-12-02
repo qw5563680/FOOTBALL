@@ -547,14 +547,26 @@ def _freeze_additions(archive, stage, database, feed, batches, result, config, *
 
     from zucai.experimental_archive import freeze_parallel
     from zucai.parlay.archive import capture_injuries
+    from zucai.predict.experiments.parallel import raw_json, sha
 
-    parlay_injuries = {}
+    captured_injuries = {}
 
     def on_restored(working):
-        parlay_injuries.update(capture_injuries(working, batches))
+        captured_injuries.update(capture_injuries(working, batches))
         if state is not None:
-            raw = json.dumps(parlay_injuries, ensure_ascii=False, allow_nan=False).encode()
-            _atomic_write(state / "parlay-injuries.json", raw)
+            staged = {
+                "run_id": run_id,
+                "batches": {
+                    batch["batch_id"]: {
+                        "as_of_utc": batch["as_of_utc"],
+                        "matches": captured_injuries[batch["batch_id"]],
+                    }
+                    for batch in batches
+                },
+            }
+            _atomic_write(
+                state / "parlay-injuries.json", raw_json(dict(payload=staged, sha256=sha(staged)))
+            )
 
     try:
         result = freeze_parallel(
@@ -564,17 +576,64 @@ def _freeze_additions(archive, stage, database, feed, batches, result, config, *
         if state is not None:
             raise  # The workflow discards this worktree and records the failure independently.
         LOG.exception("实验归档失败，已冻结的正式预测不受影响")
-    return _freeze_parlay(archive, database, result, parlay_injuries)
+    return _freeze_injury_attachments(archive, database, result, batches, captured_injuries)
 
 
-def _freeze_parlay(archive, database, result, injuries):
+def _freeze_injury_attachments(archive, database, run, batches, captured_injuries):
+    from zucai.absences import make_apif_document
+    from zucai.forecast_archive import attach_absences
     from zucai.parlay.archive import freeze
 
+    run_id = run["run_id"]
     try:
-        return freeze(archive, database, result["run_id"], injuries=injuries, clock=_now)
+        run = freeze(archive, database, run_id, captured_injuries=captured_injuries, clock=_now)
     except Exception:
         LOG.exception("纸面复式归档失败，已冻结的正式与实验预测不受影响")
-        return result
+    for batch in batches:
+        day = batch["input"]["kickoff_date_beijing"]
+        if "absences_path" in run["forecasts"][day]:
+            continue
+        try:
+            document = make_apif_document(
+                batch,
+                run_id,
+                captured_injuries.get(batch["batch_id"], {}),
+                generated_utc=_now().isoformat(),
+            )
+            run = attach_absences(archive, document, run_id, day)
+        except Exception:
+            LOG.exception("赛前缺阵归档失败（%s），其他预测归档已保留", day)
+    return run
+
+
+def _read_staged_injuries(state, run_id, batches):
+    from zucai.absences import batch_match_ids
+    from zucai.predict.experiments.parallel import sha
+
+    path = state / "parlay-injuries.json"
+    if not path.is_file():
+        return {}
+    try:
+        record = json.loads(path.read_bytes())
+        staged = record["payload"]
+        if staged["run_id"] != run_id or sha(staged) != record["sha256"]:
+            raise ValueError("赛前缺阵暂存与运行号或哈希不符")
+        captured = {}
+        for batch in batches:
+            batch_id = batch["batch_id"]
+            evidence = staged["batches"][batch_id]
+            matches = evidence["matches"]
+            if (
+                evidence["as_of_utc"] != batch["as_of_utc"]
+                or not isinstance(matches, dict)
+                or not matches.keys() <= batch_match_ids(batch)
+            ):
+                raise ValueError("赛前缺阵暂存与预测批次不符")
+            captured[batch_id] = matches
+        return captured
+    except (OSError, KeyError, TypeError, ValueError):
+        LOG.exception("赛前缺阵暂存不可用；缺口保持未知")
+        return {}
 
 
 def _resume_run(archive, run_id, production_state):
@@ -623,9 +682,8 @@ def record_experiment_unavailable(archive, run_id, production_state, *, reason):
     ]
     if missing:
         run = freeze_unavailable(archive, missing, run, reason=reason, clock=_now)
-    injuries_path = state / "parlay-injuries.json"
-    injuries = json.loads(injuries_path.read_bytes()) if injuries_path.is_file() else {}
-    return _freeze_parlay(archive, database, run, injuries)
+    captured_injuries = _read_staged_injuries(state, run_id, batches)
+    return _freeze_injury_attachments(archive, database, run, batches, captured_injuries)
 
 
 def main():

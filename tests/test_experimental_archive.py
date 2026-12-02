@@ -73,6 +73,13 @@ def test_production_freezes_even_when_experiment_fails(
         parlay = json.loads(parlay_raw)
         assert parlay["groups"] == []  # Fixture has no usable injury snapshot; never invent it.
         assert parlay["bet_allowed"] is False
+        if failure == "restore":
+            absences = json.loads((archive / entry["absences_path"]).read_bytes())
+            assert absences["matches"]
+            for record in absences["matches"].values():
+                for side in ("home", "away"):
+                    assert record[side]["reason_code"] == "rows_restore_failed"
+                    assert record[side]["missing_n"] is None
     if failure in (None, "rating_fit"):
         asset = result["experimental_release"]["asset"]
         assert asset["tag"] == "experiments-202611"

@@ -85,16 +85,15 @@ def test_as_of_after_kickoff_still_caps_all_inputs_at_kickoff(injury_database):
     assert row["home"]["missing_n"]["value"] is None
 
 
-def test_strict_uses_pre_cutoff_backfill_without_relabeling_and_replay_is_explicit(
-    injury_database,
-):
+def test_strict_rejects_backfill_even_before_cutoff_and_replay_is_explicit(injury_database):
     setup_complete(injury_database, daily=False)
     strict = build(injury_database)
-    assert strict["home"]["missing_n"]["value"] == 2
-    assert strict["home"]["missing_n"]["availability_basis"] == "backfilled"
-    assert strict["home"]["missing_n"]["evidence"][0]["available_utc"] is None
+    assert strict["home"]["missing_n"]["value"] is None
+    assert strict["home"]["missing_n"]["missing_reason"] == "backfilled_not_known"
     replay = build(injury_database, mode="backfill_replay")
     assert replay["home"]["missing_n"]["value"] == 2
+    assert replay["home"]["missing_n"]["availability_basis"] == "backfilled"
+    assert replay["home"]["missing_n"]["evidence"][0]["available_utc"] is None
     assert replay["replay_assumption"]
     assert replay["availability_mode"] == "backfill_replay"
 
@@ -164,6 +163,7 @@ def test_latest_incomplete_capture_never_means_healthy_zero(injury_database, var
     elif variant == "other_fixture":
         for row in data["response"]:
             row["fixture"]["id"] = 999
+            row["team"]["id"] += 2
     elif variant == "unlinked":
         data["response"][0]["player"]["id"] = None
     elif variant == "unknown_type":
