@@ -550,8 +550,20 @@ def generate(
                 ),
             )
     window = prediction_window(batches, at, catalog)
+    from zucai.digest_absences import section as absences_section
     from zucai.publication_history import publication_updates
 
+    absences_lines, absences_hashes = absences_section(
+        archive,
+        at,
+        manifest=manifest,
+        publications=publications,
+        latest=latest,
+        planned_days=window["planned_dates"],
+        batches=display_batches,
+        kickoffs=kickoffs,
+        spillover=window["spillover"],
+    )
     research_lines, research_hashes = web_research_section(archive, at, kickoffs=kickoffs)
     sfc_lines = sfc_section(
         archive,
@@ -571,6 +583,7 @@ def generate(
     inputs = {
         **input_hashes,
         **({"web_research": research_hashes} if research_hashes else {}),
+        **({"absences": absences_hashes} if absences_hashes else {}),
         **({"stats_collection": stats_warnings} if stats_warnings else {}),
         "jc_sync_status": jc_sync_status,
         "jc_sync_run_id": jc_sync_run_id,
@@ -701,6 +714,7 @@ def generate(
             catalog=catalog,
             sfc_issues=archived_sfc_issues(archive, feed, at),
         ),
+        *absences_lines,
         *market_status_section(
             [
                 row

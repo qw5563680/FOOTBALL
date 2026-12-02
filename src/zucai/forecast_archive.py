@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 
 from zucai.cloud_feeds import digest
 from zucai.report.render import load_batch
+from zucai.sources.base import _atomic_write
 
 MANIFEST = "forecast_manifest.json"
 LATEST = "models/latest.json"
@@ -95,6 +96,10 @@ def _run_files(run_id: str, run: dict) -> set[str]:
             if forecast["experimental_path"] != f"{directory}/experimental.json":
                 raise ValueError("实验预测路径与北京日 / run ID 不符")
             files.add(forecast["experimental_path"])
+        if "absences_path" in forecast:
+            if forecast["absences_path"] != f"{directory}/absences.json":
+                raise ValueError("赛前缺阵路径与北京日 / run ID 不符")
+            files.add(forecast["absences_path"])
         if "parlay_path" in forecast:
             if forecast["parlay_path"] != f"{directory}/parlay_sd.json":
                 raise ValueError("复式预测路径与北京日 / run ID 不符")
@@ -211,6 +216,39 @@ def attach_experiments(archive: Path, documents: dict, run_id: str, *, release=N
         for path in created:
             path.unlink(missing_ok=True)
         raise
+    return run
+
+
+def attach_absences(archive: Path, document: dict, run_id: str, day: str) -> dict:
+    """Register one optional attachment without changing the parent forecast files."""
+    from zucai.absences import validate_apif_document
+
+    manifest = verify_forecasts(archive)
+    run = manifest["runs"][run_id]
+    entry = run["forecasts"][day]
+    if "absences_path" in entry:
+        return run
+    batch = load_batch(_path(archive, f"{entry['path']}/forecast.json"))
+    validate_apif_document(document, batch, run_id)
+    name = f"{entry['path']}/absences.json"
+    path = _path(archive, name)
+    index = archive / MANIFEST
+    before = index.read_bytes()
+    with TemporaryDirectory(prefix=".absences-", dir=path.parent) as temporary:
+        staged = Path(temporary) / path.name
+        _write(staged, document)
+        entry["absences_path"] = name
+        manifest["files"][name] = digest(staged)
+        staged_index = Path(temporary) / MANIFEST
+        _write(staged_index, manifest)
+        path.hardlink_to(staged)  # Publish complete bytes and fail if an attachment already exists.
+        try:
+            _atomic_write(index, staged_index.read_bytes())
+        except BaseException:
+            path.unlink()
+            if index.read_bytes() != before:
+                _atomic_write(index, before)
+            raise
     return run
 
 

@@ -2273,6 +2273,39 @@ summary.experiments.rules 固定：每联赛前瞻共同n≥200；实验−正�
 `strict_capture_time`。同批正式 Dixon–Coles 已生成的场次进入实验，缺评分留空并附原因。原身份行按固定归档保留。
 回溯的身份缺口、分组比较和证据地址见 [T100 报告](../reports/t100-cross-league-rating/README.md)。
 
+## T112 赛前缺阵冻结和日报
+
+预测实验阶段恢复行表与整页回执后，将数据检出中的 `state/audit/injuries_ingest_audit.csv` 放在隔离库同一状态目录。
+严格读取按联赛和接口赛季选截点前的最新赛前捕获整页。三条身份路径为 `index`、`index+read_time`、
+`read_time`。读取时仅用截点前的接口球队编号与库内 ID 的一对一对应、主客身份和三小时开球容差。
+候选有歧义、出现第三队、已记录身份冲突或页损坏时，保留相应原因。历史回填不作为赛前名单。
+
+同一次读取供纸面串关诊断和 `forecasts/<开球北京日>/<run>/absences.json` 复用。读取结果保存在该次的
+`production-state/parlay-injuries.json`，实验后续失败或超时也能冻结相同名单。行表恢复失败时冻结
+`rows_restore_failed` 状态，由日报显示。附件单独写入预测归档清单和发布回执，不覆盖已冻结文件。
+
+### 缺阵记录格式 v1
+
+接口文件顶层为 `schema_version`、`batch_id`、`run_id`、`as_of_utc`、`generated_utc`、`matches`。
+每场包括 `match_id`、`status`、`identity_path`、`model_used`（当前固定为 false）、`home`、`away`、
+`page`（含 `collected_utc`、`raw_sha256`、`raw_location`，无证据时为空）。
+T109 联网文件按比赛分别冻结，目录编号 `jc-<数字>` 对应文件内的 `jc:<数字>`。顶层含版本、比赛、运行号、开球和采集时刻、场次状态、两侧、首发列表、截断标记、
+提示词版本及哈希、原始响应哈希，预算耗尽可附 `budget_reason`。
+
+- 每侧字段为 `status`、`reason_code`、`missing_n`、`questionable_n`、`records`。接口状态为「已列出」
+  「页内有本场但未列出该队」「页内没有本场」「未取得」。非「已列出」的人数为空。联网状态为「已列出」
+  「来源未提及」「未取得：<状态码>」。
+- 逐人字段为 `match_id`、`side`、`player_name`、`player_id`、`status`、`reason`、`source`、`evidence`、
+  `source_date`、`collected_utc`、`run_id`。状态是「确定缺阵」「存疑」「复出可用」，来源为 `apif` 或 `web`。
+  接口出处为原件哈希和位置，联网出处为网址列表。球员编号和来源日期可为空。
+- 联网逐人记录另有 `quote`、`provenance`（`annotation`、`snippet_name`、`none`）、
+  `freshness`（`ok`、`unverified`）。有出处且时效合格的记录计入人数。联网 `lineups` 单列主客、类别、
+  来源原句、出处、来源日期、出处方式和时效。输出使用字段白名单，拒收含非白名单字段的文件。
+
+日报依照已发布的预测批次读取附件，并在渲染回执的 `inputs.absences` 保存所用文件路径和 SHA-256。
+联网记录须在配置的每日启用时刻之后、该批截点之前。同一场同一侧优先显示接口名单。每队最多展示八名确定缺阵球员，
+另外标记总数和存疑人数，显示北京时间及距截点的时长。没有可读冻结件时省略整节和该回执键。
+
 ## T38 伤停特征与独立离线比较
 
 `features/injuries.py` 是只读构建器，目标截点 min(as_of,kickoff)。strict 继承 T34a 的真实捕获时间规则：
