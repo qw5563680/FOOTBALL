@@ -1,8 +1,10 @@
 """Deterministic technical-data units, persisted retries, and snapshot coverage."""
 
 import json
+import logging
+import os
 from collections import defaultdict
-from datetime import UTC, timedelta
+from datetime import UTC, date, timedelta
 from itertools import groupby, zip_longest
 from pathlib import Path
 
@@ -15,11 +17,67 @@ from zucai.sources.apif_stats import instant
 from zucai.sources.football_data import CONFIG_ROOT, LEAGUES_PATH, read_json
 from zucai.sources.sporttery import BEIJING
 from zucai.stats_client import ALLOWED_LEAGUES, DETAILS, INJURY_LEAGUES
+from zucai.stats_failures import REASON_CODES
 from zucai.stats_link import provider_season
 from zucai.stats_match_identity import matches_provider_fixture, verified_match_groups
 
 FD_CODES = ("E0", "E1", "SP1", "I1", "D1", "F1", "F2", "N1", "P1")
 ORDER = ("index", "fd", *DETAILS, "injuries")
+LOG = logging.getLogger(__name__)
+
+
+def _daily_reason_text(record):
+    codes = record.get("reason_codes")
+    if not isinstance(codes, list):
+        return ""
+    return "、".join(
+        dict.fromkeys(code for code in codes if isinstance(code, str) and code in REASON_CODES)
+    )
+
+
+def daily_summary_lines(injuries, statistics):
+    """Format the same per-stage evidence in the run summary and the digest."""
+    lines = []
+    if isinstance(injuries, dict):
+        planned, ingested = injuries.get("planned"), injuries.get("ingested")
+        if type(planned) is int and type(ingested) is int and 0 <= ingested <= planned:
+            line = f"伤停：已采 {ingested}/{planned}"
+            reasons = _daily_reason_text(injuries)
+            if reasons:
+                line += f"（{reasons}）"
+            day = injuries.get("date_beijing")
+            if isinstance(day, str):
+                try:
+                    line += f"，北京日期 {date.fromisoformat(day).isoformat()}"
+                except ValueError:
+                    pass  # Older or incomplete summaries may lack a usable date.
+            lines.append(line + "。")
+    if isinstance(statistics, dict):
+        requests = statistics.get("requests")
+        if type(requests) is int and requests >= 0:
+            reasons = _daily_reason_text(statistics)
+            line = f"本班请求 {requests} 次"
+            if reasons:
+                status = "撞上限" if "REQUEST_LIMIT_REACHED" in reasons.split("、") else "不完整"
+                line = f"{status}（{reasons}），{line}"
+            lines.append(f"统计：{line}。")
+    return lines
+
+
+def write_daily_summary(report):
+    lines = daily_summary_lines(report.get("daily_injuries"), report.get("daily_statistics"))
+    if not lines:
+        return
+    for line in lines:
+        LOG.info("%s", line)
+    if path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        try:
+            with Path(path).open("a", encoding="utf-8") as stream:
+                stream.write(
+                    "\n### 每日技术批次分项\n\n" + "\n".join(f"- {line}" for line in lines) + "\n"
+                )
+        except OSError:
+            LOG.warning("每日技术批次分项摘要写入失败")
 
 
 def plan(codes, seasons, endpoints, now):
