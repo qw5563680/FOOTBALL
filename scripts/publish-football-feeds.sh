@@ -76,6 +76,11 @@ if [[ -z "${PUBLISH_EXPECTED_BASE:-}" && -d web_research ]]; then
     printf '\n%s\n' 'web_research/** -text' >> .gitattributes
   fi
 fi
+if [[ -z "${PUBLISH_EXPECTED_BASE:-}" && -d acceptance ]]; then
+  if ! sed 's/\r$//' .gitattributes 2>/dev/null | grep -Fxq -- 'acceptance/** -text'; then
+    printf '\n%s\n' 'acceptance/** -text' >> .gitattributes
+  fi
+fi
 git add -- state matches feed_manifest.json
 for path in .gitattributes models forecasts forecast_manifest.json scoreboard daily sfc web_research; do
   if [[ -e "$path" ]]; then
