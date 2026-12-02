@@ -324,6 +324,9 @@ def test_incoming_fd_batch_conflict_cannot_be_resolved_by_row_order(db, case, re
 
 
 def test_two_unknown_apif_sides_remain_unlinked_and_training_refuses_overlap(db):
+    from zucai.predict.base import reject_cross_source_overlaps
+    from zucai.predict.pooled import select_training_history
+
     case = SEED["cases"][1]
     with session_scope(db) as session:
         opaque = Team(name="apif:team:999")
@@ -332,8 +335,15 @@ def test_two_unknown_apif_sides_remain_unlinked_and_training_refuses_overlap(db)
         session.get(Match, case["apif_id"]).home_team_id = opaque.id
         assert ingest_fd(session, case)["inserted"] == 1
         assert session.get(Match, case["apif_id"]).counterpart_id is None
-        with pytest.raises(ValueError, match="跨来源重复"):
-            read_history(session, "欧战", "fd,apif", training_leagues=["瑞超"])
+        history = read_history(session, "欧战", "fd,apif", training_leagues=["瑞超"])
+    assert set(history.match_id) == {case["apif_id"], case["fd_id"]}
+    with pytest.raises(ValueError, match="同联赛三小时内存在跨来源重复或待核对的身份重叠"):
+        reject_cross_source_overlaps(history)
+    selected = select_training_history(history, "2026-12-01T00:00:00Z")
+    assert selected.match_id.tolist() == [case["fd_id"]]
+    (exclusion,) = selected.attrs["placeholder_overlap_exclusions"]
+    assert exclusion["match_id"] == case["apif_id"]
+    assert [row["match_id"] for row in exclusion["overlaps"]] == [case["fd_id"]]
 
 
 def test_export_restore_retains_partial_link_and_rejects_identity_tampering(db, tmp_path):

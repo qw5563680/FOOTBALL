@@ -24,6 +24,7 @@ from zucai.predict.parameters import (
     read_parameters,
     resolve_parameters,
 )
+from zucai.predict.placeholder_overlaps import PLACEHOLDER_OVERLAP_EXCLUSIONS
 from zucai.predict.pooled import (
     POOL,
     SOURCES,
@@ -209,16 +210,16 @@ def train(
     for key, value in definition.items():
         setattr(model, key, value)
     model.save(output)
+    fit_rows = select_training_history(training, cutoff)
     identity_exclusions = (
-        select_training_history(training, cutoff).attrs.get("unverified_fd_identity_overlaps", [])
+        fit_rows.attrs.get("unverified_fd_identity_overlaps", [])
         if training.attrs.get("pending_fd_identity_overlaps")
         else []
     )
+    placeholder_exclusions = fit_rows.attrs.get(PLACEHOLDER_OVERLAP_EXCLUSIONS, [])
     from zucai.predict.hafu_share import share_from_rows
 
-    half_share_training = share_from_rows(
-        select_training_history(training, cutoff).to_dict("records")
-    )
+    half_share_training = share_from_rows(fit_rows.to_dict("records"))
     return {
         **definition,
         "model_name": "dixon-coles",
@@ -229,6 +230,11 @@ def train(
         "training_rows": model.training_rows,
         "half_share_training": half_share_training,
         **({"source_identity_exclusions": identity_exclusions} if identity_exclusions else {}),
+        **(
+            {PLACEHOLDER_OVERLAP_EXCLUSIONS: placeholder_exclusions}
+            if placeholder_exclusions
+            else {}
+        ),
         "availability_basis": model.availability_basis,
         "assumed_training_share": model.assumed_training_share,
         "replayed_training_share": model.replayed_training_share,

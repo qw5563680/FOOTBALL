@@ -269,6 +269,8 @@ def run(
                     sha256=digest(stage / model_path),
                     training_rows=training["training_rows"],
                 )
+                if exclusions := training.get("placeholder_overlap_exclusions"):
+                    result["placeholder_overlap_exclusions"] = exclusions
                 if getattr(model, "pooled", False):
                     result["training_leagues"] = model.training_leagues
                 LOG.info("%s 训练成功：%s 场", league, training["training_rows"])

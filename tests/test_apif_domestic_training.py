@@ -167,8 +167,27 @@ def test_unlinked_or_inconsistent_overlap_is_still_rejected(domestic_db, league,
             session.add(other)
             session.flush()
             session.get(Match, apif).home_team_id = other.id
-    with session_scope(engine) as session, pytest.raises(ValueError, match="跨来源重复|身份重叠"):
-        read_history(session, league, "apif,jc")
+    if mutation != "opaque_identity":
+        with (
+            session_scope(engine) as session,
+            pytest.raises(ValueError, match="跨来源重复|身份重叠"),
+        ):
+            read_history(session, league, "apif,jc")
+        return
+
+    from zucai.predict.base import reject_cross_source_overlaps
+    from zucai.predict.pooled import select_training_history
+
+    with session_scope(engine) as session:
+        history = read_history(session, league, "apif,jc")
+    assert {jc, apif} <= set(history.match_id)
+    with pytest.raises(ValueError, match="同联赛三小时内存在跨来源重复或待核对的身份重叠"):
+        reject_cross_source_overlaps(history.loc[history.match_id.isin((jc, apif))])
+    selected = select_training_history(history, "2026-12-01T00:00:00Z")
+    assert jc in set(selected.match_id) and apif not in set(selected.match_id)
+    (exclusion,) = selected.attrs["placeholder_overlap_exclusions"]
+    assert exclusion["match_id"] == apif
+    assert [row["match_id"] for row in exclusion["overlaps"]] == [jc]
 
 
 @pytest.mark.parametrize("source", ["apif,jc,other", "apif,jc,fd", "apif,jc,fdorg"])

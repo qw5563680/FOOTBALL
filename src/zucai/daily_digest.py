@@ -45,6 +45,7 @@ from zucai.digest_views import (
     pending_sections,
     review_sections,
     training_failure_lines,
+    training_placeholder_lines,
 )
 from zucai.digest_watchdog import header_line as watchdog_line
 from zucai.digest_watchdog import read as read_watchdog
@@ -643,6 +644,7 @@ def generate(
     if experiment_details and not experiment_lines:
         experiment_lines = ["", "## 实验模型"]
     displayed_ids = set()
+    training_run = (manifest or {}).get("runs", {}).get(run_id)
     lines = [
         DISCLAIMER,
         f"<!-- zucai-daily:{today} -->",
@@ -656,7 +658,8 @@ def generate(
             if originals["mismatch_count"]
             else []
         ),
-        *training_failure_lines((manifest or {}).get("runs", {}).get(run_id), at),
+        *training_failure_lines(training_run, at),
+        *training_placeholder_lines(training_run, at),
         *stats_warnings,
         *experiment_warnings,
         *coverage_header,

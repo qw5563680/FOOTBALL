@@ -16,7 +16,6 @@ from zucai.predict.availability import replay_history
 from zucai.predict.base import (
     availability_sources,
     normalize_sources,
-    reject_cross_source_overlaps,
     utc,
 )
 from zucai.predict.derive import had, hafu
@@ -28,7 +27,13 @@ from zucai.predict.hafu_share import (
     ht_outcome_from_scores,
     share_from_rows,
 )
-from zucai.predict.pooled import POOL, POOL_FITTING_METHOD, select_training_history
+from zucai.predict.placeholder_overlaps import screen_training_overlaps
+from zucai.predict.pooled import (
+    POOL,
+    POOL_FITTING_METHOD,
+    evaluation_history,
+    select_training_history,
+)
 from zucai.predict.seasons import (
     parse_seasons,
     season_bounds,
@@ -178,9 +183,9 @@ def read_history(
                 legacy_source_policy=True,
                 verified_result_links=proofs,
             )
-            reject_cross_source_overlaps(linked_representatives(frame))
+            screen_training_overlaps(linked_representatives(frame))
         else:
-            reject_cross_source_overlaps(frame)
+            screen_training_overlaps(frame)
         frame["available_source"] = availability_sources(frame)
         frame.attrs["replay_delay"] = None
         return (
@@ -273,9 +278,9 @@ def read_history(
                 "league",
             ]
         )
-        reject_cross_source_overlaps(checked.loc[~checked.league.isin(deferred_leagues)])
+        screen_training_overlaps(checked.loc[~checked.league.isin(deferred_leagues)])
     else:
-        reject_cross_source_overlaps(frame)
+        screen_training_overlaps(frame)
     frame["available_source"] = availability_sources(frame)
     frame.attrs["replay_delay"] = None
     if replay_known_after is not None:
@@ -556,13 +561,8 @@ def evaluate(
         ):
             raise ValueError("--strict-availability 与 --replay-known-after 互斥")
         history = history.loc[availability_sources(history) != "assumed"]
-    labels = history
-    if history.attrs.get("linked_source_selection"):
-        from zucai.predict.pooled import evaluation_history
-
-        # Score one label per entity, using only versions available by the
-        # evaluation end. The untouched full history remains the fit input.
-        labels = evaluation_history(history, end)
+    # Use labels available by the evaluation end. The full history remains the fit input.
+    labels = evaluation_history(history, end)
     period = labels.loc[(labels.kickoff_utc >= start) & (labels.kickoff_utc < end)].copy()
     if pooled:
         period = period.loc[period.league.isin(target_leagues)]
