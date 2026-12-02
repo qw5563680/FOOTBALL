@@ -264,6 +264,11 @@ FD只列已核实DIV；D2保留未核准。FD静态清单默认没有完整历�
   入库选项分别为 `5+`、`draw_other`、`away_other`。字段尾部的 f 是变化标记，不是报价。
   原始快照每次保留；相同市场十分钟内原价重采不重复入库，变价时整组同时记录，
   以便还原同一时刻的完整赔率。报价时间使用实际采集时间，源站更新时间随原件保存。
+  T114 识别第 330 班和第 175 班的官方空名单应答。HTTP 200、`success: true`、`errorCode: "0"`
+  且 `value` 是空对象或仅含 `vtoolsConfig` 时，记成功检查、0 场和 `official_empty_roster=true`。
+  `vtoolsConfig` 也存在于正常在售应答中，识别空名单仅检查上述结构。
+  [277 字节原件样本](../data/fixtures/t114/official-empty-roster.json)的 SHA256 为
+  `38629eaeff25257d4dce790918929cace16704b6d957c118b977e0bd40ba1a9d`。
 - 已完赛结果（2026-11-01 核实，旧路径返回 HTTP 403）：
   `GET https://webapi.sporttery.cn/gateway/uniform/football/getUniformMatchResultV1.qry?matchBeginDate=YYYY-MM-DD&matchEndDate=YYYY-MM-DD&leagueId=&pageSize=30&pageNo=1&isFix=0&matchPage=1&pcOrWap=1`。
   按北京时间开球日期逐日调用，用返回的 pageNo、pages、total 核对全部数据。
@@ -1489,3 +1494,7 @@ robots核查：UEFA的公开规则未禁止本次newsfiles/news路径；raw.gith
 既有胜负彩证据与库内身份。赛事只用精确名称或既有核实对照。未核实的队伍、赛事或疑似占位时间进入 T94 缺口。
 每次备用补赛程都注明尚无官方报价和销售状态。正式结果由合并后的采集机验收。
 [T98 任务单](tasks/T98-jc-fixture-backup-from-500.md) · [离线验收](../reports/t98-jc-fixture-backup/README.md)
+
+T114 遇到官方成功返回空名单时，仅复用本班 14 场已读取的根页。备用启动后归档保存根页读取时刻、
+原件 SHA256 和 T98 读取的当前销售赛程行数。已停售行不计入当前销售名单。零行写「500 网备用名单同样为空」。
+根页未取得或无法解析时，行数未知。
