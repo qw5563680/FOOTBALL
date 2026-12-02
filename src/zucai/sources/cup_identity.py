@@ -5,8 +5,10 @@ import hashlib
 import json
 import sqlite3
 from collections import defaultdict
+from contextlib import closing
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from pathlib import Path
 
 from zucai.sources.apif_identity_guard import (
@@ -26,6 +28,50 @@ from zucai.sources.teams import normalize_team
 
 CUP_LEAGUES = {"fdorg": {"欧冠"}, "apif": {"欧罗巴", "欧协联"}}
 CUP_CODES = {"fdorg": {"CL": "欧冠"}, "apif": {"3": "欧罗巴", "848": "欧协联"}}
+CUP_IDENTITY_CONFLICT = "跨联赛的同源数字球队 ID 存在规范名冲突"
+
+
+class CupIdentityConflict(ValueError):
+    def __init__(self, league, key, names):
+        super().__init__(CUP_IDENTITY_CONFLICT)
+        self.details = dict(league=league, team_id=key, names=names)
+
+
+def _assert_same_team(league, key, names, lookup):
+    names = list(dict.fromkeys(names))
+    if len(names) < 2:
+        return
+    try:
+        owners = {lookup(name) for name in names}
+    except ValueError as exc:
+        # The ordinary merge's lookup raises when a name has multiple owners.
+        raise CupIdentityConflict(league, key, names) from exc
+    if None in owners or len(owners) != 1:
+        raise CupIdentityConflict(league, key, names)
+    return next(iter(owners))
+
+
+class _StoredTeams:
+    def __init__(self, database):
+        with closing(sqlite3.connect(database)) as connection:
+            self.rows = [
+                (team_id, normalize_team(name), json.loads(encoded or "[]"))
+                for team_id, name, encoded in connection.execute(
+                    "SELECT id,name,aliases FROM teams"
+                )
+            ]
+
+    @cached_property
+    def names(self):
+        owners = defaultdict(set)
+        for team_id, canonical, aliases in self.rows:
+            for name in (canonical, *aliases):
+                owners[normalize_team(name).casefold()].add((team_id, canonical))
+        return owners
+
+    def lookup(self, name):
+        owners = self.names.get(name.casefold(), ())
+        return next(iter(owners)) if len(owners) == 1 else None
 
 
 def _scope_leagues(provider, scope):
@@ -115,28 +161,30 @@ def _covered(instant, intervals):
     return False
 
 
-def _persisted_bindings(database, provider, league):
+def _persisted_bindings(database, provider, league, *, stored=None):
     prefix = f"{provider}:{league}:team:"
     found = {}
-    with sqlite3.connect(database) as con:
-        for team_id, canonical, encoded in con.execute("SELECT id,name,aliases FROM teams"):
-            canonical = normalize_team(canonical)
-            for binding in json.loads(encoded or "[]"):
-                if not binding.startswith(prefix):
-                    continue
-                key = binding.removeprefix(prefix)
-                if key in found and found[key]["canonical"] != canonical:
-                    raise ValueError("既有来源球队 ID 关联冲突")
-                found[key] = dict(
-                    canonical=canonical,
-                    status="auto_verified",
-                    evidence=[dict(kind="database_binding", binding=binding, team_id=team_id)],
-                )
+    stored = _StoredTeams(database) if stored is None else stored
+    for team_id, canonical, aliases in stored.rows:
+        for binding in aliases:
+            if not binding.startswith(prefix):
+                continue
+            key = binding.removeprefix(prefix)
+            if key in found and found[key]["canonical"] != canonical:
+                raise ValueError("既有来源球队 ID 关联冲突")
+            found[key] = dict(
+                canonical=canonical,
+                status="auto_verified",
+                evidence=[dict(kind="database_binding", binding=binding, team_id=team_id)],
+            )
     return found
 
 
-def _bridge(provider, database, league, labels, aliases, *, matches=None, guard_rows=None):
+def _bridge(
+    provider, database, league, labels, aliases, *, matches=None, guard_rows=None, stored=None
+):
     geography = load_geography()
+    stored = _StoredTeams(database) if stored is None else stored
     matches = {} if matches is None else matches
     guard_rows = {} if guard_rows is None else guard_rows
     # The old bridge sees only old evidence. Keep scoped rows in `aliases` for
@@ -161,7 +209,7 @@ def _bridge(provider, database, league, labels, aliases, *, matches=None, guard_
                     if provider != "apif" or "binding_scope" not in records[key]:
                         legacy[key].append((source_league, name))
     base_sha = hashlib.sha256(json.dumps(aliases, sort_keys=True).encode()).hexdigest()
-    persisted = _persisted_bindings(database, provider, league)
+    persisted = _persisted_bindings(database, provider, league, stored=stored)
     denied = set()
     for key, names in legacy.items():
         # An existing binding is already local to this competition.
@@ -180,9 +228,11 @@ def _bridge(provider, database, league, labels, aliases, *, matches=None, guard_
         legacy[key].append((league, record["canonical"]))
         if not _canonical({league: entries}, league, key):
             entries[key] = {"name": labels[key], **record}
-    for names in known.values():
-        if len({name for _, name in names}) != 1:
-            raise ValueError("跨联赛的同源数字球队 ID 存在规范名冲突")
+    renamed = {}
+    for key, names in known.items():
+        owner = _assert_same_team(league, key, (name for _, name in names), stored.lookup)
+        if owner is not None:
+            renamed[key] = owner[1]
     for key, names in legacy.items():
         if key not in denied and not _canonical({league: entries}, league, key):
             entries[key] = dict(
@@ -199,23 +249,34 @@ def _bridge(provider, database, league, labels, aliases, *, matches=None, guard_
                     )
                 ],
             )
+    # Only a resolved old/new disagreement changes a runtime entry's spelling.
+    for key in renamed.keys() & entries.keys():
+        if _canonical({league: entries}, league, key):
+            entries[key]["canonical"] = renamed[key]
     if provider == "apif":
-        _check_inferred_names(aliases, league, entries)
+        _check_inferred_names(aliases, league, entries, stored.lookup)
     else:
         _active({league: entries}, league)
     return entries
 
 
-def _check_inferred_names(aliases, league, entries):
+def _check_inferred_names(aliases, league, entries, lookup):
     """Scoped rows still veto conflicting names, without supplying graph anchors."""
     for source_league, records in aliases.items():
         for key in entries.keys() & records.keys():
             old = _canonical(aliases, source_league, key)
             inferred = _canonical({league: entries}, league, key)
-            if old and inferred and old != inferred:
-                raise ValueError("跨联赛的同源数字球队 ID 存在规范名冲突")
+            if old and inferred:
+                _assert_same_team(league, key, (old, inferred), lookup)
     # Include scoped target rows absent from the capture in the reverse map.
-    _active({league: {**aliases.get(league, {}), **entries}}, league)
+    active = _active({league: {**aliases.get(league, {}), **entries}}, league)
+    owners = set()
+    for name in active.values():
+        owner = lookup(name)
+        if owner is not None:
+            if owner in owners:
+                raise ValueError(f"Existing alias conflict for {owner[1]}")
+            owners.add(owner)
 
 
 def _audit_aliases(path, rows):
@@ -242,7 +303,16 @@ def _audit_aliases(path, rows):
 
 
 def resolve_cup_aliases(
-    provider, database, aliases, captures, audit_dir, *, exclusions=None, guard_rows=None
+    provider,
+    database,
+    aliases,
+    captures,
+    audit_dir,
+    *,
+    exclusions=None,
+    guard_rows=None,
+    identity_conflicts=None,
+    blocked_dates=None,
 ):
     """Return runtime aliases; checked-in files and non-cup policies stay untouched."""
     if provider == "apif":
@@ -279,12 +349,18 @@ def resolve_cup_aliases(
         return aliases
     updated = deepcopy(aliases)
     official = _read_official(database)
+    stored = _StoredTeams(database)
     audit = []
     for league, indexed in groups.items():
         observed = list(indexed.values())
+        dates = (blocked_dates or {}).get(league, ())
         games, blocked_games = [], []
         matches = defaultdict(set)
         for game in observed:
+            if dates and game.kickoff_utc.astimezone(UTC).date().isoformat() in dates:
+                # Keep whole-window coverage, but this rejected day cannot supply graph proof.
+                blocked_games.append(game)
+                continue
             mid = f"{provider}:{game.provider_match_id}"
             team_ids = (game.home_provider_id, game.away_provider_id)
             blocks = tuple(matching_exclusions(exclusions, league, team_ids, mid))
@@ -295,15 +371,30 @@ def resolve_cup_aliases(
             games.append(game)
             for key in team_ids:
                 matches[str(key)].add(mid)
+        if dates and not games:
+            continue
         labels = {
             str(key): name
             for g in games
             for key, name in ((g.home_provider_id, g.home_raw), (g.away_provider_id, g.away_raw))
         }
         bridge_blocks = {}
-        entries = _bridge(
-            provider, database, league, labels, aliases, matches=matches, guard_rows=bridge_blocks
-        )
+        try:
+            entries = _bridge(
+                provider,
+                database,
+                league,
+                labels,
+                aliases,
+                matches=matches,
+                guard_rows=bridge_blocks,
+                stored=stored,
+            )
+        except CupIdentityConflict as exc:
+            if identity_conflicts is None:
+                raise
+            identity_conflicts.append(exc.details)
+            continue
         blocked_ids = set()
         for (name, key, canonical, reason), ids in bridge_blocks.items():
             record_block(guard_rows, name, key, canonical, reason, ids)
@@ -359,7 +450,13 @@ def resolve_cup_aliases(
         elif games and valid:
             entries = infer_aliases(games, jc, aliases=entries, provenance=provenance)
         if provider == "apif":
-            _check_inferred_names(aliases, league, entries)
+            try:
+                _check_inferred_names(aliases, league, entries, stored.lookup)
+            except CupIdentityConflict as exc:
+                if identity_conflicts is None:
+                    raise
+                identity_conflicts.append(exc.details)
+                continue
             for key, entry in aliases.get(league, {}).items():
                 if "binding_scope" in entry and not _canonical({league: entries}, league, key):
                     # No independent legacy proof: retain only this entry's own

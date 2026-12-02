@@ -29,7 +29,7 @@ from zucai.sources.apif_identity_guard import (
 )
 from zucai.sources.apif_ingest import _Teams
 from zucai.sources.base import _atomic_write
-from zucai.sources.cup_identity import CUP_LEAGUES
+from zucai.sources.cup_identity import CUP_LEAGUES, _assert_same_team
 from zucai.sources.fd_ingest import WINDOW, _canonical
 from zucai.sources.fd_verify import _utc
 from zucai.sources.fdorg_verify import DEFAULT_ALIASES as FDORG_ALIASES
@@ -119,9 +119,8 @@ def _formal_entry(session, aliases, league, key):
         known[source_league] = aliases[source_league][key]
     if not known:
         return None, []
-    names = {_canonical(aliases, origin, key) for origin in known}
-    if len(names) != 1:
-        raise ValueError("跨联赛的同源数字球队 ID 存在规范名冲突")
+    names = (_canonical(aliases, origin, key) for origin in known)
+    _assert_same_team(league, key, names, teams.one)
     # Check every global ID conflict before restricting the allowed targets.
     eligible = {
         origin: entry

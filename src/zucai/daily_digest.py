@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from statistics import fmean
 
+from zucai.api_missed_dates import MISSED_DATES_FILE, missed_date_lines
 from zucai.archive_originals import scan as scan_originals
 from zucai.cloud_feeds import archive_info, daily_collection
 from zucai.digest_aliases import pending_name_lines
@@ -718,6 +719,7 @@ def generate(
             jc_publish_status=jc_publish_status,
         ),
         f"采集状态：{states}。",
+        *(missed_date_lines(archive, at) if MISSED_DATES_FILE in feed["files"] else []),
         *pending_name_lines(archive, feed, at, run_id=run_id),
         f"采集归档 UTC：{_text(feed.get('created_utc'))}；"
         f"记分板截点 UTC：{_text((summary or {}).get('as_of_utc'))}。",

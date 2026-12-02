@@ -107,6 +107,7 @@ def mock_apis(
     apif_mode=None,
     paid=False,
     empty_fdorg=False,
+    apif_days=3,
 ):
     if fd:
         api.add(
@@ -134,7 +135,7 @@ def mock_apis(
             )
         ],
     )
-    for offset in range(3):
+    for offset in range(apif_days):
         day = (CLOCK - timedelta(days=offset)).date().isoformat()
         doc = json.loads((FIXTURES / "apif.json").read_bytes())
         doc["parameters"]["date"] = day
@@ -416,7 +417,7 @@ def test_later_fdorg_window_failure_preserves_first_window_and_other_sources(
         ],
     )
     with responses.RequestsMock(assert_all_requests_are_fired=False) as api:
-        mock_apis(api)
+        mock_apis(api, apif_days=7)
         for start, end, fail in [
             ("2026-10-26", "2026-11-05", False),
             ("2026-11-05", "2026-11-10", True),
@@ -442,12 +443,21 @@ def test_later_fdorg_window_failure_preserves_first_window_and_other_sources(
                 ],
             )
         main()
+        requested_dates = [
+            call.request.url.rsplit("?date=", 1)[-1]
+            for call in api.calls
+            if "/fixtures?" in call.request.url
+        ]
     meta = archive_info(environment)
     assert meta["collection_status"] == "partial"
     assert meta["collection"]["fdorg"]["inserted"] == 1
     assert meta["collection"]["fdorg"]["requests"] == 2
     assert meta["sources"]["fdorg"]["counts"]["results"] == 1
-    assert meta["sources"]["apif"]["counts"]["results"] == 3
+    assert meta["sources"]["apif"]["counts"]["results"] == 7
+    assert meta["collection"]["apif"]["requests"] == 7
+    assert requested_dates == [
+        (CLOCK.date() - timedelta(days=offset)).isoformat() for offset in range(7)
+    ]
 
 
 def test_restored_api_archive_is_readable_by_four_source_training(
