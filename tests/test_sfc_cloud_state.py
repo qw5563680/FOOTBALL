@@ -105,17 +105,22 @@ def test_current_two_requests_and_audit_dedup(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("share_root", [False, True])
 @responses.activate
-def test_bridge_skip_is_reported_in_the_same_collection(tmp_path, monkeypatch, share_root):
+def test_archived_bridge_skips_one_row_and_records_it(tmp_path, monkeypatch, share_root):
+    # The Dec 2 bridge and the existing 26156 lineup fixture are separate inputs.
+    bridge_page = (
+        Path(__file__).parents[1] / "data/fixtures/t125/jczq_bridge_20261202_cropped.html"
+    ).read_bytes()
+    bridge = C500FixtureBridge()
+    matches = bridge.parse(bridge_page)
+    assert len(matches) == 10
+    assert all(match["jc_id"] != "jc:2043200" for match in matches)
+    assert bridge.skipped_match_nums == ["周四003"]
+
     path, engine = database(tmp_path)
     engine.dispose()
     monkeypatch.chdir(tmp_path)
-    skipped_row = (
-        '<tr data-fixtureid="-1" data-id="2043200" data-homeid="" data-awayid="" '
-        'data-matchnum="周四003"><td></td></tr>'
-    ).encode("gb18030")
-    head, rows = BRIDGE_RAW.split(b"<tr", 1)
     responses.get(C500Sfc.url, body=RAW)
-    responses.get(URL, body=head + skipped_row + b"<tr" + rows)
+    responses.get(URL, body=bridge_page)
     result = collect_current_sfc(path, jc_root=C500JcRoot() if share_root else None)
     assert result["status"] == "complete"
     assert result["bridge_skipped_match_nums"] == ["周四003"]
