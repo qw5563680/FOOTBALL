@@ -26,7 +26,7 @@ def test_database_only_binding_ignores_scoped_addition(tmp_path, league, code, a
         )
     baseline = resolve_cup_aliases("apif", db, {}, [capture], tmp_path / "baseline")
     target = league if at_target else "新联赛"
-    scoped = {target: {"9101": scoped_copy(aliases["合成国内联赛"]["9101"], target)}}
+    scoped = {target: {"9101": scoped_copy(aliases["英超"]["9101"], target)}}
     original = deepcopy(scoped)
     before_db = db.read_bytes()
     result = resolve_cup_aliases("apif", db, scoped, [capture], tmp_path / "added")
@@ -44,7 +44,7 @@ def test_independent_fixture_proof_ignores_scoped_only_entry(tmp_path, at_target
     db, league, capture, aliases = identity_inputs(tmp_path, "apif")
     baseline = resolve_cup_aliases("apif", db, {}, [capture], tmp_path / "baseline")
     target = league if at_target else "新联赛"
-    mixed = {target: {"9101": scoped_copy(aliases["合成国内联赛"]["9101"], target)}}
+    mixed = {target: {"9101": scoped_copy(aliases["英超"]["9101"], target)}}
     result = resolve_cup_aliases("apif", db, mixed, [capture], tmp_path / "added")
     assert result[league] == baseline[league]
     assert all(result[league][key]["canonical"] for key in ("9101", "9102"))
@@ -66,7 +66,7 @@ def test_unrelated_scoped_row_keeps_legacy_inference_and_competitors(tmp_path, d
             kickoff_utc=old.kickoff_utc + timedelta(days=days),
         )
     )
-    aliases["合成国内联赛"].pop("9102")
+    aliases["英超"].pop("9102")
     baseline = resolve_cup_aliases("apif", db, aliases, [capture], tmp_path / "baseline")
     scoped = {
         "新联赛": {
@@ -97,7 +97,7 @@ def test_scoped_only_anchor_cannot_disambiguate_rival_games(tmp_path, at_target)
     )
     baseline = resolve_cup_aliases("apif", db, {}, [capture], tmp_path / "baseline")
     target = league if at_target else "新联赛"
-    entry = scoped_copy(aliases["合成国内联赛"]["9101"], target)
+    entry = scoped_copy(aliases["英超"]["9101"], target)
     mixed = {target: {"9101": entry}}
     result = resolve_cup_aliases("apif", db, mixed, [capture], tmp_path / "added")
     assert all(
@@ -115,7 +115,7 @@ def test_scoped_only_anchor_cannot_disambiguate_rival_games(tmp_path, at_target)
 def test_inferred_aliases_still_check_scoped_canonical_conflicts(tmp_path, at_target, conflict):
     db, league, capture, aliases = identity_inputs(tmp_path, "apif")
     target = league if at_target else "新联赛"
-    entry = scoped_copy(aliases["合成国内联赛"]["9101"], target)
+    entry = scoped_copy(aliases["英超"]["9101"], target)
     if conflict == "same_id":
         entry["canonical"] = "另一队"
         mixed = {target: {"9101": entry}}
@@ -134,6 +134,6 @@ def test_database_bridge_keeps_scoped_target_reverse_conflict_check(tmp_path):
             "INSERT INTO teams VALUES(1,?,?)",
             ("合成甲", json.dumps([f"apif:{league}:team:9101"])),
         )
-    mixed = {league: {"9999": scoped_copy(aliases["合成国内联赛"]["9101"], league)}}
+    mixed = {league: {"9999": scoped_copy(aliases["英超"]["9101"], league)}}
     with pytest.raises(ValueError, match="conflict|冲突"):
         _bridge("apif", db, league, {"9101": "Synthetic Alpha"}, mixed)

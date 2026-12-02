@@ -70,6 +70,25 @@ def history(tmp_path, monkeypatch):
     return db, paths
 
 
+@pytest.fixture
+def history_with_domestic_origin(history):
+    """Add independent domestic approval for the positive cross-league merge cases."""
+    db, paths = history
+    with sqlite3.connect(db) as con:
+        con.execute("UPDATE matches SET league='荷甲' WHERE league='丹超' AND source='apif'")
+    aliases = json.loads(paths["apif"].read_bytes())
+    aliases["荷甲"] = aliases.pop("丹超")
+    aliases["荷乙"] = {
+        "9101": {
+            "name": "Synthetic Domestic Approval",
+            "canonical": "规范甲",
+            "status": "auto_verified",
+        }
+    }
+    paths["apif"].write_text(json.dumps(aliases, ensure_ascii=False), encoding="utf-8")
+    return db, paths
+
+
 def inventory(path):
     return {
         p.relative_to(path).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -132,13 +151,13 @@ def test_cups_proposals_rows_order_opponents_reference_and_read_only(history, tm
 
 
 def test_reconcile_formal_id_crosses_leagues_and_providers_and_is_idempotent(
-    history, tmp_path, monkeypatch
+    history_with_domestic_origin, tmp_path, monkeypatch
 ):
     from test_forecast_archive import staged_run
     from zucai.forecast_archive import publish_forecasts, verify_forecasts
     from zucai.sources.apif_reconcile import reconcile, write_summary
 
-    db, paths = history
+    db, paths = history_with_domestic_origin
     original = inventory(db.parent)
     archive = export_history(db, tmp_path)
     assert main(["aliases", "propagate", "--archive", str(archive)]) == 0
@@ -189,7 +208,7 @@ def test_reconcile_formal_id_crosses_leagues_and_providers_and_is_idempotent(
             assert source["provider"] == provider
             assert source["kind"] == "same_provider_id"
             assert set(source["source_leagues"]) == (
-                {"丹超", "欧协联"} if provider == "apif" else {"欧冠", "英超"}
+                {"荷甲", "荷乙", "欧协联"} if provider == "apif" else {"欧冠", "英超"}
             )
     before_repeat = inventory(db.parent)
     repeat = reconcile(db, "repeat")
@@ -392,25 +411,27 @@ def test_formal_alias_alone_is_required_persisted_binding_is_not_authorization(h
         assert con.execute("SELECT count(*) FROM matches WHERE home_team_id=10").fetchone() == (18,)
 
 
-def test_cross_league_propagation_and_merge_allow_new_domestic_matches(history, tmp_path):
+def test_cross_league_propagation_and_merge_allow_new_domestic_matches(
+    history_with_domestic_origin, tmp_path
+):
     """Formal destination aliases preserve the unchanged importer's authorization."""
     from zucai.db import session_scope
     from zucai.sources.apif_ingest import _Teams
     from zucai.sources.apif_reconcile import reconcile
 
-    db, paths = history
+    db, paths = history_with_domestic_origin
     aliases = json.loads(paths["apif"].read_bytes())
     engine = get_engine(db)
     try:
         with session_scope(engine) as session:
-            assert _Teams(session, aliases).resolve(session, "丹超", 9101).name == "apif:team:9101"
+            assert _Teams(session, aliases).resolve(session, "荷甲", 9101).name == "apif:team:9101"
         archive = export_history(db, tmp_path)
         assert main(["aliases", "propagate", "--archive", str(archive)]) == 0
         aliases = json.loads(paths["apif"].read_bytes())
         report = reconcile(db, "propagated")
         assert report["skipped_conflicts"] == 0 and report["rekeyed_matches"] == 21
         with session_scope(engine) as session:
-            side = _Teams(session, aliases).resolve(session, "丹超", 9101)
-            assert side.name == "规范甲" and side.binding == "apif:丹超:team:9101"
+            side = _Teams(session, aliases).resolve(session, "荷甲", 9101)
+            assert side.name == "规范甲" and side.binding == "apif:荷甲:team:9101"
     finally:
         engine.dispose()

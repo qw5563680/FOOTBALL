@@ -225,6 +225,7 @@ python -m zucai.jc_candidate_review apply --db work/review/feeds.db --plan work/
 python -m zucai.cloud_candidate_review --archive /path/to/archive-copy --plan /path/to/FOOTBALL/data/jc_candidate_reviews/2026-11-13-first-five.json --run-id offline-review-1
 # T68：先恢复独立副本；以下均为离线入口，不开每日采集、不上传
 python -m zucai.sources.apif_scoped_reconcile --db work/copy/feeds.db --codes 307,1 --run-id t68-offline --out work/scoped-merges.json
+python -m zucai.sources.apif_premerge_check --archive work/archive --leagues 66,90 > work/apif-premerge.json  # T119：仅从存档原件列出合并前的待核线索
 python -m zucai.identity_canonical plan --archive work/archive --out work/creation-proposals.json  # proposed；逐条审查和所有者批准
 python -m zucai.identity_canonical apply --archive work/archive --db work/copy/feeds.db --decisions work/approved-creations.json --out work/created.json
 zucai stats link --db data/zucai.db --league 2 --season 2024 --raw-file work/fixtures.json

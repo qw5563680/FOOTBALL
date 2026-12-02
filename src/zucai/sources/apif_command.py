@@ -13,6 +13,7 @@ from zucai.sources.api_common import LocalValidationError
 from zucai.sources.api_football import LEAGUES, ApiFootball
 from zucai.sources.apif_aliases import validate_approvals
 from zucai.sources.apif_audit import audit_apif as _audit
+from zucai.sources.apif_identity_guard import load_exclusions, write_guard_audit
 from zucai.sources.apif_ingest import COUNT_KEYS, import_apif_games
 from zucai.sources.base import RawStore
 from zucai.sources.cup_identity import (
@@ -65,6 +66,7 @@ def fetch_apif(
             for key, side in identities()["teams"].items()
         }
     validate_approvals(aliases, require_metadata=aliases_path is None)
+    exclusions, guard_rows = load_exclusions(), {}
     source = ApiFootball(
         store=RawStore(raw_root), leagues=leagues, quota_path=quota_path, reserve=reserve
     )
@@ -94,6 +96,8 @@ def fetch_apif(
                     aliases,
                     [capture for _, capture in staged],
                     audit_dir,
+                    exclusions=exclusions,
+                    guard_rows=guard_rows,
                 )
         for index, scope in enumerate(scopes):
             if staged is not None:
@@ -138,6 +142,8 @@ def fetch_apif(
                             )
                         ],
                         audit_dir,
+                        exclusions=exclusions,
+                        guard_rows=guard_rows,
                     )
                 with session_scope(engine) as session:
                     session.connection().exec_driver_sql("BEGIN IMMEDIATE")
@@ -148,6 +154,8 @@ def fetch_apif(
                         assume=assume,
                         aliases=aliases,
                         retain_results=True,
+                        exclusions=exclusions,
+                        guard_rows=guard_rows,
                     )
                 result["rejected"] = [*source.rejected, *result["rejected"]]
                 result["rejected_rows"] = len(result["rejected"])
@@ -165,6 +173,9 @@ def fetch_apif(
                         scope=scope, page=page, raw_sha256=sha, seen_utc=seen.isoformat(), **result
                     )
                 )
+        write_guard_audit(
+            Path(audit_dir) / "apif_identity_guard.csv", guard_rows, operation="daily-import"
+        )
         if deferred_error is not None:
             raise deferred_error
     finally:
@@ -174,10 +185,11 @@ def fetch_apif(
             requests=source.request_count,
             remaining_quota=source.remaining_quota,
             unmatched_teams=len(names),
+            skipped_identity_guard=len(guard_rows),
         )
         LOG.info(
             "APIF 请求=%s 剩余配额=%s 入库=%s linked_existing=%s linked_fd=%s "
-            "linked_fdorg=%s 拒绝=%s 可疑=%s 未对齐球队=%s assumed=%s",
+            "linked_fdorg=%s 拒绝=%s 可疑=%s 未对齐球队=%s assumed=%s 身份防线跳过=%s",
             *(
                 totals[k]
                 for k in (
@@ -191,6 +203,7 @@ def fetch_apif(
                     "suspected_duplicates",
                     "unmatched_teams",
                     "assumed",
+                    "skipped_identity_guard",
                 )
             ),
         )
