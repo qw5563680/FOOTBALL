@@ -236,18 +236,36 @@ def test_other_conflicts_keep_original_rejection_and_database_bytes(make_databas
 
 
 def test_background_three_pairs_pass_unchanged_pooled_guard_after_merge(make_database, provider):
+    from zucai.predict.base import reject_cross_source_overlaps
+    from zucai.predict.pooled import select_training_history
+
     db = make_database(SAMPLE["pairs"])
     scope = sorted({p["league"] for p in SAMPLE["pairs"]})
     engine = get_engine(db)
-    with session_scope(engine) as session, pytest.raises(ValueError, match="重复|重叠"):
-        read_history(session, source=f"jc,{provider}", training_leagues=scope)
+    with session_scope(engine) as session:
+        before = read_history(session, source=f"jc,{provider}", training_leagues=scope)
+    jc_ids = {pair["jc_id"] for pair in SAMPLE["pairs"]}
+    provider_ids = {f"{provider}:{pair['api_id']}" for pair in SAMPLE["pairs"]}
+    assert set(before.match_id) == jc_ids | provider_ids
+    with pytest.raises(ValueError, match="同联赛三小时内存在跨来源重复或待核对的身份重叠"):
+        reject_cross_source_overlaps(before)
+    selected = select_training_history(before, "2026-12-01T00:00:00Z")
+    assert set(selected.match_id) == jc_ids
+    assert {
+        row["match_id"]: {other["match_id"] for other in row["overlaps"]}
+        for row in selected.attrs["placeholder_overlap_exclusions"]
+    } == {
+        f"{provider}:{pair['api_id']}": {
+            other["jc_id"] for other in SAMPLE["pairs"] if other["league"] == pair["league"]
+        }
+        for pair in SAMPLE["pairs"]
+    }
     assert apif_reconcile.reconcile(db, "three-pairs")["rekeyed_matches"] == 3
     with session_scope(engine) as session:
         frame = read_history(session, source=f"jc,{provider}", training_leagues=scope)
     engine.dispose()
-    from zucai.predict.pooled import select_training_history
-
     frame = select_training_history(frame, "2026-12-01T00:00:00Z")
+    assert "placeholder_overlap_exclusions" not in frame.attrs
     assert set(frame.match_id) == {p["jc_id"] for p in SAMPLE["pairs"]}
     assert frame.attrs["linked_rows_excluded"] == sorted(
         f"{provider}:{p['api_id']}" for p in SAMPLE["pairs"]

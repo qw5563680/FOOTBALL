@@ -19,10 +19,10 @@ from zucai.predict.base import (
     allows_fixture_source,
     availability_sources,
     model_sources,
-    reject_cross_source_overlaps,
     utc,
 )
 from zucai.predict.calibration import fit_draw_offset
+from zucai.predict.placeholder_overlaps import screen_training_overlaps
 from zucai.predict.pooled import POOL, configuration, connected_history, select_training_history
 from zucai.predict.pooled_fit import FITTING_METHOD, fit_pooled_engine
 from zucai.result_source_links import _canonical_team
@@ -64,7 +64,7 @@ class DixonColes(Model):
         if not history.source.isin(sources).all():
             raise ValueError("历史数据来源超出显式选择的来源范围")
         if not history.attrs.get("linked_source_selection"):
-            reject_cross_source_overlaps(history)
+            screen_training_overlaps(history)
         eligible = select_training_history(history, cutoff)
         if pooled and "training_leagues" in history.attrs:
             declared = history.attrs["training_leagues"]

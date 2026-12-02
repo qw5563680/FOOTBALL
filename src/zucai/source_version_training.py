@@ -91,6 +91,8 @@ def train_candidates(database, stage, run_id, cutoff, config, *, trainer):
                 smoke_backtest_is_p2_evidence=False,
             )
             _write(stage / train_path, training)
+            if exclusions := training.get("placeholder_overlap_exclusions"):
+                result["placeholder_overlap_exclusions"] = exclusions
         except Exception as exc:
             LOG.exception("%s 新来源候选失败，已冻结旧版本保持原样", league)
             fitted.pop(league, None)

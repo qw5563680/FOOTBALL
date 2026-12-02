@@ -787,7 +787,12 @@ T40 补充 API 先到、竞彩后到的路径：后续 apif/fdorg 再入库时�
 linked / already_linked / 跳过原因及候选；摘要列计数和原因分布。审计随 SHA256 清单导出、恢复和校验，
 沿用同一写锁、竞彩同步水位与冻结预测校验，不注入凭据、不采集、不训练、不运行记分板或日报。
 `predict/pooled.linked_representatives` 按既有优先级排除已链接的 API 行并写 `linked_rows_excluded`；
-未链接或冲突的重复对仍由 `reject_cross_source_overlaps` / `apif_guard` 拒绝，不放宽守卫。
+T111 在每处训练保护调用前，按原保护两层的同联赛、三小时（含边界）和跨来源条件，筛出触发保护的占位身份重叠。
+只将触发重叠且自身带占位队名的 apif/fdorg 记录暂不使用。剩余未链接或冲突的记录仍由原
+`reject_cross_source_overlaps` / `apif_guard` 拒绝。读取历史时筛查仅用于检查，输出保留原行；每次拟合在按可知时刻选样、
+比分冲突扣留及互链去重之后重新筛查。回测评估也排除当折已知的这类标签。原档的身份、比分和可知时刻保持原样。
+`placeholder_overlap_exclusions` 记录本次拟合实际排除的比赛及每个同窗对照，写入 `*.train.json` 和运行清单的模型结果。
+同班日报顶部按模型和赛事显示近 14 天的排除统计，最多展示 5 个比赛编号；训练失败仍保留独立提示。
 
 模型元数据改用 `sources: list[str]`，旧可信模型的 `source` 读取为单元素列表。
 `training_source_counts` 与范围分开；严格模式或截点过滤后某来源计数可为零，但不能推导模型对未选择来源的支持。

@@ -7,6 +7,12 @@ import pandas as pd
 from sqlalchemy import select
 
 from zucai.models import Match
+from zucai.predict.base import utc
+from zucai.predict.placeholder_overlaps import (
+    PLACEHOLDER_OVERLAP_EXCLUSIONS,
+    placeholder_overlap_exclusions,
+    screen_training_overlaps,
+)
 
 CUPS = ("欧冠", "欧罗巴", "欧协联")
 POOL = "欧战"
@@ -304,18 +310,19 @@ def source_eligible_history(frame):
     return result
 
 
-def select_training_history(frame, as_of):
-    """Filter actual known rows first, then apply the unchanged source priority."""
-    from zucai.predict.base import reject_cross_source_overlaps, utc
+def _known_training_history(frame, cutoff):
+    known = frame.available_utc
+    return frame.loc[(frame.kickoff_utc < cutoff) & (known < cutoff) & (known > frame.kickoff_utc)]
 
+
+def select_training_history(frame, as_of):
+    """Select known results and screen their representatives before training."""
     cutoff = utc(as_of)
     linked = frame.attrs.get("linked_source_selection", False)
     source = source_eligible_history(frame) if linked else frame
     groups = _linked_groups(source, as_of=cutoff) if linked else None
-    known = source.available_utc
-    eligible = source.loc[
-        (source.kickoff_utc < cutoff) & (known < cutoff) & (known > source.kickoff_utc)
-    ].copy()
+    eligible = _known_training_history(source, cutoff).copy()
+    eligible.attrs.pop(PLACEHOLDER_OVERLAP_EXCLUSIONS, None)
     if linked:
         withheld = set()
         entities = eligible.match_id.map(groups)
@@ -334,12 +341,18 @@ def select_training_history(frame, as_of):
 
             eligible = exclude_pending_fd_overlaps(eligible, groups=groups, as_of=cutoff)
         eligible = linked_representatives(eligible, groups=groups)
-    reject_cross_source_overlaps(eligible)
-    return eligible
+    return screen_training_overlaps(eligible)
 
 
 def evaluation_history(frame, as_of):
     """One final label per entity, with unavailable entities still counted."""
+    if not frame.attrs.get("linked_source_selection"):
+        exclusions = placeholder_overlap_exclusions(_known_training_history(frame, utc(as_of)))
+        if exclusions:
+            withheld = frame.match_id.isin(row["match_id"] for row in exclusions)
+            return frame.assign(available_utc=frame.available_utc.mask(withheld))
+        return frame
+
     source = source_eligible_history(frame)
     groups = _linked_groups(source, as_of=pd.Timestamp(as_of))
     selected = select_training_history(frame, as_of)
