@@ -73,6 +73,11 @@ def section(archive, feed, summary, now, link, *, pending_history=None, reports=
             + "；".join(_md(e) for e in collected.get("errors", [])),
             "",
         ]
+    skipped_match_nums = collected.get("bridge_skipped_match_nums") or []
+    observed_at = collected.get("observed_utc")
+    if skipped_match_nums and (not observed_at or _timestamp(observed_at) <= now):
+        labels = "、".join(_md(number) for number in skipped_match_nums)
+        lines += [f"对照页有 {len(skipped_match_nums)} 场没有编号，已跳过：{labels}", ""]
     if collected.get("official_error"):
         visible_source = by_number.get(chosen, (None, {}))[1].get("source_url")
         label = "澳客" if is_okooo(visible_source) else "500网"

@@ -487,8 +487,10 @@ F 去重验收固定数据分支 `baac74d6975d01fa1a49fb9a1981d32102e20497`
   已核实联赛对照仅 `瑞典超 -> 瑞超`（fixture1362837/jc2042440）；原始标签与官方标签分别保留。
   实抓根页面广告含非GB字节，解码允许替换无关内容，但所消费的身份字段出现替换字符就拒绝。
   2026-11-05 01:46（北京）实抓：已停售场次（`data-isend="1"`，周四002–007 欧战）仍留在当前页，但
-  `data-fixtureid/data-homeid/data-awayid` 全为空；这类行跳过并记 warning，不算整页失败。三个 ID 只缺一部分
-  仍拒绝；整页没有任何带 ID 的场次也拒绝。此前整页判失败导致 26160 期首次采集 `SFC collection failed: ValueError`。
+  `data-fixtureid/data-homeid/data-awayid` 全为空；此前整页判失败导致 26160 期首次采集 `SFC collection failed: ValueError`。
+  2026-12-02 又观察到在售场次周四003 的 `data-fixtureid` 为 `-1`，`data-homeid/data-awayid` 均为空。
+  三个编号有任一个不是正整数时跳过该行并记 warning，采集记录和日报列出跳过的竞彩编号。
+  页面列了比赛而没有任何可用对照时仍拒绝。[原件来源运行](https://github.com/qw5563680/FOOTBALL/actions/runs/46933690730)
 - 页面编码可能是 GBK，解析前按 `response.apparent_encoding` 处理。
 
 ## 3. 体彩官网 lottery.gov.cn
