@@ -417,6 +417,7 @@ def test_postponed_match_explains_missing_forecast_in_both_tables(
     target.update(status="excluded", reason=frozen_reason, kickoff_utc=old_kickoff)
     if cutoff == "01:00":
         target.update(market_reference=None, market_missing_reason=frozen_reason)
+        target.pop("market", None)
     for name in ("model_probabilities", "score_matrix"):
         target.pop(name)
     batch.update(as_of_utc=frozen_at, generated_utc=frozen_at, predictions=[target])
@@ -452,7 +453,10 @@ def test_postponed_match_explains_missing_forecast_in_both_tables(
     if today_rows:
         assert "2026-11-23 20:00:00" in today_rows[0]
         assert f"球队模型未生成（{expected_reason}）" in today_rows[0]
-        assert frozen_reason not in today
+        assert frozen_reason not in today_rows[0].split(" | ")[3]
+        assert frozen_reason not in today_rows[0].split(" | ")[4]
+        if cutoff == "01:00":
+            assert today_rows[0].split(" | ")[9] == f"无赔率：{frozen_reason}"
         assert f"forecasts/{DAY}/{RUN}/forecast.json" in today
     assert f"冻结批次 {RUN}-{DAY}：{expected_reason}" in sales_row
 

@@ -360,7 +360,7 @@ def _known_unstarted_lines(
     return lines + ([""] if lines else [])
 
 
-def _batch_section(path, batch, repository, now, matches, displayed_ids, runs):
+def _batch_section(path, batch, repository, now, matches, displayed_ids, runs, *, display_rows):
     lines = []
     lines.extend(
         [
@@ -378,11 +378,13 @@ def _batch_section(path, batch, repository, now, matches, displayed_ids, runs):
         {},
     )
     lines.extend(prediction_source_lines(source_run))
-    lines.extend(batch_odds_lines(batch, source_run))
+    lines.extend(batch_odds_lines({**batch, "predictions": display_rows}, source_run))
     checked_at = (source_run.get("feed_snapshot") or {}).get("schedule_updated_utc")
+    # A rescheduled exclusion can reword the model and market explanations for display.
+    frozen_rows = {row["match_id"]: row for row in batch["predictions"]}
     rows = [
         {**matches.get(row["match_id"], {}), **row}
-        for row in batch["predictions"]
+        for row in display_rows
         if row.get("kickoff_utc") and _instant(row["kickoff_utc"]) > now
     ]
     if not rows:
@@ -413,6 +415,7 @@ def _batch_section(path, batch, repository, now, matches, displayed_ids, runs):
             displayed_ids.add(row["match_id"])
         upset = upset_cell(row)
         fusion, changed = _fusion_cell(row)
+        odds = odds_time(row, checked_at=checked_at, frozen_row=frozen_rows.get(row["match_id"]))
         if changed is not None:
             fusion_count += 1
             fusion_changes += changed
@@ -420,9 +423,7 @@ def _batch_section(path, batch, repository, now, matches, displayed_ids, runs):
             lines.append(
                 f"{head} | 球队模型未生成（{_text(row.get('reason'))}） | "
                 f"{_market_cell(row)} | {fusion} | — | — | — | "
-                f"{odds_time(row, checked_at=checked_at)} |"
-                + (" — |" if has_half else "")
-                + f" {upset} |"
+                f"{odds} |" + (" — |" if has_half else "") + f" {upset} |"
             )
             continue
         scores = (
@@ -455,9 +456,7 @@ def _batch_section(path, batch, repository, now, matches, displayed_ids, runs):
             f"{head} | {_probabilities(row)} | {_market_cell(row)} | {fusion} | "
             f"{_text(row['model_name'])} / {reference} | "
             f"{status} | {scores} | "
-            f"{odds_time(row, checked_at=checked_at)} |"
-            + (f" {half_text} |" if has_half else "")
-            + f" {upset} |"
+            f"{odds} |" + (f" {half_text} |" if has_half else "") + f" {upset} |"
         )
     lines.append("")
     lines.extend(strength_lines(rows))
@@ -566,12 +565,13 @@ def forecast_sections(
             lines.extend(
                 _batch_section(
                     path,
-                    {**batch, "predictions": rows},
+                    batch,
                     repository,
                     now,
                     matches,
                     displayed_ids,
                     runs,
+                    display_rows=rows,
                 )
             )
             shown.update(row["match_id"] for row in rows)
@@ -665,7 +665,7 @@ def review_sections(
         lines.append(
             f"| {_text(row.get('jc_num'))} | {_local(row['kickoff_utc'])} / {_match(row)} | "
             f"{probability} | {actual} | {hit} | {_text(frozen['batch_id']) if frozen else '—'} | "
-            f"{odds_time(frozen) if frozen else '未冻结赔率'} |"
+            f"{odds_time(frozen) if frozen else '—（无赛前预测批次）'} |"
         )
     if not rows:
         lines.append("| 尚无本周已开球记录 | — | — | — | — | — | — |")
