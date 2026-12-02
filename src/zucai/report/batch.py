@@ -355,7 +355,7 @@ def predict_batch(
             item["reason"] = error
             continue
         try:
-            grid, metadata = model.predict_with_metadata(item)
+            grid, metadata = model.predict_with_metadata(item, as_of=cutoff)
             probs = had(grid)
         except (InsufficientHistory, ValueError) as exc:
             item["reason"] = str(exc)

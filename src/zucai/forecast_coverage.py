@@ -16,6 +16,7 @@ from zucai.digest_context import (
 )
 from zucai.forecast_archive import _path, _read
 from zucai.models import Match, Result, SfcIssue, Team
+from zucai.predict.pooled import POOL
 from zucai.report.sfc import _unmapped_reason
 from zucai.result_source_identity import _binding, _owners
 from zucai.scoreboard.score import instant
@@ -299,6 +300,19 @@ def _missing_reason(session, row, match, identity, skipped, exclusion, configure
     return "本班没有对应的有效正式预测", "模型维护人核对模型路由与批次时序"
 
 
+def _pool_label(row, forecast):
+    pool_name = (forecast.get("model_definition") or {}).get("league")
+    if (
+        pool_name
+        and pool_name != POOL
+        and (forecast.get("metadata") or {}).get("pooled") is True
+        and forecast.get("p2_label") == "P2 实验"
+    ):
+        row["p2_label"] = forecast["p2_label"]
+    else:
+        row.pop("p2_label", None)
+
+
 def _row(
     session, source, scope, candidates, skipped, configured, generated, history, api, sale_end=None
 ):
@@ -350,6 +364,7 @@ def _row(
     if formal:
         row["formal_forecast_path"] = formal.get("forecast_path")
         row["formal_kickoff_utc"] = formal["kickoff_utc"]
+        _pool_label(row, formal)
         return row
     exclusion = next(
         (p["reason"] for p in rows if p.get("status") == "excluded" and p.get("reason")), None
@@ -706,6 +721,7 @@ def latest_coverage(archive, manifest, now, *, feed=None, publications=None, for
                             action="运行维护人核对新场次和下一班冻结结果",
                         )
                         row.pop("baseline_unavailable", None)
+                        row.pop("p2_label", None)
                         continue
                     if corrected:
                         kickoff = min(kickoff, corrected) if kickoff else corrected
@@ -726,6 +742,7 @@ def latest_coverage(archive, manifest, now, *, feed=None, publications=None, for
                                 formal_probabilities=alternative["model_probabilities"],
                                 formal_forecast_path=alternative["forecast_path"],
                             )
+                            _pool_label(row, alternative)
                         else:
                             row.update(
                                 formal=False,
@@ -733,6 +750,7 @@ def latest_coverage(archive, manifest, now, *, feed=None, publications=None, for
                                 reason="正式预测缺少有效的开球前发布证据",
                                 action="运行维护人核对开球及数据分支发布时间",
                             )
+                            row.pop("p2_label", None)
                 if row["baseline"]:
                     source = row.get("baseline_source")
                     baseline_pub = (

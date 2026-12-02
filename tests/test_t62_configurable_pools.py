@@ -8,8 +8,8 @@ from test_pooled_pipeline import MODEL_CUTOFF
 from test_pooled_pipeline import contract as contract
 from test_pooled_pipeline import database as database
 from test_pooled_pipeline import history as history
-from zucai.db import get_engine
-from zucai.models import Match
+from zucai.db import get_engine, session_scope
+from zucai.models import Match, Result
 from zucai.predict.command import train
 from zucai.predict.dixon_coles import DixonColes, InsufficientHistory
 from zucai.predict.parameters import read_parameters
@@ -78,7 +78,8 @@ def test_disconnected_pool_cannot_fit_until_a_real_bridge_is_known(history):
         league="英超",
         kickoff_utc=MODEL_CUTOFF + pd.Timedelta(days=1),
     )
-    assert model.predict_score_matrix(target).sum() == pytest.approx(1)
+    with pytest.raises(InsufficientHistory, match="不足 10 场"):
+        model.predict_score_matrix(target)
     with pytest.raises(ValueError, match="不在.*目标赛事"):
         model.predict_score_matrix(dict(target, league="德甲"))
     with pytest.raises(InsufficientHistory, match="缺少球队已核实的对阵连接"):
@@ -90,6 +91,37 @@ def test_multiple_pool_artifacts_route_by_target_and_freeze(database, contract, 
     scope = ["欧冠", "欧罗巴", "欧协联", "英超", "德甲"]
     entries = {pool: _entry(target, scope) for pool, target in pool_targets.items()}
     params = _config(tmp_path, entries)
+    keys = [
+        next(row["match_id"] for row in contract["upcoming"] if row["league"] == name)
+        for name in pool_targets.values()
+    ]
+    engine = get_engine(database)
+    with session_scope(engine) as session:
+        for key in keys:
+            match = session.get(Match, key)
+            for offset in range(10):
+                match_id = f"jc:t62-league-support-{key}-{offset}"
+                kickoff = MODEL_CUTOFF - pd.Timedelta(days=100 + offset)
+                session.add(
+                    Match(
+                        match_id=match_id,
+                        source="jc",
+                        league="英超",
+                        home_team_id=match.home_team_id,
+                        away_team_id=match.away_team_id,
+                        kickoff_utc=kickoff,
+                        status="finished",
+                    )
+                )
+                session.add(
+                    Result(
+                        match_id=match_id,
+                        home_goals=offset % 4,
+                        away_goals=offset % 3,
+                        available_utc=kickoff + pd.Timedelta(hours=2),
+                        available_source="captured",
+                    )
+                )
     artifacts = []
     for pool, target in pool_targets.items():
         path = tmp_path / f"{pool}.pkl"
@@ -109,13 +141,8 @@ def test_multiple_pool_artifacts_route_by_target_and_freeze(database, contract, 
         (target, pool) for pool, target in pool_targets.items()
     }
 
-    engine = get_engine(database)
     try:
         with Session(engine) as session:
-            keys = [
-                next(row["match_id"] for row in contract["upcoming"] if row["league"] == name)
-                for name in pool_targets.values()
-            ]
             assert all(session.get(Match, key).source == "jc" for key in keys)
             batch = predict_batch(
                 session,
@@ -135,3 +162,19 @@ def test_multiple_pool_artifacts_route_by_target_and_freeze(database, contract, 
         row["model_definition"]["league"] for row in batch["predictions"]
     } == pool_targets.keys()
     assert load_batch(write_report(batch, tmp_path / "frozen")) == batch
+
+
+def test_fixed_untuned_pool_applies_decay_in_each_backtest_fold(database, tmp_path):
+    entry = _entry("欧冠", ["欧冠", "欧罗巴", "欧协联", "英超", "德甲"])
+    entry["selection_method"] = "fixed_untuned"
+    params = _config(tmp_path, {"样本池": entry})
+    trained = train(
+        db=database,
+        league="样本池",
+        as_of=MODEL_CUTOFF,
+        since="2024-02-01T00:00Z",
+        output=tmp_path / "pool.pkl",
+        params_file=params,
+    )
+    assert {fold["half_life_days"] for fold in trained["backtest"]["folds"]} == {365}
+    assert trained["backtest"]["skipped"]["insufficient_league_history"] > 0

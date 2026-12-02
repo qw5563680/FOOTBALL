@@ -44,6 +44,7 @@ def sections(coverage, repository):
                 )
                 status, formal, probabilities, gap = "正式预测", "—", "—", "—"
                 if row["formal"]:
+                    status = _text(row.get("p2_label") or status)
                     formal = _ordered_probabilities(row.get("formal_probabilities"))
                 else:
                     baseline = row.get("baseline")
