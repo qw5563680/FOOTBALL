@@ -11,6 +11,8 @@
   {"dataFrom":"","emptyFlag":false,"errorCode":"0","errorMessage":"处理成功","success":true,"value":{"vtoolsConfig":{"offLineSaleStatus":1,"offLineStopMessage":"抱歉，本彩种已停止销售","onLineSaleStatus":1,"onLineStopMessage":"抱歉，本彩种已停止销售"}}}
   ```
 
+  这份应答的原件归档在第 330 班的运行附件 `sporttery-source-46531300104-1`（附件编号 15431939409，保留 90 天）里，路径
+  `raw/sporttery-calculator/2026-11-30/calculator_230333952270Z_0e80cf5abe414333b99665ffcf16dba1.json`；上面的原文就是它的全部内容。
   `value` 里只有 `vtoolsConfig`，没有 `matchInfoList`。`src/zucai/sources/sporttery.py` 的 `parse` 只把 `value` 是空对象当作空名单，其余缺 `matchInfoList` 的一律抛
   「体彩响应缺少 matchInfoList」。第 175 班（运行 43943295336，2026-11-16 20:09 UTC，北京时间周二 04:09）的官方应答与这次逐字节相同，当时也记成失败。
   11-13 以来 82 班采集里就这两次。

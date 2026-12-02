@@ -107,6 +107,8 @@ def test_exact_45_owner_approved_aliases_and_narrow_fd_alias():
     rename_batches = [
         read(FIX / "t68_same_club_renames.json"),
         read(FIX / "t68_same_club_renames_heyi.json"),
+        read(FIX / "same_club_renames_pr210.json"),
+        read(FIX / "same_club_renames_pr214.json"),
     ]
     aliases = read(ALIASES_PATH)
     assert sum(map(len, expected["approved"].values())) == 45
@@ -156,16 +158,20 @@ def test_fourth_batch_formal_aliases_match_only_the_owner_approved_table():
     for league, records in expected["fd_merges"].items():
         for name, canonical in records.items():
             assert fd[league][name] == dict(canonical=canonical, **expected["metadata"])
-    renames = read(FIX / "t68_same_club_renames.json")
+    rename_batches = [
+        read(FIX / "t68_same_club_renames.json"),
+        read(FIX / "same_club_renames_pr210.json"),
+        read(FIX / "same_club_renames_pr214.json"),
+    ]
     for league, records in expected["new_apif"].items():
         for pid, entry in records.items():
             original = dict(entry, **expected["metadata"])
-            renamed = renames["changed_apif"].get(league, {}).get(pid)
-            if renamed:
-                original.update(
-                    canonical=renamed,
-                    approval_pr=[original["approval_pr"], renames["approval_pr"]],
-                )
+            for renames in rename_batches:
+                renamed = renames["changed_apif"].get(league, {}).get(pid)
+                if renamed:
+                    links = original["approval_pr"]
+                    links = [links] if isinstance(links, str) else links
+                    original.update(canonical=renamed, approval_pr=[*links, renames["approval_pr"]])
             assert apif[league][pid] == original
     for league, ids in expected["unapproved"].items():
         assert not set(ids) & apif[league].keys()
