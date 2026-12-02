@@ -1,5 +1,16 @@
 # 数据源说明
 
+## T109 DeepSeek 赛前事实
+
+T109 用同一 Chat Completions 接口的搜索工具。研究请求只挂 `deepseek_web_search`，补救请求只整理原文。
+两步都用文本格式。开发和离线验收只读取已存档响应，运行器不直接请求体育网站或任意来源网址。
+
+- 五份已存档的 T70 搜索响应证实：引用标注 `message.annotations[].url_citation` 使用 Unicode 字符偏移，部分跨过换行，
+  按 `end_index - 1` 绑定到目标行。搜索来源有网址、标题、摘要和可能缺失的 `published_at`，五份样本的非空日期均对应北京时间午夜。
+  无充分日期证据的事实不计人数。[样本及其原件哈希](../data/fixtures/t109_web_facts/README.md)
+- 归档的 HTTP 400 说明联网工具不支持同请求的 `response_format`。HTTP 422 用例按已知响应形态构造。
+  T109 的新行格式和真实单场费用由审查者试跑后核验。接口缺实际扣费字段时只报估算和「接口未提供」。
+
 ## T70 DeepSeek 联网研究（2026-11-28 单场实测通过）
 
 赛前球队模型的 `predict --data-first` 用 Chat Completions 获取候选网址及元数据，再以同一批费用上限的

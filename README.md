@@ -90,6 +90,13 @@ T34a 起 strict 按真实捕获时刻判断，已在截点前抓到的回填可�
 
 存档原件只读核查使用 `python -m zucai.archive_originals scan --archive <数据归档目录>`。历史恢复由审查者在 Football cloud feeds 手动选择 `repair-originals`。
 
+### 赛前联网事实（T109）
+
+由 DeepSeek 审查者在 `main` 的 Football cloud feeds 手动试跑。选择 `operation=web-research`，在
+`options` 填 `{"mode":"facts","max_matches":10,"facts_max_cost":"0.30"}`。单批最多 10 场，实际可用额度受
+仓库 `data/web_facts.json` 的累计试跑上限约束。每日默认关闭。冻结资料仅供「赛前缺阵一览」和质量统计，
+首发保留来源原句。完整路径和验收门槛见[架构说明](docs/ARCHITECTURE.md#t109-赛前联网事实)。
+
 ### 赛前联网取数后运行球队模型（开发验证）
 
 选定一场已核实、尚未开赛的联赛比赛，程序按已核准的赛事标识筛选，再取双方各自最近 10 场同联赛已结束比赛，合并各队的主客场。杯赛、欧战、其他级别及非一线队数据跳过，缺统计的合格场次仍保留。每场核对双方 39 项技术指标、分时段比分和场地，目标场另查伤停、停赛、参赛资格、官宣首发和预计轮换。它先写入带出处和时间的冻结输入，再由项目的 Dixon–Coles 球队模型计算 90 分钟胜平负和一个主比分。有效数据不足时报告原因。
