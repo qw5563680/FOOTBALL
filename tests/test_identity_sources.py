@@ -55,7 +55,10 @@ def test_promoted_bridge_aliases_keep_all_130_original_records_and_evidence():
     assert count == 130
     for league, key in (("英超", "51"), ("葡超", "225")):
         assert aliases[league][key]["status"] == "approved"
-        assert aliases[league][key]["approval_pr"].endswith("/49#issuecomment-6627072639")
+        # The 2026-12-02 canonical sync appended the rename approval after the original link.
+        links = aliases[league][key]["approval_pr"]
+        links = [links] if isinstance(links, str) else links
+        assert links[0].endswith("/49#issuecomment-6627072639")
 
 
 def test_formal_cup_aliases_preserve_inferred_names_and_entire_audit_evidence():

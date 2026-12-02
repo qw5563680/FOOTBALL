@@ -78,6 +78,13 @@ T34a 起 strict 按真实捕获时刻判断，已在截点前抓到的回填可�
 全量结果打包到 `experiments-YYYYMM` Release，上传核对哈希；不写进数据分支。
 每日摘要只增加伤停存储数量与关联率，正式预测、P2、BET 和虚拟账户规则保持原样。
 
+## 赛前缺阵一览（T112）
+
+每个预测批次可冻结一份 `absences.json`，保留截点前最新接口整页的证据，区分两队是否列在页内。
+日报在「今日与明日预测」之后列出确定缺阵球员、存疑人数、来源和采集时间，未知名单保持为空。
+T109 每日开启后，日报也可用早于本批截点的联网记录补充接口没列出的一侧。正式球队模型继续按原输入计算。
+[归档与记录格式](docs/ARCHITECTURE.md#t112-赛前缺阵冻结和日报)
+
 ## 技术栈
 
 - Python 3.11+，命令行工具 `zucai`
@@ -89,6 +96,13 @@ T34a 起 strict 按真实捕获时刻判断，已在截点前抓到的回填可�
 ## 快速开始
 
 存档原件只读核查使用 `python -m zucai.archive_originals scan --archive <数据归档目录>`。历史恢复由审查者在 Football cloud feeds 手动选择 `repair-originals`。
+
+### 赛前联网事实（T109）
+
+由 DeepSeek 审查者在 `main` 的 Football cloud feeds 手动试跑。选择 `operation=web-research`，在
+`options` 填 `{"mode":"facts","max_matches":10,"facts_max_cost":"0.30"}`。单批最多 10 场，实际可用额度受
+仓库 `data/web_facts.json` 的累计试跑上限约束。每日默认关闭。冻结资料仅供「赛前缺阵一览」和质量统计，
+首发保留来源原句。完整路径和验收门槛见[架构说明](docs/ARCHITECTURE.md#t109-赛前联网事实)。
 
 ### 赛前联网取数后运行球队模型（开发验证）
 

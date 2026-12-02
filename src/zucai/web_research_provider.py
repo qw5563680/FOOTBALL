@@ -1,10 +1,14 @@
-"""T70 transport for DeepSeek Chat Completions and its server-side web tools."""
+"""Transport for DeepSeek Chat Completions and its server-side web tools."""
 
 import json
 import os
 import re
+import signal
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from time import monotonic
 
 import requests
 
@@ -13,12 +17,15 @@ from zucai.web_research_validation import STRUCTURE_INSTRUCTIONS
 _URL = "https://api.deepseek.com/chat/completions"
 _TOOLS = ("deepseek_web_search", "deepseek_read_url")
 _TOOL_COUNTERS = ("tool_search", "tool_fetch", "tool_image_search")
-_OUTPUT_TOKENS = {"research": 4096, "structure": 2048}
+_OUTPUT_TOKENS = {"research": 4096, "structure": 2048, "facts_research": 4096, "facts_repair": 2048}
 _INPUT_TOKEN_RATE = Decimal("0.0000003")
 _OUTPUT_TOKEN_RATE = Decimal("0.0000012")
 _MAX_RESPONSE_BYTES = 1024 * 1024
 _MAX_ERROR_BYTES = 2048
+_FACTS_REQUEST_SECONDS = 75
 _STRUCTURE_TARGET_FIELDS = ("match_id", "jc_num", "league", "home", "away", "kickoff_beijing")
+_FACTS_TEXT_FIELDS = ("league", "kickoff_beijing", "kickoff_utc")
+_FACTS_NAME_FIELDS = ("home_names", "away_names")
 
 
 @dataclass(frozen=True)
@@ -42,6 +49,10 @@ class ProviderError(ValueError):
         self.status_code = status_code
         self.detail = detail
         super().__init__(code if status_code is None else f"{code} {status_code}")
+
+
+class _RequestDeadline(Exception):
+    """Interrupt blocking transport without being handled as a Requests error."""
 
 
 def _json(value):
@@ -94,17 +105,58 @@ def _reserve(payload):
     return _cost(input_allowance, payload["max_tokens"])
 
 
-def _error_detail(response, key):
+def _check_deadline(deadline):
+    if deadline is not None and monotonic() >= deadline:
+        raise ProviderError("timeout")
+
+
+def _interrupt_request(*_):
+    raise _RequestDeadline
+
+
+@contextmanager
+def _facts_timeout(active):
+    # Actions runs the collector in its main thread on Linux. Leave callers'
+    # pre-existing timers untouched and use socket/stream limits elsewhere.
+    if (
+        not active
+        or not hasattr(signal, "setitimer")
+        or threading.current_thread() is not threading.main_thread()
+        or any(signal.getitimer(signal.ITIMER_REAL))
+    ):
+        yield
+        return
+    previous = signal.signal(signal.SIGALRM, _interrupt_request)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, _FACTS_REQUEST_SECONDS)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def _chunks(response, chunk_size, deadline):
+    if deadline is None:
+        yield from response.iter_content(chunk_size=chunk_size)
+        return
+    # iter_content ordinarily waits to fill a chunk. Check while consuming
+    # small fragments so recurring bytes cannot keep extending the deadline.
+    for chunk in response.iter_content(chunk_size=1):
+        _check_deadline(deadline)
+        yield chunk
+
+
+def _error_detail(response, key, deadline=None):
     # Read enough lookahead to redact a key even if it crosses the output limit.
     # Each printable ASCII key character takes at most six bytes as a JSON escape.
     limit = _MAX_ERROR_BYTES + 6 * len(key)
     raw = bytearray()
     try:
-        for chunk in response.iter_content(chunk_size=_MAX_ERROR_BYTES):
+        for chunk in _chunks(response, _MAX_ERROR_BYTES, deadline):
             raw.extend(chunk[: limit - len(raw)])
             if len(raw) == limit:
                 break
-    except requests.RequestException:
+    except (requests.RequestException, ProviderError, _RequestDeadline):
         return None
     if not raw:
         return None
@@ -120,12 +172,13 @@ def _error_detail(response, key):
     return text.encode("utf-8")[:_MAX_ERROR_BYTES].decode("utf-8", errors="ignore")
 
 
-def _response_object(response):
+def _response_object(response, deadline=None):
     raw = bytearray()
-    for chunk in response.iter_content(chunk_size=64 * 1024):
+    for chunk in _chunks(response, 64 * 1024, deadline):
         raw.extend(chunk)
         if len(raw) > _MAX_RESPONSE_BYTES:
             raise ProviderError("response_too_large")
+    _check_deadline(deadline)
     try:
         data = json.loads(raw)
         canonical = _json(data).encode("utf-8")
@@ -183,10 +236,11 @@ class DeepSeek:
             "thinking": {"type": "disabled"},
             "max_tokens": _OUTPUT_TOKENS[stage],
         }
-        if stage == "research":
-            payload["tools"] = [{"type": name} for name in _TOOLS]
+        if stage in ("research", "facts_research"):
+            tools = _TOOLS if stage == "research" else ("deepseek_web_search",)
+            payload["tools"] = [{"type": name} for name in tools]
             payload["safety_check"] = {"level": "high"}
-        else:
+        elif stage == "structure":
             payload["response_format"] = {"type": "json_object"}
         return payload
 
@@ -208,22 +262,62 @@ class DeepSeek:
     def structure(self, report, material):
         return self._request(self._structuring_payload(report, material), research=False)
 
-    def _request(self, payload, *, research):
+    def _facts_research_payload(self, prompt, material):
+        target = {key: material.get(key) for key in (*_FACTS_TEXT_FIELDS, *_FACTS_NAME_FIELDS)}
+        if any(
+            not isinstance(target[key], str) or not target[key].strip()
+            for key in _FACTS_TEXT_FIELDS
+        ):
+            raise ValueError("invalid_facts_material")
+        for key in _FACTS_NAME_FIELDS:
+            names = target[key]
+            if (
+                not isinstance(names, (list, tuple))
+                or not names
+                or any(not isinstance(name, str) or not name.strip() for name in names)
+            ):
+                raise ValueError("invalid_facts_material")
+        return self._payload("facts_research", prompt, target)
+
+    def facts_research_reserve(self, prompt, material):
+        return _reserve(self._facts_research_payload(prompt, material))
+
+    def facts_repair_reserve(self, prompt, report):
+        return _reserve(self._payload("facts_repair", prompt, {"report": report}))
+
+    def facts_research(self, prompt, material):
+        return self._request(
+            self._facts_research_payload(prompt, material), research=True, facts=True
+        )
+
+    def facts_repair(self, prompt, report):
+        return self._request(
+            self._payload("facts_repair", prompt, {"report": report}), research=False, facts=True
+        )
+
+    def _request(self, payload, *, research, facts=False):
+        deadline = monotonic() + _FACTS_REQUEST_SECONDS if facts else None
         try:
-            with requests.post(
-                _URL,
-                headers={"Authorization": f"Bearer {self._key}"},
-                json=payload,
-                timeout=(5, 60),
-                allow_redirects=False,
-                stream=True,
-            ) as response:
+            with (
+                _facts_timeout(facts),
+                requests.post(
+                    _URL,
+                    headers={"Authorization": f"Bearer {self._key}"},
+                    json=payload,
+                    timeout=(5, 60),
+                    allow_redirects=False,
+                    stream=True,
+                ) as response,
+            ):
                 if response.status_code != 200:
                     raise ProviderError(
-                        "http", response.status_code, detail=_error_detail(response, self._key)
+                        "http",
+                        response.status_code,
+                        detail=_error_detail(response, self._key, deadline),
                     )
-                data, canonical = _response_object(response)
-        except requests.Timeout:
+                _check_deadline(deadline)
+                data, canonical = _response_object(response, deadline)
+        except (requests.Timeout, _RequestDeadline):
             raise ProviderError("timeout") from None
         except requests.RequestException:
             raise ProviderError("transport") from None

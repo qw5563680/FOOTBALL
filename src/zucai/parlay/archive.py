@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from zucai.absences import batch_match_ids
 from zucai.cloud_feeds import archive_info, digest
 from zucai.db import get_engine
 from zucai.digest_context import audit_rows
@@ -28,7 +29,7 @@ def raw_json(value):
 
 
 def capture_injuries(database, batches):
-    """Use T38 strict capture-time evidence, reusing the already restored experiment DB."""
+    """Read each batch's strict injury evidence from the restored experiment DB."""
     engine = get_engine(database)
     evidence = {}
     try:
@@ -37,23 +38,39 @@ def capture_injuries(database, batches):
             with Session(bind=connection) as session:
                 builder = InjuryFeatures(session)
                 for batch in batches:
-                    for row in batch["predictions"]:
-                        match = builder.matches.get(row["match_id"])
-                        if match is None:
-                            continue
-                        feature = builder.build(match, as_of=batch["as_of_utc"], mode="strict")
-                        evidence[row["match_id"]] = {
-                            side: {
-                                **feature[side]["missing_n"],
-                                "confirmed_injured_out": feature[side]["missing_n"]["value"],
-                                "feature_cutoff": feature["feature_cutoff"],
-                                "availability_mode": "strict_capture_time",
-                            }
-                            for side in ("home", "away")
-                        }
+                    matches = {}
+                    for match_id in sorted(batch_match_ids(batch)):
+                        match = builder.matches.get(match_id)
+                        if match is not None:
+                            matches[match_id] = builder.build(
+                                match, as_of=batch["as_of_utc"], mode="strict"
+                            )
+                    evidence[batch["batch_id"]] = matches
     finally:
         engine.dispose()
     return evidence
+
+
+def _injury_diagnostics(batch, matches):
+    injuries = {}
+    for row in batch["predictions"]:
+        match_id = row["match_id"]
+        feature = matches.get(match_id)
+        if feature is None:
+            injuries[match_id] = {
+                side: dict(missing_reason="rows_restore_failed") for side in ("home", "away")
+            }
+            continue
+        injuries[match_id] = {
+            side: {
+                **feature[side]["missing_n"],
+                "confirmed_injured_out": feature[side]["missing_n"]["value"],
+                "feature_cutoff": feature["feature_cutoff"],
+                "availability_mode": "strict_capture_time",
+            }
+            for side in ("home", "away")
+        }
+    return injuries
 
 
 def _identities(database):
@@ -180,7 +197,9 @@ def publish_document(archive, run_id, day, document, *, clock=None):
     return manifest["runs"][run_id]
 
 
-def freeze(archive, database, run_id, *, injuries=None, clock=None, config=None):
+def freeze(
+    archive, database, run_id, *, injuries=None, captured_injuries=None, clock=None, config=None
+):
     clock = clock or (lambda: datetime.now(UTC))
     manifest, feed = verify_forecasts(archive), archive_info(archive)
     identities = _identities(database)
@@ -201,9 +220,14 @@ def freeze(archive, database, run_id, *, injuries=None, clock=None, config=None)
         now = clock()
         catalog = audit_rows(archive, feed, "jc_catalog", instant(batch["as_of_utc"])) or []
         ids = {r["match_id"] for r in batch["predictions"]}
+        batch_injuries = (
+            _injury_diagnostics(batch, captured_injuries.get(batch["batch_id"], {}))
+            if captured_injuries is not None
+            else injuries or {}
+        )
         context = dict(
             identities={k: v for k, v in identities.items() if k in ids},
-            injuries={k: v for k, v in (injuries or {}).items() if k in ids},
+            injuries={k: v for k, v in batch_injuries.items() if k in ids},
             catalog=[r for r in catalog if r["match_id"] in ids],
         )
         doc = build(batch, **context, frozen_utc=now, experimental=experimental, config=config)

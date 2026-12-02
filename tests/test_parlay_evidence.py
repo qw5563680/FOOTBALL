@@ -9,26 +9,33 @@ import pytest
 
 from test_injuries_storage import CAPTURE, KICKOFF, ingest
 from test_injuries_storage import injury_database as injury_database
-from zucai.parlay.archive import capture_injuries
+from zucai.parlay.archive import _injury_diagnostics, capture_injuries
 from zucai.sources import sporttery
 
 FIX = Path(__file__).parents[1] / "data/fixtures"
 
 
-@pytest.mark.parametrize("cutoff,expected", [(KICKOFF, 2), (CAPTURE, None)])
+@pytest.mark.parametrize(
+    "cutoff,daily,expected,reason",
+    [
+        (KICKOFF, True, 2, None),
+        (CAPTURE, True, None, "not_known_before_cutoff"),
+        (KICKOFF, False, None, "backfilled_not_known"),
+    ],
+)
 def test_injury_fact_uses_actual_capture_before_cutoff_and_keeps_missing(
-    injury_database, cutoff, expected
+    injury_database, cutoff, daily, expected, reason
 ):
-    ingest(injury_database, daily=False)
-    batches = [dict(as_of_utc=cutoff, predictions=[dict(match_id="fd:target")])]
-    facts = capture_injuries(injury_database, batches)["fd:target"]
+    ingest(injury_database, daily=daily)
+    batch = dict(batch_id="offline-t38", as_of_utc=cutoff, predictions=[dict(match_id="fd:target")])
+    matches = capture_injuries(injury_database, [batch])[batch["batch_id"]]
+    facts = _injury_diagnostics(batch, matches)["fd:target"]
     assert facts["home"]["confirmed_injured_out"] == expected
     assert facts["home"]["availability_mode"] == "strict_capture_time"
+    assert facts["home"]["missing_reason"] == reason
     if expected is not None:
-        assert facts["home"]["availability_basis"] == "backfilled"
+        assert facts["home"]["availability_basis"] == "captured"
         assert facts["home"]["captured_utc"]
-    else:
-        assert facts["home"]["missing_reason"] == "backfilled_not_known"
 
 
 def parse_catalog(document=None):

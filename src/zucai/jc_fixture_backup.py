@@ -14,7 +14,7 @@ from sqlalchemy import select
 from zucai.db import get_engine, session_scope, upsert_match
 from zucai.models import Match, Team
 from zucai.sources.base import _atomic_write
-from zucai.sources.c500 import URL
+from zucai.sources.c500 import URL, parse_jc_fixtures
 from zucai.sources.sporttery import utc_stamp
 
 STATE_FILE = "state/jc_fixture_backup.json"
@@ -248,6 +248,8 @@ def collect_backup(database, official, jc_root, *, at=None):
     prior = path.read_bytes() if path.exists() else None
     schedule_status = official.get("schedule_status")
     failed = schedule_status == "failed"
+    root_attempted = jc_root.attempted
+    empty_roster = official.get("official_empty_roster")
     summary = dict(
         status="incomplete",
         official_schedule_status=schedule_status,
@@ -256,13 +258,20 @@ def collect_backup(database, official, jc_root, *, at=None):
         active=0,
         gaps=[],
         reconciled=reconciled,
+        root_rows=None,
+        root_raw_sha256=None,
+        root_observed_utc=None,
     )
     try:
-        if failed or jc_root.attempted:
+        if failed or root_attempted:
             try:
-                _, meta = jc_root.snapshot()
+                raw, meta = jc_root.snapshot()
                 observed = _instant(meta["fetched_at_utc"])
-                rows = jc_root.fixtures()
+                summary.update(
+                    root_raw_sha256=meta["raw_sha256"], root_observed_utc=utc_stamp(observed)
+                )
+                rows = parse_jc_fixtures(raw)
+                summary["root_rows"] = len(rows)
             except (RequestException, OSError, ValueError, ParserError):
                 summary.update(status="unavailable", reason="500 网竞彩根页未取得可核实赛程")
                 rows = []
@@ -348,6 +357,12 @@ def collect_backup(database, official, jc_root, *, at=None):
         summary["status"] = "used"
     elif reconciled:
         summary["status"] = "reconciled"
-    if failed or summary["active"] or summary["gaps"] or reconciled:
+    if (
+        failed
+        or (empty_roster and root_attempted)
+        or summary["active"]
+        or summary["gaps"]
+        or reconciled
+    ):
         return summary
     return None
