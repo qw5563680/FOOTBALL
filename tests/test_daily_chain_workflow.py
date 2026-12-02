@@ -154,7 +154,7 @@ def test_daily_preserves_failure_guards_status_arguments_and_run_provenance():
     assert "SPORTTERY_STATUS: ${{ needs.sporttery.result }}" in prediction
     assert '--sporttery-status "$SPORTTERY_STATUS"' in prediction
     job = jobs()["digest"]
-    assert "needs: [schedule-gate, scoreboard, sporttery]" in job
+    assert "needs: [schedule-gate, apis, scoreboard, sporttery]" in job
     render = step("Render daily digest", job)
     assert "SPORTTERY_STATUS: ${{ needs.sporttery.result }}" in render
     assert '--jc-sync-status "$SPORTTERY_STATUS" --jc-sync-run-id "$GITHUB_RUN_ID"' in render

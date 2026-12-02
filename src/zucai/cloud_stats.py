@@ -1,18 +1,39 @@
 """Actions entry point for isolated technical-data backfill and daily observations."""
 
 import argparse
+import json
 import logging
 import os
 from datetime import UTC, datetime
 from pathlib import Path
 
-from zucai.cloud_apis import failure_reason
 from zucai.cloud_feeds import restore_feeds
 from zucai.stats_batch import collect_batch
+from zucai.stats_failures import REASON_CODES, reason_code
 from zucai.stats_release import ReleaseStore, validate_name
 from zucai.stats_schedule import plan
 
 LOG = logging.getLogger(__name__)
+
+
+def write_outputs(report):
+    """Each workflow step retains its own safe status even after another source runs."""
+    path = os.environ.get("GITHUB_OUTPUT")
+    if not path:
+        return
+    status = report.get("status")
+    if status not in ("complete", "partial", "failure"):
+        status = "failure"
+    codes = list(
+        dict.fromkeys(
+            code if isinstance(code, str) and code in REASON_CODES else "COLLECTION_FAILED"
+            for code in report.get("reason_codes", [])
+        )
+    )
+    if status != "complete" and not codes:
+        codes = ["COLLECTION_FAILED"]
+    with Path(path).open("a", encoding="utf-8") as output:
+        output.write(f"status={status}\nreason_codes={json.dumps(codes)}\n")
 
 
 def require_actions(mode):
@@ -78,7 +99,15 @@ def write_summary(report):
                 + cell(injuries["linkage_rate"])
                 + "（空集为缺失；不进入正式预测）。\n"
             )
-        for error in report.get("errors", []):
+        errors = (
+            [
+                "技术统计采集原因码：" + (code if code in REASON_CODES else "COLLECTION_FAILED")
+                for code in report["reason_codes"]
+            ]
+            if report.get("reason_codes")
+            else report.get("errors", [])
+        )
+        for error in errors:
             output.write("\n- " + cell(error) + "\n")
 
 
@@ -126,6 +155,7 @@ def main(argv=None):
             resume=args.resume,
             max_requests=maximum,
         )
+        write_outputs(report)
         write_summary(report)
         LOG.info(
             "技术数据 %s：请求 %s，新增 %s",
@@ -135,7 +165,9 @@ def main(argv=None):
         )
         return int(report.get("archive_failed", False))
     except (ValueError, OSError) as exc:
-        LOG.error("技术数据启动或归档失败：%s", failure_reason(exc))
+        code = reason_code(exc)
+        write_outputs({"status": "failure", "reason_codes": [code]})
+        LOG.error("技术数据启动或归档失败，原因码：%s", code)
         return 1
     finally:
         if release is not None:

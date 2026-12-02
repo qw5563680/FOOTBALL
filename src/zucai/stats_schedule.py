@@ -3,7 +3,7 @@
 import json
 from collections import defaultdict
 from datetime import UTC, timedelta
-from itertools import groupby
+from itertools import groupby, zip_longest
 from pathlib import Path
 
 from sqlalchemy import select
@@ -99,10 +99,27 @@ def empty_cursor():
     return dict(version=1, records={}, unsupported={})
 
 
-def resume_units(items, cursor, enabled):
+def resume_units(items, cursor, enabled, *, daily=False):
     """Continue unfinished observations first without changing endpoint priority."""
     for _, group in groupby(items, key=lambda pair: pair[0]["endpoint"]):
         pairs = list(group)
+        if enabled and daily:
+            fresh, retries, complete = [], [], []
+            for pair in pairs:
+                old = cursor["records"].get(pair[0]["key"], {})
+                if old.get("outcome") in {"ok", "unsupported", "missed"}:
+                    complete.append(pair)
+                    continue
+                (retries if old.get("attempts", 0) else fresh).append(pair)
+            retries.sort(
+                key=lambda pair: cursor["records"][pair[0]["key"]].get("last_attempt_utc", "")
+            )
+            # Fresh fixtures arrive newest first. Interleave retained attempts so
+            # a large history or a permanently empty page cannot monopolize a batch.
+            for pair in zip_longest(fresh, retries):
+                yield from (value for value in pair if value is not None)
+            yield from complete
+            continue
         if enabled:
 
             def pending(pair):
@@ -135,13 +152,15 @@ def load_cursor(path):
     return cursor
 
 
-def due(row, cursor, now):
+def due(row, cursor, now, *, daily=False):
     old = cursor["records"].get(row["key"], {})
     if row["phase"] == "pregame" and old.get("attempts", 0) > 0:
         return False
     if old.get("outcome") in {"ok", "unsupported", "missed"}:
         return False
     if old.get("empty_attempts", 0):
+        if daily and row["phase"] == "history":
+            return now > instant(old["last_empty_utc"])
         if old["empty_attempts"] >= 3:
             return False
         if now < instant(old["last_empty_utc"]) + timedelta(days=7):
@@ -237,6 +256,8 @@ def match_units(database, selection, now, *, daily=False):
                 )
             )
             games = {m.match_id: m for m in session.scalars(select(Match))}
+            if daily:
+                indexed.sort(key=lambda row: instant(games[row.match_id].kickoff_utc), reverse=True)
             sale_ids = set(
                 session.scalars(select(Odds.match_id).where(Odds.pool == "had", Odds.line == 0))
             )
@@ -284,9 +305,7 @@ def match_units(database, selection, now, *, daily=False):
                         kickoff_utc=game.kickoff_utc,
                     )
                     kickoff = instant(game.kickoff_utc)
-                    if game.status == "finished" and (
-                        not daily or kickoff.astimezone(BEIJING).date() == yesterday
-                    ):
+                    if game.status == "finished" and (not daily or kickoff < now):
                         yield item, context
                     if daily and endpoint == "lineups":
                         if (

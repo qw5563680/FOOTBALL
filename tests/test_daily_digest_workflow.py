@@ -59,7 +59,7 @@ def test_digest_follows_scoreboard_or_explicit_dispatch(event, operation, expect
     expression = expression.replace("!cancelled()", repr(not cancelled))
     expression = expression.replace("&&", " and ").replace("||", " or ")
     assert eval(expression, {"__builtins__": {}}, {}) == (expected and not cancelled)
-    assert "needs: [schedule-gate, scoreboard, sporttery]" in job
+    assert "needs: [schedule-gate, apis, scoreboard, sporttery]" in job
     assert "API_FOOTBALL_KEY" not in job and "FOOTBALL_DATA_ORG_TOKEN" not in job
     assert "secrets.GITHUB_TOKEN" in job
     assert "zucai.cloud_feeds" not in job and "zucai.cloud_predict" not in job
