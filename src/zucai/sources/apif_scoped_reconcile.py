@@ -18,6 +18,12 @@ from zucai.models import Base, Match
 from zucai.sources import jc_counterpart
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
 from zucai.sources.apif_command import ALIASES
+from zucai.sources.apif_identity_guard import (
+    audit_database_exclusions,
+    excluded_database_matches,
+    load_exclusions,
+    write_guard_audit,
+)
 from zucai.sources.apif_ingest import _Teams
 from zucai.sources.apif_reconcile import _formal_entry, _references, write_audit
 from zucai.sources.base import _atomic_write
@@ -31,6 +37,7 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
     raw = path.read_bytes()
     aliases = json.loads(raw)
     validate_approvals(aliases, require_metadata=True)
+    exclusions = load_exclusions()
     from zucai.jc_catalogue_kickoffs import APPROVED_ROUTE_IDS, cup_identity_route
 
     registry = load_registry()["providers"]["apif"]
@@ -54,12 +61,17 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
     )
     audit_path = database.parent / "state/audit/apif_scoped_identity_merges.csv"
     link_path = database.parent / "state/audit/jc_relink.csv"
-    previous = {p: p.read_bytes() if p.exists() else None for p in (audit_path, link_path)}
+    guard_path = database.parent / "state/audit/apif_identity_guard.csv"
+    previous = {
+        p: p.read_bytes() if p.exists() else None for p in (audit_path, link_path, guard_path)
+    }
+    guard_rows = {}
     engine = get_engine(database)
     moved, audit, relinks = set(), [], []
     try:
         with session_scope(engine) as session:
             session.execute(text("BEGIN IMMEDIATE"))
+            excluded = excluded_database_matches(session, exclusions)
             for code in codes:
                 league = registry[code]["config"]["league"]
                 teams = _Teams(session, aliases)
@@ -131,6 +143,10 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
                             for m in references
                             if binding_scope_allows(entry, league, kickoff_utc=m.kickoff_utc)
                         ]
+                        audit_database_exclusions(
+                            guard_rows, excluded, games, aliases, scoped_only=True
+                        )
+                        games = [game for game in games if game.match_id not in excluded]
                         if not games:
                             continue
                         plans.append((temporary, target, binding, games, row))
@@ -186,6 +202,11 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
                         )
                         for tid in (game.home_team_id, game.away_team_id)
                     ):
+                        if game.match_id in excluded:
+                            audit_database_exclusions(
+                                guard_rows, excluded, [game], aliases, scoped_only=True
+                            )
+                            continue
                         link_ids.add(game.match_id)
                 for mid in sorted(link_ids):
                     game = session.get(Match, mid)
@@ -234,6 +255,7 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
                 session.flush()
             if audit:
                 write_audit(audit_path, audit)
+            write_guard_audit(guard_path, guard_rows, operation="scoped-reconcile", run_id=run_id)
             if relinks:
                 jc_counterpart._write_audit(link_path, relinks)
     except Exception:
@@ -247,6 +269,7 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
         engine.dispose()
     report.update(
         rekeyed_matches=len(moved),
+        skipped_identity_guard=len(guard_rows),
         changed_match_ids=sorted(moved),
         decisions=audit,
         status="partial"

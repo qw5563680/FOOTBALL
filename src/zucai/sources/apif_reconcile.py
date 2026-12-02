@@ -18,6 +18,15 @@ from zucai.sources import fd_counterpart, jc_counterpart
 from zucai.sources.api_football import LEAGUES as APIF_LEAGUES
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
 from zucai.sources.apif_command import ALIASES
+from zucai.sources.apif_identity_guard import (
+    audit_database_exclusions,
+    excluded_database_matches,
+    legacy_reuse_reason,
+    load_exclusions,
+    load_geography,
+    record_block,
+    write_guard_audit,
+)
 from zucai.sources.apif_ingest import _Teams
 from zucai.sources.base import _atomic_write
 from zucai.sources.cup_identity import CUP_LEAGUES
@@ -282,6 +291,7 @@ def reconcile(database, run_id):
         provider: hashlib.sha256(path.read_bytes()).hexdigest() for provider, path in paths.items()
     }
     daily_leagues = _daily_domestic_leagues()
+    geography, exclusions = load_geography(), load_exclusions()
     engine = get_engine(database)
     report = dict(
         status="complete",
@@ -291,11 +301,13 @@ def reconcile(database, run_id):
         rekeyed_matches=0,
         deleted_teams=0,
         skipped_conflicts=0,
+        skipped_identity_guard=0,
         skipped_unlisted_leagues=0,
         unresolved_pairs=0,
     )
     merged, rekeyed = set(), set()
     audits = {provider: [] for provider in paths}
+    guard_rows = {provider: {} for provider in paths}
     relinks = []
     fd_relinks = []
     previous_audits = {}
@@ -303,6 +315,7 @@ def reconcile(database, run_id):
         with session_scope(engine) as session:
             session.execute(text("BEGIN IMMEDIATE"))
             report["coverage_before"] = _coverage(session)
+            excluded = excluded_database_matches(session, exclusions)
             provisional = [
                 t
                 for t in session.scalars(select(Team).order_by(Team.id))
@@ -371,6 +384,30 @@ def reconcile(database, run_id):
                             and _canonical(aliases, league, key) is None
                         ):
                             raise ValueError("目标联赛正式别名未传播")
+                        games = _references(session, temporary.id, league)
+                        if provider == "apif":
+                            audit_database_exclusions(
+                                guard_rows[provider], excluded, games, aliases
+                            )
+                            games = [game for game in games if game.match_id not in excluded]
+                            if not games:
+                                blocked = True
+                                continue
+                        if "binding_scope" not in entry and (
+                            reason := legacy_reuse_reason(
+                                geography, provider, aliases, league, key, origins
+                            )
+                        ):
+                            record_block(
+                                guard_rows[provider],
+                                league,
+                                key,
+                                canonical,
+                                reason,
+                                (game.match_id for game in games),
+                            )
+                            blocked = True
+                            continue
                         if canonical.casefold().startswith(("apif:", "fdorg:")):
                             raise ValueError("规范队名使用了来源 ID 保留前缀")
                         resolved = deepcopy(aliases)
@@ -393,7 +430,6 @@ def reconcile(database, run_id):
                             raise ValueError("来源 ID 已绑定其他球队")
                         if any(a.startswith(prefix) and a != binding for a in target.aliases):
                             raise ValueError(f"规范球队已有不同的本联赛 {provider.upper()} ID")
-                        games = _references(session, temporary.id, league)
                         if any(
                             not binding_scope_allows(entry, league, kickoff_utc=m.kickoff_utc)
                             for m in games
@@ -502,6 +538,14 @@ def reconcile(database, run_id):
                     audit_path.read_bytes() if audit_path.exists() else None
                 )
                 write_audit(audit_path, rows)
+            for provider, decisions in guard_rows.items():
+                if not decisions:
+                    continue
+                audit_path = database.parent / f"state/audit/{provider}_identity_guard.csv"
+                previous_audits[audit_path] = (
+                    audit_path.read_bytes() if audit_path.exists() else None
+                )
+                write_guard_audit(audit_path, decisions, operation="reconcile", run_id=run_id)
             if relinks:
                 audit_path = database.parent / "state/audit/jc_relink.csv"
                 previous_audits[audit_path] = (
@@ -527,13 +571,19 @@ def reconcile(database, run_id):
         raise
     finally:
         engine.dispose()
-    report.update(merged_teams=len(merged), rekeyed_matches=len(rekeyed))
+    report.update(
+        merged_teams=len(merged),
+        rekeyed_matches=len(rekeyed),
+        skipped_identity_guard=sum(map(len, guard_rows.values())),
+    )
     LOG.info(
-        "APIF/FDORG 身份合并 %d 队，重定向 %d 场，冲突跳过 %d，非正式表赛事跳过 %d",
+        "APIF/FDORG 身份合并 %d 队，重定向 %d 场，冲突跳过 %d，"
+        "非正式表赛事跳过 %d，身份防线跳过 %d",
         len(merged),
         len(rekeyed),
         report["skipped_conflicts"],
         report["skipped_unlisted_leagues"],
+        report["skipped_identity_guard"],
     )
     return report
 
@@ -548,10 +598,12 @@ def write_summary(report):
                 f"合并临时球队 {report['merged_teams']}；删除空临时行 {report['deleted_teams']}；"
                 f"重定向不同比赛 {report['rekeyed_matches']}；"
                 f"冲突跳过 {report['skipped_conflicts']}；"
+                f"身份防线跳过 {report['skipped_identity_guard']} 个联赛/ID 决定；"
                 f"非正式表赛事跳过 {report['skipped_unlisted_leagues']} 个联赛/ID；"
                 f"尚无生效别名 {report['unresolved_pairs']} 个联赛/ID。\n\n"
                 "不请求 API，不改 match_id、赛果或冻结预测。"
-                "审计：state/audit/apif_identity_merges.csv、fdorg_identity_merges.csv。\n\n"
+                "审计：state/audit/ 下的 apif/fdorg_identity_merges.csv 与 "
+                "apif/fdorg_identity_guard.csv。\n\n"
             )
             for title, key in (("合并前", "coverage_before"), ("合并后", "coverage_after")):
                 stream.write(

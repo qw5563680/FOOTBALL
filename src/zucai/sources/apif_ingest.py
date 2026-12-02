@@ -11,6 +11,12 @@ from zucai.db import upsert_match
 from zucai.models import Match, Result, Team
 from zucai.sources.api_common import LocalValidationError
 from zucai.sources.apif_aliases import binding_scope_allows
+from zucai.sources.apif_identity_guard import (
+    audit_exclusions,
+    excluded_database_matches,
+    load_exclusions,
+    matching_exclusions,
+)
 from zucai.sources.fd_ingest import WINDOW, _canonical
 from zucai.sources.jc_counterpart import CounterpartConflict, check_late_observation
 from zucai.sources.results import GameResult, apply_result
@@ -111,7 +117,7 @@ class _Teams:
             raise ValueError(f"球队名称或来源ID有多个既有身份：{label}")
         return next(iter(found.values()), None)
 
-    def resolve(self, session, league, provider_id, *, kickoff_utc=None):
+    def resolve(self, session, league, provider_id, *, kickoff_utc=None, excluded=()):
         entry = self.aliases.get(league, {}).get(str(provider_id), {})
         if "binding_scope" in entry and not binding_scope_allows(
             entry, league, kickoff_utc=kickoff_utc
@@ -142,6 +148,7 @@ class _Teams:
             select(Match.match_id)
             .where(
                 Match.league == league,
+                Match.match_id.not_in(excluded),
                 or_(Match.home_team_id == independent.id, Match.away_team_id == independent.id),
             )
             .limit(1)
@@ -149,15 +156,26 @@ class _Teams:
             raise ValueError(f"{binding} 在本联赛已有独立球队身份，须先核对存量比赛")
         return _Side(canonical, team, binding)
 
-    def sides(self, session, game, unknown):
+    def sides(self, session, game, unknown, *, blocked=False, excluded=()):
         sides = []
         for provider_id, raw in (
             (game.home_provider_id, game.home_raw),
             (game.away_provider_id, game.away_raw),
         ):
-            side = self.resolve(
-                session, game.league, provider_id, kickoff_utc=game.kickoff_utc.isoformat()
-            )
+            if blocked:
+                name = f"apif:team:{provider_id}"
+                team = self.one(name)
+                if team and team.name != name:
+                    raise ValueError(f"来源保留队名已被用作别名：{name}")
+                side = _Side(name, team, None)
+            else:
+                side = self.resolve(
+                    session,
+                    game.league,
+                    provider_id,
+                    kickoff_utc=game.kickoff_utc.isoformat(),
+                    excluded=excluded,
+                )
             if side.binding is None:
                 unknown[game.league, provider_id] = raw
             sides.append(side)
@@ -511,7 +529,16 @@ def _persist(session, key, game, seen, assume, existing, sides, *, actual_clock=
 
 
 def import_apif_games(
-    session, games, *, seen, assume, aliases, retain_results=False, imported_utc=None
+    session,
+    games,
+    *,
+    seen,
+    assume,
+    aliases,
+    retain_results=False,
+    imported_utc=None,
+    exclusions=None,
+    guard_rows=None,
 ):
     """Import one capture in the caller's transaction, with a savepoint per fixture."""
     if not isinstance(seen, datetime) or seen.utcoffset() is None:
@@ -525,11 +552,26 @@ def import_apif_games(
         # SQLite can otherwise commit a top-level SAVEPOINT independently of the caller.
         conn.exec_driver_sql("BEGIN IMMEDIATE")
     index = _Teams(session, aliases)
+    exclusions = load_exclusions() if exclusions is None else exclusions
+    guard_rows = {} if guard_rows is None else guard_rows
+    excluded = set(excluded_database_matches(session, exclusions))
     from zucai.predict.training_sources import actual_result_leagues
 
     retained_leagues = actual_result_leagues() if retain_results else set()
     imported = imported_utc if imported_utc is not None else datetime.now(UTC)
     rows, per_team = _check_capture(games, seen)
+    observation_blocks = {}
+    for game, invalid in rows:
+        if invalid:
+            continue
+        match_id = f"apif:{game.provider_match_id}"
+        if hits := tuple(
+            matching_exclusions(
+                exclusions, game.league, (game.home_provider_id, game.away_provider_id), match_id
+            )
+        ):
+            observation_blocks[match_id] = hits
+    excluded.update(observation_blocks)
     counts = dict.fromkeys(COUNT_KEYS, 0)
     rejected, suspected, held, links, outcomes = [], [], [], [], []
     unmatched = {}
@@ -557,7 +599,12 @@ def import_apif_games(
                 if invalid:
                     raise ValueError(invalid)
                 existing = session.get(Match, key, populate_existing=True)
-                sides = index.sides(session, game, unknown)
+                blocks = observation_blocks.get(key, ())
+                audit_exclusions(guard_rows, blocks, aliases, key)
+                if key in excluded and existing:
+                    counts["skipped"] += 1
+                    continue
+                sides = index.sides(session, game, unknown, blocked=bool(blocks), excluded=excluded)
                 retain = game.league in retained_leagues
                 if retain and (
                     not isinstance(imported, datetime)

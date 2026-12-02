@@ -9,6 +9,15 @@ from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from zucai.sources.apif_identity_guard import (
+    audit_exclusions,
+    legacy_reuse_reason,
+    load_exclusions,
+    load_geography,
+    matching_exclusions,
+    record_block,
+    write_guard_audit,
+)
 from zucai.sources.apif_verify import infer_aliases
 from zucai.sources.fd_ingest import WINDOW, _canonical
 from zucai.sources.fd_verify import _read_official, _utc
@@ -126,7 +135,10 @@ def _persisted_bindings(database, provider, league):
     return found
 
 
-def _bridge(provider, database, league, labels, aliases):
+def _bridge(provider, database, league, labels, aliases, *, matches=None, guard_rows=None):
+    geography = load_geography()
+    matches = {} if matches is None else matches
+    guard_rows = {} if guard_rows is None else guard_rows
     # The old bridge sees only old evidence. Keep scoped rows in `aliases` for
     # conflict validation, but never let them authorize this runtime fallback.
     entries = {
@@ -149,7 +161,19 @@ def _bridge(provider, database, league, labels, aliases):
                     if provider != "apif" or "binding_scope" not in records[key]:
                         legacy[key].append((source_league, name))
     base_sha = hashlib.sha256(json.dumps(aliases, sort_keys=True).encode()).hexdigest()
-    for key, record in _persisted_bindings(database, provider, league).items():
+    persisted = _persisted_bindings(database, provider, league)
+    denied = set()
+    for key, names in legacy.items():
+        # An existing binding is already local to this competition.
+        if key in persisted:
+            continue
+        if reason := legacy_reuse_reason(
+            geography, provider, aliases, league, key, [origin for origin, _ in names]
+        ):
+            denied.add(key)
+            entries.pop(key, None)
+            record_block(guard_rows, league, key, names[0][1], reason, matches.get(key, ()))
+    for key, record in persisted.items():
         if key not in labels:
             continue
         known[key].append((league, record["canonical"]))
@@ -160,7 +184,7 @@ def _bridge(provider, database, league, labels, aliases):
         if len({name for _, name in names}) != 1:
             raise ValueError("跨联赛的同源数字球队 ID 存在规范名冲突")
     for key, names in legacy.items():
-        if not _canonical({league: entries}, league, key):
+        if key not in denied and not _canonical({league: entries}, league, key):
             entries[key] = dict(
                 name=labels[key],
                 canonical=names[0][1],
@@ -217,12 +241,19 @@ def _audit_aliases(path, rows):
                 seen.add(values)
 
 
-def resolve_cup_aliases(provider, database, aliases, captures, audit_dir):
+def resolve_cup_aliases(
+    provider, database, aliases, captures, audit_dir, *, exclusions=None, guard_rows=None
+):
     """Return runtime aliases; checked-in files and non-cup policies stay untouched."""
     if provider == "apif":
         from zucai.sources.apif_aliases import validate_approvals
 
         validate_approvals(aliases)
+        if exclusions is None:
+            exclusions = load_exclusions()
+    exclusions = exclusions or {}
+    write_audit = guard_rows is None
+    guard_rows = {} if guard_rows is None else guard_rows
     groups, coverage = defaultdict(dict), defaultdict(list)
     provenance, incomplete = {}, set()
     for capture in captures:
@@ -250,20 +281,58 @@ def resolve_cup_aliases(provider, database, aliases, captures, audit_dir):
     official = _read_official(database)
     audit = []
     for league, indexed in groups.items():
-        games = list(indexed.values())
+        observed = list(indexed.values())
+        games, blocked_games = [], []
+        matches = defaultdict(set)
+        for game in observed:
+            mid = f"{provider}:{game.provider_match_id}"
+            team_ids = (game.home_provider_id, game.away_provider_id)
+            blocks = tuple(matching_exclusions(exclusions, league, team_ids, mid))
+            if blocks:
+                blocked_games.append(game)
+                audit_exclusions(guard_rows, blocks, aliases, mid)
+                continue
+            games.append(game)
+            for key in team_ids:
+                matches[str(key)].add(mid)
         labels = {
             str(key): name
             for g in games
             for key, name in ((g.home_provider_id, g.home_raw), (g.away_provider_id, g.away_raw))
         }
-        entries = _bridge(provider, database, league, labels, aliases)
+        bridge_blocks = {}
+        entries = _bridge(
+            provider, database, league, labels, aliases, matches=matches, guard_rows=bridge_blocks
+        )
+        blocked_ids = set()
+        for (name, key, canonical, reason), ids in bridge_blocks.items():
+            record_block(guard_rows, name, key, canonical, reason, ids)
+            blocked_ids.update(ids)
+        if blocked_ids:
+            blocked_games.extend(
+                game for game in games if f"{provider}:{game.provider_match_id}" in blocked_ids
+            )
+            games = [
+                game for game in games if f"{provider}:{game.provider_match_id}" not in blocked_ids
+            ]
         jc = [row for row in official if row["league"] == league]
         valid = league not in incomplete and all(
             _covered(_utc(j["kickoff_utc"]), coverage[league])
-            or not any(abs(g.kickoff_utc - _utc(j["kickoff_utc"])) <= WINDOW for g in games)
+            or not any(abs(g.kickoff_utc - _utc(j["kickoff_utc"])) <= WINDOW for g in observed)
             for j in jc
         )
-        if valid and provider == "fdorg":
+        # Guarded fixtures cannot supply positive evidence or make a competing
+        # official fixture look unique after they are removed from the graph.
+        if blocked_games:
+            jc = [
+                row
+                for row in jc
+                if all(
+                    abs(_utc(row["kickoff_utc"]) - game.kickoff_utc) > WINDOW
+                    for game in blocked_games
+                )
+            ]
+        if games and valid and provider == "fdorg":
             identity = [
                 _Fixture(
                     g.provider_match_id,
@@ -287,7 +356,7 @@ def resolve_cup_aliases(provider, database, aliases, captures, audit_dir):
                         mid = int(proof["fdorg_id"].split(":")[1])
                         if mid in provenance:
                             proof.update(provenance[mid])
-        elif valid:
+        elif games and valid:
             entries = infer_aliases(games, jc, aliases=entries, provenance=provenance)
         if provider == "apif":
             _check_inferred_names(aliases, league, entries)
@@ -321,6 +390,10 @@ def resolve_cup_aliases(provider, database, aliases, captures, audit_dir):
         _active({league: entries}, league)
         updated[league] = entries
     _audit_aliases(Path(audit_dir) / f"{provider}_cup_aliases.csv", audit)
+    if write_audit:
+        write_guard_audit(
+            Path(audit_dir) / f"{provider}_identity_guard.csv", guard_rows, operation="cup-bridge"
+        )
     return updated
 
 

@@ -57,7 +57,13 @@ def _provider_entry(provider, code, entry):
     _keys(
         entry,
         ("status", "mode", "groups", "relevant", "daily", "backfill", "config", "evidence"),
-        ("verified_scope", "access_status"),
+        (
+            "verified_scope",
+            "access_status",
+            "identity_country",
+            "identity_confederation",
+            "identity_national",
+        ),
     )
     status, mode, config = entry["status"], entry["mode"], entry["config"]
     _require(isinstance(status, str) and status in STATUSES, "status")
@@ -70,6 +76,13 @@ def _provider_entry(provider, code, entry):
     _require(bool(entry["groups"]) == entry["relevant"], "groups and relevance disagree")
     _require(isinstance(config, dict) and isinstance(config.get("league"), str), "config league")
     _require(bool(config["league"].strip()), "empty config league")
+    geography = entry.keys() & {"identity_country", "identity_confederation", "identity_national"}
+    _require(len(geography) <= 1, "conflicting identity geography")
+    for field in geography:
+        if field == "identity_national":
+            _require(entry[field] is True, "identity_national")
+        else:
+            _require(isinstance(entry[field], str) and bool(entry[field].strip()), field)
     if "api_id" in config:
         _require(type(config["api_id"]) is int and config["api_id"] > 0, "config api_id")
     if "catalogue_seasons" in config:

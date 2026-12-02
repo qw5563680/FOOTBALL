@@ -645,6 +645,8 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             RESULT_IDENTITY_FILE,
             RECEIPT_FILE,
             "state/audit/apif_results_crosscheck.csv",
+            "state/audit/apif_identity_guard.csv",
+            "state/audit/fdorg_identity_guard.csv",
             "state/audit/jc_catalog.csv",
             "state/audit/jc_skipped.csv",
             "state/alias_candidates/jc.json",
@@ -1587,8 +1589,10 @@ def main():
                         f"重定向比赛 {result['rekeyed_matches']} 场；"
                         f"竞彩关联 {result['linked']} 场；"
                         f"待人工 {len(result['pending_links'])} 项；"
-                        f"审计决定 {len(result['decisions'])} 条。\n\n"
-                        "审计：state/audit/apif_scoped_identity_merges.csv、jc_relink.csv。\n\n"
+                        f"审计决定 {len(result['decisions'])} 条；"
+                        f"身份防线跳过 {result['skipped_identity_guard']} 条。\n\n"
+                        "审计：state/audit/apif_scoped_identity_merges.csv、"
+                        "apif_identity_guard.csv、jc_relink.csv。\n\n"
                     )
         elif args.command == "canonical-apply":
             result = canonical_result

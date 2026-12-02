@@ -53,14 +53,14 @@ def test_scoped_addition_keeps_legacy_cup_authorization(
                 ("合成甲", json.dumps([f"apif:{league}:team:9101"])),
             )
     if route == "infer":
-        aliases["合成国内联赛"].pop("9102")
+        aliases["英超"].pop("9102")
     baseline = resolve_cup_aliases("apif", db, aliases, [capture], tmp_path / "before")
     assert baseline[league]["9101"]["canonical"] == "合成甲"
     assert baseline[league]["9102"]["canonical"] == "合成乙"
 
     mixed = deepcopy(aliases)
     added_league = league if scope_at_target else "新杯赛"
-    mixed[added_league] = {"9101": scoped_copy(aliases["合成国内联赛"]["9101"], added_league)}
+    mixed[added_league] = {"9101": scoped_copy(aliases["英超"]["9101"], added_league)}
     original = deepcopy(mixed)
     before_db = db.read_bytes()
     result = resolve_cup_aliases("apif", db, mixed, [capture], tmp_path / "after")
@@ -103,10 +103,10 @@ def test_scoped_addition_cannot_win_over_legacy_propagation(
 @pytest.mark.parametrize("legacy_status", ["proposed", "rejected"])
 def test_inactive_legacy_entry_cannot_unlock_scoped_only_cup(tmp_path, legacy_status):
     db, league, capture, aliases = identity_inputs(tmp_path, "apif")
-    old = aliases["合成国内联赛"]["9101"]
+    old = aliases["英超"]["9101"]
     aliases["新杯赛"] = {"9101": scoped_copy(old, "新杯赛")}
     old["status"] = legacy_status
-    aliases["合成国内联赛"].pop("9102")
+    aliases["英超"].pop("9102")
     if legacy_status == "rejected":
         with pytest.raises(ValueError, match="别名状态无效"):
             resolve_cup_aliases("apif", db, aliases, [capture], tmp_path / "audit")
@@ -128,7 +128,7 @@ def test_inactive_legacy_entry_cannot_unlock_scoped_only_cup(tmp_path, legacy_st
 @pytest.mark.parametrize("consumer", ["cup", "propagation"])
 def test_scoped_addition_does_not_hide_canonical_conflict(tmp_path, consumer):
     db, _, capture, aliases = identity_inputs(tmp_path, "apif")
-    record = scoped_copy(aliases["合成国内联赛"]["9101"], "新杯赛")
+    record = scoped_copy(aliases["英超"]["9101"], "新杯赛")
     record["canonical"] = "另一队"
     aliases["新杯赛"] = {"9101": record}
     with pytest.raises(ValueError, match="冲突"):
