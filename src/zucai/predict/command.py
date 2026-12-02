@@ -158,9 +158,10 @@ def train(
         "replay_known_after": model.replay_delay,
     }
     config, _ = read_parameters(params_file)
-    model.evaluation_database_sha256 = config["leagues"].get(league, {}).get("database_sha256")
+    entry = config["leagues"].get(league, {})
+    model.evaluation_database_sha256 = entry.get("database_sha256")
     mapping, calibration_mapping = {}, {}
-    for window in config["leagues"].get(league, {}).get("evaluation_windows", []):
+    for window in entry.get("evaluation_windows", []):
         season = window["validation_season"]
         # The published T15 JPN file used a calendar-year label before B1 segmentation.
         if league in {"日职", "JPN"} and season == "2026":
@@ -172,7 +173,9 @@ def train(
                 calibration_mapping[season] = window.get("draw_calibration", False)
     # Do not back-project today's recommended parameter into its own selection data.
     evaluation_days = half_life_days if half_life_days is not None else 90
-    if league == "欧国联":
+    if league == "欧国联" or (
+        pool and league != POOL and entry.get("selection_method") == "fixed_untuned"
+    ):
         # Fixed in advance for this research model, never selected by historical outcomes.
         evaluation_days = parameters["half_life_days"]
     options = dict(
@@ -206,7 +209,7 @@ def train(
     summaries = _prediction_summaries(report, strict_report, predictions_out)
     from zucai.predict.model_definitions import definition_metadata
 
-    definition = definition_metadata(model, config["leagues"].get(league, {}))
+    definition = definition_metadata(model, entry)
     for key, value in definition.items():
         setattr(model, key, value)
     model.save(output)

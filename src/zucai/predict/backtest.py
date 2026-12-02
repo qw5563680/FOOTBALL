@@ -19,7 +19,7 @@ from zucai.predict.base import (
     utc,
 )
 from zucai.predict.derive import had, hafu
-from zucai.predict.dixon_coles import DixonColes, InsufficientHistory
+from zucai.predict.dixon_coles import DixonColes, InsufficientHistory, InsufficientLeagueHistory
 from zucai.predict.hafu_share import (
     HAFU_LABELS,
     HAFU_SELECTIONS,
@@ -668,8 +668,13 @@ def evaluate(
             try:
                 matrix, meta = model.predict_with_metadata(row)
                 probs = had(matrix)
-            except (InsufficientHistory, ValueError) as exc:
-                reason = "unknown_team" if isinstance(exc, InsufficientHistory) else "invalid_grid"
+            except ValueError as exc:
+                if isinstance(exc, InsufficientLeagueHistory):
+                    reason = "insufficient_league_history"
+                elif isinstance(exc, InsufficientHistory):
+                    reason = "unknown_team"
+                else:
+                    reason = "invalid_grid"
                 skipped[reason] += 1
                 season_skipped[season][reason] += 1
                 info["skipped"][reason] = info["skipped"].get(reason, 0) + 1

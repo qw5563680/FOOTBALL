@@ -6,6 +6,7 @@ from pathlib import Path
 from shutil import copyfile
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from test_prediction_batch import CUTOFF, setup_batch  # noqa: F401
@@ -256,6 +257,37 @@ def test_counterfactual_and_historical_cutoff(setup_batch, tmp_path):  # noqa: F
     replay = run(args, clock=lambda: later, provider=object())
     assert replay["provider_requests"] == 0
     assert replay["predictions"][0]["probabilities"] == one["predictions"][0]["probabilities"]
+
+
+def test_cup_pool_applies_the_cutoff_of_frozen_prematch_inputs(setup_batch, tmp_path):  # noqa: F811
+    args = prepare(setup_batch, tmp_path)
+    fit_cutoff = CUTOFF - timedelta(seconds=1)
+    window_start = fit_cutoff - timedelta(days=365)
+    history = pd.DataFrame(
+        dict(
+            match_id=f"jc:synthetic-t116-{n}",
+            source="jc",
+            league="M" if n < 10 else "L",
+            home="A",
+            away="B",
+            kickoff_utc=window_start + timedelta(days=n),
+            available_utc=window_start + timedelta(days=n, hours=2),
+            home_goals=n % 3,
+            away_goals=n % 2,
+        )
+        for n in range(11)
+    )
+    history.attrs.update(
+        pool_name="样本杯池", prediction_leagues=["L"], training_leagues=["L", "M"]
+    )
+    DixonColes(pooled=True).fit(history, as_of=fit_cutoff).save(Path(args.model_file[0]))
+    args.replay, args.as_of = True, stamp(CUTOFF)
+    batch = run(args, clock=lambda: CUTOFF, provider=object())
+    [prediction] = batch["predictions"]
+    assert prediction["cutoff_utc"] == stamp(CUTOFF)
+    assert prediction["status"] == "not_generated"
+    assert prediction["reason"] == "A、B近一年的联赛比赛不足 10 场"
+    assert batch["provider_requests"] == 0
 
 
 def test_same_league_window_skips_newer_cups_and_deduplicates_before_stats(

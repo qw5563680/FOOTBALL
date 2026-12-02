@@ -27,9 +27,32 @@ from zucai.predict.pooled import POOL, configuration, connected_history, select_
 from zucai.predict.pooled_fit import FITTING_METHOD, fit_pooled_engine
 from zucai.result_source_links import _canonical_team
 
+POOL_LEAGUE_LOOKBACK = pd.Timedelta(days=365)
+POOL_MIN_LEAGUE_DAYS = 10
+
 
 class InsufficientHistory(ValueError):
     """No defensible estimate for this population or fixture."""
+
+
+class InsufficientLeagueHistory(InsufficientHistory):
+    """A fitted cup team lacks the required recent league history."""
+
+
+def _recent_league_days(eligible, cutoff, targets):
+    league_rows = eligible.loc[
+        ~eligible.league.isin(targets) & (eligible.kickoff_utc >= cutoff - POOL_LEAGUE_LOOKBACK)
+    ]
+    appearances = pd.concat(
+        [
+            league_rows[[side, "kickoff_utc"]].rename(columns={side: "team"})
+            for side in ("home", "away")
+        ],
+        ignore_index=True,
+    )
+    # The latest kickoff on a UTC day determines when that day expires for a later prediction.
+    days = appearances.groupby(["team", appearances.kickoff_utc.dt.normalize()]).kickoff_utc.max()
+    return days.groupby(level=0).agg(tuple).to_dict()
 
 
 class DixonColes(Model):
@@ -166,6 +189,9 @@ class DixonColes(Model):
             self.league = pool_name
             self.prediction_leagues = pool["leagues"]
             self.unknown_team_prior = False
+            self.recent_league_days = _recent_league_days(eligible, cutoff, self.prediction_leagues)
+        else:
+            self.__dict__.pop("recent_league_days", None)
         if getattr(self, "pooled", False):
             self.training_leagues = {
                 league: int(count)
@@ -196,20 +222,18 @@ class DixonColes(Model):
         }
         return self
 
-    def predict_score_matrix(self, row: Mapping) -> np.ndarray:
-        return self.predict_with_metadata(row)[0]
+    def predict_score_matrix(self, row: Mapping, *, as_of=None) -> np.ndarray:
+        return self.predict_with_metadata(row, as_of=as_of)[0]
 
-    def predict_with_metadata(self, row: Mapping) -> tuple[np.ndarray, dict]:
+    def predict_with_metadata(self, row: Mapping, *, as_of=None) -> tuple[np.ndarray, dict]:
         if self.engine is None:
             raise ValueError("请先训练或载入模型")
-        if utc(row["kickoff_utc"]) <= self.as_of:
+        kickoff = utc(row["kickoff_utc"])
+        if kickoff <= self.as_of:
             raise ValueError("模型截点必须早于开球")
         sfc_only = row.get("sfc_only") is True
-        if (
-            getattr(self, "pooled", False)
-            and self.league != POOL
-            and row.get("league") not in self.prediction_leagues
-        ):
+        configured_pool = getattr(self, "pooled", False) and self.league != POOL
+        if configured_pool and row.get("league") not in self.prediction_leagues:
             raise ValueError(f"该赛事不在{self.league}的目标赛事内")
         if (
             not getattr(self, "pooled", False) and row.get("league", self.league) != self.league
@@ -225,12 +249,29 @@ class DixonColes(Model):
         home_unknown = force_home or home not in self.teams
         away_unknown = force_away or away not in self.teams
         unknown = home_unknown or away_unknown
-        if unknown and getattr(self, "pooled", False) and self.league != POOL:
+        if unknown and configured_pool:
             raise InsufficientHistory(f"{self.league} 缺少球队已核实的对阵连接：{home} / {away}")
         if unknown and not getattr(self, "unknown_team_prior", False):
             raise InsufficientHistory(f"模型缺少球队历史记录：{home} / {away}")
         if home == away:
             raise ValueError("主客队不能相同")
+        if configured_pool:
+            cutoff = self.as_of if as_of is None else utc(as_of)
+            if not self.as_of <= cutoff < kickoff:
+                raise ValueError("预测截点须不早于模型截点且早于开球")
+            if not hasattr(self, "recent_league_days"):
+                raise InsufficientLeagueHistory(f"{self.league} 模型缺少近一年联赛记录，须重新训练")
+            start = cutoff - POOL_LEAGUE_LOOKBACK
+            thin = [
+                team
+                for team in (home, away)
+                if sum(day >= start for day in self.recent_league_days.get(team, ()))
+                < POOL_MIN_LEAGUE_DAYS
+            ]
+            if thin:
+                raise InsufficientLeagueHistory(
+                    f"{'、'.join(thin)}近一年的联赛比赛不足 {POOL_MIN_LEAGUE_DAYS} 场"
+                )
         raw, guard = self._guarded_grid(home, away, force_prior=(force_home, force_away))
         if not unknown and not guard["rho_clipped"]:
             # Keep the exact upstream path for unaffected known-team predictions.

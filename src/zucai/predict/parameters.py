@@ -479,7 +479,7 @@ def model_readiness(model, *, as_of, params_file=None):
         paper_eligible = bool(ready)
     else:
         label = "P2 可用" if ready else "P2 实验"
-        paper_eligible = True  # Existing non-T63 paper policies also admit experimental P2.
+        paper_eligible = model.league == POOL or not getattr(model, "pooled", False)
     return dict(
         **definition,
         p2_ready=bool(ready),

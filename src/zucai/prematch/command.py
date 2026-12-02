@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from zucai.db import get_engine
 from zucai.predict.base import utc
 from zucai.predict.dixon_coles import InsufficientHistory
+from zucai.predict.pooled import POOL
 from zucai.prematch.audit import historical_supplements, render_audit
 from zucai.prematch.gaps import history_search_plan
 from zucai.prematch.history import History
@@ -234,9 +235,11 @@ def _run(args, history, collector, stage, clock, started, cutoff, replay, offici
             result["reason"] = candidate[2] if candidate else "no_compatible_team_model"
             continue
         model, meta, _ = candidate
+        prediction_cutoff = {"as_of": frozen} if model.pooled and model.league != POOL else {}
         try:
             base = model.predict_score_matrix(
-                {**fixture(m), "source": m["source"], "sfc_only": m["source"] == "c500"}
+                {**fixture(m), "source": m["source"], "sfc_only": m["source"] == "c500"},
+                **prediction_cutoff,
             )
         except InsufficientHistory as exc:
             result["reason"] = str(exc)

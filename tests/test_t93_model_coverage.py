@@ -38,8 +38,10 @@ def test_configured_model_routes_and_every_single_league_sfc_forecast(games, tmp
             home, away = "亚美尼亚", "塞浦路斯"
             history = history.replace({"A": home, "B": away})
         history.attrs["sources"] = sources
-        if pool and pool["training_leagues"]:
-            history.attrs["training_leagues"] = pool["training_leagues"]
+        if pool:
+            history.attrs.update(pool_name=league, prediction_leagues=targets)
+            if pool["training_leagues"]:
+                history.attrs["training_leagues"] = pool["training_leagues"]
         model = DixonColes(
             half_life_days=entry["half_life_days"],
             draw_calibration=entry.get("draw_calibration", False),
