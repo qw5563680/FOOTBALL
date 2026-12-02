@@ -59,6 +59,7 @@ from zucai.sfc_digest import published_reports
 from zucai.sfc_digest import section as sfc_section
 from zucai.sources.base import _atomic_write
 from zucai.stats_failures import REASON_CODES
+from zucai.stats_schedule import daily_summary_lines
 from zucai.upset_review import sfc_known_outcomes, sfc_prematch_rows
 from zucai.web_research_digest import section as web_research_section
 
@@ -358,8 +359,35 @@ def _sales_catalog_with_backup(archive, feed, catalog, forecast_rows, at):
     return catalog, replacement_reasons
 
 
-def _stats_collection_warnings(collection):
-    lines = []
+def _stats_reasons(codes):
+    if not isinstance(codes, list):
+        return []
+    return sorted({code for code in codes if isinstance(code, str) and code in REASON_CODES})
+
+
+def _current_stats_record(record, run_id, at):
+    if not isinstance(record, dict) or record.get("run_id") != run_id:
+        return {}
+    try:
+        observed = _instant(record.get("observed_utc"))
+    except (TypeError, ValueError):
+        return {}
+    return record if observed <= at else {}
+
+
+def _stats_collection_warnings(collection, report, *, run_id, at):
+    report = report if isinstance(report, dict) else {}
+    injuries = _current_stats_record(report.get("daily_injuries"), run_id, at)
+    statistics = _current_stats_record(report.get("daily_statistics"), run_id, at)
+    injury_lines = daily_summary_lines(injuries, None)
+    statistic_lines = daily_summary_lines(None, statistics)
+    lines = [*injury_lines, *statistic_lines]
+    reported = {
+        code
+        for record, notes in ((injuries, injury_lines), (statistics, statistic_lines))
+        if notes
+        for code in _stats_reasons(record.get("reason_codes"))
+    }
     for provider, label in (("apif", "API-Football"), ("fd", "FD")):
         row = (collection or {}).get(provider, {})
         status = {"failure": "失败", "failed": "失败", "partial": "不完整"}.get(row.get("status"))
@@ -369,11 +397,11 @@ def _stats_collection_warnings(collection):
             codes = json.loads(row.get("reason_codes") or "[]")
         except (TypeError, ValueError):
             codes = []
-        reasons = (
-            sorted({code for code in codes if isinstance(code, str) and code in REASON_CODES})
-            if isinstance(codes, list)
-            else []
-        )
+        reasons = _stats_reasons(codes)
+        if provider == "apif" and status == "不完整" and reasons:
+            reasons = [code for code in reasons if code not in reported]
+            if not reasons:
+                continue
         reason = "、".join(reasons) or "COLLECTION_FAILED"
         lines.append(f"技术统计采集：{label} {status}（{reason}）。")
     return lines
@@ -419,7 +447,9 @@ def generate(
 
     pending_history = {}
     publications = publication_times(archive, manifest, pending=pending_history)
-    stats_warnings = _stats_collection_warnings(stats_collection)
+    stats_warnings = _stats_collection_warnings(
+        stats_collection, feed.get("collection", {}).get("stats"), run_id=run_id, at=at
+    )
     experiment_details, experiment_warnings = experimental_activity(
         archive, manifest, at, publications=publications
     )

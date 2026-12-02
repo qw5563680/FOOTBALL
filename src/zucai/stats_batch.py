@@ -16,7 +16,13 @@ from zucai.sources.apif_stats import instant, parse_endpoint
 from zucai.sources.base import RawStore, _atomic_write
 from zucai.sources.football_data import CONFIG_ROOT, FootballDataCoUk
 from zucai.sources.sporttery import BEIJING
-from zucai.stats_client import LineupWindowMissed, StatsClient, StatsStopped
+from zucai.stats_client import (
+    DETAILS,
+    INJURY_LEAGUES,
+    LineupWindowMissed,
+    StatsClient,
+    StatsStopped,
+)
 from zucai.stats_context import refresh_context
 from zucai.stats_failures import add_issue, reason_code
 from zucai.stats_identity import reconcile_fd_aliases
@@ -34,6 +40,7 @@ from zucai.stats_schedule import (
     record,
     resume_units,
     unsupported,
+    write_daily_summary,
 )
 from zucai.stats_storage import ingest_apif, ingest_fd, link_archive
 
@@ -106,7 +113,21 @@ def _adopt(database, staged, archive, feed, meta, old, backups):
         raise
 
 
-def _quota_only(database, archive, original, report):
+def _batch_collection(original, report, *, fd_only):
+    collection = original.get("collection", {})
+    if fd_only:
+        # The same workflow can run an FD-only batch after the APIF batch.
+        previous = collection.get("stats", {})
+        carried = {
+            key: previous[key]
+            for key in ("daily_injuries", "daily_statistics")
+            if isinstance(previous, dict) and key in previous
+        }
+        report = {**carried, **report}
+    return {**collection, "stats": report}
+
+
+def _quota_only(database, archive, original, report, *, fd_only):
     """Charged attempts survive archive failure; no staged observations/cursors do."""
     quota = database.parent / "state/api_football_quota.json"
     if quota.exists():
@@ -115,7 +136,7 @@ def _quota_only(database, archive, original, report):
         target.parent.mkdir(parents=True, exist_ok=True)
         _atomic_write(target, quota.read_bytes())
         original["files"][key] = hashlib.sha256(target.read_bytes()).hexdigest()
-    original["collection"] = {**original.get("collection", {}), "stats": report}
+    original["collection"] = _batch_collection(original, report, fd_only=fd_only)
     original["collection_status"] = "partial"
     save_json(archive / MANIFEST, original)
 
@@ -151,6 +172,21 @@ def collect_batch(
         mode="daily" if daily else "backfill",
         resume=resume,
     )
+    fd_only = daily and selection["endpoints"] == ["fd"]
+    observed = dict(run_id=run_id, observed_utc=now.isoformat())
+    if daily and "injuries" in selection["endpoints"]:
+        daily_injuries = report["daily_injuries"] = dict(
+            **observed,
+            date_beijing=now.astimezone(BEIJING).date().isoformat(),
+            planned=len(INJURY_LEAGUES.intersection(selection["leagues"])),
+            ingested=0,
+            requests=0,
+            reason_codes=[],
+        )
+    else:
+        daily_injuries = None
+    if daily and set(DETAILS).intersection(selection["endpoints"]):
+        report["daily_statistics"] = dict(**observed, requests=0, reason_codes=[])
     with TemporaryDirectory(prefix="stats-stage-", dir=database.parent.parent) as temp:
         root = Path(temp)
         shard_cache = root / "history-shards"
@@ -166,8 +202,10 @@ def collect_batch(
         source = client_factory(
             store=RawStore(raw_root), quota_path=quota_path, max_requests=max_requests
         )
-        stopped = False
+        stopped = None
         complete_xg = set()
+        injuries = []
+        prior_ingested = 0
         stage = "collection"
         if daily and "statistics" in selection["endpoints"]:
             from zucai.predict.experiments.parallel import XG_WINDOWS
@@ -371,10 +409,10 @@ def collect_batch(
             except LineupWindowMissed as exc:
                 record(cursor, item, "missed", source.now(), reason=str(exc))
             except StatsStopped as exc:
-                stopped = True
+                stopped = reason_code(exc)
                 report["status"] = "partial"
                 report["errors"].append(str(exc))
-                add_issue(report, item["provider"], endpoint, reason_code(exc))
+                add_issue(report, item["provider"], endpoint, stopped)
                 if source.request_count > count:
                     record(
                         cursor,
@@ -425,7 +463,52 @@ def collect_batch(
                     reason_code(exc, "fd_raw" if endpoint == "fd" else "collection"),
                 )
 
+        def collect_injuries(items):
+            started = source.request_count
+            try:
+                for item, _ in resume_units(((item, None) for item in items), cursor, resume):
+                    handle(item)
+            finally:
+                if daily_injuries is not None:
+                    daily_injuries["requests"] = source.request_count - started
+
+        def ingested_injuries():
+            return sum(
+                cursor["records"].get(item["key"], {}).get("outcome") in {"ok", "empty"}
+                for item in injuries
+                if item["league_id"] in INJURY_LEAGUES
+            )
+
+        def update_daily_report(failure=None):
+            if daily_injuries is not None:
+                daily_injuries["ingested"] = prior_ingested if failure else ingested_injuries()
+            for key, endpoints in (
+                ("daily_injuries", {"injuries"}),
+                ("daily_statistics", DETAILS),
+            ):
+                if key not in report:
+                    continue
+                codes = {
+                    issue["code"]
+                    for issue in report.get("issues", ())
+                    if issue["provider"] == "apif" and issue["endpoint"] in endpoints
+                }
+                if failure:
+                    codes.add(failure)
+                report[key]["reason_codes"] = sorted(codes)
+            if "daily_statistics" in report:
+                injury_requests = daily_injuries["requests"] if daily_injuries is not None else 0
+                report["daily_statistics"]["requests"] = report["requests"] - injury_requests
+
         try:
+            if daily_injuries is not None:
+                # Keep the existing one-unit-per-Beijing-day cursor keys.
+                day = daily_injuries["date_beijing"]
+                injuries = [
+                    dict(item, key=f"{item['key']}:{day}", phase="daily")
+                    for item in injury_units(selection, now=now)
+                ]
+                prior_ingested = ingested_injuries()
             stage = "restore_rows"
             if original.get("technical_data", {}).get("version") in (2, 3):
                 restore_rows(staged, archive, release=release, shard_cache=shard_cache)
@@ -469,24 +552,30 @@ def collect_batch(
             stage = "context_refresh"
             report["context_updates"] = refresh_context(staged, raw_root, location)
             stage = "collection"
+            if daily_injuries is not None:
+                collect_injuries(injuries)
+            injury_stop = stopped if daily else None
             for item, context in resume_units(
                 match_units(staged, selection, now, daily=daily), cursor, resume, daily=daily
             ):
-                handle(item, context)
-            injuries = list(injury_units(selection, now=now if daily else None))
-            if daily:
-                # Daily league/season requests share one unit per Beijing day.
-                injuries = [
-                    dict(
-                        item,
-                        key=item["key"] + ":" + now.astimezone(BEIJING).date().isoformat(),
-                        phase="daily",
+                if (
+                    injury_stop
+                    and context
+                    and (
+                        item["phase"] == "pregame"
+                        or context["fixture"]["status"]["short"] in {"FT", "AET", "PEN"}
                     )
-                    for item in injuries
-                ]
-            for item, _ in resume_units(((item, None) for item in injuries), cursor, resume):
-                handle(item)
+                    and not item.get("missed")
+                    and due(item, cursor, now, daily=True)
+                    and not unsupported(item, cursor, context)
+                ):
+                    add_issue(report, item["provider"], item["endpoint"], injury_stop)
+                    break
+                handle(item, context)
+            if not daily:
+                collect_injuries(injury_units(selection))
             report["requests"] = source.request_count
+            update_daily_report()
             report["remaining_quota"] = source.quota.describe()["remaining_quota"]
             source.session.close()
             if not daily and any(row["outcome"] == "error" for row in cursor["records"].values()):
@@ -535,7 +624,7 @@ def collect_batch(
                 shutil.copyfile(quota_path, state / quota_path.name)
             feed = root / "feed"
             feed.mkdir()
-            collection = {**original.get("collection", {}), "stats": report}
+            collection = _batch_collection(original, report, fd_only=fd_only)
             stage = "archive_validation"
             meta = export_feeds(
                 staged,
@@ -549,6 +638,7 @@ def collect_batch(
             _copy_evidence(assets, database.parent / "stats_assets")
             _adopt(database, staged, archive, feed, meta, original, root / "backups")
             report["coverage"] = summary
+            write_daily_summary(report)
             return report
         except Exception as exc:
             source.session.close()
@@ -560,9 +650,8 @@ def collect_batch(
 
                 if not isinstance(exc, ReleaseHttpError):
                     stage = "archive_validation"
-            add_issue(
-                report, "fd" if stage == "fd_raw" else "archive", stage, reason_code(exc, stage)
-            )
+            code = reason_code(exc, stage)
+            add_issue(report, "fd" if stage == "fd_raw" else "archive", stage, code)
             _copy_evidence(raw_root, database.parent / "raw")
             _copy_evidence(assets, database.parent / "stats_assets")
             report.update(
@@ -573,5 +662,7 @@ def collect_batch(
                 archive_failed=True,
                 errors=["技术归档失败，该批数据库/游标未提交：" + failure_reason(exc)],
             )
-            _quota_only(database, archive, original, report)
+            update_daily_report(failure=code)
+            _quota_only(database, archive, original, report, fd_only=fd_only)
+            write_daily_summary(report)
             return report
