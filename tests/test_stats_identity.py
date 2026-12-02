@@ -279,6 +279,11 @@ def test_all_ten_approved_pairs_merge_and_premier_league_index_has_no_identity_r
     old_aliases = json.loads(json.dumps(aliases))
     for pid in ("48", "39"):
         old_aliases["英超"][pid]["canonical"] = old_aliases["英超"][pid]["name"]
+        # League-scoped cup bindings of the same provider id were approved later
+        # (2026-12-02); the old third-batch state being reproduced had none.
+        for league, records in old_aliases.items():
+            if league != "英超" and "binding_scope" in records.get(pid, {}):
+                del records[pid]
     raw = json.dumps(fixture["pages"][0]).encode()
     metadata = dict(
         captured_utc="2026-11-04T15:00:00Z", raw_sha256="a" * 64, raw_location="fixture://followup"
