@@ -1,8 +1,11 @@
 """Read-only odds provenance; collection checks never substitute for quote timestamps."""
 
+from collections import Counter
+
 from zucai.digest_display import BEIJING, _instant, _text
 
 HISTORICAL_WARNING = "本次未取得新的有效赔率，以下使用历史快照，不代表当前可购买价格。"
+MISSING_REASON_LABELS = {"没有采集到胜平负报价（未开售或未采集）": "胜平负未开售或未采集"}
 
 
 def _row_market(row):
@@ -92,10 +95,16 @@ def _record_lines(jc, now, *, label):
     return lines
 
 
-def odds_time(row, *, checked_at=None):
+def _frozen_missing_reason(row):
+    reason = row.get("market_missing_reason")
+    return reason if isinstance(reason, str) and reason else "原因未记录"
+
+
+def odds_time(row, *, checked_at=None, frozen_row=None):
     market = row.get("market") or row.get("market_reference")
     if not isinstance(market, dict) or not market:
-        return "未冻结赔率"
+        reason = _frozen_missing_reason(row if frozen_row is None else frozen_row)
+        return "无赔率：" + _text(reason)
     stamp = _timestamp(market.get("snapshot_utc"))
     if stamp is None:
         return "未知（冻结记录缺少有效赔率时间）"
@@ -110,11 +119,24 @@ def batch_odds_lines(batch, source_run):
     rows = [row for row in batch["predictions"] if row.get("status") == "predicted"]
     if not rows:
         return []
-    quoted = [row for row in rows if isinstance(row.get("market"), dict) and row["market"]]
+    quoted = []
+    missing = Counter()
+    for row in rows:
+        if isinstance(row.get("market"), dict) and row["market"]:
+            quoted.append(row)
+        else:
+            missing[_frozen_missing_reason(row)] += 1
     known = sum(_timestamp(row["market"].get("snapshot_utc")) is not None for row in quoted)
+    missing_text = f"{sum(missing.values())} 场无赔率"
+    if missing:
+        breakdown = "、".join(
+            f"{_text(MISSING_REASON_LABELS.get(reason, reason))} {count} 场"
+            for reason, count in sorted(missing.items())
+        )
+        missing_text += f"（{breakdown}）"
     lines = [
         f"本批冻结赔率：{known} 场有采集时间；{len(quoted) - known} 场时间未知；"
-        f"{len(rows) - len(quoted)} 场未冻结赔率。"
+        f"{missing_text}。"
         "逐场时间见表，不用批次生成或归档时间代替，不代表当前可购买价格。",
     ]
     checked_at = (source_run.get("feed_snapshot") or {}).get("schedule_updated_utc")

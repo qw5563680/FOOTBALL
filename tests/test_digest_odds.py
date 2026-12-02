@@ -239,3 +239,82 @@ def test_full_digest_with_checked_in_workflow_arguments(
     assert daily_digest.main(argv) == 0
     assert (out / "latest.md").read_text() == text
     assert snapshot(digest_archive) == before
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        (
+            {"market_missing_reason": "没有采集到胜平负报价（未开售或未采集）"},
+            "无赔率：没有采集到胜平负报价（未开售或未采集）",
+        ),
+        ({"market_missing_reason": "报价不完整"}, "无赔率：报价不完整"),
+        ({"market_missing_reason": "采集晚于截点"}, "无赔率：采集晚于截点"),
+        ({}, "无赔率：原因未记录"),
+        ({"market_missing_reason": None}, "无赔率：原因未记录"),
+    ],
+)
+def test_odds_time_displays_exact_frozen_reason_or_legacy_placeholder(fields, expected):
+    from zucai.digest_odds import odds_time
+
+    assert odds_time({"market": None, **fields}) == expected
+
+
+def test_batch_odds_summary_groups_only_matches_in_the_prediction_total():
+    from zucai.digest_odds import batch_odds_lines
+
+    missing = "没有采集到胜平负报价（未开售或未采集）"
+    rows = [
+        {"status": "predicted", "market": {"snapshot_utc": "2026-11-03T09:30:00Z"}},
+        {"status": "predicted", "market": {"prices": {"h": 2.1}}},
+        {"status": "predicted", "market_missing_reason": missing},
+        {"status": "predicted", "market_missing_reason": missing},
+        {"status": "predicted", "market_missing_reason": "采集晚于截点"},
+        {"status": "excluded", "market_missing_reason": "另外的冻结排除原因"},
+    ]
+    lines = batch_odds_lines({"predictions": rows}, {})
+    assert lines[0] == (
+        "本批冻结赔率：1 场有采集时间；1 场时间未知；"
+        "3 场无赔率（胜平负未开售或未采集 2 场、采集晚于截点 1 场）。"
+        "逐场时间见表，不用批次生成或归档时间代替，不代表当前可购买价格。"
+    )
+    assert "市场参考栏缺失 4 场：" in lines[1]
+    assert "另外的冻结排除原因 1" in lines[1]
+
+
+def test_frozen_odds_timestamp_display_is_identical_with_or_without_exact_time():
+    from zucai.digest_odds import odds_time
+
+    stamp = "2026-11-03T09:30:00Z"
+    reference = {"market_reference": {"snapshot_utc": stamp}, "market_missing_reason": "报价不完整"}
+    assert odds_time(reference, checked_at=stamp) == "2026-11-03 17:30:00"
+    assert odds_time(reference, checked_at="2026-11-03T09:31:00Z") == (
+        "2026-11-03 17:30:00（历史快照）"
+    )
+    assert odds_time({"market": {"prices": {"h": 2.1}}}) == "未知（冻结记录缺少有效赔率时间）"
+
+
+def test_review_distinguishes_a_real_frozen_missing_price_from_no_forecast():
+    from zucai.digest_views import review_sections
+
+    batch = json.loads((FIX.parent / "t115" / "forecast.json").read_bytes())
+    (row,) = batch["predictions"]
+    assert row["match_id"] == "jc:2043138"
+    frozen = dict(row, batch_id=batch["batch_id"])
+    other = dict(row, match_id="jc:test-no-forecast", jc_num="周一099", home="无冻结样本")
+    rows = review_sections(
+        {row["match_id"]: frozen},
+        {},
+        {other["match_id"]: other},
+        [],
+        {},
+        [],
+        [],
+        instant("2026-12-02T08:00:00Z"),
+    )
+    recorded = next(line for line in rows if line.startswith("| 周一006 |"))
+    unrecorded = next(line for line in rows if line.startswith("| 周一099 |"))
+    assert "本菲卡 VS 法马利康" in recorded
+    assert recorded.endswith("| 无赔率：没有采集到胜平负报价（未开售或未采集） |")
+    assert "无可查的赛前预测" in unrecorded
+    assert unrecorded.endswith("| —（无赛前预测批次） |")
