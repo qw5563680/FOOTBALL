@@ -71,8 +71,12 @@ class CompetitionGeography:
             return "国家队与俱乐部赛事之间禁止沿用"
         if origin.kind == "national":
             return None
-        if origin.kind != "domestic":
-            return "洲际来源赛事无法确定俱乐部所属国家"
+        if origin.kind == "continental":
+            if target.kind == "domestic":
+                return "洲际来源赛事无法确定俱乐部所属国家"
+            if origin.confederation != target.confederation:
+                return f"来源足联 {origin.confederation} 与目标足联 {target.confederation} 不同"
+            return None
         if target.kind == "domestic" and origin.country != target.country:
             return f"来源国家 {origin.country} 与目标赛事国家 {target.country} 不同"
         if target.kind == "continental" and origin.country not in self.confederations.get(
@@ -84,16 +88,18 @@ class CompetitionGeography:
     def legacy_reason(self, provider, league, origin_leagues):
         target = self.by_league(provider, league)
         origins = {self.by_league(provider, name) for name in origin_leagues}
-        # A continental observation proves no club home country. If domestic
-        # evidence exists, it supplies the origin, but conflicting countries do not.
+        # Domestic evidence establishes the club's country. Continental evidence
+        # alone can establish a federation for reuse within that federation.
         domestic = {item for item in origins if item is not None and item.kind == "domestic"}
         national = {item for item in origins if item is not None and item.kind == "national"}
         if len(domestic) > 1 or (domestic and national):
             return "来源赛事登记的国家或球队类别相互冲突"
         if domestic or national:
             return self.compare(next(iter(domestic or national)), target)
-        continental = next((item for item in origins if item is not None), None)
-        return self.compare(continental, target)
+        continental = origins - {None}
+        if len(continental) > 1:
+            return "来源赛事登记的足联相互冲突"
+        return self.compare(next(iter(continental), None), target)
 
 
 def load_geography(registry=None):

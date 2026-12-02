@@ -175,6 +175,50 @@ def test_persisted_cup_binding_survives_missing_jc_evidence(tmp_path, provider):
     assert aliases[league]["9102"]["canonical"] is None
 
 
+@pytest.mark.parametrize(
+    ("origins", "persisted", "kind"),
+    [
+        (("欧协联",), False, "same_provider_id"),
+        (("亚冠乙",), False, None),
+        (("欧协联", "亚冠乙"), False, None),
+        (("亚冠乙",), True, "database_binding"),
+    ],
+)
+def test_cup_bridge_checks_new_continental_reuse_and_keeps_target_binding(
+    tmp_path, origins, persisted, kind
+):
+    from zucai.sources.cup_identity import _bridge
+
+    db, league, _, base = identity_inputs(tmp_path, "apif", official=False)
+    if persisted:
+        with sqlite3.connect(db) as con:
+            con.execute(
+                "INSERT INTO teams VALUES(1,?,?)",
+                ("合成甲", json.dumps([f"apif:{league}:team:9101"])),
+            )
+    aliases = {origin: {"9101": base["英超"]["9101"]} for origin in origins}
+    blocks = {}
+    entries = _bridge(
+        "apif",
+        db,
+        league,
+        {"9101": "Synthetic Alpha"},
+        aliases,
+        matches={"9101": {"apif:90001"}},
+        guard_rows=blocks,
+    )
+    if kind:
+        assert entries["9101"]["canonical"] == "合成甲"
+        assert entries["9101"]["evidence"][0]["kind"] == kind
+        assert blocks == {}
+    else:
+        assert "9101" not in entries
+        ((competition, team, canonical, reason),) = blocks
+        assert (competition, team, canonical) == (league, "9101", "合成甲")
+        assert "足联" in reason
+        assert blocks[competition, team, canonical, reason] == {"apif:90001"}
+
+
 @pytest.mark.parametrize("provider", ["fdorg", "apif"])
 def test_domestic_reverse_collision_outside_cup_cannot_supply_anchor(tmp_path, provider):
     from zucai.sources.cup_identity import resolve_cup_aliases

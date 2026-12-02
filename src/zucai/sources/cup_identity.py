@@ -161,20 +161,24 @@ def _bridge(provider, database, league, labels, aliases, *, matches=None, guard_
                     if provider != "apif" or "binding_scope" not in records[key]:
                         legacy[key].append((source_league, name))
     base_sha = hashlib.sha256(json.dumps(aliases, sort_keys=True).encode()).hexdigest()
+    persisted = _persisted_bindings(database, provider, league)
     denied = set()
     for key, names in legacy.items():
+        # An existing binding is already local to this competition.
+        if key in persisted:
+            continue
         if reason := legacy_reuse_reason(
             geography, provider, aliases, league, key, [origin for origin, _ in names]
         ):
             denied.add(key)
             entries.pop(key, None)
             record_block(guard_rows, league, key, names[0][1], reason, matches.get(key, ()))
-    for key, record in _persisted_bindings(database, provider, league).items():
+    for key, record in persisted.items():
         if key not in labels:
             continue
         known[key].append((league, record["canonical"]))
         legacy[key].append((league, record["canonical"]))
-        if key not in denied and not _canonical({league: entries}, league, key):
+        if not _canonical({league: entries}, league, key):
             entries[key] = {"name": labels[key], **record}
     for names in known.values():
         if len({name for _, name in names}) != 1:

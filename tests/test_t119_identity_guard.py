@@ -1,16 +1,18 @@
 """Offline replay of geographic blocks and approved APIF fixture exclusions."""
 
 import csv
+import hashlib
 import json
 import sqlite3
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from test_cup_identity import identity_inputs
 from zucai.db import get_engine, init_db, session_scope
+from zucai.sources.apif_command import fetch_apif
 from zucai.sources.apif_ingest import import_apif_games
 from zucai.sources.apif_reconcile import reconcile
 from zucai.sources.apif_scoped_reconcile import reconcile_scoped
@@ -211,18 +213,17 @@ def test_old_propagated_target_alias_cannot_hide_original_country(tmp_path, monk
     assert _pairs(db)[0][1:] == ("apif:team:9101", "apif:team:9102")
 
 
-@pytest.mark.parametrize(("origin", "blocked"), [("韩职", True), ("荷甲", False)])
-def test_daily_raw_replay_checks_geography_and_reports_count(
-    tmp_path, monkeypatch, origin, blocked
-):
-    import hashlib
-
-    from zucai.sources.apif_command import fetch_apif
-
+def _raw_cup_replay(tmp_path, monkeypatch, origin, *, season=False):
     fixture = Path("data/fixtures/t20/apif_3_2024.json")
     data = json.loads(fixture.read_bytes())
-    data["response"] = data["response"][:1]
-    data.update(parameters={"date": "2024-07-18"}, results=1)
+    if season:
+        scope = {"league_id": "3", "seasons": [2024], "assume": timedelta(days=1)}
+        query = "league=3&season=2024"
+    else:
+        data["parameters"] = {"date": "2024-07-18"}
+        scope = {"date": "2024-07-18"}
+        query = "date=2024-07-18"
+    data.update(response=data["response"][:1], results=1)
     raw = tmp_path / "raw.json"
     content = json.dumps(data).encode()
     raw.write_bytes(content)
@@ -231,7 +232,7 @@ def test_daily_raw_replay_checks_geography_and_reports_count(
             {
                 "status_code": 200,
                 "sha256": hashlib.sha256(content).hexdigest(),
-                "url": "https://v3.football.api-sports.io/fixtures?date=2024-07-18",
+                "url": f"https://v3.football.api-sports.io/fixtures?{query}",
                 "fetched_at_utc": "2024-07-19T00:00:00Z",
             }
         )
@@ -250,13 +251,21 @@ def test_daily_raw_replay_checks_geography_and_reports_count(
     monkeypatch.setattr("zucai.sources.apif_command.ALIASES", alias_path)
     db = tmp_path / "feeds.db"
     audit = tmp_path / "audit"
-    report = fetch_apif(date="2024-07-18", raw_file=raw, db=db, audit_dir=audit)
+    return dict(scope, raw_file=raw, db=db, audit_dir=audit)
+
+
+@pytest.mark.parametrize(("origin", "blocked"), [("韩职", True), ("荷甲", False)])
+def test_daily_raw_replay_checks_geography_and_reports_count(
+    tmp_path, monkeypatch, origin, blocked
+):
+    replay = _raw_cup_replay(tmp_path, monkeypatch, origin)
+    report = fetch_apif(**replay)
     assert report["requests"] == 0
     assert report["inserted"] == 1
     assert report["skipped_identity_guard"] == (2 if blocked else 0)
     names = ("apif:team:648", "apif:team:568") if blocked else ("合成甲", "合成乙")
-    assert _pairs(db) == [("apif:1208489", *names)]
-    path = audit / "apif_identity_guard.csv"
+    assert _pairs(replay["db"]) == [("apif:1208489", *names)]
+    path = replay["audit_dir"] / "apif_identity_guard.csv"
     if blocked:
         with path.open() as stream:
             rows = list(csv.DictReader(stream))
@@ -266,3 +275,61 @@ def test_daily_raw_replay_checks_geography_and_reports_count(
         ]
     else:
         assert not path.exists()
+
+
+@pytest.mark.parametrize("season", [False, True], ids=["daily", "season"])
+@pytest.mark.parametrize(
+    ("origin", "excluded"),
+    [
+        pytest.param("欧协联", False, id="same-confederation"),
+        pytest.param("亚冠乙", False, id="different-confederation"),
+        pytest.param("欧协联", True, id="approved-exclusion"),
+    ],
+)
+def test_raw_replay_keeps_persisted_cup_identities_and_updates_result(
+    tmp_path, monkeypatch, origin, excluded, season
+):
+    replay = _raw_cup_replay(tmp_path, monkeypatch, origin, season=season)
+    if excluded:
+        exclusions = tmp_path / "exclusions.json"
+        entry = {
+            **FIXTURE["approval"],
+            "league": "欧罗巴",
+            "team_id": "648",
+            "reason": "合成排除例",
+            "evidence": [{"kind": "synthetic_fixture"}],
+            "match_ids": ["apif:1208489"],
+        }
+        exclusions.write_text(json.dumps({"version": 1, "exclusions": [entry]}))
+        monkeypatch.setattr("zucai.sources.apif_identity_guard.EXCLUSIONS_PATH", exclusions)
+    db = replay["db"]
+    engine = get_engine(db)
+    init_db(engine)
+    engine.dispose()
+    with sqlite3.connect(db) as con:
+        con.executemany(
+            "INSERT INTO teams VALUES (?,?,?)",
+            [
+                (1, "合成甲", json.dumps(["apif:欧罗巴:team:648"])),
+                (2, "合成乙", json.dumps(["apif:欧罗巴:team:568"])),
+            ],
+        )
+        con.execute(
+            "INSERT INTO matches(match_id,source,league,home_team_id,away_team_id,"
+            "kickoff_utc,status) VALUES ('apif:1208489','apif','欧罗巴',1,2,"
+            "'2024-07-18T16:00:00+00:00','scheduled')"
+        )
+
+    report = fetch_apif(**replay)
+
+    assert report["requests"] == 0
+    assert not report["files"][0]["rejected"], report["files"][0]["rejected"]
+    assert report["skipped_identity_guard"] == int(excluded)
+    assert report["updated"] == int(not excluded)
+    assert _pairs(db) == [("apif:1208489", "合成甲", "合成乙")]
+    with sqlite3.connect(db) as con:
+        fixture = con.execute(
+            "SELECT m.home_team_id,m.away_team_id,m.status,r.home_goals,r.away_goals"
+            " FROM matches m LEFT JOIN results r USING (match_id)"
+        ).fetchone()
+    assert fixture == ((1, 2, "scheduled", None, None) if excluded else (1, 2, "finished", 1, 2))

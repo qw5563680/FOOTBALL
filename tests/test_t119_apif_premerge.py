@@ -33,7 +33,7 @@ def _run(root):
 
 def _hashes(root):
     return {
-        path.relative_to(root): hashlib.sha256(path.read_bytes()).hexdigest()
+        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in root.rglob("*")
         if path.is_file()
     }
@@ -194,7 +194,7 @@ def test_archive_binding_covers_already_merged_id_absent_from_formal_aliases(tmp
         created_utc="2025-12-02T12:00:00Z",
         counts={"teams": 1},
         columns={"teams": ["id", "name", "aliases"]},
-        files={str(key): value for key, value in _hashes(archive).items()},
+        files=_hashes(archive),
     )
     (archive / "feed_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     result = _run(archive)
@@ -266,7 +266,7 @@ def test_existing_binding_name_disagreement_does_not_hide_fixture_leads(tmp_path
         created_utc="2025-12-02T12:00:00Z",
         counts={"teams": 1},
         columns={"teams": ["id", "name", "aliases"]},
-        files={str(key): value for key, value in _hashes(archive).items()},
+        files=_hashes(archive),
     )
     (archive / "feed_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     result = _run(archive)
