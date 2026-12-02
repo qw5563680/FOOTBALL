@@ -7,7 +7,7 @@ from math import isclose
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import aliased
 
-from zucai.coverage_baseline import MODEL_NAME, MODEL_VERSION, historical_baseline
+from zucai.coverage_baseline import MODEL_NAME, SUPPORTED_MODEL_VERSIONS, historical_baseline
 from zucai.digest_context import (
     archived_sfc_issues,
     audit_rows,
@@ -29,6 +29,16 @@ def _time(value):
         return instant(value)
     except (TypeError, ValueError):
         return None
+
+
+def _baseline_deadline(row, scope, sale_end=None):
+    """A sale-end fallback is only for known SFC fixtures, never a kickoff or identity."""
+    kickoff = _time(row.get("kickoff_utc"))
+    if kickoff is not None:
+        return kickoff
+    if scope == "sfc" and (row.get("fixture_id") or row.get("match_id")):
+        return _time(sale_end)
+    return None
 
 
 def _sale_days(now):
@@ -289,7 +299,9 @@ def _missing_reason(session, row, match, identity, skipped, exclusion, configure
     return "本班没有对应的有效正式预测", "模型维护人核对模型路由与批次时序"
 
 
-def _row(session, source, scope, candidates, skipped, configured, generated, history, api):
+def _row(
+    session, source, scope, candidates, skipped, configured, generated, history, api, sale_end=None
+):
     match_id = source.get("match_id") or None
     gap = source.get("jc_backup_gap")
     match = session.get(Match, match_id) if match_id and not gap else None
@@ -358,10 +370,17 @@ def _row(session, source, scope, candidates, skipped, configured, generated, his
             row["reason"] += "；同联赛同开球候选有球队仍为占位编号"
             row["action"] = "资料审核人核实球队名称及候选比赛，提交身份批准"
             row["placeholder_candidate"] = candidate
-    if kickoff is None:
-        row["baseline_unavailable"] = "缺少可核实的开球时间"
+    deadline = _baseline_deadline(row, scope, sale_end)
+    if deadline is None:
+        row["baseline_unavailable"] = (
+            "缺少可核实的开球时间和停售时刻"
+            if scope == "sfc" and (row.get("fixture_id") or row.get("match_id"))
+            else "缺少可核实的开球时间"
+        )
+    elif kickoff is None and generated >= deadline:
+        row["baseline_unavailable"] = "该期已停售，不生成基准概率"
     elif (
-        generated >= kickoff
+        generated >= deadline
         or source.get("source_ended")
         or (match is not None and match.status != "scheduled")
     ):
@@ -405,9 +424,13 @@ def published_baselines(archive, manifest, publications, now):
                     if not row["baseline"] or row.get("baseline_source"):
                         continue
                     key = _baseline_key(scope, group, row)
+                    deadline = _baseline_deadline(
+                        row, scope, document["sfc_sale_end_utc"].get(group)
+                    )
                     if (
                         key is not None
-                        and published < instant(row["kickoff_utc"])
+                        and deadline is not None
+                        and published < deadline
                         and (key not in known or known[key][0] < published)
                     ):
                         known[key] = (
@@ -511,6 +534,7 @@ def build_coverage(
                 generated,
                 history,
                 api,
+                sale_end=windows[number],
             )
             for seq in range(1, 15)
         ]
@@ -520,7 +544,14 @@ def build_coverage(
                 if row["formal"] or row["baseline"] or row.get("jc_backup_gap"):
                     continue
                 prior = (previous_baselines or {}).get(_baseline_key(scope, group, row))
-                if prior and prior[0] <= as_of and prior[0] < instant(row["kickoff_utc"]):
+                deadline = _baseline_deadline(row, scope, windows.get(group))
+                if (
+                    prior
+                    and deadline is not None
+                    and prior[0] <= as_of
+                    and prior[0] < deadline
+                    and (row["kickoff_utc"] is not None or generated < deadline)
+                ):
                     row["baseline"], row["baseline_source"] = prior[1:]
                     row.pop("baseline_unavailable", None)
     missing_leagues = Counter(
@@ -555,28 +586,36 @@ def read_coverage(archive, run):
         <= instant(run["generated_utc"])
     ):
         raise ValueError("覆盖清单与预测 run 不符")
-    for rows in (*document["jc"].values(), *document["sfc"].values()):
-        for row in rows:
-            baseline = row["baseline"]
-            if not baseline:
-                continue
-            values = baseline["probabilities"]
-            source = row.get("baseline_source")
-            generated = instant(source["generated_utc"] if source else document["generated_utc"])
-            if (
-                row["formal"]
-                or baseline["model_name"] != MODEL_NAME
-                or baseline["model_version"] != MODEL_VERSION
-                or set(values) != set("hda")
-                or any(type(p) not in (int, float) or not 0 <= p <= 1 for p in values.values())
-                or not isclose(sum(values.values()), 1, abs_tol=1e-12)
-                or generated >= instant(row["kickoff_utc"])
-                or (source and generated > instant(document["as_of_utc"]))
-            ):
-                raise ValueError("覆盖清单包含无效基准概率")
+    for scope in ("jc", "sfc"):
+        for group, rows in document[scope].items():
+            for row in rows:
+                _validate_baseline(row, scope, document, group)
     if document["gaps"] != _gaps(document["jc"], document["sfc"]):
         raise ValueError("覆盖清单的缺口明细与场次不符")
     return document
+
+
+def _validate_baseline(row, scope, document, group):
+    baseline = row["baseline"]
+    if not baseline:
+        return
+    values = baseline["probabilities"]
+    source = row.get("baseline_source")
+    generated = instant(source["generated_utc"] if source else document["generated_utc"])
+    deadline = _baseline_deadline(row, scope, document["sfc_sale_end_utc"].get(group))
+    if (
+        row["formal"]
+        or baseline["model_name"] != MODEL_NAME
+        or baseline["model_version"] not in SUPPORTED_MODEL_VERSIONS
+        or (row.get("kickoff_utc") is None and baseline["model_version"] == "v1")
+        or set(values) != set("hda")
+        or any(type(p) not in (int, float) or not 0 <= p <= 1 for p in values.values())
+        or not isclose(sum(values.values()), 1, abs_tol=1e-12)
+        or deadline is None
+        or generated >= deadline
+        or (source and generated > instant(document["as_of_utc"]))
+    ):
+        raise ValueError("覆盖清单包含无效基准概率")
 
 
 def coverage_summary(document):
@@ -668,8 +707,8 @@ def latest_coverage(archive, manifest, now, *, feed=None, publications=None, for
                         )
                         row.pop("baseline_unavailable", None)
                         continue
-                    if kickoff and corrected:
-                        kickoff = min(kickoff, corrected)
+                    if corrected:
+                        kickoff = min(kickoff, corrected) if kickoff else corrected
                 if row["formal"]:
                     path = row.get("formal_forecast_path")
                     sent = _time(publications.get(path, {}).get("published_utc"))
@@ -701,8 +740,14 @@ def latest_coverage(archive, manifest, now, *, feed=None, publications=None, for
                         if source
                         else published
                     )
+                    deadline = _baseline_deadline(row, scope, ends.get(group))
+                    if kickoff and deadline:
+                        deadline = min(kickoff, deadline)
                     if not (
-                        baseline_pub and kickoff and baseline_pub <= now and baseline_pub < kickoff
+                        baseline_pub
+                        and deadline
+                        and baseline_pub <= now
+                        and baseline_pub < deadline
                     ):
                         row["baseline"] = None
                         row["baseline_unavailable"] = "基准缺少有效的开球前发布证据"

@@ -50,6 +50,8 @@ def sections(coverage, repository):
                     status = "基准（无球队信息）" if baseline else "未生成"
                     if baseline:
                         probabilities = _ordered_probabilities(baseline["probabilities"])
+                        if baseline.get("history_scope") == "global":
+                            status += f"（全部赛事合计，{baseline['history_count']} 场）"
                     gap = (
                         "；".join(
                             _text(row[key])

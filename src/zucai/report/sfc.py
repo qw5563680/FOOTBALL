@@ -497,6 +497,13 @@ def unconfirmed_mapping_status(row):
 
 
 def fixture_lineup(rows, *, include_state=True):
+    def clock(row):
+        value = row.get("source_kickoff_utc") or row.get("kickoff_utc")
+        try:
+            return _timestamp(value) if value else None
+        except (TypeError, ValueError):
+            return None
+
     return sorted(
         (
             row["seq"],
@@ -506,7 +513,7 @@ def fixture_lineup(rows, *, include_state=True):
             row["away"],
             row.get("provider_home_id"),
             row.get("provider_away_id"),
-            _timestamp(row.get("source_kickoff_utc") or row["kickoff_utc"]),
+            clock(row),
             bool(row.get("source_ended")) if include_state else None,
         )
         for row in rows
