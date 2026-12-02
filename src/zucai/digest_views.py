@@ -1,7 +1,7 @@
 """Daily and review views of archived facts, with explicit observation times."""
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, time, timedelta
 
 from zucai.digest_context import (
@@ -888,6 +888,39 @@ def training_failure_lines(run, now):
             reason = str(result.get("reason") or "").strip().split("\n", 1)[0]
             failures.append(f"{_text(name)}（{_text(reason or '未记录原因')}）")
     return ["模型训练失败：" + "、".join(failures)] if failures else []
+
+
+def training_placeholder_lines(run, now):
+    if not run or _instant(run["generated_utc"]) > now:
+        return []
+    candidates = run.get("source_versions", {}).get("leagues", {})
+    models = [
+        *sorted(run["leagues"].items()),
+        *((f"{name}新来源候选", result) for name, result in sorted(candidates.items())),
+    ]
+    groups = []
+    remaining_ids = 5
+    oldest = now - timedelta(days=14)
+    for name, result in models:
+        rows = [
+            row
+            for row in result.get("placeholder_overlap_exclusions", ())
+            if oldest <= _instant(row["kickoff_utc"]) <= now
+        ]
+        if not rows:
+            continue
+        leagues = Counter(row["league"] for row in rows)
+        counts = "、".join(f"{_text(league)} {count}" for league, count in sorted(leagues.items()))
+        examples = rows[:remaining_ids]
+        remaining_ids -= len(examples)
+        ids = "、".join(_text(row["match_id"]) for row in examples)
+        if len(examples) < len(rows):
+            ids = f"{ids} 等 {len(rows)} 场" if examples else f"等 {len(rows)} 场"
+        details = f"{counts}；{ids}" if ids else counts
+        groups.append(f"{_text(name)} {len(rows)} 场（{details}）")
+    if not groups:
+        return []
+    return ["占位球队比赛暂未用于训练：" + "；".join(groups) + "，明细见训练记录。"]
 
 
 def header_lines(

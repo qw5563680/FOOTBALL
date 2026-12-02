@@ -301,12 +301,22 @@ def test_every_conflict_keeps_the_entire_team_and_database_unchanged(seeded, pro
 
 
 def test_training_guard_rejects_before_merge_and_uses_only_fd_after_merge(seeded):
+    from zucai.predict.base import reject_cross_source_overlaps
+    from zucai.predict.pooled import select_training_history
+
     database, _ = seeded
     engine = get_engine(database)
     try:
         with session_scope(engine) as session:
-            with pytest.raises(ValueError, match="跨来源重复|身份重叠"):
-                read_history(session, source="fd,fdorg", training_leagues=[SAMPLE["league"]])
+            history = read_history(session, source="fd,fdorg", training_leagues=[SAMPLE["league"]])
+        assert set(history.match_id) == {SAMPLE["fd_id"], SAMPLE["fdorg_id"]}
+        with pytest.raises(ValueError, match="同联赛三小时内存在跨来源重复或待核对的身份重叠"):
+            reject_cross_source_overlaps(history)
+        selected = select_training_history(history, "2026-12-01T00:00:00Z")
+        assert selected.match_id.tolist() == [SAMPLE["fd_id"]]
+        (exclusion,) = selected.attrs["placeholder_overlap_exclusions"]
+        assert exclusion["match_id"] == SAMPLE["fdorg_id"]
+        assert [row["match_id"] for row in exclusion["overlaps"]] == [SAMPLE["fd_id"]]
         report = apif_reconcile.reconcile(database, "synthetic-training")
         assert report["merged_teams"] == 1
         with session_scope(engine) as session:
@@ -315,6 +325,10 @@ def test_training_guard_rejects_before_merge_and_uses_only_fd_after_merge(seeded
         assert history.source.tolist() == ["fd"]
         assert history.iloc[0].home_goals == SAMPLE["full"][0]
         assert history.iloc[0].away_goals == SAMPLE["full"][1]
+        assert (
+            "placeholder_overlap_exclusions"
+            not in select_training_history(history, "2026-12-01T00:00:00Z").attrs
+        )
     finally:
         engine.dispose()
 

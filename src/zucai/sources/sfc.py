@@ -6,6 +6,7 @@ import hashlib
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import requests
 from lxml.etree import ParserError
@@ -566,7 +567,52 @@ def _replaces_with_jc(session, row, match, candidate):
 
 
 def refresh_snapshot(session, issue):
-    """Retry unresolved rows against the current DB, without writing any source state."""
+    """Retain clockless source slots without allowing them to bind a formal fixture."""
+    timed, unknown = [], []
+    for row in issue.snapshot:
+        clock = row.get("source_kickoff_utc") or row.get("kickoff_utc")
+        try:
+            stamp = datetime.fromisoformat(clock)
+            usable = stamp.utcoffset() is not None
+        except (TypeError, ValueError):
+            usable = False
+        if usable:
+            timed.append(
+                {**row, "kickoff_utc": row.get("kickoff_utc"), "source_kickoff_utc": clock}
+            )
+        else:
+            unknown.append(
+                {
+                    **row,
+                    "kickoff_utc": None,
+                    "source_kickoff_utc": None,
+                    "match_id": None,
+                    "matched_identity": None,
+                    "mapping": "unmatched",
+                    "reason": "缺少可核实的开球时间",
+                }
+            )
+    if not unknown and timed == issue.snapshot:
+        return _refresh_timed_snapshot(session, issue)
+    view = SimpleNamespace(
+        issue_no=issue.issue_no,
+        date_basis=issue.date_basis,
+        source_url=getattr(issue, "source_url", None),
+        observed_utc=getattr(issue, "observed_utc", None),
+        snapshot=timed,
+    )
+    refreshed = _refresh_timed_snapshot(session, view) if timed else []
+    placeholders = {
+        row["seq"] for row in issue.snapshot if row.get("kickoff_basis") == "placeholder"
+    }
+    for row in refreshed:
+        if row["seq"] in placeholders and not row.get("match_id"):
+            row["kickoff_basis"] = "placeholder"
+    return sorted([*refreshed, *unknown], key=lambda row: row["seq"])
+
+
+def _refresh_timed_snapshot(session, issue):
+    """Retry resolvable rows against the current DB without writing source state."""
     rows = copy.deepcopy(issue.snapshot)
     source = SfcSnapshot(
         issue.issue_no,

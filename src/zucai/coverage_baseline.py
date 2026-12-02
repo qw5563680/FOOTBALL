@@ -12,7 +12,9 @@ from zucai.result_source_groups import merge_known_result_groups
 from zucai.result_source_links import load_result_links
 
 MODEL_NAME = "historical-1x2-baseline"
-MODEL_VERSION = "v1"
+MODEL_VERSION = "v2"
+SUPPORTED_MODEL_VERSIONS = frozenset(("v1", MODEL_VERSION))
+MIN_LEAGUE_HISTORY = 100
 OUTCOMES = "hda"
 
 
@@ -23,7 +25,8 @@ class BaselineHistory:
 
     def for_league(self, league: str | None) -> dict | None:
         local = self.by_league.get(league)
-        counts = local or self.overall
+        use_local = local is not None and local.total() >= MIN_LEAGUE_HISTORY
+        counts = local if use_local else self.overall
         total = counts.total()
         if not total:
             return None
@@ -31,7 +34,7 @@ class BaselineHistory:
             "model_name": MODEL_NAME,
             "model_version": MODEL_VERSION,
             "probabilities": {key: counts[key] / total for key in OUTCOMES},
-            "history_scope": "league" if local else "global",
+            "history_scope": "league" if use_local else "global",
             "history_count": total,
         }
 

@@ -58,7 +58,7 @@ def game(
     return match
 
 
-def test_league_then_global_without_market_or_team_inputs(session):
+def test_sparse_league_uses_global_without_market_or_team_inputs(session):
     game(session, "jc:1", (2, 1))
     game(session, "jc:2", (0, 0), teams=(1, 3), basis="published")
     game(session, "jc:3", (0, 1), league="法甲", teams=(3, 4))
@@ -66,10 +66,10 @@ def test_league_then_global_without_market_or_team_inputs(session):
     history = historical_baseline(session, CUTOFF)
     league = history.for_league("英超")
     assert league["model_name"] == "historical-1x2-baseline"
-    assert league["model_version"] == "v1"
-    assert league["history_scope"] == "league"
-    assert league["history_count"] == 2
-    assert league["probabilities"] == {"h": 0.5, "d": 0.5, "a": 0.0}
+    assert league["model_version"] == "v2"
+    assert league["history_scope"] == "global"
+    assert league["history_count"] == 3
+    assert league["probabilities"] == dict.fromkeys("hda", 1 / 3)
     global_history = history.for_league("亚冠精英")
     assert history.for_league(None) == global_history
     assert global_history["history_scope"] == "global"

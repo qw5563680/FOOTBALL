@@ -162,6 +162,7 @@ def open_national_fixtures(session, now, schedule=None):
                 or row.get("mapping") != "matched"
                 or not row.get("match_id")
                 or row.get("kickoff_basis") == "placeholder"
+                or not row.get("kickoff_utc")
             ):
                 continue
             if row["league"] != NATIONS_LEAGUE and issue.issue_no not in in_line:
@@ -268,6 +269,8 @@ def run(
                     sha256=digest(stage / model_path),
                     training_rows=training["training_rows"],
                 )
+                if exclusions := training.get("placeholder_overlap_exclusions"):
+                    result["placeholder_overlap_exclusions"] = exclusions
                 if getattr(model, "pooled", False):
                     result["training_leagues"] = model.training_leagues
                 LOG.info("%s 训练成功：%s 场", league, training["training_rows"])

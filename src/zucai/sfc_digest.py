@@ -202,7 +202,17 @@ def not_yet_note(rows, end, now, *, from_okooo=False):
     period whose fixtures are further away shows no probability yet. That is a matter of
     timing, not a fault; without this line the empty table reads like one.
     """
-    if not end or _timestamp(end) <= now or not rows or any(r.get("probabilities") for r in rows):
+    if (
+        not end
+        or _timestamp(end) <= now
+        or not rows
+        or any(
+            r.get("probabilities")
+            or not r.get("kickoff_utc")
+            or r.get("kickoff_basis") == "placeholder"
+            for r in rows
+        )
+    ):
         return None
     first = min(_timestamp(r["kickoff_utc"]) for r in rows).astimezone(BEIJING)
     earliest = first.date() - timedelta(days=1)
@@ -423,7 +433,7 @@ def _issue_lines(name, issue, reports, settled, now, link, *, pick_nine_settled=
                     )
             elif not reason.startswith("无模型"):
                 reason = "无模型：" + reason
-        kickoff = _beijing(row["kickoff_utc"])
+        kickoff = _beijing(row.get("kickoff_utc"))
         if row.get("kickoff_basis") == "placeholder":
             kickoff += "（占位开球时间，待核实）"
         values = [
