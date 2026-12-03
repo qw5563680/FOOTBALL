@@ -40,12 +40,13 @@ def published_reports(archive, now, *, pending_history=None):
     )
 
 
-def section(archive, feed, summary, now, link, *, pending_history=None, reports=None):
+def section(archive, feed, summary, now, link, *, pending_history=None, reports=None, run_id=None):
     if reports is None:
         reports = published_reports(archive, now, pending_history=pending_history)
     settled, _ = read_settled(archive, summary)
     states = archived_sfc_issues(archive, feed, now)
     collected = feed.get("collection", {}).get("sfc") or {}
+    pending_short_names = _pending_short_name_lines(collected, now, run_id)
     if (
         collected
         and collected.get("status") == "partial"
@@ -107,8 +108,9 @@ def section(archive, feed, summary, now, link, *, pending_history=None, reports=
                 + "、".join(sorted(announced))
                 + "。开售与停售时间待核，尚无法确定当前展示期。",
                 "",
+                *pending_short_names,
             ]
-        return lines + ["尚无已归档期次。", ""]
+        return lines + ["尚无已归档期次。", "", *pending_short_names]
     if chosen is None:
         if state["announced"]:
             first = state["announced"][0]
@@ -116,8 +118,9 @@ def section(archive, feed, summary, now, link, *, pending_history=None, reports=
                 f"官方已公布第 {first} 期，尚未开售；北京时间 "
                 f"{_beijing(windows[first]['sale_start_utc'])} 开售。",
                 "",
+                *pending_short_names,
             ]
-        return lines + ["尚无已归档期次。", ""]
+        return lines + ["尚无已归档期次。", "", *pending_short_names]
     if chosen not in by_number:
         reused = chosen in (collected or {}).get("official_reused_schedule", ())
         notice_label = (
@@ -130,6 +133,7 @@ def section(archive, feed, summary, now, link, *, pending_history=None, reports=
             "（北京时间）。第三方场次快照待采集，官方核对：待核。",
             *_pending_lines(schedule.get(chosen, {}), now),
             "",
+            *pending_short_names,
         ]
     name, issue = by_number[chosen]
     if state["current"] is None and state["expected"]:
@@ -150,7 +154,22 @@ def section(archive, feed, summary, now, link, *, pending_history=None, reports=
     lines.extend(
         _issue_lines(name, issue, reports, settled, now, link, pick_nine_settled=pick_nine_settled)
     )
-    return lines
+    return lines + pending_short_names
+
+
+def _pending_short_name_lines(collected, now, run_id):
+    observations = collected.get("pending_short_names")
+    if not observations or (run_id is not None and collected.get("run_id", run_id) != run_id):
+        return []
+    observed = collected.get("observed_utc")
+    if observed and _timestamp(observed) > now:
+        return []
+    pending = [entry for entry in observations if _timestamp(entry["observed_utc"]) <= now]
+    if not pending:
+        return []
+    names = {(entry["provider_team_id"], entry["listed_name"]) for entry in pending}
+    fixtures = {(entry["issue_no"], entry["seq"]) for entry in pending}
+    return [f"还有 {len(names)} 个简称没批准，{len(fixtures)} 场因此没对上。", ""]
 
 
 def _pending_lines(evidence, now):

@@ -39,6 +39,7 @@ from zucai.predict.parameters import (
     parameters_path,
     read_parameters,
     resolve_parameters,
+    training_profile,
 )
 from zucai.predict.pooled import SOURCES, configuration, configured_targets, model_targets
 from zucai.predict.training_sources import apif_history_sources
@@ -228,8 +229,9 @@ def run(
         models = stage / "models" / run_id
         models.mkdir(parents=True)
         outcomes, fitted = {}, {}
-        own_shares = {}
+        own_shares, reference_shares = {}, {}
         for league, entry in config["leagues"].items():
+            entry = training_profile(league, entry, params)
             selected = resolve_parameters(league, as_of=cutoff, params_file=params)
             model_path = f"models/{run_id}/{league}.pkl"
             train_path = f"models/{run_id}/{league}.train.json"
@@ -263,6 +265,8 @@ def run(
                 _json(stage / train_path, training)
                 fitted[league] = model
                 own_shares[league] = training.get("half_share_training")
+                if "half_share_training_reference" in training:
+                    reference_shares[league] = training["half_share_training_reference"]
                 result.update(
                     status="trained",
                     model_path=model_path,
@@ -271,6 +275,8 @@ def run(
                 )
                 if exclusions := training.get("placeholder_overlap_exclusions"):
                     result["placeholder_overlap_exclusions"] = exclusions
+                if cup_selection := training.get("cup_training_selection"):
+                    result["cup_training_selection"] = cup_selection
                 if getattr(model, "pooled", False):
                     result["training_leagues"] = model.training_leagues
                 LOG.info("%s 训练成功：%s 场", league, training["training_rows"])
@@ -344,18 +350,23 @@ def run(
                 with Session(bind=connection) as session:
                     from zucai.predict.hafu_share import combine_shares, tiered_share
 
-                    combined = combine_shares(list(own_shares.values()))
+                    combined = combine_shares(list((own_shares | reference_shares).values()))
+                    national_combined = (
+                        combine_shares(list(own_shares.values())) if reference_shares else combined
+                    )
                     half_share_hints = {}
                     for league, model in fitted.items():
                         hints = tiered_share(
                             own_shares.get(league),
-                            combined,
+                            national_combined if league in reference_shares else combined,
                             pooled=getattr(model, "pooled", False),
                         )
-                        half_share_hints[league] = hints
+                        # T131: keyed by the model's own name, which is what the freeze
+                        # reads for every competition that model forecasts.
+                        half_share_hints[model.league] = hints
                         outcomes[league]["half_share"] = hints
                         if hints is None:
-                            LOG.warning("%s 半场进球占比不可估计", league)
+                            LOG.warning("%s 半场进球占比不可估计，其比赛不带半全场", league)
                     catalog = audit_rows(
                         archive, feed, "jc_catalog", prediction_time, all_shards=True
                     )

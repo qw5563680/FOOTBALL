@@ -29,10 +29,13 @@ def test_configured_model_routes_and_every_single_league_sfc_forecast(games, tmp
         targets = pool["leagues"] if pool else [league]
         sources = entry["sources"]
         source = next((name for name in sources if name != "jc"), "jc")
-        history = games.assign(
-            source=source,
-            league=[targets[i % len(targets)] for i in range(len(games))],
-        )
+        labels = [targets[i % len(targets)] for i in range(len(games))]
+        if pool and league != "欧战":
+            # A club cup now needs cutoff-visible league appearances for its teams.
+            support = next(name for name in pool["training_leagues"] if name not in targets)
+            league_rows = len(games) // 2
+            labels[:league_rows] = [support] * league_rows
+        history = games.assign(source=source, league=labels)
         home, away = "A", "B"
         if league == NATIONS_LEAGUE:
             home, away = "亚美尼亚", "塞浦路斯"

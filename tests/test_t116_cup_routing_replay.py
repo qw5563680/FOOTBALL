@@ -28,6 +28,13 @@ CUPS = {
     "德国杯": ("德甲A", "德乙A", "德杯薄队"),
     "意大利杯": ("意甲A", "意甲B", "意杯薄队"),
 }
+ADDED_POOL_FIXTURES = {
+    "英格兰杯赛": ("英联赛杯", "英超A", "英冠A"),
+    "西班牙杯赛": ("西国王杯", "西甲A", "西甲B"),
+    "日联赛杯": ("日联赛杯", "日职A", "日职B"),
+    "韩国杯": ("韩国杯", "韩职A", "韩职B"),
+    "亚冠精英": ("亚冠精英", "日职A", "韩职A"),
+}
 
 
 def _seed_archive(tmp, leagues):
@@ -125,11 +132,14 @@ def _seed_archive(tmp, leagues):
         upcoming("欧冠", "德甲A", "西甲A")
 
         for league, (home, away, thin) in CUPS.items():
-            # The cup joins the two domestic scopes and includes a fitted cup-only team.
+            # One cup row joins league clubs. The cup-only club remains visible for diagnosis.
             finished(league, home, away, 0, cup=True)
             finished(league, thin, home, 1, cup=True)
             upcoming(league, home, away)
             upcoming(league, home, thin)
+        for league, home, away in ADDED_POOL_FIXTURES.values():
+            finished(league, home, away, 0, cup=True)
+            upcoming(league, home, away)
         upcoming("德国杯", "德甲A", "德杯陌生队")
     engine.dispose()
     archive = tmp / "seed"
@@ -153,9 +163,10 @@ def _replay(tmp, seed, params, config, patch):
 def replays(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("t116-replay")
     config = json.loads((ROOT / "data/model/params.json").read_bytes())
+    cup_pools = CUPS.keys() | ADDED_POOL_FIXTURES.keys()
     legacy = {
         **config,
-        "leagues": {key: entry for key, entry in config["leagues"].items() if key not in CUPS},
+        "leagues": {key: entry for key, entry in config["leagues"].items() if key not in cup_pools},
     }
     seed = _seed_archive(tmp, legacy["leagues"])
     params = tmp / "params.json"
@@ -210,14 +221,17 @@ def test_cup_forecasts_and_actionable_baselines_reach_published_digest(replays, 
             assert "基准（无球队信息）" in line and reason in line and "% / " in line
 
 
-def test_adding_two_cups_preserves_all_22_existing_fits_and_full_time_probabilities(replays):
+def test_cup_expansion_preserves_all_22_existing_fits_and_full_time_probabilities(replays):
     (before_archive, before, initial), (after_archive, after, final) = replays
     assert before["training_cutoff_utc"] == after["training_cutoff_utc"] == NOW.isoformat()
     assert before["database_sha256"] == after["database_sha256"]
     assert before["params_sha256"] != after["params_sha256"]
     assert before["status"] == after["status"] == "complete"
     legacy = before["leagues"]
-    assert len(legacy) == 22 and set(after["leagues"]) - set(legacy) == set(CUPS)
+    assert len(legacy) == 22
+    assert len(after["leagues"]) == 29
+    assert set(after["leagues"]) - set(legacy) == CUPS.keys() | ADDED_POOL_FIXTURES.keys()
+    assert all(row["status"] == "trained" for row in after["leagues"].values())
     previous_digest = before["params_sha256"].encode()
     expanded_digest = after["params_sha256"].encode()
     for league, left in legacy.items():
@@ -237,12 +251,13 @@ def test_adding_two_cups_preserves_all_22_existing_fits_and_full_time_probabilit
         added = after["leagues"][league]
         training = json.loads((after_archive / added["training_json_path"]).read_bytes())
         assert training["evaluation_fallback_half_life_days"] == added["half_life_days"] == 365
-        assert added["training_leagues"][league] == 2
+        assert added["training_leagues"][league] == 1
         for member, count in added["training_leagues"].items():
             if member != league:
                 assert count == legacy[member]["training_rows"]
 
-    expected = [row for row in initial["predictions"] if row["league"] not in CUPS]
+    targets = set(CUPS) | {fixture[0] for fixture in ADDED_POOL_FIXTURES.values()}
+    expected = [row for row in initial["predictions"] if row["league"] not in targets]
     assert len(expected) == 22
     final_rows = _rows(final)
     for left in expected:

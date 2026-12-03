@@ -331,6 +331,41 @@ def test_apif_quota_warnings_use_only_this_visible_collection_run(
     assert lines == expected
 
 
+def test_cup_and_apif_notices_share_the_digest_header(digest_archive, tmp_path):
+    from zucai.daily_digest import generate
+    from zucai.digest_notify import _report_header
+    from zucai.forecast_archive import LATEST
+
+    feed_path = digest_archive / "feed_manifest.json"
+    feed = json.loads(feed_path.read_bytes())
+    feed["collection"]["apif"].update(
+        run_id="digest-late",
+        observed_utc="2026-11-03T09:45:00+00:00",
+        quota_limit_drop={"previous": 7500, "current": 100},
+    )
+    feed_path.write_text(json.dumps(feed, ensure_ascii=False))
+
+    forecasts_path = digest_archive / "forecast_manifest.json"
+    forecasts = json.loads(forecasts_path.read_bytes())
+    model = forecasts["runs"]["digest-late"]["leagues"]["测试联赛"]
+    model["cup_training_selection"] = {"excluded_teams": ["未纳入队"]}
+    latest_path = digest_archive / LATEST
+    latest = json.loads(latest_path.read_bytes())
+    latest["models"]["测试联赛"] = model
+    latest_path.write_text(json.dumps(latest, ensure_ascii=False))
+    forecasts["files"][LATEST] = hashlib.sha256(latest_path.read_bytes()).hexdigest()
+    forecasts_path.write_text(json.dumps(forecasts, ensure_ascii=False))
+
+    before = snapshot(digest_archive)
+    text = generate(digest_archive, tmp_path / "daily", now=NOW, run_id="digest-late").read_text()
+    notices = (
+        "接口每日额度由 7,500 变为 100\n\n"
+        "杯赛模型池有球队暂未纳入：测试联赛 1 支（与入选球队没有交手记录）"
+    )
+    assert notices in _report_header(text)
+    assert snapshot(digest_archive) == before
+
+
 @pytest.mark.parametrize("has_yesterday", [True, False])
 def test_daily_mean_uses_only_frozen_active_yesterday_values(
     digest_archive, tmp_path, has_yesterday

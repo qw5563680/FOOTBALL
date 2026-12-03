@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import math
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
@@ -23,11 +24,16 @@ from zucai.predict.model_definitions import (
     T63_LEAGUES,
     entry_definition_metadata,
 )
+from zucai.predict.national_teams import NATIONAL_TRAINING
 from zucai.predict.parameters import model_readiness, read_parameters
 from zucai.predict.pooled import model_targets
 from zucai.sources.sporttery import BEIJING
 
+LOG = logging.getLogger(__name__)
+
 BACKUP_NO_MARKET = "500 网备用赛程没有官方报价"
+HALF_SHARE_NOT_ESTIMABLE = "半场进球占比不可估计"
+HALF_SHARE_NOT_SUPPLIED = "没有取到该模型的半场进球占比"
 
 
 def _models(paths, as_of, params_file=None, *, allow_empty=False, sfc_only=False):
@@ -74,6 +80,12 @@ def _models(paths, as_of, params_file=None, *, allow_empty=False, sfc_only=False
                 training_leagues=model.training_leagues,
                 training_league_scope=model.training_league_scope,
             )
+        if national := getattr(model, NATIONAL_TRAINING, None):
+            meta.update(
+                national_team_training=national,
+                national_training_scope_sha256=model.national_training_scope_sha256,
+                model_label="国家队模型",
+            )
         meta["parameter_provenance"] = dict(getattr(model, "parameter_provenance", {}))
         meta["parameter_provenance"].setdefault("params_path", meta["params_path"])
         meta["parameter_provenance"].update({key: meta[key] for key in DEFINITION_FIELDS})
@@ -82,6 +94,15 @@ def _models(paths, as_of, params_file=None, *, allow_empty=False, sfc_only=False
     if not registry and not allow_empty:
         raise ValueError("请提供至少一个本项目训练的可信模型文件")
     return registry
+
+
+def half_share_for(half_share_hints, model):
+    """T131: the share belongs to the model that produced the forecast.
+
+    A pool forecasts several competitions under its own name, so the fixture's
+    competition is never the key.
+    """
+    return (half_share_hints or {}).get(model.league)
 
 
 MARKET_SOURCE_QUOTE_TIME_MISSING = "来源未提供"
@@ -396,7 +417,7 @@ def predict_batch(
                 "experimental_blend": None,
             }
         )
-        hint = (half_share_hints or {}).get(match.league)
+        hint = half_share_for(half_share_hints, model)
         if hint is not None:
             item["half_full_time"] = {
                 "status": "experimental",
@@ -407,6 +428,15 @@ def predict_batch(
                 "share_ht_goals": hint["ht_goals"],
                 "share_full_goals": hint["full_goals"],
             }
+        elif half_share_hints is not None:
+            # Only the daily freeze supplies hints; other callers stay silent as before.
+            missing = (
+                HALF_SHARE_NOT_ESTIMABLE
+                if model.league in half_share_hints
+                else HALF_SHARE_NOT_SUPPLIED
+            )
+            item["half_full_time_missing"] = {"model": model.league, "reason": missing}
+            LOG.warning("%s 没有半全场：模型 %s，%s", key, model.league, missing)
         if persist:
             _save(session, key, "dixon-coles", provenance["model_version"], probs, grid, batch)
         if market_weight and market:

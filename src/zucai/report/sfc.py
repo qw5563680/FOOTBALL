@@ -130,25 +130,36 @@ def _sfc_definition_matches(predicted, model, batch):
 
 def _unmapped_reason(row, mapping_reason):
     """Describe mapping evidence only; missing a binding does not prove sale status."""
-    basis = (row.get("mapping_evidence") or {}).get("basis")
+    evidence = row.get("mapping_evidence") or {}
+    basis = evidence.get("basis")
     if basis == "conflicting_identity" or mapping_reason == "conflicting_identity":
         return "比赛身份依据冲突，待核实"
     if mapping_reason == "ambiguous":
         return "存在多个候选比赛，待核实"
     reasons = []
+    unregistered = evidence.get("unregistered_league")
+    if unregistered:
+        reasons.append(f"名单上的赛事名『{unregistered}』还没有登记")
+    pending = evidence.get("pending_short_names", ())
+    for name in pending:
+        label, provider_id = name["listed_name"], name["provider_team_id"]
+        reasons.append(f"简称『{label}』（500 网编号 {provider_id}）还没有批准")
     if row.get("league") == "友谊赛":
         reasons.append("赛事不在采集范围（友谊赛）")
     if row.get("kickoff_basis") == "placeholder":
         reasons.append("开球时间为占位，待核实")
     if basis == "national_team_name_missing":
         reasons.append("队名对照表缺该队")
-    if basis == "okooo_exact_names_and_kickoff" and row["mapping_evidence"].get("missing_names"):
+    if basis == "okooo_exact_names_and_kickoff" and evidence.get("missing_names"):
         reasons.append("澳客队名缺少可用的获批对应")
-    gaps = (row.get("mapping_evidence") or {}).get("own_fixture_team_gaps", {})
+    gaps = evidence.get("own_fixture_team_gaps", {})
+    candidate_sides = (
+        {name["side"] for name in pending} if evidence.get("possible_fixture") else set()
+    )
     for side, label in (("home", "主队"), ("away", "客队")):
-        if gaps.get(side) == "team_missing":
+        if gaps.get(side) == "team_missing" and side not in candidate_sides:
             reasons.append(f"{label}未对应到库内已有球队")
-        elif gaps.get(side) == "league_history_missing":
+        elif gaps.get(side) == "league_history_missing" and not unregistered:
             reasons.append(f"{label}在库内没有该赛事比赛记录")
     if gaps and basis == "exact_team_names":
         reasons.append("待场次桥接（竞彩开售状态未核实）")
@@ -493,6 +504,13 @@ def _row_reason(row, default, *, export=False):
 def unconfirmed_mapping_status(row):
     """Keep a disclosed mapping gap visible without exposing unpublished probabilities."""
     reason = row.get("reason") or ""
+    evidence = row.get("mapping_evidence") or {}
+    if (
+        not reason.startswith("未映射：")
+        and row.get("match_id") is None
+        and (evidence.get("unregistered_league") or evidence.get("pending_short_names"))
+    ):
+        reason = "未映射：" + _unmapped_reason(row, reason or row.get("mapping"))
     return "无冻结概率" + ("；" + reason if reason.startswith("未映射：") else "")
 
 

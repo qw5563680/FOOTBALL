@@ -17,6 +17,7 @@ from zucai.sources.apif_identity_guard import (
     load_exclusions,
     matching_exclusions,
 )
+from zucai.sources.apif_national_identity import conflicting_national_ids, validate_national_binding
 from zucai.sources.fd_ingest import WINDOW, _canonical
 from zucai.sources.jc_counterpart import CounterpartConflict, check_late_observation
 from zucai.sources.results import GameResult, apply_result
@@ -539,6 +540,7 @@ def import_apif_games(
     imported_utc=None,
     exclusions=None,
     guard_rows=None,
+    national_bindings=(),
 ):
     """Import one capture in the caller's transaction, with a savepoint per fixture."""
     if not isinstance(seen, datetime) or seen.utcoffset() is None:
@@ -560,6 +562,9 @@ def import_apif_games(
     retained_leagues = actual_result_leagues() if retain_results else set()
     imported = imported_utc if imported_utc is not None else datetime.now(UTC)
     rows, per_team = _check_capture(games, seen)
+    leagues = {game.league for game, invalid in rows if not invalid}
+    national_bindings = {binding for binding in national_bindings if binding[0] in leagues}
+    national_conflicts = conflicting_national_ids(session, national_bindings)
     observation_blocks = {}
     for game, invalid in rows:
         if invalid:
@@ -604,6 +609,13 @@ def import_apif_games(
                 if key in excluded and existing:
                     counts["skipped"] += 1
                     continue
+                if not blocks:
+                    for provider_id in (game.home_provider_id, game.away_provider_id):
+                        team_key = str(provider_id)
+                        if (game.league, team_key) in national_bindings:
+                            validate_national_binding(
+                                index, team_key, aliases[game.league][team_key], national_conflicts
+                            )
                 sides = index.sides(session, game, unknown, blocked=bool(blocks), excluded=excluded)
                 retain = game.league in retained_leagues
                 if retain and (

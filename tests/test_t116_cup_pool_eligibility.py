@@ -66,20 +66,26 @@ def target(**changes):
 
 
 @pytest.mark.parametrize(
-    ("pool", "scope"),
-    [("德国杯", ["德甲", "德乙", "德国杯"]), ("意大利杯", ["意甲", "意大利杯"])],
+    ("pool", "super_cup", "scope"),
+    [
+        ("德国杯", "德超杯", ["德甲", "德乙", "德国杯", "德超杯"]),
+        ("意大利杯", "意超杯", ["意甲", "意大利杯", "意超杯"]),
+    ],
 )
-def test_production_cup_parameters_route_with_fixed_untuned_decay(pool, scope):
+def test_production_cup_parameters_route_with_fixed_untuned_decay(pool, super_cup, scope):
     config, _ = read_parameters(PARAMS_PATH)
     routes = configured_targets(config["leagues"])
-    assert {target: routes.get(target) for target in (pool, "欧冠", "欧罗巴", "欧协联")} == {
+    assert {
+        target: routes.get(target) for target in (pool, super_cup, "欧冠", "欧罗巴", "欧协联")
+    } == {
         pool: pool,
+        super_cup: pool,
         "欧冠": "欧战",
         "欧罗巴": "欧战",
         "欧协联": "欧战",
     }
     entry = config["leagues"][pool]
-    assert entry["leagues"] == [pool]
+    assert entry["leagues"] == [pool, super_cup]
     assert set(entry["training_leagues"]) == set(scope)
     assert entry["sources"] == ["apif", "fd", "jc"]
     assert entry["p2_ready"] is entry["draw_calibration"] is False

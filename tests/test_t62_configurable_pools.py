@@ -48,38 +48,43 @@ def test_rejects_conflicting_target_routes_instead_of_overwriting(tmp_path):
         read_parameters(path)
 
 
-def test_disconnected_pool_cannot_fit_until_a_real_bridge_is_known(history):
+def test_pool_fits_one_component_until_a_real_bridge_is_known(history):
     games = history.loc[history.league.isin(("英超", "德甲"))].copy()
     games = games.loc[games.available_utc < MODEL_CUTOFF].copy()
     for name in ("home", "away"):
         games[name] = games.league + name
     games.attrs.update(
         pool_name="样本池",
-        prediction_leagues=["英超"],
-        training_leagues=["英超", "德甲"],
+        prediction_leagues=["样本杯"],
+        training_leagues=["英超", "德甲", "样本杯"],
     )
     bridge = games.iloc[[0]].copy()
     bridge["home"] = games.loc[games.league.eq("英超"), "home"].iloc[0]
     bridge["away"] = games.loc[games.league.eq("德甲"), "away"].iloc[0]
     bridge["match_id"] = "jc:synthetic-bridge"
+    bridge["league"] = "样本杯"
     bridge["source"] = "jc"
     bridge["kickoff_utc"] = MODEL_CUTOFF - pd.Timedelta(hours=3)
     bridge["available_utc"] = MODEL_CUTOFF
     games = pd.concat([games, bridge])
-    with pytest.raises(InsufficientHistory, match="样本池.*不连通"):
-        DixonColes(pooled=True).fit(games, as_of=MODEL_CUTOFF)
-    model = DixonColes(pooled=True).fit(games, as_of=MODEL_CUTOFF + pd.Timedelta(seconds=1))
-    assert model.league == "样本池"
-    assert model.training_rows == len(games)
     target = dict(
         home=bridge.home.iloc[0],
         away=bridge.away.iloc[0],
         source="jc",
-        league="英超",
+        league="样本杯",
         kickoff_utc=MODEL_CUTOFF + pd.Timedelta(days=1),
     )
-    with pytest.raises(InsufficientHistory, match="不足 10 场"):
-        model.predict_score_matrix(target)
+    before = DixonColes(pooled=True).fit(games, as_of=MODEL_CUTOFF)
+    assert before.training_rows == games.league.value_counts().max()
+    assert len(before.training_leagues) == 1
+    with pytest.raises(InsufficientHistory, match="没有交手记录"):
+        before.predict_score_matrix(target)
+
+    model = DixonColes(pooled=True).fit(games, as_of=MODEL_CUTOFF + pd.Timedelta(seconds=1))
+    assert model.league == "样本池"
+    assert model.training_rows == len(games)
+    assert model.cup_training_selection["excluded_teams"] == []
+    assert model.predict_score_matrix(target).sum() == pytest.approx(1)
     with pytest.raises(ValueError, match="不在.*目标赛事"):
         model.predict_score_matrix(dict(target, league="德甲"))
     with pytest.raises(InsufficientHistory, match="缺少球队已核实的对阵连接"):
