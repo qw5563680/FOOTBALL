@@ -25,6 +25,7 @@ from zucai.scoreboard.experimental import (
     render_experiments,
     summarize_experiments,
 )
+from zucai.scoreboard.markets import BlindMarketBaseline, new_market_scores, summarize_markets
 from zucai.scoreboard.paper import (
     account_statistics,
     advance_ledger,
@@ -43,7 +44,8 @@ from zucai.scoreboard.score import (
 from zucai.scoreboard.sfc import read_settled, render_diagnostics, settle
 
 LOG = logging.getLogger(__name__)
-FILES = ("scored.jsonl", "ledger.jsonl", "scoreboard.md", "summary.json")
+MARKETS_FILE = "markets.jsonl"
+FILES = ("scored.jsonl", "ledger.jsonl", "scoreboard.md", MARKETS_FILE, "summary.json")
 
 
 def _json(value):
@@ -66,7 +68,14 @@ def read_state(archive):
             raise ValueError("记分板文件不完整，缺少 summary.json")
         return [], [], None, b""
     summary = json.loads(paths["summary.json"].read_bytes())
-    if summary.get("schema_version") != 1 or set(summary.get("files", {})) != set(FILES[:-1]):
+    required = set(FILES[:-1])
+    if "market_scores" not in summary:
+        required.remove(MARKETS_FILE)
+    if (
+        summary.get("schema_version") != 1
+        or set(summary.get("files", {})) != required
+        or (MARKETS_FILE not in required and paths[MARKETS_FILE].exists())
+    ):
         raise ValueError("记分板清单格式无效")
     for name, sha in summary["files"].items():
         if not paths[name].is_file() or digest(paths[name]) != sha:
@@ -77,6 +86,18 @@ def read_state(archive):
     scored = [json.loads(line) for line in scored_raw.splitlines()]
     ledger = [json.loads(line) for line in paths["ledger.jsonl"].read_bytes().splitlines()]
     return scored, ledger, summary, scored_raw
+
+
+def _read_markets(archive, summary):
+    if not summary or "market_scores" not in summary:
+        return [], b""
+    raw = _path(archive, f"scoreboard/{MARKETS_FILE}").read_bytes()
+    if raw and not raw.endswith(b"\n"):
+        raise ValueError("玩法评分 JSONL 缺少行终止符")
+    rows = [json.loads(line) for line in raw.splitlines()]
+    if len({row["record_id"] for row in rows}) != len(rows):
+        raise ValueError("已存玩法评分含重复比赛/批次")
+    return rows, raw
 
 
 def _publish(
@@ -90,6 +111,7 @@ def _publish(
     history=None,
 ):
     root = _path(archive, "scoreboard")
+    # Publish the sidecar before its manifest, with the same rollback as the other scores.
     paths = {name: _path(root, name) for name in FILES}
     if parlay_raw is not None:
         contents = {**contents, "parlay-ledger": parlay_raw}
@@ -137,6 +159,7 @@ def run(archive: Path, *, as_of=None, replay_days=None):
     if replay_days is not None and not 1 <= replay_days <= 366:
         raise ValueError("--replay-days 必须在 1–366 之间")
     existing, ledger, previous, scored_raw = read_state(archive)
+    market_existing, market_raw = _read_markets(archive, previous)
     settled, settled_raw = read_settled(archive, previous)
     baseline_existing, baseline_raw = baselines.read_scored(archive, previous)
     if previous and instant(previous["as_of_utc"]) > at:
@@ -194,6 +217,9 @@ def run(archive: Path, *, as_of=None, replay_days=None):
             baseline_raw += _jsonl(baseline_added)
             baseline_summary["scored_sha256"] = hashlib.sha256(baseline_raw).hexdigest()
         scored, audit = score_forecasts(selected, results, production_existing, at)
+        market_added, missing_matrix = new_market_scores(
+            scored, forecasts, BlindMarketBaseline(database), market_existing
+        )
         experiment_selected = experimental
         if replay_days is not None:
             experiment_selected = [
@@ -254,6 +280,16 @@ def run(archive: Path, *, as_of=None, replay_days=None):
     audit["active_keys"] = [record_key(r["match_id"], r["batch_id"]) for r in latest.values()]
     probability = summarize_scores(
         scored, at, active_keys=audit["active_keys"], forecast_rows=forecasts
+    )
+    active_keys = set(audit["active_keys"])
+    visible_scores = {
+        row["record_id"]
+        for row in scored
+        if row["record_id"] in active_keys and instant(row["available_utc"]) <= at
+    }
+    market_summary = summarize_markets(
+        (row for row in (*market_existing, *market_added) if row["record_id"] in visible_scores),
+        missing_matrix=missing_matrix,
     )
     runs = (forecast_manifest or {}).get("runs", {}).values()
     starts = [
@@ -333,6 +369,7 @@ def run(archive: Path, *, as_of=None, replay_days=None):
         "replay_days": replay_days,
         "input_manifests": final_inputs,
         "probability": probability,
+        "market_scores": market_summary,
         "accounts": accounts,
         "sfc": sfc_summary,
         "audit": audit,
@@ -368,6 +405,7 @@ def run(archive: Path, *, as_of=None, replay_days=None):
         + _jsonl(experiment_scored[len(experiment_existing) :]),
         "ledger.jsonl": _jsonl(ledger),
         "scoreboard.md": markdown.encode(),
+        MARKETS_FILE: market_raw + _jsonl(market_added),
     }
     summary["files"] = {name: hashlib.sha256(raw).hexdigest() for name, raw in contents.items()}
     contents["summary.json"] = _json(summary)
