@@ -225,7 +225,7 @@ def _names(row, side, provider, checked_at):
         except ValueError:
             canonical = None
     else:
-        canonical = club_name(league, team_id, label)
+        canonical = club_name(league, team_id, label, across_competitions=provider == "500.com")
     if canonical and canonical != label:
         names[canonical] = {
             "basis": "approved_team_id_and_label",

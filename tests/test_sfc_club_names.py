@@ -35,6 +35,39 @@ def test_repository_table_is_valid():
         assert league and provider_id.isdecimal()
         assert normalize_team(entry["canonical"]) == entry["canonical"]
         assert entry["label"] != entry["canonical"] and entry["evidence"]
+        assert sfc_club_names.club_name(league, provider_id, entry["label"]) == entry["canonical"]
+
+
+def test_conflicting_cross_competition_approvals_refuse_the_table(tmp_path):
+    path = tmp_path / "clubs.json"
+    first = TABLE["德乙", "1926"]
+    conflicting = dict(first, canonical="海登海姆")
+    path.write_text(
+        json.dumps(
+            dict(version=1, leagues={"德乙": {"1926": first}, "德国杯": {"1926": conflicting}})
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError) as error:
+        sfc_club_names.load(path)
+    assert "德乙/1926" in str(error.value)
+    assert "德国杯/1926" in str(error.value)
+    assert "达姆施" in str(error.value)
+
+
+def test_consistent_cross_competition_approvals_keep_both_records(tmp_path):
+    path = tmp_path / "clubs.json"
+    first = TABLE["德乙", "1926"]
+    path.write_text(
+        json.dumps(dict(version=1, leagues={"德乙": {"1926": first}, "德国杯": {"1926": first}})),
+        encoding="utf-8",
+    )
+    assert sfc_club_names.load(path) == {("德乙", "1926"): first, ("德国杯", "1926"): first}
+
+
+def test_non_sfc_consumer_still_uses_the_approved_competition():
+    assert sfc_club_names.club_name("欧罗巴", "1330", "尤文") == "尤文图斯"
+    assert sfc_club_names.club_name("意大利杯", "1330", "尤文") is None
 
 
 @pytest.mark.parametrize(
@@ -136,12 +169,12 @@ def test_approved_short_names_reach_the_stored_fixture_without_becoming_aliases(
     [
         dict(home_id="9999"),  # another source team ID with the same printed label
         dict(home="达姆"),  # the right ID with a different printed label
-        dict(league="德甲"),  # the entry belongs to another competition
+        dict(league="德甲"),  # the stored fixture belongs to another competition
         dict(away="不认识", away_id="1"),  # one side resolved, the other unknown
         dict(home_id=None),
     ],
 )
-def test_id_label_and_league_must_all_agree(session, changes):
+def test_id_label_and_stored_fixture_scope_must_all_agree(session, changes):
     before = _state(session)
     match, mapping, candidates, _ = _map_fixture(session, _fixture(**changes), {}, mapped_only=True)
     assert (match, mapping, candidates) == (None, "unmatched", [])
