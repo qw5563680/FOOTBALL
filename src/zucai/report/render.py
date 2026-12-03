@@ -370,6 +370,12 @@ def _validate_batch(batch: object, *, allow_unknown_odds_time: bool = False) -> 
             for key in ("share_ht_matches", "share_ht_goals", "share_full_goals"):
                 if type(half.get(key)) is not int or half[key] < 0:
                     raise ValueError("半场占比样本计数必须为非负整数")
+        missing_half = prediction.get("half_full_time_missing")
+        if missing_half is not None:
+            if half is not None or not isinstance(missing_half, dict):
+                raise ValueError("half_full_time_missing 只能出现在没有半全场的预测上")
+            _text(missing_half.get("model"), "half_full_time_missing.model")
+            _text(missing_half.get("reason"), "half_full_time_missing.reason")
 
 
 def _json_bytes(value: object) -> bytes:
@@ -555,6 +561,17 @@ def _markdown(batch: dict) -> str:
                 f"（{_md(prediction['match_id'])}）：{probs}；半场进球占比 "
                 f"{half_full['share']:.6g}（{tier}，{half_full['share_ht_matches']} 场）。"
             )
+    without_half = [p for p in batch["predictions"] if p.get("half_full_time_missing")]
+    if without_half:
+        if not half:
+            lines.extend(["", "半全场（实验，纯推导量；不参与任何下注建议，BET 禁用）：", ""])
+        details = "；".join(
+            f"{_md(p['home'])} vs {_md(p['away'])}（{_md(p['match_id'])}，"
+            f"模型 {_md(p['half_full_time_missing']['model'])}："
+            f"{_md(p['half_full_time_missing']['reason'])}）"
+            for p in without_half
+        )
+        lines.append(f"- 另有 {len(without_half)} 场没有半全场：{details}。")
     blends = [
         p
         for p in batch["predictions"]
