@@ -23,6 +23,7 @@ from zucai.predict.model_definitions import (
     T63_LEAGUES,
     entry_definition_metadata,
 )
+from zucai.predict.national_teams import NATIONAL_TRAINING
 from zucai.predict.parameters import model_readiness, read_parameters
 from zucai.predict.pooled import model_targets
 from zucai.sources.sporttery import BEIJING
@@ -73,6 +74,12 @@ def _models(paths, as_of, params_file=None, *, allow_empty=False, sfc_only=False
                 prediction_leagues=model_targets(model),
                 training_leagues=model.training_leagues,
                 training_league_scope=model.training_league_scope,
+            )
+        if national := getattr(model, NATIONAL_TRAINING, None):
+            meta.update(
+                national_team_training=national,
+                national_training_scope_sha256=model.national_training_scope_sha256,
+                model_label="国家队模型",
             )
         meta["parameter_provenance"] = dict(getattr(model, "parameter_provenance", {}))
         meta["parameter_provenance"].setdefault("params_path", meta["params_path"])

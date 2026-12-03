@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from zucai.national_team_scope import NATIONS, SCOPE_VERSION
 from zucai.predict.base import utc
 from zucai.predict.model_definitions import (
     T63_LEAGUES,
@@ -61,6 +62,23 @@ def parameters_path(path=None):
     return next((candidate for candidate in candidates if candidate.exists()), candidates[-1])
 
 
+def training_profile(league, entry, params_file=None):
+    """Give only the project national route its independently versioned corpus."""
+    if league != NATIONS or not entry:
+        return entry
+    if not (entry.get("national_team_training") or parameters_path(params_file) == PARAMS_PATH):
+        return entry
+    return {
+        **entry,
+        "selection_basis": "T129 senior men's international corpus with fixed two-year decay",
+        "selection_method": "fixed_untuned",
+        "evaluation_method": "daily_paired_nations_league_replay",
+        "national_team_training": SCOPE_VERSION,
+        "fitting_method": POOL_FITTING_METHOD,
+        "prior_method": "none",
+    }
+
+
 def _positive_number(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
@@ -105,6 +123,14 @@ def _validate_fields(league, values, validators, *, required=(), prefix=""):
 def _validate_entry(league, entry):
     if not isinstance(entry, dict):
         raise ValueError(f"params.json 联赛 {league} 条目须为对象")
+    if "national_team_training" in entry and (
+        league != NATIONS
+        or entry["national_team_training"] != SCOPE_VERSION
+        or entry.get("half_life_days") != 730
+        or entry.get("p2_ready") is not False
+        or entry.get("draw_calibration", False) is not False
+    ):
+        raise ValueError("国家队训练范围仅用于欧国联")
     required = ["half_life_days", "selection_as_of_utc"]
     if entry.get("p2_ready") is True:
         required.extend(

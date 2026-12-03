@@ -17,12 +17,18 @@ from zucai.predict.backtest import (
     read_market,
 )
 from zucai.predict.base import availability_sources, utc
-from zucai.predict.dixon_coles import DixonColes
+from zucai.predict.dixon_coles import DixonColes, InsufficientHistory
+from zucai.predict.national_teams import (
+    NATIONAL_SELECTION,
+    NATIONAL_TRAINING,
+    read_national_history,
+)
 from zucai.predict.parameters import (
     TRAINING_POLICY,
     parameters_path,
     read_parameters,
     resolve_parameters,
+    training_profile,
 )
 from zucai.predict.placeholder_overlaps import PLACEHOLDER_OVERLAP_EXCLUSIONS
 from zucai.predict.pooled import (
@@ -41,13 +47,30 @@ def parse_cutoff(value):
     return utc(value)
 
 
+def _national_reference_share(session, league, source, cutoff):
+    """Keep other models' half-score fallback on its pre-T129 contribution."""
+    from zucai.predict.hafu_share import share_from_rows
+
+    try:
+        previous = read_history(session, league, source)
+    except InsufficientHistory:
+        return None
+    rows, _ = fitting_history(previous, cutoff, pooled=False)
+    teams = set(rows.home) | set(rows.away)
+    # Previously a league without enough training rows contributed nothing.
+    if len(teams) < 2 or len(rows) < 2 * len(teams) + 1:
+        return None
+    return share_from_rows(rows.to_dict("records"))
+
+
 def load_corpus(
     db=None, league=None, source=None, *, replay_known_after=None, params_file=None, as_of=None
 ):
     config, _ = read_parameters(params_file)
-    entry = config["leagues"].get(league, {})
+    entry = training_profile(league, config["leagues"].get(league, {}), params_file)
+    national = bool(entry.get(NATIONAL_TRAINING))
     pool = configuration(league, entry)
-    if pool and source is None:
+    if (pool or national) and source is None:
         source = ",".join(entry.get("sources", SOURCES))
     database = Path(db or os.environ.get("ZUCAI_DB", "data/zucai.db")).expanduser().resolve()
     if not database.is_file():
@@ -59,37 +82,54 @@ def load_corpus(
             conn.exec_driver_sql("PRAGMA query_only=ON")
             conn.exec_driver_sql("BEGIN")
             with Session(bind=conn) as session:
-                scope = None
-                if pool:
-                    scope = pool["training_leagues"] or default_scope(
-                        session,
-                        [
-                            name
-                            for name, candidate in config["leagues"].items()
-                            if configuration(name, candidate) is None
-                        ],
-                        as_of=utc(as_of if as_of is not None else datetime.now(UTC)),
-                        targets=pool["leagues"],
+                if national:
+                    if replay_known_after is not None:
+                        raise ValueError("国家队训练使用已存的赛果可知时间")
+                    cutoff = utc(as_of if as_of is not None else datetime.now(UTC))
+                    games = read_national_history(session, source)
+                    games.attrs["national_reference_half_share"] = _national_reference_share(
+                        session, league, source, cutoff
                     )
-                games = read_history(
-                    session,
-                    league,
-                    source,
-                    replay_known_after=replay_known_after,
-                    training_leagues=scope,
-                    source_selection="cutoff" if pool and league != POOL else None,
-                )
-                market = read_market(session, games, jc_only=bool(pool))
-                closing = {} if pool else read_closing(session, games)
-                if pool:
-                    games.attrs["prediction_leagues"] = pool["leagues"]
-                    if league != POOL:
-                        games.attrs["pool_name"] = league
+                    market, closing = {}, {}
+                else:
+                    games, market, closing = _configured_history(
+                        session, config, league, source, pool, as_of, replay_known_after
+                    )
     finally:
         engine.dispose()
     if hashlib.sha256(database.read_bytes()).hexdigest() != digest:
         raise ValueError("数据库在读取期间发生变化，请使用静态副本")
     return games, market, closing, digest
+
+
+def _configured_history(session, config, league, source, pool, as_of, replay_known_after):
+    scope = None
+    if pool:
+        scope = pool["training_leagues"] or default_scope(
+            session,
+            [
+                name
+                for name, candidate in config["leagues"].items()
+                if configuration(name, candidate) is None
+            ],
+            as_of=utc(as_of if as_of is not None else datetime.now(UTC)),
+            targets=pool["leagues"],
+        )
+    games = read_history(
+        session,
+        league,
+        source,
+        replay_known_after=replay_known_after,
+        training_leagues=scope,
+        source_selection="cutoff" if pool and league != POOL else None,
+    )
+    market = read_market(session, games, jc_only=bool(pool))
+    closing = {} if pool else read_closing(session, games)
+    if pool:
+        games.attrs["prediction_leagues"] = pool["leagues"]
+        if league != POOL:
+            games.attrs["pool_name"] = league
+    return games, market, closing
 
 
 def train(
@@ -128,6 +168,7 @@ def train(
         as_of=cutoff,
     )
     pool = "prediction_leagues" in games.attrs
+    national = games.attrs.get(NATIONAL_TRAINING)
     league = league if pool else games.league.iloc[0]
     parameters = resolve_parameters(
         league, as_of=cutoff, params_file=params_file, half_life_days=half_life_days
@@ -158,7 +199,7 @@ def train(
         "replay_known_after": model.replay_delay,
     }
     config, _ = read_parameters(params_file)
-    entry = config["leagues"].get(league, {})
+    entry = training_profile(league, config["leagues"].get(league, {}), params_file)
     model.evaluation_database_sha256 = entry.get("database_sha256")
     mapping, calibration_mapping = {}, {}
     for window in entry.get("evaluation_windows", []):
@@ -193,12 +234,13 @@ def train(
     )
     from zucai.db import get_engine, session_scope
 
-    market_engine = get_engine(database)
-    try:
-        with session_scope(market_engine) as market_session:
-            options["hafu_market"] = read_hafu_market(market_session, games)
-    finally:
-        market_engine.dispose()
+    if not national:
+        market_engine = get_engine(database)
+        try:
+            with session_scope(market_engine) as market_session:
+                options["hafu_market"] = read_hafu_market(market_session, games)
+        finally:
+            market_engine.dispose()
     report = evaluate(games, prices, **options)
     strict_report = (
         evaluate(games, prices, strict_availability=True, **options)
@@ -232,6 +274,17 @@ def train(
         "training_source_counts": model.training_source_counts,
         "training_rows": model.training_rows,
         "half_share_training": half_share_training,
+        **(
+            {
+                NATIONAL_TRAINING: national,
+                NATIONAL_SELECTION: model.national_training_selection,
+                "national_training_scope_sha256": model.national_training_scope_sha256,
+                "half_share_training_reference": games.attrs["national_reference_half_share"],
+                "model_label": "国家队模型",
+            }
+            if national
+            else {}
+        ),
         **(
             {
                 "cup_training_selection": model.cup_training_selection,
@@ -286,6 +339,7 @@ def train(
             if pool
             else {}
         ),
+        **({"market_source": None} if national else {}),
         **summaries,
     }
 

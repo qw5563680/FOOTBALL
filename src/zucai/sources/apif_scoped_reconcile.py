@@ -25,6 +25,11 @@ from zucai.sources.apif_identity_guard import (
     write_guard_audit,
 )
 from zucai.sources.apif_ingest import _Teams
+from zucai.sources.apif_national_identity import (
+    conflicting_national_ids,
+    scoped_national_aliases,
+    validate_national_binding,
+)
 from zucai.sources.apif_reconcile import _formal_entry, _references, write_audit
 from zucai.sources.base import _atomic_write
 
@@ -37,6 +42,8 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
     raw = path.read_bytes()
     aliases = json.loads(raw)
     validate_approvals(aliases, require_metadata=True)
+    aliases_sha = sha256(raw).hexdigest()
+    aliases, national_bindings = scoped_national_aliases(aliases, aliases_sha)
     exclusions = load_exclusions()
     from zucai.jc_catalogue_kickoffs import APPROVED_ROUTE_IDS, cup_identity_route
 
@@ -72,6 +79,7 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
         with session_scope(engine) as session:
             session.execute(text("BEGIN IMMEDIATE"))
             excluded = excluded_database_matches(session, exclusions)
+            national_conflicts = conflicting_national_ids(session, national_bindings)
             for code in codes:
                 league = registry[code]["config"]["league"]
                 teams = _Teams(session, aliases)
@@ -93,7 +101,7 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
                         reason="",
                         alias_source=json.dumps(
                             dict(
-                                formal_aliases_sha256=sha256(raw).hexdigest(),
+                                formal_aliases_sha256=aliases_sha,
                                 entry=entry,
                                 verified_utc=datetime.now(UTC).isoformat(),
                             ),
@@ -102,6 +110,8 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
                         ),
                     )
                     try:
+                        if (league, key) in national_bindings:
+                            validate_national_binding(teams, key, entry, national_conflicts)
                         _formal_entry(session, aliases, league, key)
                         if temporary.name != f"apif:team:{key}" or temporary.aliases:
                             raise ValueError("临时身份名称或 aliases 冲突")
@@ -181,6 +191,8 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
                     if entry.get("status") != "approved" or "binding_scope" not in entry:
                         continue
                     try:
+                        if (league, key) in national_bindings:
+                            validate_national_binding(current, key, entry, national_conflicts)
                         _formal_entry(session, aliases, league, key)
                         target = current.one(entry["canonical"])
                         if (

@@ -22,6 +22,7 @@ from zucai.predict.base import (
     utc,
 )
 from zucai.predict.calibration import fit_draw_offset
+from zucai.predict.national_teams import NATIONAL_SELECTION, NATIONAL_TRAINING, NATIONS
 from zucai.predict.placeholder_overlaps import screen_training_overlaps
 from zucai.predict.pooled import POOL, fitting_history
 from zucai.predict.pooled_fit import FITTING_METHOD, fit_pooled_engine
@@ -81,6 +82,9 @@ class DixonColes(Model):
     def fit(self, history: pd.DataFrame, *, as_of: datetime) -> Self:
         cutoff = utc(as_of)
         pooled = getattr(self, "pooled", False)
+        national = history.attrs.get(NATIONAL_TRAINING)
+        if national and not pooled:
+            raise ValueError("国家队训练须使用合并拟合")
         if not pooled and history.league.nunique() > 1:
             raise ValueError("每个模型须指定一个联赛，不能混合多个联赛")
         sources = model_sources(
@@ -111,7 +115,7 @@ class DixonColes(Model):
         engine = DixonColesGoalModel(
             eligible.home_goals, eligible.away_goals, eligible.home, eligible.away, weights=weights
         )
-        if getattr(self, "pooled", False) and eligible.league.nunique() > 1:
+        if national or (pooled and eligible.league.nunique() > 1):
             diagnostics = fit_pooled_engine(engine)
             fitting_method = FITTING_METHOD
         else:
@@ -168,6 +172,17 @@ class DixonColes(Model):
         )
         self.latest_available = eligible.available_utc.max()
         self.league = "欧战" if getattr(self, "pooled", False) else eligible.league.iloc[0]
+        if national:
+            self.league = NATIONS
+            self.prediction_leagues = [NATIONS]
+            self.unknown_team_prior = False
+            self.national_team_training = national
+            self.national_training_selection = eligible.attrs[NATIONAL_SELECTION]
+            self.national_training_scope_sha256 = history.attrs["national_training_scope_sha256"]
+        else:
+            self.__dict__.pop(NATIONAL_TRAINING, None)
+            self.__dict__.pop(NATIONAL_SELECTION, None)
+            self.__dict__.pop("national_training_scope_sha256", None)
         if pool:
             self.league = history.attrs["pool_name"]
             self.prediction_leagues = pool["leagues"]
@@ -221,8 +236,9 @@ class DixonColes(Model):
         if kickoff <= self.as_of:
             raise ValueError("模型截点必须早于开球")
         sfc_only = row.get("sfc_only") is True
-        configured_pool = getattr(self, "pooled", False) and self.league != POOL
-        if configured_pool and row.get("league") not in self.prediction_leagues:
+        national = getattr(self, NATIONAL_TRAINING, None)
+        configured_pool = getattr(self, "pooled", False) and self.league != POOL and not national
+        if (configured_pool or national) and row.get("league") not in self.prediction_leagues:
             raise ValueError(f"该赛事不在{self.league}的目标赛事内")
         if (
             not getattr(self, "pooled", False) and row.get("league", self.league) != self.league
@@ -326,6 +342,12 @@ class DixonColes(Model):
                 home_training_leagues=dict(self.team_training_leagues.get(home, {})),
                 away_training_leagues=dict(self.team_training_leagues.get(away, {})),
                 home_advantage=float(self.engine.get_params()["home_advantage"]),
+            )
+        if national:
+            metadata.update(
+                national_team_training=national,
+                national_training_scope_sha256=self.national_training_scope_sha256,
+                model_label="国家队模型",
             )
         return matrix, metadata
 
