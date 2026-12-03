@@ -1,0 +1,21 @@
+比分 289 场；模型首选 1:1 169 场，竞彩首选 1:1 111 场；实际 1:1 29 场
+模型首选 1:1 时：1:1 平均 12.2%，第二名平均 10.1%，领先 <2 个百分点的 92/169
+  第二名是: [('2:1', 51), ('1:0', 47), ('1:2', 34), ('0:1', 28), ('0:0', 7)]
+  同场竞彩首选: [('1:1', 91), ('2:1', 40), ('1:2', 28), ('1:0', 3), ('0:1', 2)]
+  同场实际比分: [('1:1', 15), ('2:1', 14), ('1:2', 14), ('0:0', 12), ('3:1', 12), ('2:2', 12), ('1:0', 11), ('0:1', 10)]
+  这些场模型胜平负平均：主 38.4% 平 26.3% 客 35.3%
+Traceback (most recent call last):
+  File "/tmp/claude-0/-home-user-FOOTBALL/74d8e85b-803c-5b48-9c14-b3fca2ca2435/scratchpad/mkt/why11.py", line 28, in <module>
+    f=frow(r); ts=f.get('team_strengths') or {}; md=f.get('metadata') or {}
+  File "/tmp/claude-0/-home-user-FOOTBALL/74d8e85b-803c-5b48-9c14-b3fca2ca2435/scratchpad/mkt/why11.py", line 11, in frow
+    if p not in cache: cache[p]=json.loads(subprocess.run(["git","-C","/home/user/FOOTBALL","show",f"FETCH_HEAD:{p}"],capture_output=True).stdout)
+                                ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/json/__init__.py", line 352, in loads
+    return _default_decoder.decode(s)
+           ~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "/usr/local/lib/python3.13/json/decoder.py", line 345, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/json/decoder.py", line 363, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
