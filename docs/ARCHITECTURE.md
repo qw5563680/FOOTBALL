@@ -1105,6 +1105,8 @@ acceptance_backup=$(mktemp -d ../acceptance-before-t118.XXXXXX) &&
 | `current` | 最近 status 的服务端已用次数，未知为 null；不同于本地 used |
 | `status_free` | 两次 status 计数对照的结论：true / false / null（未知） |
 | `status_checked_utc`、`status_evidence` | 计费对照时间与两份原件 SHA256；结论可查证 |
+| `recovery_status_date_utc` | T128 保存最近一次被挡后查询套餐状态的 UTC 日期，成功和失败均占用这一次机会 |
+| `subscription_expires_utc`、`subscription_observed_utc` | T128 保存最后一次有效订阅到期时间及观察时间，旧归档可缺省 |
 
 `used` 记录本地所有实际尝试，包括失败与 status；服务端剩余额度以每日响应头为准。
 请求前持锁预占；`reserve=10` 不变，本地日上限为 `min(limit_day, ZUCAI_APIF_DAILY_CAP)`，未设置时等于套餐上限。
@@ -1117,6 +1119,11 @@ UTC 换日仅清空日计数及剩余额度，保留最近套餐信息；上限/
 默认 3,848 / 2021–2026；每范围一页，不调用比赛导入器或别名核验。
 先做两次 status 计费对照；只有持久结论为不计费时，后续 `apis` 和 apif `backfill` 才开头刷新一次 status。
 status 审计逐次记录 `http/outcome/reason` 和可用的原件 SHA256；旧八列记录原子补列，原值保留。
+
+T128 为日常采集增加恢复检查。已用次数达到记录的服务端每日上限时，配额锁内登记 UTC 日并预占一次
+`/status` 尝试。失败同样保留尝试记录，应答通过原有安全归档检查后留存。有效状态更新额度后再次走原配额检查，
+当班只在额度可用时继续。套餐到期时间取有效 `response.subscription.end`，缺失或无效值不改变已有观察。
+日报顶部按实际到期时刻判断是否提醒，显示北京时间到期日，并读取当班的额度下降和服务端上限阻断证据。
 两个审计 CSV 按运行追加；恢复/导出沿用 feed manifest v2 与统一写锁，表行、竞彩同步日期、模型及预测冻结文件保持原值。
 probe 不自动改写权限配置。本次按 Claude 的两次真实 probe 更新允许年份和证据哈希；
 T20 回填已接入，九个国内联赛仅扩展范围选择，继续使用原导入器及生效别名，不把欧战推断套用到国内联赛。
