@@ -85,6 +85,28 @@ def test_unbound_short_name_is_pending_id_and_label_required_for_approved_alias(
     assert result["differences"][0]["field"] == "home"
 
 
+@pytest.mark.parametrize(
+    "league, label, team_id, status",
+    [
+        ("德国杯", "海登", "5315", "verified"),
+        ("德国杯", "海登队", "5315", "pending"),
+        ("德国杯", "海登", "441", "pending"),
+        ("友谊赛", "海登", "5315", "pending"),
+    ],
+)
+def test_500_official_roster_accepts_only_the_exact_approved_club_pair(
+    league, label, team_id, status
+):
+    plan = notice()
+    rows = deepcopy(plan["fixtures"])
+    plan["fixtures"][0]["home"] = "海登海姆"
+    rows[0].update(home=label, league=league, provider_home_id=team_id)
+    result = verify_issue("26171", plan["sale_end_utc"], rows, [plan], NOW)
+    assert result["status"] == status
+    if status == "verified":
+        assert result["aliases"][0]["basis"] == "approved_team_id_and_label"
+
+
 def test_notice_adjustment_only_known_after_observation_and_replaces_deadline():
     plan = notice()
     revision = dict(

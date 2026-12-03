@@ -1,10 +1,8 @@
 """Owner-approved club short names printed by the 14-match lottery source.
 
-The lottery page abbreviates club names its own way (达姆施 for 达姆施塔). A fixture JC does
-not sell has no ID bridge, so such a row can only reach its stored fixture through an
-approved name. An entry is keyed by league and the source's team ID; the printed label
-must also agree, and the entry never becomes a general alias: it is read only when a
-lottery row is mapped. Unapproved or malformed entries are ignored or refused.
+The approval table keeps each entry under its original competition. SFC can reuse the
+exact provider team ID and printed label across club competitions. The JC backup
+continues to look up approvals under their original competition.
 """
 
 from __future__ import annotations
@@ -15,6 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from zucai.sources.football_data import CONFIG_ROOT
+from zucai.sources.sporttery_aliases import NATIONAL_TEAM_COMPETITIONS
 from zucai.sources.teams import normalize_team
 
 PATH = CONFIG_ROOT / "team_aliases/sfc_clubs.json"
@@ -31,6 +30,7 @@ def load(path=None):
     ):
         raise ValueError("胜负彩俱乐部简称表结构无效")
     table = {}
+    approved_names = {}
     for league, entries in leagues.items():
         if not isinstance(entries, dict):
             raise ValueError(f"胜负彩俱乐部简称表联赛条目无效：{league}")
@@ -52,6 +52,17 @@ def load(path=None):
                 REVIEW, str(entry.get("approval_pr", ""))
             ):
                 raise ValueError(f"胜负彩俱乐部简称缺少所有者批准记录：{league}/{provider_id}")
+            location = f"{league}/{provider_id}"
+            pair = (str(provider_id), entry["label"])
+            previous_location, previous_name = approved_names.setdefault(
+                pair, (location, entry["canonical"])
+            )
+            if previous_name != entry["canonical"]:
+                raise ValueError(
+                    f"胜负彩俱乐部简称冲突：{entry['label']}，"
+                    f"{previous_location} 指向 {previous_name}，"
+                    f"{location} 指向 {entry['canonical']}"
+                )
             table[league, str(provider_id)] = entry
     return table
 
@@ -61,14 +72,20 @@ def _table():
     return load()
 
 
-def club_name(league, provider_id, label):
+def club_name(league, provider_id, label, *, across_competitions=False):
     """The approved stored name for one printed short name, or None.
 
     The source's team ID and the label as printed must both agree with the entry.
     """
     if provider_id is None:
         return None
-    entry = _table().get((league, str(provider_id)))
-    if entry is None or entry["label"] != label:
-        return None
-    return entry["canonical"]
+    provider_id = str(provider_id)
+    table = _table()
+    entry = table.get((league, provider_id))
+    if entry is not None and entry["label"] == label:
+        return entry["canonical"]
+    if across_competitions and league not in NATIONAL_TEAM_COMPETITIONS:
+        for (_, team_id), approved in table.items():
+            if team_id == provider_id and approved["label"] == label:
+                return approved["canonical"]
+    return None

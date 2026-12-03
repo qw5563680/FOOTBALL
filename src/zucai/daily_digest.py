@@ -605,6 +605,7 @@ def generate(
         at,
         lambda path: _link(path, repository),
         reports=sfc_reports,
+        run_id=run_id if run_id != "local" else None,
     )
     history_updates = publication_updates(archive, pending_history)
     input_hashes = source_hashes(archive)
