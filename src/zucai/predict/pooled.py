@@ -82,19 +82,59 @@ def default_scope(session, domestic, *, as_of, targets=CUPS):
     return sorted(set(leagues) | set(targets))
 
 
-def connected_history(history):
-    """All fitted teams must be connected by cutoff-eligible played fixtures."""
+def _largest_training_component(history):
     opponents = defaultdict(set)
     for home, away in zip(history.home, history.away, strict=True):
         opponents[home].add(away)
         opponents[away].add(home)
-    pending = [next(iter(opponents))] if opponents else []
-    reached = set(pending)
-    while pending:
-        for team in opponents[pending.pop()] - reached:
-            reached.add(team)
-            pending.append(team)
-    return len(reached) == len(opponents)
+    unseen = set(opponents)
+    components = []
+    while unseen:
+        pending = [unseen.pop()]
+        teams = set(pending)
+        while pending:
+            neighbors = opponents[pending.pop()] & unseen
+            unseen.difference_update(neighbors)
+            teams.update(neighbors)
+            pending.extend(neighbors)
+        components.append(teams)
+    if len(components) < 2:
+        return history, []
+
+    # Each actual match has one home team, even when the same opponents meet repeatedly.
+    home_matches = history.home.value_counts()
+    retained = min(
+        components,
+        key=lambda teams: (
+            -sum(home_matches.get(team, 0) for team in teams),
+            -len(teams),
+            sorted(teams),
+        ),
+    )
+    return history.loc[history.home.isin(retained)], sorted(opponents.keys() - retained)
+
+
+def _cup_pool_training_history(history, targets):
+    is_cup = history.league.isin(targets)
+    league_rows = history.loc[~is_cup]
+    league_teams = set(league_rows.home) | set(league_rows.away)
+    retained = history.loc[
+        ~is_cup | (history.home.isin(league_teams) & history.away.isin(league_teams))
+    ]
+    selected, excluded_teams = _largest_training_component(retained)
+    selected.attrs["cup_training_selection"] = {
+        "skipped_cup_rows": len(history) - len(retained),
+        "excluded_teams": excluded_teams,
+        "excluded_match_rows": len(retained) - len(selected),
+    }
+    selected.attrs["league_rows_before_component"] = {
+        league: int(count)
+        for league, count in league_rows.league.value_counts().sort_index().items()
+    }
+    selected.attrs["cup_only_teams"] = sorted(
+        (set(history.home) | set(history.away)) - league_teams
+    )
+    return selected
 
 
 def _linked_groups(frame, *, as_of=None):
@@ -342,6 +382,33 @@ def select_training_history(frame, as_of):
             eligible = exclude_pending_fd_overlaps(eligible, groups=groups, as_of=cutoff)
         eligible = linked_representatives(eligible, groups=groups)
     return screen_training_overlaps(eligible)
+
+
+def fitting_history(frame, as_of, *, pooled):
+    """Return the exact fitting rows and the non-European pool configuration, if any."""
+    eligible = select_training_history(frame, as_of)
+    if not pooled:
+        return eligible, None
+    if "training_leagues" in frame.attrs:
+        declared = frame.attrs["training_leagues"]
+        if (
+            not isinstance(declared, (list, tuple, set))
+            or any(not isinstance(league, str) or not league.strip() for league in declared)
+            or not set(eligible.league).issubset(declared)
+        ):
+            raise ValueError("可用训练联赛超出声明的训练联赛范围")
+    pool_name = frame.attrs.get("pool_name", POOL)
+    if pool_name == POOL:
+        return eligible, None
+    pool = configuration(
+        pool_name,
+        dict(
+            pooled=True,
+            leagues=frame.attrs.get("prediction_leagues"),
+            training_leagues=frame.attrs.get("training_leagues"),
+        ),
+    )
+    return _cup_pool_training_history(eligible, pool["leagues"]), pool
 
 
 def evaluation_history(frame, as_of):

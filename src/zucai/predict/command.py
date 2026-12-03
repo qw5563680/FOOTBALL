@@ -30,7 +30,7 @@ from zucai.predict.pooled import (
     SOURCES,
     configuration,
     default_scope,
-    select_training_history,
+    fitting_history,
 )
 from zucai.predict.seasons import season_bounds
 
@@ -213,7 +213,7 @@ def train(
     for key, value in definition.items():
         setattr(model, key, value)
     model.save(output)
-    fit_rows = select_training_history(training, cutoff)
+    fit_rows, _ = fitting_history(training, cutoff, pooled=pool)
     identity_exclusions = (
         fit_rows.attrs.get("unverified_fd_identity_overlaps", [])
         if training.attrs.get("pending_fd_identity_overlaps")
@@ -232,6 +232,14 @@ def train(
         "training_source_counts": model.training_source_counts,
         "training_rows": model.training_rows,
         "half_share_training": half_share_training,
+        **(
+            {
+                "cup_training_selection": model.cup_training_selection,
+                "league_rows_before_component": model.league_rows_before_component,
+            }
+            if hasattr(model, "cup_training_selection")
+            else {}
+        ),
         **({"source_identity_exclusions": identity_exclusions} if identity_exclusions else {}),
         **(
             {PLACEHOLDER_OVERLAP_EXCLUSIONS: placeholder_exclusions}

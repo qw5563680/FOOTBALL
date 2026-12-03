@@ -896,6 +896,17 @@ def training_failure_lines(run, now):
     return ["模型训练失败：" + "、".join(failures)] if failures else []
 
 
+def training_cup_exclusion_lines(run, now):
+    if not run or _instant(run["generated_utc"]) > now:
+        return []
+    groups = []
+    for name, result in sorted(run["leagues"].items()):
+        teams = result.get("cup_training_selection", {}).get("excluded_teams")
+        if teams:
+            groups.append(f"{_text(name)} {len(teams)} 支（与入选球队没有交手记录）")
+    return ["杯赛模型池有球队暂未纳入：" + "；".join(groups)] if groups else []
+
+
 def training_placeholder_lines(run, now):
     if not run or _instant(run["generated_utc"]) > now:
         return []
