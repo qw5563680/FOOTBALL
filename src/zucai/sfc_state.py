@@ -20,6 +20,29 @@ ISSUE_COLUMNS = (
 )
 
 
+def pending_short_names(issue_no, rows, *, observed_utc):
+    """List unapproved 500 names from one captured issue for the batch manifest."""
+    observations = []
+    for row in rows:
+        if row.get("match_id") is not None:
+            continue
+        evidence = row.get("mapping_evidence") or {}
+        for name in evidence.get("pending_short_names", ()):
+            observations.append(
+                dict(
+                    issue_no=issue_no,
+                    seq=row["seq"],
+                    league=row["league"],
+                    observed_utc=observed_utc,
+                    side=name["side"],
+                    provider_team_id=name["provider_team_id"],
+                    listed_name=name["listed_name"],
+                    possible_fixture=evidence.get("possible_fixture"),
+                )
+            )
+    return observations
+
+
 def validate_state(payload, number, db):
     if not re.fullmatch(r"[0-9]{5}", number) or payload.get("schema_version") != 1:
         raise ValueError("Invalid SFC state version or filename")

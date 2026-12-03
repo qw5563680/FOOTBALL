@@ -4,6 +4,7 @@ import copy
 import csv
 import hashlib
 import logging
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,28 +18,27 @@ from zucai.models import Match, SfcIssue, SfcIssueMatch, Team
 from zucai.nations import LEAGUE as NATIONS_LEAGUE
 from zucai.nations import UnknownSfcTeam, sfc_team
 from zucai.sfc_club_names import club_name
+from zucai.sfc_league_names import checks_bridge_identity, registered_leagues, stored_league_key
+from zucai.sfc_league_names import league_key as _league_key
 from zucai.sfc_okooo_names import PROVIDER as OKOOO_PROVIDER
 from zucai.sfc_okooo_names import approved_name, is_okooo, name_evidence
 from zucai.sfc_sequence import known_official, period_windows, sequence, verification_at
+from zucai.sfc_state import pending_short_names
 from zucai.sfc_verification import compare_issue, pending_amendments, resolve_notices
 from zucai.sources.c500 import C500FixtureBridge, C500Sfc, SfcFixture, SfcSnapshot
 from zucai.sources.okooo_sfc import OkoooSfc
 from zucai.sources.sfc_official import UnreadableAmendments, fetch_official_notices
 from zucai.sources.sporttery import BEIJING
+from zucai.sources.sporttery_aliases import NATIONAL_TEAM_COMPETITIONS
 from zucai.sources.teams import normalize_team, upsert_team
 
 LOG = logging.getLogger(__name__)
 _SOURCE_ERRORS = (OSError, ValueError, ParserError, requests.RequestException)
+_CLUB_REVIEW_FIELDS = ("unregistered_league", "pending_short_names", "possible_fixture")
 
 
 def _iso(value):
     return value.isoformat() if isinstance(value, datetime) else value
-
-
-def _league_key(name):
-    # Verified on 2026-11-01: c500 fixture 1362837 links to jc:2042440.
-    # Keep source labels in snapshots; never infer arbitrary competition aliases.
-    return {"瑞典超": "瑞超"}.get(name, name)
 
 
 def _find_team(session, name):
@@ -143,10 +143,38 @@ def _plays_in(session, team, league):
     )
 
 
-def _map_fixture(session, fixture, bridges, *, mapped_only=False, own_fixtures=False):
+def _possible_fixture(session, league, kickoff, home, away):
+    """Return evidence for review using league, clock, and already identified sides only."""
+    query = select(Match).where(
+        Match.league == league, Match.source != "c500", Match.kickoff_utc == kickoff
+    )
+    if home is not None:
+        query = query.where(Match.home_team_id == home.id)
+    if away is not None:
+        query = query.where(Match.away_team_id == away.id)
+    candidates = list(session.scalars(query))
+    if len({(m.home_team_id, m.away_team_id) for m in candidates}) != 1:
+        return None
+    match = _preferred_candidate(candidates)
+    if match is not None:
+        return dict(
+            match_id=match.match_id,
+            home=session.get(Team, match.home_team_id).name,
+            away=session.get(Team, match.away_team_id).name,
+        )
+
+
+def _map_fixture(
+    session, fixture, bridges, *, mapped_only=False, own_fixtures=False, placeholder=False
+):
     own_id = "c500:" + fixture.fixture_id
     own = session.get(Match, own_id)
     bridge = bridges.get(fixture.fixture_id)
+    league = _league_key(fixture.league)
+    strict_league = fixture.league not in NATIONAL_TEAM_COMPETITIONS and (
+        checks_bridge_identity(fixture.league)
+        or (bridge is not None and checks_bridge_identity(bridge["league"]))
+    )
     missing_national_target = False
     evidence = {"basis": "exact_team_names"}
     linked = list(session.scalars(select(Match).where(Match.counterpart_id == own_id)))
@@ -158,13 +186,16 @@ def _map_fixture(session, fixture, bridges, *, mapped_only=False, own_fixtures=F
         evidence = {"basis": "verified_database_counterpart", "provider_match_id": own_id}
     if bridge:
         if (bridge["home_id"], bridge["away_id"]) != (fixture.home_id, fixture.away_id) or (
-            not mapped_only and datetime.fromisoformat(bridge["kickoff_utc"]) != fixture.kickoff_utc
+            (not mapped_only or strict_league)
+            and datetime.fromisoformat(bridge["kickoff_utc"]) != fixture.kickoff_utc
         ):
             raise ValueError(f"{own_id} ID对照主客球队或开球冲突")
+        if strict_league and _league_key(bridge["league"]) != league:
+            raise ValueError(f"{own_id} ID对照原始赛事冲突")
         target = session.get(Match, bridge["jc_id"])
         missing_national_target = target is None and fixture.league == NATIONS_LEAGUE
         if missing_national_target and (
-            _league_key(bridge["league"]) != _league_key(fixture.league)
+            _league_key(bridge["league"]) != league
             or datetime.fromisoformat(bridge["kickoff_utc"]) != fixture.kickoff_utc
         ):
             raise ValueError(f"{own_id} 失效欧国联ID对照与原始联赛或开球冲突")
@@ -188,15 +219,22 @@ def _map_fixture(session, fixture, bridges, *, mapped_only=False, own_fixtures=F
         # official league label differs; it never creates a reusable name alias.
         source_league_confirmed = (
             mapped_only
+            and not strict_league
             and bridge
             and match.match_id == bridge["jc_id"]
-            and _league_key(bridge["league"]) == _league_key(fixture.league)
+            and _league_key(bridge["league"]) == league
         )
         if fixture.league == NATIONS_LEAGUE:
             _national_team_names(session, fixture, match)
-        if (
-            _league_key(match.league) != _league_key(fixture.league) and not source_league_confirmed
-        ) or (not mapped_only and datetime.fromisoformat(match.kickoff_utc) != fixture.kickoff_utc):
+        elif strict_league and bridge and match.match_id == bridge["jc_id"]:
+            for side in ("home", "away"):
+                team = _find_team(session, bridge[side])
+                if team is None or team.id != getattr(match, side + "_team_id"):
+                    raise ValueError(f"{own_id} ID对照与比赛主客球队冲突")
+        if (stored_league_key(match.league) != league and not source_league_confirmed) or (
+            (not mapped_only or strict_league)
+            and datetime.fromisoformat(_iso(match.kickoff_utc)) != fixture.kickoff_utc
+        ):
             raise ValueError(f"{own_id} ID对照与比赛联赛或开球冲突")
         return match, "matched", [m.match_id for m in linked], evidence
     home_name = bridge["home"] if bridge else fixture.home
@@ -217,6 +255,7 @@ def _map_fixture(session, fixture, bridges, *, mapped_only=False, own_fixtures=F
                 bridge=copy.deepcopy(bridge), bridge_fallback_reason="target_match_missing"
             )
     home, away = _find_team(session, home_name), _find_team(session, away_name)
+    pending = []
     if not bridge and fixture.league != NATIONS_LEAGUE and (home is None or away is None):
         # No ID bridge (JC does not sell the fixture): an owner-approved club short name,
         # keyed by the source's team ID and its printed label, may stand in for the name.
@@ -225,10 +264,16 @@ def _map_fixture(session, fixture, bridges, *, mapped_only=False, own_fixtures=F
             ("home", home, fixture.home_id, fixture.home),
             ("away", away, fixture.away_id, fixture.away),
         ):
-            canonical = None if team is not None else club_name(fixture.league, provider_id, label)
+            if team is not None:
+                continue
+            canonical = club_name(league, provider_id, label)
             if canonical is not None:
                 approved[side] = dict(
                     provider_id=str(provider_id), label=label, canonical=canonical
+                )
+            elif mapped_only and re.fullmatch(r"[1-9][0-9]*", str(provider_id)):
+                pending.append(
+                    dict(side=side, provider_team_id=str(provider_id), listed_name=label)
                 )
         if approved:
             if "home" in approved:
@@ -247,7 +292,7 @@ def _map_fixture(session, fixture, bridges, *, mapped_only=False, own_fixtures=F
         and own_fixtures
         and own.source == "c500"
         and own.status == "scheduled"
-        and own.league == fixture.league
+        and _league_key(own.league) == league
         and own_home is not None
         and own_away is not None
         and (own.home_team_id, own.away_team_id) == (own_home.id, own_away.id)
@@ -258,7 +303,7 @@ def _map_fixture(session, fixture, bridges, *, mapped_only=False, own_fixtures=F
         session.flush()
         session.refresh(own)
     if own and (
-        own.league != fixture.league
+        _league_key(own.league) != league
         or datetime.fromisoformat(own.kickoff_utc) != fixture.kickoff_utc
         or own_home is None
         or own_away is None
@@ -275,7 +320,7 @@ def _map_fixture(session, fixture, bridges, *, mapped_only=False, own_fixtures=F
                 select(Match).where(
                     Match.home_team_id == home.id,
                     Match.away_team_id == away.id,
-                    Match.league == fixture.league,
+                    Match.league == league,
                     Match.kickoff_utc == fixture.kickoff_utc,
                     Match.match_id != own_id,
                 )
@@ -293,7 +338,7 @@ def _map_fixture(session, fixture, bridges, *, mapped_only=False, own_fixtures=F
             for side, team in (("home", home), ("away", away)):
                 if team is None:
                     gaps[side] = "team_missing"
-                elif not _plays_in(session, team, fixture.league):
+                elif not _plays_in(session, team, league):
                     gaps[side] = "league_history_missing"
             if gaps:
                 evidence["own_fixture_team_gaps"] = gaps
@@ -304,7 +349,7 @@ def _map_fixture(session, fixture, bridges, *, mapped_only=False, own_fixtures=F
                 match_id=own_id,
                 source="c500",
                 status="scheduled",
-                league=fixture.league,
+                league=league,
                 home_team_id=home.id,
                 away_team_id=away.id,
                 kickoff_utc=fixture.kickoff_utc,
@@ -324,6 +369,23 @@ def _map_fixture(session, fixture, bridges, *, mapped_only=False, own_fixtures=F
             if names:
                 evidence["names"] = names
             return own, "matched", [], evidence
+        if not bridge and not candidates and fixture.league not in NATIONAL_TEAM_COMPETITIONS:
+            if (
+                league not in registered_leagues()
+                and session.scalar(
+                    select(Match.match_id)
+                    .where(Match.league == league, Match.source != "c500")
+                    .limit(1)
+                )
+                is None
+            ):
+                evidence["unregistered_league"] = fixture.league
+            if pending:
+                evidence["pending_short_names"] = pending
+                if not placeholder:
+                    possible = _possible_fixture(session, league, fixture.kickoff_utc, home, away)
+                    if possible is not None:
+                        evidence["possible_fixture"] = possible
         return (
             None,
             "ambiguous" if candidates else "unmatched",
@@ -337,7 +399,8 @@ def _map_fixture(session, fixture, bridges, *, mapped_only=False, own_fixtures=F
             match_id=own_id,
             source="c500",
             status="scheduled",
-            league=fixture.league,
+            # The old unchecked T07 import kept the Swedish source spelling.
+            league=league if checks_bridge_identity(fixture.league) else fixture.league,
             home_team_id=home.id,
             away_team_id=away.id,
             kickoff_utc=fixture.kickoff_utc,
@@ -467,6 +530,7 @@ def _snapshot_rows(
                     fixture,
                     bridge_map,
                     mapped_only=mapped_only,
+                    placeholder=placeholder,
                     # Never from a placeholder time: the fixture would carry a made-up kick-off.
                     own_fixtures=own_fixtures and not placeholder,
                 )
@@ -581,6 +645,10 @@ def refresh_snapshot(session, issue):
                 {**row, "kickoff_utc": row.get("kickoff_utc"), "source_kickoff_utc": clock}
             )
         else:
+            evidence = row.get("mapping_evidence") or {}
+            if "possible_fixture" in evidence:
+                row = {**row, "mapping_evidence": dict(evidence)}
+                row["mapping_evidence"].pop("possible_fixture")
             unknown.append(
                 {
                     **row,
@@ -608,6 +676,7 @@ def refresh_snapshot(session, issue):
     for row in refreshed:
         if row["seq"] in placeholders and not row.get("match_id"):
             row["kickoff_basis"] = "placeholder"
+            row["mapping_evidence"].pop("possible_fixture", None)
     return sorted([*refreshed, *unknown], key=lambda row: row["seq"])
 
 
@@ -660,8 +729,12 @@ def _refresh_timed_snapshot(session, issue):
         candidate = refreshed[index]
         if row["match_id"] is None or row["league"] == NATIONS_LEAGUE:
             # Only refresh this disclosure for snapshots that already recorded it.
-            if "own_fixture_team_gaps" not in (row.get("mapping_evidence") or {}):
+            saved_evidence = row.get("mapping_evidence") or {}
+            if "own_fixture_team_gaps" not in saved_evidence:
                 candidate["mapping_evidence"].pop("own_fixture_team_gaps", None)
+            if not any(key in saved_evidence for key in _CLUB_REVIEW_FIELDS):
+                for key in _CLUB_REVIEW_FIELDS:
+                    candidate["mapping_evidence"].pop(key, None)
             if row["league"] == NATIONS_LEAGUE and (
                 row.get("kickoff_basis") == "placeholder"
                 or (
@@ -1180,6 +1253,7 @@ def collect_current_sfc(db, *, previous_schedule=None, previous_pending=(), jc_r
             captures.append(backup)
         with session_scope(engine) as session:
             rows, primary = [], None
+            pending_names = []
             for issue, issue_raw, issue_meta in captures:
                 okooo = is_okooo(issue_meta["url"])
                 record = ingest_issue(
@@ -1193,6 +1267,11 @@ def collect_current_sfc(db, *, previous_schedule=None, previous_pending=(), jc_r
                     mapped_only=True,
                     # T78: a row no regular source carries stands as its own fixture.
                     own_fixtures=not okooo,
+                )
+                pending_names.extend(
+                    pending_short_names(
+                        record.issue_no, record.snapshot, observed_utc=record.observed_utc
+                    )
                 )
                 unmatched = [
                     dict(
@@ -1270,6 +1349,8 @@ def collect_current_sfc(db, *, previous_schedule=None, previous_pending=(), jc_r
             temporary.replace(audit)
             published = True
         result["status"] = "complete"
+        if pending_names:
+            result["pending_short_names"] = pending_names
         if backup:
             result["okooo"].update(
                 status="collected",
