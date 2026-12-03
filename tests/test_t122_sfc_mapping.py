@@ -156,6 +156,38 @@ def test_italian_cup_exact_search_and_own_fixture_use_the_stored_competition(ses
     assert row["league"] == "意杯"
 
 
+@pytest.mark.parametrize(
+    "league, home, home_id, clock_delta, expected",
+    [
+        ("意杯", "尤文", "1330", 0, "jc:2043200"),
+        ("意杯", "尤文", "1331", 0, None),
+        ("意杯", "尤文队", "1330", 0, None),
+        ("意杯", "尤文", "1330", 2, None),
+        ("友谊赛", "尤文", "1330", 0, None),
+    ],
+)
+def test_approved_club_name_requires_exact_id_and_label_across_competitions(
+    session, league, home, home_id, clock_delta, expected
+):
+    row = _fixture(league, home, "萨索洛", home_id=home_id)
+    _match(
+        session,
+        "jc:2043200",
+        "意大利杯" if league == "意杯" else league,
+        "尤文图斯",
+        row.away,
+        KICKOFF + timedelta(minutes=clock_delta),
+    )
+    result = _snapshot(session, row)
+    assert result["match_id"] == expected
+    if expected:
+        assert result["mapping_evidence"] == {
+            "basis": "approved_club_short_names",
+            "names": {"home": {"provider_id": "1330", "label": "尤文", "canonical": "尤文图斯"}},
+        }
+        assert "pending_short_names" not in result["mapping_evidence"]
+
+
 def test_unregistered_label_leaves_the_existing_exact_match_behavior(session):
     fixture = _fixture("未登记杯", "波鸿", "奥格斯堡")
     _match(session, "apif:1648354", "德国杯", fixture.home, fixture.away)

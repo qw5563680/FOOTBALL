@@ -266,7 +266,7 @@ def _map_fixture(
         ):
             if team is not None:
                 continue
-            canonical = club_name(league, provider_id, label)
+            canonical = club_name(league, provider_id, label, across_competitions=True)
             if canonical is not None:
                 approved[side] = dict(
                     provider_id=str(provider_id), label=label, canonical=canonical
