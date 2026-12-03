@@ -1059,6 +1059,20 @@ Actions 步骤摘要仍只列本轮，完整历史保留在 Actions，manifest �
 正常的表、预测和报告导出仍走各自的校验。每班恢复采集库或预测库后另核对原件与凭据，失配写入步骤摘要；日报只在有失配时显示数量。
 这项自检是提示，归档清单本身的严格恢复校验继续执行。
 
+原件自检按归档中的 `.meta.json` 查找凭据。数据分支的这类凭据位于 `state/` 和 `acceptance/`。
+`experiments/` 的 `SHA256SUMS` 由实验流程核对。日常发布为已有 `acceptance/` 的归档追加 `acceptance/** -text`，
+使新检出的原件保留 Git 中的字节。带固定基线的候选发布保留现有属性规则。
+
+Windows 采集机若复用旧的数据分支工作区，先快进到含新规则的提交，并暂停使用该工作区的采集。
+确认 `acceptance/` 没有暂存改动后，在数据分支工作区用 Git Bash 执行一次以下命令。旧副本留在工作区外，
+已跟踪文件按新规则重新检出。将检出安排为一次性操作，避免自检覆盖工作区的本地内容。
+
+```bash
+acceptance_backup=$(mktemp -d ../acceptance-before-t118.XXXXXX) &&
+  mv -- acceptance/ "$acceptance_backup/" &&
+  git ls-files -z -- acceptance/ | git checkout-index -z --stdin
+```
+
 审查者从默认分支手动执行 `operation=repair-originals`。从当前数据版本的 Git 历史找最近仍与当前凭据哈希一致的原件，
 恢复原件并更新 `feed_manifest.json` 的对应引用和 `state/audit/archive_originals_repairs.csv`。无法找到的原件只列在报告中。
 发布前重新复算历史凭据、审核清单改动和审计；正式归档基线变化时停在发布前，附件留存现场。
