@@ -12,11 +12,26 @@ from pathlib import Path
 
 import pytest
 
+from zucai.archive_originals import main, scan, write_summary
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "data/fixtures/t108"
 RAW = "state/catalogue/synthetic/backfill/api-football/2026-12-01/fixtures_108.json"
 META = RAW + ".meta.json"
 AUDIT = "state/audit/archive_originals_repairs.csv"
+ACCEPTANCE = "acceptance/synthetic/[r].html"
+ACCEPTANCE_RAW = b"<!doctype html>\n<p>Offline fixture $Id$</p>\n"
+ACCEPTANCE_CRLF = b"<!doctype html>\r\n<p>Offline fixture $Id$</p>\r\n"
+RECHECKOUT = "已按换行规则重新检出"
+OLD_CLEAN_SCAN = b"""{
+  "schema_version": 1,
+  "operation": "scan",
+  "status": "ok",
+  "checked": 1,
+  "mismatch_count": 0,
+  "issues": []
+}
+"""
 AUDIT_FIELDS = (
     "run_id",
     "path",
@@ -289,6 +304,137 @@ def test_scan_reports_without_mutating_or_failing_the_daily_run(archive, tmp_pat
         assert issue["expected_sha256"] == sha(FIXTURES / "original.synthetic.json")
         assert issue["actual_sha256"] == sha(FIXTURES / "changed.synthetic.json")
     assert inventory(archive) == before
+
+
+@pytest.fixture
+def collection_checkout(tmp_path):
+    repository = tmp_path / "collection-checkout"
+    repository.mkdir()
+    git(repository, "init", "--quiet")
+    git(repository, "config", "user.name", "Synthetic offline fixture")
+    git(repository, "config", "user.email", "synthetic@example.invalid")
+    git(repository, "config", "core.autocrlf", "true")
+    original = repository / ACCEPTANCE
+    original.parent.mkdir(parents=True)
+    original.write_bytes(ACCEPTANCE_RAW)
+    original.with_name(original.name + ".meta.json").write_bytes(
+        json.dumps({"sha256": hashlib.sha256(ACCEPTANCE_RAW).hexdigest()}).encode()
+    )
+    original.with_name("r.html").write_bytes(b"unrelated file\n")
+    commit(repository, "Archive a fixture before adding the line-ending rule")
+    original.unlink()
+    git(repository, "checkout-index", "--force", "--", ACCEPTANCE)
+    assert original.read_bytes() == ACCEPTANCE_CRLF
+    (repository / ".gitattributes").write_bytes(b"acceptance/** -text\n")
+    git(repository, "add", ".gitattributes")
+    git(repository, "commit", "--quiet", "-m", "Protect archive bytes on future checkouts")
+    return repository
+
+
+@pytest.fixture
+def windows_collection_job(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("RUNNER_ENVIRONMENT", "self-hosted")
+    monkeypatch.setenv("GITHUB_JOB", "sporttery")
+
+
+@pytest.mark.parametrize("stage_mode_change", [False, True])
+def test_windows_self_check_rechecks_only_the_verified_crlf_original(
+    collection_checkout, windows_collection_job, stage_mode_change, tmp_path, caplog
+):
+    original = collection_checkout / ACCEPTANCE
+    if stage_mode_change:
+        original.write_bytes(ACCEPTANCE_RAW)
+        git(collection_checkout, "--literal-pathspecs", "add", "--chmod=+x", "--", ACCEPTANCE)
+        original.write_bytes(ACCEPTANCE_CRLF)
+    unrelated = original.with_name("r.html")
+    unrelated.write_bytes(b"staged, do not touch\n")
+    git(collection_checkout, "add", "--", unrelated.relative_to(collection_checkout).as_posix())
+    before = inventory(collection_checkout)
+    index = collection_checkout / ".git/index"
+    index_before = index.read_bytes()
+    summary = tmp_path / "step-summary.md"
+
+    with caplog.at_level("INFO", logger="zucai.archive_originals"):
+        report = scan(collection_checkout)
+    write_summary(report, summary)
+
+    assert report["status"] == "ok" and report["issues"] == []
+    assert report["rechecked_out"] == [{"path": ACCEPTANCE, "message": RECHECKOUT}]
+    assert f"{RECHECKOUT}：{ACCEPTANCE}" in caplog.text
+    assert RECHECKOUT in summary.read_text(encoding="utf-8")
+    assert ACCEPTANCE in summary.read_text(encoding="utf-8")
+    assert inventory(collection_checkout) == {**before, ACCEPTANCE: ACCEPTANCE_RAW}
+    assert index.read_bytes() == index_before
+
+    caplog.clear()
+    previous_summary = summary.read_bytes()
+    with caplog.at_level("INFO", logger="zucai.archive_originals"):
+        second_report = scan(collection_checkout)
+    second_json = json.dumps(second_report, ensure_ascii=False, indent=2) + "\n"
+    assert second_json.encode() == OLD_CLEAN_SCAN
+    write_summary(second_report, summary)
+    assert summary.read_bytes() == previous_summary
+    assert RECHECKOUT not in caplog.text
+
+
+@pytest.mark.parametrize("problem", ["contents", "index", "text", "untracked", "ident"])
+def test_windows_self_check_leaves_ineligible_originals_and_index_untouched(
+    collection_checkout, windows_collection_job, problem
+):
+    original = collection_checkout / ACCEPTANCE
+    attributes = collection_checkout / ".gitattributes"
+    if problem == "contents":
+        original.write_bytes(ACCEPTANCE_CRLF.replace(b"Offline", b"offline"))
+    elif problem == "index":
+        original.write_bytes(ACCEPTANCE_RAW.replace(b"Offline", b"offline"))
+        git(collection_checkout, "--literal-pathspecs", "add", "--", ACCEPTANCE)
+        git(collection_checkout, "commit", "--quiet", "-m", "Original with wrong recorded hash")
+        original.write_bytes(ACCEPTANCE_CRLF)
+    elif problem == "text":
+        attributes.write_bytes(b"acceptance/** text eol=crlf\n")
+    elif problem == "untracked":
+        git(collection_checkout, "--literal-pathspecs", "rm", "--cached", "-f", "--", ACCEPTANCE)
+        git(collection_checkout, "commit", "--quiet", "-m", "Leave fixture original untracked")
+    elif problem == "ident":
+        attributes.write_bytes(b"acceptance/** -text ident\n")
+    before = inventory(collection_checkout)
+    index = collection_checkout / ".git/index"
+    index_before = index.read_bytes()
+
+    report = scan(collection_checkout)
+
+    [issue] = report["issues"]
+    assert issue["path"] == ACCEPTANCE and issue["reason"] == "sha256_mismatch"
+    assert "rechecked_out" not in report
+    assert inventory(collection_checkout) == before
+    assert index.read_bytes() == index_before
+
+
+def test_linux_self_check_keeps_the_same_mismatch_report(collection_checkout, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("GITHUB_JOB", raising=False)
+    baseline = scan(collection_checkout)
+    assert baseline["mismatch_count"] == 1
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("RUNNER_ENVIRONMENT", "self-hosted")
+    monkeypatch.setenv("GITHUB_JOB", "sporttery")
+
+    assert scan(collection_checkout) == baseline
+    assert (collection_checkout / ACCEPTANCE).read_bytes() == ACCEPTANCE_CRLF
+
+
+def test_scan_cli_is_read_only_even_in_the_windows_collection_job(
+    collection_checkout, windows_collection_job, tmp_path, capsys
+):
+    report = tmp_path / "scan.json"
+
+    assert main(["scan", "--archive", str(collection_checkout), "--report", str(report)]) == 0
+
+    assert capsys.readouterr().out == f'"{ACCEPTANCE}": sha256_mismatch\n'
+    assert report_document(report, "scan")["mismatch_count"] == 1
+    assert (collection_checkout / ACCEPTANCE).read_bytes() == ACCEPTANCE_CRLF
 
 
 @pytest.mark.parametrize(

@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -34,6 +35,7 @@ FIELDS = (
 SHA = re.compile(r"[0-9a-f]{64}\Z")
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 LOG = logging.getLogger(__name__)
+RECHECKOUT_MESSAGE = "已按换行规则重新检出"
 
 
 def _sha(raw):
@@ -228,9 +230,75 @@ def _report(operation, checked, issues, **extra):
     )
 
 
-def scan(archive):
-    """Report every sidecar's integrity without changing files or requiring Git."""
-    _, issues, checked = _scan(_Archive(archive))
+def _recheckout_original(archive, issue):
+    path = issue["path"]
+    expected = issue["expected_sha256"]
+    try:
+        before = archive.read(path)
+        normalized = before.replace(b"\r\n", b"\n")
+        if _sha(before) != issue["actual_sha256"] or _sha(normalized) != expected:
+            return False
+        root = archive.root
+        if Path(_git(root, "rev-parse", "--show-toplevel").decode().strip()).resolve() != root:
+            return False
+
+        literal = "--literal-pathspecs"
+        entry, eol, indexed_path = (
+            _git(root, literal, "ls-files", "--stage", "--eol", "-z", "--", path)
+            .removesuffix(b"\0")
+            .split(b"\t")
+        )
+        mode, oid, stage = entry.split()
+        if (
+            indexed_path != path.encode("utf-8")
+            or mode not in (b"100644", b"100755")
+            or stage != b"0"
+            or eol.rpartition(b"attr/")[2].strip() != b"-text"
+        ):
+            return False
+        attrs = _git(root, "check-attr", "--all", "-z", "--", path).split(b"\0")
+        attributes = dict(zip(attrs[1::3], attrs[2::3], strict=True))
+        if attributes.get(b"text") != b"unset" or b"filter" in attributes:
+            return False
+        blob = oid.decode("ascii")
+        if _git(root, "cat-file", "blob", blob) != normalized:
+            return False
+        # Materialize Git's checkout bytes for the proven object before replacing the
+        # file. Attributes such as ident or working-tree-encoding can also alter bytes.
+        checkout = _git(root, "cat-file", "--filters", f"--path={path}", blob)
+        if checkout != normalized:
+            return False
+        if archive.read(path) != before:
+            return False
+        destination = _destination(root, path)
+        _atomic_write(destination, checkout, mode=stat.S_IMODE(destination.stat().st_mode))
+        return _sha(archive.read(path)) == expected
+    except (OSError, ValueError):
+        return False
+
+
+def scan(archive, *, read_only=False):
+    """Check archived originals and recover proven line-ending drift on the collection runner."""
+    worktree = _Archive(archive)
+    _, issues, checked = _scan(worktree)
+    if (
+        issues
+        and not read_only
+        and sys.platform == "win32"
+        and os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("RUNNER_ENVIRONMENT") == "self-hosted"
+        and os.environ.get("GITHUB_JOB") == "sporttery"
+    ):
+        remaining, rechecked_out = [], []
+        for issue in issues:
+            if issue["reason"] == "sha256_mismatch" and _recheckout_original(worktree, issue):
+                path = issue["path"]
+                rechecked_out.append({"path": path, "message": RECHECKOUT_MESSAGE})
+                LOG.info("%s：%s", RECHECKOUT_MESSAGE, json.dumps(path, ensure_ascii=True)[1:-1])
+            else:
+                remaining.append(issue)
+        if rechecked_out:
+            return _report("scan", checked, remaining, rechecked_out=rechecked_out)
     return _report("scan", checked, issues)
 
 
@@ -342,12 +410,14 @@ def _manifest_patch(previous, replacements, audit_sha):
     return result
 
 
-def _atomic_write(path, raw):
+def _atomic_write(path, raw, *, mode=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, name = tempfile.mkstemp(prefix=".originals-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(raw)
+        if mode is not None:
+            os.chmod(name, mode)
         os.replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
@@ -562,22 +632,28 @@ def guard(archive, base="HEAD", candidate="WORKTREE"):
 
 
 def write_summary(report, path):
-    """Append escaped failures to the caller's step summary; clean scans write nothing.
+    """Append escaped failures and recoveries to the caller's step summary.
 
     No environment variables are read and no source archive is modified. Each
     issue is also logged with an escaped relative path, never provider metadata.
     """
     issues = report.get("issues", [])
-    if not issues:
-        return
-    lines = [f"\n### 存档原件校验不符：{len(issues)} 份\n\n"]
-    for item in issues:
-        name = json.dumps(item["path"], ensure_ascii=True)
-        reason = str(item["reason"])
-        LOG.warning("存档原件校验不符：%s (%s)", name, json.dumps(reason, ensure_ascii=True))
-        lines.append(f"- <code>{html.escape(name)}</code>：{html.escape(reason)}\n")
-    with Path(path).open("a", encoding="utf-8", newline="") as stream:
-        stream.writelines(lines)
+    lines = []
+    if issues:
+        lines.append(f"\n### 存档原件校验不符：{len(issues)} 份\n\n")
+        for item in issues:
+            name = json.dumps(item["path"], ensure_ascii=True)
+            reason = str(item["reason"])
+            LOG.warning("存档原件校验不符：%s (%s)", name, json.dumps(reason, ensure_ascii=True))
+            lines.append(f"- <code>{html.escape(name)}</code>：{html.escape(reason)}\n")
+    if rechecked_out := report.get("rechecked_out"):
+        lines.append("\n")
+        for item in rechecked_out:
+            name = html.escape(json.dumps(item["path"], ensure_ascii=True)[1:-1])
+            lines.append(f"- {RECHECKOUT_MESSAGE}：<code>{name}</code>\n")
+    if lines:
+        with Path(path).open("a", encoding="utf-8", newline="") as stream:
+            stream.writelines(lines)
 
 
 def _report_destination(archive, report):
@@ -627,7 +703,7 @@ def main(argv=None):
         elif args.command == "repair":
             report = repair(args.archive, args.run_id)
         else:
-            report = scan(args.archive)
+            report = scan(args.archive, read_only=True)
     except (OSError, UnicodeError, ValueError, csv.Error):
         report = _report(args.command, 0, [_issue(".", "archive_operation_failed")])
     if args.report:
