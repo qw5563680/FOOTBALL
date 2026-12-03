@@ -95,6 +95,15 @@ T109 每日开启后，日报也可用早于本批截点的联网记录补充接
 
 ## 快速开始
 
+射正混合目标（T130）读取已恢复 90 分钟技术行的库副本，逐周对照正式模型与固定五五平均候选。结束日为 UTC 排除边界，默认九个射正联赛。
+
+```bash
+python -m zucai.predict.experiments.shots_replay --db work/feeds.db \
+  --since 2023-07-01 --as-of 2026-07-01 --out work/t130-replay
+```
+
+逐场概率、各组成绩和通过条件见[离线回放说明](reports/t130-shots-hybrid-target/README.md)。
+
 存档原件只读核查使用 `python -m zucai.archive_originals scan --archive <数据归档目录>`。历史恢复由审查者在 Football cloud feeds 手动选择 `repair-originals`。
 
 ### 赛前联网事实（T109）
