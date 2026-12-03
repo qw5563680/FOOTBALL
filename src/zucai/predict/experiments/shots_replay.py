@@ -19,7 +19,7 @@ from zucai.predict.experiments.command import serializable, sha256
 from zucai.predict.experiments.evaluate import fold_cutoff
 from zucai.predict.experiments.parallel import SOT_LEAGUES
 from zucai.predict.experiments.shots_data import CONSERVATIVE, THREE_HOURS, ShotHistory
-from zucai.predict.experiments.shots_evaluate import evaluate_shots
+from zucai.predict.experiments.shots_evaluate import additional_log_loss, evaluate_shots
 from zucai.predict.experiments.shots_fit import fit_hybrid
 from zucai.predict.parameters import PARAMS_PATH, read_parameters
 from zucai.predict.pooled import evaluation_history
@@ -30,7 +30,8 @@ START = utc("2023-07-01T00:00Z")
 END = utc("2026-07-01T00:00Z")
 POLICIES = (CONSERVATIVE, THREE_HOURS)
 MODEL_NAME = "dixon-coles-shots-hybrid"
-MODEL_VERSION = "t130-v1"
+MODEL_VERSION = "t130-v2"
+SCHEMA_VERSION = 2
 
 
 def _season_parameters(entry, league, season):
@@ -49,8 +50,7 @@ def _season_parameters(entry, league, season):
     )
 
 
-def _probabilities(model, row):
-    grid = model.predict_with_metadata(row)[0]
+def _probabilities(grid):
     values = had(grid)
     return [values[key] for key in "hda"]
 
@@ -71,6 +71,7 @@ def _fit_baseline(history, cutoff, *, half_life_days, draw_calibration):
 def _fold_templates(fixtures, shots, baseline, fit_reason, cutoff, end, parameters):
     prepared = []
     for row in fixtures.to_dict("records"):
+        baseline_grid = None
         record = dict(
             match_id=row["match_id"],
             league=row["league"],
@@ -83,6 +84,7 @@ def _fold_templates(fixtures, shots, baseline, fit_reason, cutoff, end, paramete
             home_goals=None,
             away_goals=None,
             baseline=None,
+            baseline_score_matrix=None,
             training_rows=baseline.training_rows if baseline is not None else None,
             **parameters,
         )
@@ -94,23 +96,27 @@ def _fold_templates(fixtures, shots, baseline, fit_reason, cutoff, end, paramete
             record.update(home_goals=home, away_goals=away)
             if baseline is not None:
                 try:
-                    record["baseline"] = _probabilities(baseline, row)
+                    baseline_grid = baseline.predict_with_metadata(row)[0]
+                    record.update(
+                        baseline=_probabilities(baseline_grid),
+                        baseline_score_matrix=baseline_grid.tolist(),
+                    )
                 except InsufficientHistory:
                     record["reason"] = "baseline_unknown_team"
                 except ValueError:
                     record["reason"] = "baseline_invalid_grid"
-        prepared.append((row, record))
+        prepared.append((row, record, baseline_grid))
     return prepared
 
 
 def _policy_rows(prepared, history, shots, cutoff, policy, options):
     hybrid = None
-    if any(template["baseline"] is not None for _, template in prepared):
+    if any(template["baseline"] is not None for _, template, _ in prepared):
         try:
             hybrid = fit_hybrid(history, shots=shots, as_of=cutoff, policy=policy, **options)
         except (InsufficientHistory, ValueError) as exc:
             LOG.warning("%s %s 折算进球拟合失败 %s", cutoff, policy, exc)
-    for row, template in prepared:
+    for row, template, baseline_grid in prepared:
         record = dict(
             **template,
             policy=policy,
@@ -118,6 +124,7 @@ def _policy_rows(prepared, history, shots, cutoff, policy, options):
             model_version=MODEL_VERSION,
             hybrid=None,
             candidate=None,
+            candidate_score_matrix=None,
             ratio=hybrid.shot_conversion_ratio if hybrid is not None else None,
             training_shots=hybrid.shot_training_rows if hybrid is not None else None,
         )
@@ -126,16 +133,17 @@ def _policy_rows(prepared, history, shots, cutoff, policy, options):
                 record["reason"] = "hybrid_fit_failed"
             else:
                 try:
-                    record["hybrid"] = _probabilities(hybrid, row)
-                    record["candidate"] = [
-                        (base + experiment) / 2
-                        for base, experiment in zip(
-                            record["baseline"], record["hybrid"], strict=True
-                        )
-                    ]
+                    hybrid_grid = hybrid.predict_with_metadata(row)[0]
+                    candidate_grid = (baseline_grid + hybrid_grid) / 2
+                    record.update(
+                        hybrid=_probabilities(hybrid_grid),
+                        candidate=_probabilities(candidate_grid),
+                        candidate_score_matrix=candidate_grid.tolist(),
+                    )
                 except (InsufficientHistory, ValueError):
                     record["reason"] = "hybrid_invalid_grid"
         record["status"] = "实验未验证" if record["candidate"] is not None else "未生成"
+        record["additional_log_loss"] = additional_log_loss(record)
         yield record
 
 
@@ -233,8 +241,9 @@ def run(database, out, *, since, as_of, leagues=None, params_file=None):
     summary = evaluate_shots(
         rows, leagues=selected, full_span=official_parameters and (start, end) == (START, END)
     )
+    summary["schema_version"] = SCHEMA_VERSION
     manifest = dict(
-        schema_version=1,
+        schema_version=SCHEMA_VERSION,
         database_sha256=database_sha,
         params_sha256=params_sha,
         official_parameters=official_parameters,

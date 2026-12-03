@@ -1,8 +1,10 @@
 import json
 import socket
 from datetime import timedelta
+from math import log
 from pathlib import Path
 
+import numpy as np
 import pytest
 import requests
 from sqlalchemy import event
@@ -12,10 +14,15 @@ from zucai.db import get_engine, init_db, session_scope
 from zucai.models import Match, MatchStat, Result, Team
 from zucai.predict.backtest import evaluate, read_history
 from zucai.predict.base import utc
+from zucai.predict.derive import crs, had, ttg
+from zucai.predict.dixon_coles import DixonColes
+from zucai.predict.experiments.shots_data import CONSERVATIVE, ShotHistory
+from zucai.predict.experiments.shots_fit import fit_hybrid
 
 FIXTURES = Path(__file__).resolve().parents[1] / "data" / "fixtures" / "t33"
 TRIAL_START = "2024-06-30"
 TRIAL_END = "2024-07-23"
+BACKFILL_CAPTURE = utc("2026-11-04T12:00Z")
 
 
 @pytest.fixture
@@ -70,7 +77,7 @@ def replays(tmp_path):
                         period_basis="90",
                         extra_time_included=False,
                         eligible_90=True,
-                        captured_utc=kickoff + timedelta(hours=3),
+                        captured_utc=BACKFILL_CAPTURE,
                         available_utc=None,
                         availability_basis="backfilled",
                         raw_sha256="a" * 64,
@@ -139,12 +146,14 @@ def test_weekly_command_is_reproducible_read_only_and_matches_official_baseline(
         p.name: p.read_bytes() for p in second.iterdir()
     }
     manifest = json.loads((first / "manifest.json").read_bytes())
+    summary = json.loads((first / "summary.json").read_bytes())
+    assert manifest["schema_version"] == summary["schema_version"] == 2
     assert manifest["official_parameters"] is True
 
     output = [json.loads(line) for line in (first / "predictions.jsonl").read_bytes().splitlines()]
     period = [row for row in output if row["policy"] == "conservative"]
     optimistic = [row for row in output if row["policy"] == "three_hours"]
-    assert {row["model_version"] for row in output} == {"t130-v1"}
+    assert {row["model_version"] for row in output} == {"t130-v2"}
     assert {row["status"] for row in output} == {"实验未验证", "未生成"}
     expected = {row["match_id"]: row["probabilities"] for row in official["predictions"]}
     assert {
@@ -156,10 +165,46 @@ def test_weekly_command_is_reproducible_read_only_and_matches_official_baseline(
     assert [(row["match_id"], row["reason"]) for row in excluded] == [
         ("fd:synthetic-40", "unavailable_result_label")
     ]
+    assert all(row["baseline_score_matrix"] is None for row in excluded)
+    assert all(row["candidate_score_matrix"] is None for row in excluded)
+    assert all(row["additional_log_loss"] is None for row in excluded)
     assert {row["half_life_days"] for row in period if row["season"] == "2324"} == {90.0}
     assert {row["half_life_days"] for row in period if row["season"] == "2425"} == {730.0}
     newest = next(row for row in period if row["match_id"] == "fd:synthetic-26")
     assert newest["cutoff_utc"] == "2024-06-30T23:59:59.999999+00:00"
+    assert utc(newest["cutoff_utc"]) < BACKFILL_CAPTURE
+    assert newest["training_shots"] > 0
+    cutoff = utc(newest["cutoff_utc"])
+    check_engine = get_engine(database)
+    try:
+        with session_scope(check_engine) as session:
+            history = read_history(session, league="英超", source="fd,jc")
+            shots = ShotHistory(session, leagues=("英超",))
+    finally:
+        check_engine.dispose()
+    fixture = history.loc[history.match_id == newest["match_id"]].iloc[0].to_dict()
+    baseline_grid = DixonColes(730).fit(history, as_of=cutoff).predict_with_metadata(fixture)[0]
+    hybrid_grid = fit_hybrid(
+        history,
+        shots=shots,
+        as_of=cutoff,
+        policy=CONSERVATIVE,
+        half_life_days=730,
+        draw_calibration=False,
+    ).predict_with_metadata(fixture)[0]
+    np.testing.assert_array_equal(newest["baseline_score_matrix"], baseline_grid)
+    np.testing.assert_array_equal(
+        newest["candidate_score_matrix"], (baseline_grid + hybrid_grid) / 2
+    )
+    assert (newest["home_goals"], newest["away_goals"]) == (7, 2)
+    for market, outcome, derive in (("total_goals", "7+", ttg), ("score", "胜其他", crs)):
+        scored = newest["additional_log_loss"][market]
+        assert scored["outcome"] == outcome
+        baseline_probability = derive(baseline_grid)[outcome]
+        candidate_probability = derive(newest["candidate_score_matrix"])[outcome]
+        assert scored["difference"] == pytest.approx(
+            log(baseline_probability / candidate_probability)
+        )
     assert all(utc(row["cutoff_utc"]) < utc(row["kickoff_utc"]) for row in period)
     assert any(row["has_sot"] for row in period) and any(not row["has_sot"] for row in period)
     assert any(row["candidate"] != row["baseline"] for row in period)
@@ -174,6 +219,9 @@ def test_weekly_command_is_reproducible_read_only_and_matches_official_baseline(
         for row in period
         if row["candidate"]
     )
+    for row in output:
+        if row["candidate"] is not None:
+            assert row["candidate"] == list(had(row["candidate_score_matrix"]).values())
 
 
 def test_replay_rejects_season_2627_and_existing_output(replays, tmp_path):

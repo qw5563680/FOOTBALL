@@ -19,7 +19,7 @@ _HOURS = pd.Timedelta(hours=3)
 @dataclass(frozen=True)
 class _Observation:
     captured: pd.Timestamp
-    available: pd.Timestamp
+    actual_available: pd.Timestamp | None
     version: int
     value: int | None
 
@@ -86,6 +86,7 @@ class ShotHistory:
                 MatchStat.period_basis,
                 MatchStat.eligible_90,
                 MatchStat.extra_time_included,
+                MatchStat.availability_basis,
                 MatchStat.captured_utc,
                 MatchStat.available_utc,
                 MatchStat.unit,
@@ -98,6 +99,7 @@ class ShotHistory:
                 MatchStat.provider == "fd",
                 MatchStat.endpoint == "csv",
                 MatchStat.stat_key == "shots_on_target",
+                MatchStat.availability_basis.in_(("backfilled", "captured")),
             )
         )
         for row in session.execute(query):
@@ -105,7 +107,13 @@ class ShotHistory:
             captured = utc(row.captured_utc)
             if captured <= self._kickoffs[row.match_id]:
                 continue
-            known = max(captured, utc(row.available_utc)) if row.available_utc else captured
+            # A backfill's import time is provenance. In the replay its
+            # availability comes from the policy's assumed floor.
+            actual_available = None
+            if row.availability_basis == "captured":
+                actual_available = (
+                    max(captured, utc(row.available_utc)) if row.available_utc else captured
+                )
             value = row.value
             if (
                 row.team_id != getattr(match, f"{row.side}_team_id")
@@ -121,7 +129,10 @@ class ShotHistory:
                 value = None
             self._observations[row.match_id][row.provider_fixture_id][row.side].append(
                 _Observation(
-                    captured, known, row.version, int(value) if value is not None else None
+                    captured,
+                    actual_available,
+                    row.version,
+                    int(value) if value is not None else None,
                 )
             )
 
@@ -164,7 +175,11 @@ class ShotHistory:
                         (
                             obs
                             for obs in observed.get(side, ())
-                            if cutoff is None or obs.available < cutoff
+                            if (
+                                cutoff is None
+                                or obs.actual_available is None
+                                or obs.actual_available < cutoff
+                            )
                         ),
                         key=lambda obs: (obs.version, obs.captured),
                         default=None,

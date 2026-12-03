@@ -40,7 +40,18 @@ def add_match(session, key, kickoff, *, counterpart_id=None, swapped=False):
     session.flush()
 
 
-def add_shots(session, key, values, stamp, *, version=1, provider="fd", period="90"):
+def add_shots(
+    session,
+    key,
+    values,
+    stamp,
+    *,
+    version=1,
+    provider="fd",
+    period="90",
+    basis="backfilled",
+    available=None,
+):
     team_ids = (1, 2)
     for side, team_id, value in zip(("home", "away"), team_ids, values, strict=True):
         if value is not None:
@@ -57,7 +68,8 @@ def add_shots(session, key, values, stamp, *, version=1, provider="fd", period="
                     extra_time_included=period == "incl_extra_time",
                     eligible_90=period == "90",
                     captured_utc=stamp,
-                    availability_basis="backfilled",
+                    available_utc=available or (stamp if basis == "captured" else None),
+                    availability_basis=basis,
                     raw_sha256=f"{version:064x}",
                     raw_location="synthetic-test",
                     parser_version="test",
@@ -77,8 +89,15 @@ def test_shots_wait_for_weekly_floor_and_real_observation(shot_db):
     kickoff = "2024-02-03T15:00:00Z"  # Saturday.
     add_match(shot_db, "fd:early", kickoff)
     add_match(shot_db, "fd:late", kickoff)
-    add_shots(shot_db, "fd:early", (5, 0), "2024-02-03T19:00:00Z")
-    add_shots(shot_db, "fd:late", (2, 3), "2024-02-06T10:00:00Z")
+    add_shots(shot_db, "fd:early", (5, 0), "2024-02-03T19:00:00Z", basis="captured")
+    add_shots(
+        shot_db,
+        "fd:late",
+        (2, 3),
+        "2024-02-06T10:00:00Z",
+        basis="captured",
+        available="2024-02-06T11:00:00Z",
+    )
     shots = ShotHistory(shot_db, leagues=("英超",))
 
     def pair(key, cutoff, policy=CONSERVATIVE):
@@ -91,7 +110,23 @@ def test_shots_wait_for_weekly_floor_and_real_observation(shot_db):
     assert pair("fd:early", "2024-02-03T19:01:00Z", THREE_HOURS) == (5, 0)
     assert pair("fd:late", "2024-02-05T12:01:00Z") is None
     assert pair("fd:late", "2024-02-06T09:59:59Z", THREE_HOURS) is None
-    assert pair("fd:late", "2024-02-06T10:01:00Z") == (2, 3)
+    assert pair("fd:late", "2024-02-06T10:01:00Z") is None
+    assert pair("fd:late", "2024-02-06T11:01:00Z") == (2, 3)
+
+
+def test_years_late_backfill_uses_assumed_availability(shot_db):
+    from zucai.predict.experiments.shots_data import THREE_HOURS, ShotHistory
+
+    key = "fd:historical"
+    add_match(shot_db, key, "2024-02-03T15:00:00Z")  # Saturday.
+    add_shots(shot_db, key, (5, 0), "2026-11-04T10:00:00Z")
+    shots = ShotHistory(shot_db, leagues=("英超",))
+    row = {"match_id": key}
+
+    assert shots.pair(row, as_of="2024-02-05T12:00:00Z") is None
+    assert shots.pair(row, as_of="2024-02-05T12:00:01Z") == (5, 0)
+    assert shots.pair(row, as_of="2024-02-03T18:00:00Z", policy=THREE_HOURS) is None
+    assert shots.pair(row, as_of="2024-02-03T18:00:01Z", policy=THREE_HOURS) == (5, 0)
 
 
 def test_shots_attach_only_through_same_ordered_verified_identity(shot_db):
@@ -143,6 +178,7 @@ def test_targets_use_only_paired_pre_cutoff_fd_regulation_shots(shot_db):
             after if key == "fd:future" else captured,
             period="incl_extra_time" if key == "fd:extra" else "90",
             provider="apif" if key == "fd:apif" else "fd",
+            basis="captured",
         )
     history = pd.DataFrame(
         [(key, *goals) for key, (_, goals) in cases.items()],
@@ -161,7 +197,7 @@ def test_targets_use_only_paired_pre_cutoff_fd_regulation_shots(shot_db):
     values, ratio, count = targets()
     assert ratio == 0.25 and count == 2  # (2+1+0+1)/(6+4+4+2)
     np.testing.assert_array_equal(values, [[1.75, 1], [0.5, 0.75], [3, 2], [7, 3], [2, 1], [0, 0]])
-    add_shots(shot_db, "fd:first", (100, 100), after, version=2)
+    add_shots(shot_db, "fd:first", (100, 100), after, version=2, basis="captured")
     repeated, repeated_ratio, repeated_count = targets()
     assert values.tobytes() == repeated.tobytes()
     assert (ratio, count) == (repeated_ratio, repeated_count)
@@ -261,7 +297,7 @@ def test_fractional_fit_changes_grid_and_ignores_future_matches_and_revisions(sh
     )
     add_match(shot_db, future.iloc[0].match_id, future.iloc[0].kickoff_utc)
     add_shots(shot_db, future.iloc[0].match_id, (15, 12), "2024-02-24T18:00:00Z")
-    add_shots(shot_db, row.match_id, (4, 9), "2024-02-24T18:00:00Z", version=2)
+    add_shots(shot_db, row.match_id, (4, 9), "2024-02-24T18:00:00Z", version=2, basis="captured")
     after = fit(pd.concat([history, future], ignore_index=True))
     assert model.engine._params.tobytes() == after.engine._params.tobytes()
     assert before.tobytes() == after.predict_score_matrix(match).tobytes()
