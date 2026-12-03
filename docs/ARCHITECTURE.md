@@ -510,7 +510,7 @@ T101 在采集机上使用当前 Windows 用户的计划任务补充六个固定
 | `zucai/predict/base.py` | `Model` 抽象类：`fit(df)`、`predict_score_matrix(row) -> ndarray[10,10]`、`save/load` |
 | `zucai/predict/dixon_coles.py` | 基线模型，带时间衰减的泊松攻防强度 |
 | `zucai/predict/derive.py` | 由比分矩阵推导各玩法概率 |
-| `zucai/predict/hafu_share.py` | 半全场推导：`hafu(matrix, share)` 二项拆分九种结果（`share=0.5` 与 T05 旧实现逐位相同）；占比只用同截点训练行估计（带半场比分 <300 场时按池、再按当次全部模型行回退，层级与样本写入输出）；半全场赔率只作对照基准，不进入任何估计 |
+| `zucai/predict/hafu_share.py` | 半全场推导：`hafu(matrix, share)` 二项拆分九种结果（`share=0.5` 与 T05 旧实现逐位相同）；占比只用同截点训练行估计（带半场比分 <300 场时按池、再按当次全部模型行回退，层级与样本写入输出）；每日预测按「出这场预测的模型」取占比（`report/batch.py` 的 `half_share_for`，T131），模型池的赛事（欧冠、英联赛杯等）用池自己的占比；出了球队模型预测却取不到占比的比赛写 `half_full_time_missing`（模型名与原因），日志告警，日报半全场一节末尾列出「另有 N 场没有半全场」；半全场赔率只作对照基准，不进入任何估计 |
 | `zucai/report/` | markdown / csv 输出，期望值计算 |
 
 ### 欧战数据来源（T20）

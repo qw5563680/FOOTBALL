@@ -361,10 +361,12 @@ def run(
                             national_combined if league in reference_shares else combined,
                             pooled=getattr(model, "pooled", False),
                         )
-                        half_share_hints[league] = hints
+                        # T131: keyed by the model's own name, which is what the freeze
+                        # reads for every competition that model forecasts.
+                        half_share_hints[model.league] = hints
                         outcomes[league]["half_share"] = hints
                         if hints is None:
-                            LOG.warning("%s 半场进球占比不可估计", league)
+                            LOG.warning("%s 半场进球占比不可估计，其比赛不带半全场", league)
                     catalog = audit_rows(
                         archive, feed, "jc_catalog", prediction_time, all_shards=True
                     )
