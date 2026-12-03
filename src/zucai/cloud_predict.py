@@ -271,6 +271,8 @@ def run(
                 )
                 if exclusions := training.get("placeholder_overlap_exclusions"):
                     result["placeholder_overlap_exclusions"] = exclusions
+                if cup_selection := training.get("cup_training_selection"):
+                    result["cup_training_selection"] = cup_selection
                 if getattr(model, "pooled", False):
                     result["training_leagues"] = model.training_leagues
                 LOG.info("%s 训练成功：%s 场", league, training["training_rows"])

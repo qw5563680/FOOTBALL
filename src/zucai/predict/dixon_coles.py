@@ -23,7 +23,7 @@ from zucai.predict.base import (
 )
 from zucai.predict.calibration import fit_draw_offset
 from zucai.predict.placeholder_overlaps import screen_training_overlaps
-from zucai.predict.pooled import POOL, configuration, connected_history, select_training_history
+from zucai.predict.pooled import POOL, fitting_history
 from zucai.predict.pooled_fit import FITTING_METHOD, fit_pooled_engine
 from zucai.result_source_links import _canonical_team
 
@@ -36,7 +36,11 @@ class InsufficientHistory(ValueError):
 
 
 class InsufficientLeagueHistory(InsufficientHistory):
-    """A fitted cup team lacks the required recent league history."""
+    """A known cup team lacks the required recent league history."""
+
+
+class DisconnectedPoolTeam(InsufficientHistory):
+    """A league team belongs to a different component of the cup pool."""
 
 
 def _recent_league_days(eligible, cutoff, targets):
@@ -77,8 +81,6 @@ class DixonColes(Model):
     def fit(self, history: pd.DataFrame, *, as_of: datetime) -> Self:
         cutoff = utc(as_of)
         pooled = getattr(self, "pooled", False)
-        pool_name = history.attrs.get("pool_name", POOL) if pooled else None
-        configured_pool = pooled and pool_name != POOL
         if not pooled and history.league.nunique() > 1:
             raise ValueError("每个模型须指定一个联赛，不能混合多个联赛")
         sources = model_sources(
@@ -88,26 +90,7 @@ class DixonColes(Model):
             raise ValueError("历史数据来源超出显式选择的来源范围")
         if not history.attrs.get("linked_source_selection"):
             screen_training_overlaps(history)
-        eligible = select_training_history(history, cutoff)
-        if pooled and "training_leagues" in history.attrs:
-            declared = history.attrs["training_leagues"]
-            if (
-                not isinstance(declared, (list, tuple, set))
-                or any(not isinstance(league, str) or not league.strip() for league in declared)
-                or not set(eligible.league).issubset(declared)
-            ):
-                raise ValueError("可用训练联赛超出声明的训练联赛范围")
-        if configured_pool:
-            pool = configuration(
-                pool_name,
-                dict(
-                    pooled=True,
-                    leagues=history.attrs.get("prediction_leagues"),
-                    training_leagues=history.attrs.get("training_leagues"),
-                ),
-            )
-            if not connected_history(eligible):
-                raise InsufficientHistory(f"{pool_name} 的已知实际对阵不连通，无法评估球队间实力")
+        eligible, pool = fitting_history(history, cutoff, pooled=pooled)
         teams = set(eligible.home) | set(eligible.away)
         if len(teams) < 2 or len(eligible) < 2 * len(teams) + 1:
             raise InsufficientHistory("截点前可用赛果不足以拟合球队参数")
@@ -185,13 +168,19 @@ class DixonColes(Model):
         )
         self.latest_available = eligible.available_utc.max()
         self.league = "欧战" if getattr(self, "pooled", False) else eligible.league.iloc[0]
-        if configured_pool:
-            self.league = pool_name
+        if pool:
+            self.league = history.attrs["pool_name"]
             self.prediction_leagues = pool["leagues"]
             self.unknown_team_prior = False
             self.recent_league_days = _recent_league_days(eligible, cutoff, self.prediction_leagues)
+            self.cup_training_selection = eligible.attrs["cup_training_selection"]
+            self.league_rows_before_component = eligible.attrs["league_rows_before_component"]
+            self.cup_only_teams = eligible.attrs["cup_only_teams"]
         else:
             self.__dict__.pop("recent_league_days", None)
+            self.__dict__.pop("cup_training_selection", None)
+            self.__dict__.pop("league_rows_before_component", None)
+            self.__dict__.pop("cup_only_teams", None)
         if getattr(self, "pooled", False):
             self.training_leagues = {
                 league: int(count)
@@ -250,8 +239,22 @@ class DixonColes(Model):
         away_unknown = force_away or away not in self.teams
         unknown = home_unknown or away_unknown
         if unknown and configured_pool:
-            raise InsufficientHistory(f"{self.league} 缺少球队已核实的对阵连接：{home} / {away}")
-        if unknown and not getattr(self, "unknown_team_prior", False):
+            excluded = getattr(self, "cup_training_selection", {}).get("excluded_teams", ())
+            disconnected = [team for team in (home, away) if team in excluded]
+            if disconnected:
+                raise DisconnectedPoolTeam(
+                    f"{'、'.join(disconnected)}与本池其他球队没有交手记录，暂时评不出相对强弱"
+                )
+            cup_only = getattr(self, "cup_only_teams", ())
+            if (
+                force_home
+                or force_away
+                or any(team not in self.teams and team not in cup_only for team in (home, away))
+            ):
+                raise InsufficientHistory(
+                    f"{self.league} 缺少球队已核实的对阵连接：{home} / {away}"
+                )
+        elif unknown and not getattr(self, "unknown_team_prior", False):
             raise InsufficientHistory(f"模型缺少球队历史记录：{home} / {away}")
         if home == away:
             raise ValueError("主客队不能相同")

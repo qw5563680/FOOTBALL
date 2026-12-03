@@ -19,7 +19,12 @@ from zucai.predict.base import (
     utc,
 )
 from zucai.predict.derive import had, hafu
-from zucai.predict.dixon_coles import DixonColes, InsufficientHistory, InsufficientLeagueHistory
+from zucai.predict.dixon_coles import (
+    DisconnectedPoolTeam,
+    DixonColes,
+    InsufficientHistory,
+    InsufficientLeagueHistory,
+)
 from zucai.predict.hafu_share import (
     HAFU_LABELS,
     HAFU_SELECTIONS,
@@ -32,7 +37,7 @@ from zucai.predict.pooled import (
     POOL,
     POOL_FITTING_METHOD,
     evaluation_history,
-    select_training_history,
+    fitting_history,
 )
 from zucai.predict.seasons import (
     parse_seasons,
@@ -651,11 +656,16 @@ def evaluate(
                 len(fixtures),
                 days,
             )
+        if hasattr(model, "cup_training_selection"):
+            info.update(
+                cup_training_selection=model.cup_training_selection,
+                league_rows_before_component=model.league_rows_before_component,
+            )
         training_count += model.training_rows
         assumed_training_count += model.assumed_training_rows
         replayed_training_count += model.replayed_training_rows
         # The share comes from exactly the rows this fold's fit consumed.
-        fit_rows = select_training_history(history, cutoff)
+        fit_rows, _ = fitting_history(history, cutoff, pooled=pooled)
         fold_half = share_from_rows(fit_rows.to_dict("records"))
         fold_half = (
             dict(tier="pool" if pooled else "league", **fold_half)
@@ -671,6 +681,8 @@ def evaluate(
             except ValueError as exc:
                 if isinstance(exc, InsufficientLeagueHistory):
                     reason = "insufficient_league_history"
+                elif isinstance(exc, DisconnectedPoolTeam):
+                    reason = "disconnected_pool_team"
                 elif isinstance(exc, InsufficientHistory):
                     reason = "unknown_team"
                 else:

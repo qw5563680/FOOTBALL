@@ -44,6 +44,7 @@ from zucai.digest_views import (
     market_status_section,
     pending_sections,
     review_sections,
+    training_cup_exclusion_lines,
     training_failure_lines,
     training_placeholder_lines,
 )
@@ -696,6 +697,7 @@ def generate(
         "",
         watchdog_line(watchdog),
         "",
+        *training_cup_exclusion_lines(training_run, at),
         *(
             [f"存档原件校验不符：{originals['mismatch_count']} 份。"]
             if originals["mismatch_count"]
