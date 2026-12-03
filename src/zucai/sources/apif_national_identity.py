@@ -1,0 +1,122 @@
+"""Use approved Nations League IDs in the specifically authorized senior competitions."""
+
+from collections import defaultdict
+
+from sqlalchemy import or_, select
+
+from zucai.alias_propagation import propagated_entry
+from zucai.models import ApifFixtureIndex, Match, Team
+from zucai.national_team_scope import classified_senior_competitions, senior_competitions
+from zucai.nations import LEAGUE, identities
+
+TARGET_CODES = (1, 4, 10, 32, 960, 1222)
+CATEGORY = "national/men/senior/standard"
+
+
+def _from_nations(entry):
+    return (
+        isinstance(entry, dict)
+        and entry.get("status") == "approved"
+        and any(
+            isinstance(item, dict)
+            and item.get("kind") == "same_provider_id"
+            and item.get("source_league") == LEAGUE
+            for item in (entry.get("evidence") or ())
+        )
+    )
+
+
+def scoped_national_aliases(aliases, source_sha):
+    """Project signed scopes in memory, preserving independent local approvals."""
+    origins = aliases.get(LEAGUE, {})
+    direct = {
+        (league, key)
+        for league, records in aliases.items()
+        if isinstance(records, dict)
+        for key, entry in records.items()
+        if _from_nations(entry)
+    }
+    if not origins and not direct:
+        return aliases, set()
+    senior = senior_competitions()
+    effective = dict(aliases)
+    bindings = set()
+    for code in TARGET_CODES:
+        league = senior[code]
+        existing = aliases.get(league, {})
+        updated = dict(existing)
+        bindings.update((league, key) for key in existing if (league, key) in direct)
+        for key, source in origins.items():
+            scope = source.get("binding_scope", {})
+            if source.get("status") != "approved" or league not in scope.get("leagues", ()):
+                continue
+            _validate_approval(key, source)
+            if key not in existing:
+                updated[key] = propagated_entry(source, LEAGUE, source_sha)
+            if updated[key].get("status") == "approved":
+                bindings.add((league, key))
+        if updated != existing:
+            effective[league] = updated
+    return effective, bindings
+
+
+def _validate_approval(key, entry):
+    if (
+        entry.get("approved_by") != "qw5563680"
+        or entry.get("binding_scope", {}).get("category") != CATEGORY
+        or not entry.get("evidence")
+    ):
+        raise ValueError("国家队沿用须有所有者批准的成年男子国家队范围及证据")
+    expected = identities()["teams"].get(key)
+    if expected is None or expected["canonical"] != entry.get("canonical"):
+        raise ValueError("国家队沿用编号或规范身份与欧国联核验表不同")
+
+
+def conflicting_national_ids(session, bindings):
+    """Find contrary appearances by APIF number, including indexed original observations."""
+    if not bindings:
+        return {}
+    keys = {key for _league, key in bindings}
+    senior = classified_senior_competitions()
+    owners = {team.id: {team.name, *(team.aliases or ())} for team in session.scalars(select(Team))}
+    conflicts = defaultdict(set)
+    for league, home, away in session.execute(
+        select(Match.league, Match.home_team_id, Match.away_team_id).where(
+            Match.source == "apif", Match.league.not_in(set(senior.values()))
+        )
+    ):
+        prefix = f"apif:{league}:team:"
+        ids = {
+            label.removeprefix(binding)
+            for label in (owners[home] | owners[away])
+            for binding in (prefix, "apif:team:")
+            if label.startswith(binding)
+        }
+        for key in ids & keys:
+            conflicts[key].add(league)
+    numeric = {int(key) for key in keys if key.isascii() and key.isdecimal()}
+    for league, home, away in session.execute(
+        select(
+            ApifFixtureIndex.league,
+            ApifFixtureIndex.home_provider_id,
+            ApifFixtureIndex.away_provider_id,
+        ).where(
+            ApifFixtureIndex.provider_league_id.not_in(senior),
+            or_(
+                ApifFixtureIndex.home_provider_id.in_(numeric),
+                ApifFixtureIndex.away_provider_id.in_(numeric),
+            ),
+        )
+    ):
+        for key in {str(home), str(away)} & keys:
+            conflicts[key].add(league)
+    return conflicts
+
+
+def validate_national_binding(teams, key, entry, conflicts):
+    _validate_approval(key, entry)
+    if leagues := conflicts.get(key):
+        raise ValueError(f"同一来源编号在非成年男子国家队赛事出现：{'、'.join(sorted(leagues))}")
+    target = teams.one(f"apif:{LEAGUE}:team:{key}")
+    if target is None or target.name != entry["canonical"]:
+        raise ValueError("库内缺少与核验表一致的欧国联球队编号绑定")

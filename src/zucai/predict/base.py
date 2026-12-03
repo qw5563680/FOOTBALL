@@ -43,8 +43,12 @@ SFC_FIXTURE_SOURCE = "c500"
 
 
 def _is_pooled(model) -> bool:
+    # The national fit shares parameters across training competitions, while its
+    # fixture registration preserves the single 欧国联 model's APIF/JC routes.
+    if isinstance(model, Mapping):
+        return bool(model.get("pooled") and not model.get("national_team_training"))
     return bool(
-        model.get("pooled") if isinstance(model, Mapping) else getattr(model, "pooled", False)
+        getattr(model, "pooled", False) and not getattr(model, "national_team_training", None)
     )
 
 

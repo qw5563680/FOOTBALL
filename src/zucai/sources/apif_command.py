@@ -1,6 +1,7 @@
 """Import complete APIF scopes and replay credential-free, with each raw page retained."""
 
 import hashlib
+import json
 import logging
 from datetime import timedelta
 from pathlib import Path
@@ -15,6 +16,7 @@ from zucai.sources.apif_aliases import validate_approvals
 from zucai.sources.apif_audit import audit_apif as _audit
 from zucai.sources.apif_identity_guard import load_exclusions, write_guard_audit
 from zucai.sources.apif_ingest import COUNT_KEYS, import_apif_games
+from zucai.sources.apif_national_identity import scoped_national_aliases
 from zucai.sources.base import RawStore
 from zucai.sources.cup_identity import (
     capture_cup_history,
@@ -64,7 +66,12 @@ def fetch_apif(
         leagues = daily_provider_config("apif") if date is not None else provider_config("apif")
     else:
         leagues = read_json(leagues_path)
-    aliases = read_json(aliases_path or ALIASES)
+    formal_aliases = Path(aliases_path or ALIASES).read_bytes()
+    aliases = json.loads(formal_aliases)
+    validate_approvals(aliases, require_metadata=aliases_path is None)
+    aliases, national_bindings = scoped_national_aliases(
+        aliases, hashlib.sha256(formal_aliases).hexdigest()
+    )
     if aliases_path is None:
         aliases[NATIONS_LEAGUE] = {
             key: {"canonical": side["canonical"], "status": "auto_verified"}
@@ -165,6 +172,7 @@ def fetch_apif(
                         retain_results=True,
                         exclusions=exclusions,
                         guard_rows=guard_rows,
+                        national_bindings=national_bindings,
                     )
                 result["rejected"] = [*source.rejected, *result["rejected"]]
                 result["rejected_rows"] = len(result["rejected"])

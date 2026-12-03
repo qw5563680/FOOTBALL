@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from zucai.models import Match
 from zucai.predict.base import utc
+from zucai.predict.national_teams import NATIONAL_TRAINING, select_senior_matches
 from zucai.predict.placeholder_overlaps import (
     PLACEHOLDER_OVERLAP_EXCLUSIONS,
     placeholder_overlap_exclusions,
@@ -397,6 +398,8 @@ def fitting_history(frame, as_of, *, pooled):
             or not set(eligible.league).issubset(declared)
         ):
             raise ValueError("可用训练联赛超出声明的训练联赛范围")
+    if frame.attrs.get(NATIONAL_TRAINING):
+        return select_senior_matches(eligible, utc(as_of)), None
     pool_name = frame.attrs.get("pool_name", POOL)
     if pool_name == POOL:
         return eligible, None
