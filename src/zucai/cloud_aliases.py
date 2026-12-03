@@ -130,6 +130,7 @@ def write_candidates(provider, database, raw_dir, captures, output):
             # Unknown attribution or incomplete paging removes the whole capture.
             if blocked is None:
                 continue
+            blocked.update(conflict["league"] for conflict in capture.get("identity_conflicts", ()))
             if provider == "fdorg":
                 begin = datetime.fromisoformat(scope["date_from"]).replace(tzinfo=UTC)
                 end = datetime.fromisoformat(scope["date_to"]).replace(tzinfo=UTC)

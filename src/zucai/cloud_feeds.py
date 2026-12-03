@@ -20,6 +20,7 @@ from tempfile import TemporaryDirectory
 
 from requests import RequestException
 
+from zucai.api_missed_dates import MISSED_DATES_FILE, read_missed_dates
 from zucai.cross_day_decisions import RECEIPT_FILE, read_receipts
 from zucai.db import get_engine, init_db
 from zucai.fd_collection import FD_COLLECTION_FILE, read_fd_success
@@ -116,7 +117,7 @@ STATE_FILE = (
     r"audit/(?:jc|fd|fdorg|apif|sfc|stats|injuries)_[a-z_]+\.csv|"
     r"audit/archive_originals_repairs\.csv|"
     r"alias_candidates/(?:fdorg|apif|jc)\.json|publication/(?:forecast|sfc)_history\.json)"
-    rf"|{CANDIDATE_REVIEW_FILE}|{CATALOGUE_FILE}"
+    rf"|{CANDIDATE_REVIEW_FILE}|{CATALOGUE_FILE}|{re.escape(MISSED_DATES_FILE)}"
 )
 VIEW = """
 WITH triples AS (
@@ -335,6 +336,7 @@ def export_feeds(
         raise ValueError("采集数据库缺失")
     if (source.parent / FD_COLLECTION_FILE).exists():
         read_fd_success(source.parent / FD_COLLECTION_FILE, latest=datetime.now(UTC))
+    read_missed_dates(source.parent)
     _candidate_review_files(source.parent)
     _candidate_review_files(archive)
     _catalogue_files(source.parent)
@@ -526,6 +528,8 @@ def archive_info(archive: Path) -> dict:
 
     if FD_COLLECTION_FILE in meta["files"]:
         read_fd_success(archive / FD_COLLECTION_FILE, latest=meta.get("created_utc"))
+    if MISSED_DATES_FILE in meta["files"]:
+        read_missed_dates(archive)
     return meta
 
 
@@ -661,6 +665,7 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             "state/stats_coverage.json",
             "state/nations_league.json",
             FD_COLLECTION_FILE,
+            MISSED_DATES_FILE,
             "state/publication/forecast_history.json",
             "state/publication/sfc_history.json",
         ):
@@ -1018,6 +1023,8 @@ def main():
             identity_codes(args.leagues)
         else:
             probe_scopes(args.leagues, args.seasons, datetime.now(UTC))
+    if args.command == "apis" and not 0 <= args.days <= 14:
+        parser.error("apis --days 必须在 0–14 之间")
     if not 0 <= args.days <= 366:
         parser.error("--days 必须在 0–366 之间")
     if args.command == "market-sample":

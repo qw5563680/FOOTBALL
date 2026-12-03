@@ -4,11 +4,12 @@ import json
 import logging
 import os
 import re
-from datetime import UTC, timedelta
+from datetime import UTC, date, timedelta
 from pathlib import Path
 
 import requests
 
+from zucai.api_missed_dates import update_missed_dates
 from zucai.fd_collection import FD_COLLECTION_FILE, read_fd_success, save_fd_success
 from zucai.league_registry import daily_codes, provider_config
 from zucai.nations import collect_editions
@@ -27,6 +28,13 @@ from zucai.stats_release import ReleaseHttpError
 LOG = logging.getLogger(__name__)
 COMPETITION_CODES = ",".join(daily_codes("fdorg"))
 _DEFAULT_FD_LEAGUES = LEAGUES_PATH
+_REQUEST_ADDRESS = re.compile(r"(?i)https?://[^\s<>\"']+|\?[^\s<>\"')\]}]+")
+_SECRET_FIELD = re.compile(
+    r"""(?ix)(\b(?:authorization|x-auth-token|x-apisports-key|x-rapidapi-key|"""
+    r"""[\w-]*(?:token|api[_-]?key|secret|password)|key|signature|sig)[\"']?\s*[:=]\s*)"""
+    r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|(?:(?:bearer|basic)\s+)?[^\s,;\]}]+)"""
+)
+_COLLECTION_CREDENTIALS = ("API_FOOTBALL_KEY", "FOOTBALL_DATA_ORG_TOKEN", "GITHUB_TOKEN")
 
 
 def fd_due(now, slot="auto", state: Path | None = None):
@@ -97,21 +105,66 @@ def failure_reason(exc):
     return "响应、配置或导入校验失败 (" + type(exc).__name__ + ")"
 
 
+def _row_warnings(result):
+    return result.get("rejected_rows") or result.get("suspected_duplicates")
+
+
 def _record(report, result):
     for key, value in result.items():
         if key == "remaining_quota":
             report[key] = value
         elif type(value) is int:
             report[key] = report.get(key, 0) + value
-    if result.get("rejected_rows") or result.get("suspected_duplicates"):
+    if _row_warnings(result):
         report["status"] = "partial"
         note = "单行拒绝或疑似重复，详见 state/audit"
         if note not in report["errors"]:
             report["errors"].append(note)
 
 
+def _safe_detail(value):
+    text = _REQUEST_ADDRESS.sub("[请求地址已省略]", str(value))
+    text = _SECRET_FIELD.sub(r"\1[已隐藏]", text)
+    for name in _COLLECTION_CREDENTIALS:
+        if secret := os.environ.get(name):
+            text = text.replace(secret, "[已隐藏]")
+    return " ".join(text.split())[:120]
+
+
+def _record_identity_conflicts(report, provider, result):
+    dates = set()
+    for conflict in result.get("identity_conflicts", ()):
+        record = {
+            **conflict,
+            "source": provider,
+            "league": _safe_detail(conflict["league"]),
+            "names": [_safe_detail(name) for name in conflict["names"]],
+            "reason": _safe_detail(conflict["reason"]),
+        }
+        dates.update(record["dates"])
+        report["status"] = "partial"
+        report.setdefault("identity_conflicts", []).append(record)
+        detail = (
+            f"{provider} {', '.join(record['dates'])} {record['league']} "
+            f"球队编号 {record['team_id']}，名称 {' / '.join(record['names'])}"
+            f"：{record['reason']}"
+        )
+        report["errors"].append(detail)
+        LOG.warning("%s", detail)
+    return dates
+
+
 def _failed(report, scope, exc):
     reason = failure_reason(exc)
+    if reason.startswith("响应、配置或导入校验失败 (") or (
+        isinstance(exc, LocalValidationError)
+        and not isinstance(exc, ApifResponseError)
+        and reason == exc.summary[:80]
+    ):
+        detail = exc.summary if isinstance(exc, LocalValidationError) else str(exc)
+        reason = _safe_detail(detail) or reason
+    else:
+        reason = _safe_detail(reason)
     report["status"] = "partial"
     report["errors"].append(f"{scope}: {reason}")
     LOG.warning("%s: %s", scope, reason)
@@ -120,6 +173,8 @@ def _failed(report, scope, exc):
 def collect_apis(database: Path, now, days=3, slot="auto"):
     from zucai.cloud_aliases import write_candidates
 
+    if type(days) is not int or not 0 <= days <= 14:
+        raise LocalValidationError("apis --days 必须在 0–14 之间")
     now = now.astimezone(UTC)
     today = now.date()
     if slot == "auto":
@@ -142,6 +197,8 @@ def collect_apis(database: Path, now, days=3, slot="auto"):
         for source in ("fd", "fdorg", "apif")
     }
     captures = {"fdorg": [], "apif": []}
+    attempted_dates = {provider: set() for provider in captures}
+    failed_dates = {provider: set() for provider in captures}
     cup_before = {provider: league_counts(database, provider) for provider in captures}
     reports["fd"].pop("requests")
     reports["fd"]["downloaded_files"] = 0
@@ -191,6 +248,11 @@ def collect_apis(database: Path, now, days=3, slot="auto"):
             COMPETITION_CODES, None, days, None, False, today, provider_config("fdorg")
         )
         for scope in scopes:
+            start, end = (date.fromisoformat(scope[key]) for key in ("date_from", "date_to"))
+            window = {
+                (start + timedelta(days=offset)).isoformat()
+                for offset in range((min(end, today + timedelta(days=1)) - start).days)
+            }
             try:
                 path = source.fetch_raw(**scope)
                 meta = source.store.load_metadata(path)
@@ -202,8 +264,13 @@ def collect_apis(database: Path, now, days=3, slot="auto"):
                     competition=COMPETITION_CODES, days=days, raw_file=path, **common
                 )
                 _record(reports["fdorg"], result)
+                blocked = window & _record_identity_conflicts(reports["fdorg"], "fdorg", result)
+                failed_dates["fdorg"].update(blocked)
+                attempted_dates["fdorg"].update(blocked if _row_warnings(result) else window)
                 captures["fdorg"].extend(result["files"])
             except Exception as exc:
+                attempted_dates["fdorg"].update(window)
+                failed_dates["fdorg"].update(window)
                 _failed(reports["fdorg"], scope["date_from"], exc)
     except Exception as exc:
         _failed(reports["fdorg"], "configuration", exc)
@@ -227,7 +294,7 @@ def collect_apis(database: Path, now, days=3, slot="auto"):
                 status_client.session.close()
     except Exception as exc:
         _failed(reports["apif"], "status", exc)
-    for offset in range(3):
+    for offset in range(days):
         day = (today - timedelta(days=offset)).isoformat()
         try:
             before = budget._read()
@@ -237,8 +304,15 @@ def collect_apis(database: Path, now, days=3, slot="auto"):
         try:
             result = fetch_apif(date=day, quota_path=quota, **common)
             _record(reports["apif"], result)
+            if _record_identity_conflicts(reports["apif"], "apif", result):
+                attempted_dates["apif"].add(day)
+                failed_dates["apif"].add(day)
+            elif not _row_warnings(result):
+                attempted_dates["apif"].add(day)
             captures["apif"].extend(result["files"])
         except Exception as exc:
+            attempted_dates["apif"].add(day)
+            failed_dates["apif"].add(day)
             _failed(reports["apif"], day, exc)
             saved = budget._read()
             reports["apif"]["requests"] += saved["used"] - (
@@ -277,4 +351,7 @@ def collect_apis(database: Path, now, days=3, slot="auto"):
             )
             for league in sorted(CUP_LEAGUES[provider])
         }
+    update_missed_dates(
+        database.parent, now, attempted_dates=attempted_dates, failed_dates=failed_dates
+    )
     return reports

@@ -13,6 +13,7 @@ from zucai.db import get_engine, init_db, session_scope
 from zucai.league_registry import provider_config
 from zucai.sources.base import RawStore, _atomic_write
 from zucai.sources.cup_identity import (
+    CUP_IDENTITY_CONFLICT,
     capture_cup_history,
     identity_capture,
     needs_cup_union,
@@ -156,6 +157,66 @@ def _unmatched_teams(path, names, seen):
         _atomic_write(path, buffer.getvalue().encode("utf-8"))
 
 
+def _without_identity_conflicts(games, conflicts, *, blocked_dates=None):
+    """Withhold affected dates before writing matches or results."""
+    if not conflicts:
+        return games
+    dated = [(game, game.kickoff_utc.astimezone(UTC).date().isoformat()) for game in games]
+    withheld = {}
+    for conflict in conflicts:
+        league, team_id = conflict["league"], conflict["team_id"]
+        league_games = [(game, day) for game, day in dated if game.league == league]
+        dates = set()
+        if blocked_dates is not None:
+            # FDORG windows span several days. Only dates containing this team's ID
+            # are withheld when the conflict can be attributed to a captured game.
+            dates = {
+                day
+                for game, day in league_games
+                if team_id in (str(game.home_provider_id), str(game.away_provider_id))
+            }
+        dates = dates or {day for _, day in league_games}
+        if not dates:
+            raise ValueError("无法确认杯赛身份冲突所影响的采集日期")
+        withheld.setdefault(league, set()).update(dates)
+        conflict.update(dates=sorted(dates), reason=CUP_IDENTITY_CONFLICT)
+    if blocked_dates is not None:
+        for league, dates in withheld.items():
+            blocked_dates.setdefault(league, set()).update(dates)
+    return [game for game, day in dated if day not in withheld.get(game.league, ())]
+
+
+def _resolve_fdorg_capture(database, aliases, capture, audit_dir, *, daily):
+    conflicts = []
+    resolved = resolve_cup_aliases(
+        "fdorg",
+        database,
+        aliases,
+        [capture],
+        audit_dir,
+        identity_conflicts=conflicts if daily else None,
+    )
+    games = capture["games"]
+    history = []
+    blocked_dates = {}
+    while conflicts:
+        games = _without_identity_conflicts(games, conflicts, blocked_dates=blocked_dates)
+        history.extend(conflicts)
+        conflicts = []
+        # Retain complete raw coverage and the excluded games as competing evidence;
+        # re-resolve with the original pre-window aliases after every new hold.
+        resolved = resolve_cup_aliases(
+            "fdorg",
+            database,
+            aliases,
+            [capture],
+            audit_dir,
+            identity_conflicts=conflicts,
+            blocked_dates=blocked_dates,
+        )
+    return resolved, games, history
+
+
 def fetch_fdorg(
     *,
     competition,
@@ -195,6 +256,7 @@ def fetch_fdorg(
     source = FootballDataOrg(store=RawStore(raw_root), competitions=competitions)
     totals = dict.fromkeys(COUNT_KEYS, 0)
     names, files = set(), []
+    identity_conflicts = []
     engine = get_engine(db)
     try:
         if replay_meta is not None:
@@ -244,22 +306,21 @@ def fetch_fdorg(
             seen = _capture_time(meta)
             games = source.parse(raw, **scope)
             init_db(engine)
+            conflicts = []
             if aliases_path is None and staged is None:
-                aliases = resolve_cup_aliases(
-                    "fdorg",
+                aliases, games, conflicts = _resolve_fdorg_capture(
                     engine.url.database,
                     aliases,
-                    [
-                        identity_capture(
-                            games,
-                            source.rejected,
-                            scope,
-                            raw,
-                            meta,
-                            path.with_suffix(path.suffix + ".meta.json"),
-                        )
-                    ],
+                    identity_capture(
+                        games,
+                        source.rejected,
+                        scope,
+                        raw,
+                        meta,
+                        path.with_suffix(path.suffix + ".meta.json"),
+                    ),
                     audit_dir,
+                    daily=days is not None,
                 )
             with session_scope(engine) as session:
                 session.connection().exec_driver_sql("BEGIN IMMEDIATE")
@@ -276,6 +337,9 @@ def fetch_fdorg(
                 Path(audit_dir) / "fdorg_unmatched_teams.csv", result["unmatched_names"], seen
             )
             names.update((n["league"], n["id"]) for n in result["unmatched_names"])
+            if conflicts:
+                result["identity_conflicts"] = conflicts
+                identity_conflicts.extend(conflicts)
             files.append(dict(scope=scope, raw_sha256=sha, seen_utc=seen.isoformat(), **result))
             LOG.info(
                 "FDORG %s 入库=%d linked_existing=%d linked_fd=%d 拒绝=%d 可疑=%d",
@@ -309,4 +373,6 @@ def fetch_fdorg(
         totals["unmatched_teams"],
         totals["assumed"],
     )
+    if identity_conflicts:
+        totals.update(status="partial", identity_conflicts=identity_conflicts)
     return dict(totals, files=files)

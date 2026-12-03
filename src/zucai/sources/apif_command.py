@@ -22,7 +22,12 @@ from zucai.sources.cup_identity import (
     needs_cup_union,
     resolve_cup_aliases,
 )
-from zucai.sources.fdorg_command import _capture_time, _unmatched_teams, _url_identity
+from zucai.sources.fdorg_command import (
+    _capture_time,
+    _unmatched_teams,
+    _url_identity,
+    _without_identity_conflicts,
+)
 from zucai.sources.football_data import CONFIG_ROOT, read_json
 
 LOG = logging.getLogger(__name__)
@@ -73,6 +78,7 @@ def fetch_apif(
     totals = dict.fromkeys(COUNT_KEYS, 0)
     names = set()
     files = []
+    identity_conflicts = []
     scopes = (
         [dict(league_id=league_id, season=s) for s in seasons]
         if seasons
@@ -126,6 +132,7 @@ def fetch_apif(
                 seen = _capture_time(meta)
                 games = source.parse(raw, **scope)
                 init_db(engine)
+                conflicts = []
                 if aliases_path is None and staged is None:
                     aliases = resolve_cup_aliases(
                         "apif",
@@ -144,7 +151,9 @@ def fetch_apif(
                         audit_dir,
                         exclusions=exclusions,
                         guard_rows=guard_rows,
+                        identity_conflicts=conflicts if date is not None else None,
                     )
+                games = _without_identity_conflicts(games, conflicts)
                 with session_scope(engine) as session:
                     session.connection().exec_driver_sql("BEGIN IMMEDIATE")
                     result = import_apif_games(
@@ -168,6 +177,9 @@ def fetch_apif(
                 for key in totals:
                     totals[key] += result[key]
                 names.update((n["league"], n["id"]) for n in result["unmatched_names"])
+                if conflicts:
+                    result["identity_conflicts"] = conflicts
+                    identity_conflicts.extend(conflicts)
                 files.append(
                     dict(
                         scope=scope, page=page, raw_sha256=sha, seen_utc=seen.isoformat(), **result
@@ -207,4 +219,6 @@ def fetch_apif(
                 )
             ),
         )
+    if identity_conflicts:
+        totals.update(status="partial", identity_conflicts=identity_conflicts)
     return dict(totals, files=files)
