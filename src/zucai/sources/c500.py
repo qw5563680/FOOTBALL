@@ -280,6 +280,7 @@ class C500FixtureBridge(Source[dict]):
     name = "c500-sfc-bridge"
 
     def __init__(self, store=None, session=None):
+        self.skipped_match_nums: list[str] = []
         self.store = store if store is not None else RawStore()
         self.session = session if session is not None else make_session()
         self.limiter = RateLimiter(1)
@@ -294,6 +295,7 @@ class C500FixtureBridge(Source[dict]):
         return path
 
     def parse(self, raw: bytes) -> list[dict]:
+        self.skipped_match_nums = []
         # Ads can contain non-GB bytes. Reject replacement characters in consumed
         # identity fields, while ignoring unrelated ad content.
         doc = html.fromstring(raw.decode("gb18030", errors="replace"))
@@ -301,7 +303,7 @@ class C500FixtureBridge(Source[dict]):
             raise ValueError("500比赛ID对照页不完整")
         out = []
         unbridged = []
-        for row in doc.xpath("//tr[@data-fixtureid and @data-id]"):
+        for row in doc.xpath("//tr[@data-id and (@data-fixtureid or @data-matchnum)]"):
             values = {
                 key: row.get(attr, "")
                 for key, attr in {
@@ -318,14 +320,10 @@ class C500FixtureBridge(Source[dict]):
             if not values["jc_id"].isdigit() or int(values["jc_id"]) <= 0:
                 continue
             provider_ids = [values[k] for k in ("fixture_id", "home_id", "away_id")]
-            if not any(provider_ids):
-                # Observed 2026-11-05: rows whose sale has closed (data-isend="1") stay
-                # on the page with every provider ID blank. They cannot bridge anything,
-                # so skip them instead of failing the whole issue collection.
+            if any(not value.isdecimal() or int(value) <= 0 for value in provider_ids):
+                # Closed rows may have blank IDs and on-sale rows can have sentinel -1.
                 unbridged.append(values["jc_num"] or values["jc_id"])
                 continue
-            if any(not v.isdigit() or int(v) <= 0 for v in provider_ids):
-                raise ValueError("比赛ID对照缺少球队ID")
             if any(not values[k] or "\ufffd" in values[k] for k in ("home", "away", "league")):
                 raise ValueError("比赛ID对照身份缺失或解码失败")
             values["kickoff_utc"] = beijing_kickoff(
@@ -341,8 +339,9 @@ class C500FixtureBridge(Source[dict]):
             raise ValueError("比赛ID对照页没有任何带球队ID的场次")
         if unbridged:
             LOGGER.warning(
-                "比赛ID对照跳过%d场无球队ID的场次：%s", len(unbridged), "、".join(unbridged)
+                "比赛ID对照跳过%d场缺少有效编号的场次：%s", len(unbridged), "、".join(unbridged)
             )
+        self.skipped_match_nums = unbridged
         return out
 
 

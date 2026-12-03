@@ -1032,7 +1032,7 @@ def _collect_500_bridge(source, *, jc_root=None):
             observed_utc=meta["fetched_at_utc"],
             raw_sha256=raw_sha256,
         )
-    return bridges, _sequence_time(meta)
+    return bridges, _sequence_time(meta), bridge_source.skipped_match_nums
 
 
 def collect_current_sfc(db, *, previous_schedule=None, previous_pending=(), jc_root=None):
@@ -1168,10 +1168,9 @@ def collect_current_sfc(db, *, previous_schedule=None, previous_pending=(), jc_r
         if root:
             result["requests"] += int(jc_root is None or not jc_root.attempted)
             try:
-                if jc_root is None:
-                    bridges, bridge_observed = _collect_500_bridge(source)
-                else:
-                    bridges, bridge_observed = _collect_500_bridge(source, jc_root=jc_root)
+                bridges, bridge_observed, skipped = _collect_500_bridge(source, jc_root=jc_root)
+                if skipped:
+                    result["bridge_skipped_match_nums"] = skipped
             except _SOURCE_ERRORS as exc:
                 if not backup:
                     raise

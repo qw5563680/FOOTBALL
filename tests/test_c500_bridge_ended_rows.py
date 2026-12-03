@@ -31,15 +31,55 @@ def test_rows_without_any_provider_id_are_skipped_not_fatal(caplog):
     assert "跳过1场" in caplog.text and "周四002" in caplog.text
 
 
-def test_partial_provider_ids_still_reject_the_page():
-    partial = ENDED.replace('data-fixtureid=""', 'data-fixtureid="1420000"')
-    with pytest.raises(ValueError, match="缺少球队ID"):
-        C500FixtureBridge().parse(page(partial))
+@pytest.mark.parametrize(
+    "fixture_id,home_id,away_id",
+    [
+        ("", "", ""),
+        ("-1", "", ""),
+        ("1420000", "", ""),
+        ("1420000", "1", "0"),
+        ("1420000", "¹", "2"),
+        (None, "1", "2"),
+    ],
+)
+def test_bad_provider_ids_only_skip_the_affected_row(fixture_id, home_id, away_id):
+    row = ENDED
+    for attr, value in (("fixtureid", fixture_id), ("homeid", home_id), ("awayid", away_id)):
+        row = row.replace(f'data-{attr}=""', f'data-{attr}="{value}"' if value is not None else "")
+    source = C500FixtureBridge()
+    baseline = source.parse(RAW)
+    assert source.parse(page(row)) == baseline
+    assert source.skipped_match_nums == ["周四002"]
+    assert source.parse(RAW) == baseline
+    assert source.skipped_match_nums == []
 
 
-def test_page_with_only_ended_rows_is_rejected():
+@pytest.mark.parametrize("fixture_id", ["", "-1", "1420000"])
+def test_page_with_only_unusable_rows_is_rejected(fixture_id):
     text = RAW.decode("gb18030")
     head, _ = text.split("<tr", 1)
-    body = (head + ENDED + "</tbody></table></body></html>").encode("gb18030")
-    with pytest.raises(ValueError, match="没有任何带球队ID"):
+    row = ENDED.replace('data-fixtureid=""', f'data-fixtureid="{fixture_id}"')
+    body = (head + row + "</tbody></table></body></html>").encode("gb18030")
+    with pytest.raises(ValueError, match="^比赛ID对照页没有任何带球队ID的场次$"):
         C500FixtureBridge().parse(body)
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("missing_header", "500比赛ID对照页不完整"),
+        ("duplicate", "比赛ID对照重复，不能自动匹配"),
+        ("decoding", "比赛ID对照身份缺失或解码失败"),
+    ],
+)
+def test_invalid_page_still_fails(case, message):
+    if case == "missing_header":
+        raw = RAW.replace(b"betTbThead", b"x")
+    elif case == "duplicate":
+        head, rows = RAW.split(b"<tr", 1)
+        first_row = rows.split(b"</tr>", 1)[0]
+        raw = head + b"<tr" + first_row + b"</tr><tr" + rows
+    else:
+        raw = RAW.replace(b'data-homesxname="', b'data-homesxname="\xff', 1)
+    with pytest.raises(ValueError, match=f"^{message}$"):
+        C500FixtureBridge().parse(raw)

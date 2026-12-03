@@ -63,7 +63,8 @@ def test_sfc_bridge_and_jc_fallback_use_one_capture(tmp_path):
     root = C500JcRoot()
     try:
         assert not root.attempted
-        bridges, observed = _collect_500_bridge(source, jc_root=root)
+        bridges, observed, skipped = _collect_500_bridge(source, jc_root=root)
+        assert skipped == []
         captured, meta = root.snapshot()
         assert root.attempted and len(responses.calls) == 1
         assert responses.calls[0].request.url == URL

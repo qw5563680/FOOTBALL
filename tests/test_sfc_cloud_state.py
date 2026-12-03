@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from zucai.cloud_feeds import export_feeds, restore_feeds
 from zucai.db import get_engine, init_db, session_scope
 from zucai.models import Match, SfcIssue, SfcIssueMatch, Team
-from zucai.sources.c500 import URL, C500FixtureBridge, C500Sfc
+from zucai.sources.c500 import URL, C500FixtureBridge, C500JcRoot, C500Sfc
 from zucai.sources.sfc import collect_current_sfc, ingest_issue
 
 pytestmark = pytest.mark.usefixtures("sfc_fixture_clock")
@@ -90,7 +90,9 @@ def test_current_two_requests_and_audit_dedup(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     responses.add(responses.GET, C500Sfc.url, body=RAW, status=200)
     responses.add(responses.GET, URL, body=BRIDGE_RAW, status=200)
-    assert collect_current_sfc(path)["status"] == "complete"
+    result = collect_current_sfc(path)
+    assert result["status"] == "complete"
+    assert "bridge_skipped_match_nums" not in result
     responses.add(responses.GET, C500Sfc.url, body=RAW + b" ", status=200)
     assert collect_current_sfc(path)["status"] == "complete"
     assert [c.request.url for c in responses.calls] == [C500Sfc.url, URL] * 2
@@ -99,6 +101,38 @@ def test_current_two_requests_and_audit_dedup(tmp_path, monkeypatch):
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT count(*) FROM teams").fetchone()[0] == 0
         assert db.execute("SELECT count(*) FROM matches").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("share_root", [False, True])
+@responses.activate
+def test_archived_bridge_skips_one_row_and_records_it(tmp_path, monkeypatch, share_root):
+    # The Dec 2 bridge and the existing 26156 lineup fixture are separate inputs.
+    bridge_page = (
+        Path(__file__).parents[1] / "data/fixtures/t125/jczq_bridge_20261202_cropped.html"
+    ).read_bytes()
+    bridge = C500FixtureBridge()
+    matches = bridge.parse(bridge_page)
+    assert len(matches) == 10
+    assert all(match["jc_id"] != "jc:2043200" for match in matches)
+    assert bridge.skipped_match_nums == ["周四003"]
+
+    path, engine = database(tmp_path)
+    engine.dispose()
+    monkeypatch.chdir(tmp_path)
+    responses.get(C500Sfc.url, body=RAW)
+    responses.get(URL, body=bridge_page)
+    result = collect_current_sfc(path, jc_root=C500JcRoot() if share_root else None)
+    assert result["status"] == "complete"
+    assert result["bridge_skipped_match_nums"] == ["周四003"]
+    assert "bridge_error" not in result
+    assert [call.request.url for call in responses.calls] == [C500Sfc.url, URL]
+
+    archive = tmp_path / "archive"
+    meta = export_feeds(path, archive, date(2026, 11, 1), "test", collection={"sfc": result})
+    assert meta["collection"]["sfc"]["bridge_skipped_match_nums"] == ["周四003"]
+    assert "state/sfc/26156.json" in meta["files"]
+    issue = json.loads((archive / "state/sfc/26156.json").read_bytes())["issue"]
+    assert [row["seq"] for row in issue["snapshot"]] == list(range(1, 15))
 
 
 @pytest.mark.parametrize("canonical_label", [False, True])
