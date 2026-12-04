@@ -35,6 +35,8 @@ ALLOWED_LEAGUES = frozenset(
 )
 INJURY_LEAGUES = {39, 140, 135, 78, 61, 88, 119, 113, 103, 253, 188}
 DETAILS = ("statistics", "events", "lineups", "players")
+PEOPLE_ENDPOINTS = ("coachs", "transfers", "players/squads")
+PEOPLE_PROBE_LIMIT = 38
 
 
 class StatsStopped(ValueError):
@@ -46,8 +48,9 @@ class LineupWindowMissed(ValueError):
 
 
 class MinutePacer:
-    def __init__(self, now, sleep):
+    def __init__(self, now, sleep, *, minimum_seconds=1):
         self.now, self.sleep = now, sleep
+        self.minimum = timedelta(seconds=minimum_seconds)
         self.last = None
         self.next_minute = None
         self.preflight = None
@@ -55,7 +58,7 @@ class MinutePacer:
     def wait(self):
         now = self.now()
         due = max(
-            self.last + timedelta(seconds=1) if self.last else now,
+            self.last + self.minimum if self.last else now,
             self.next_minute or now,
         )
         if due > now:
@@ -77,20 +80,48 @@ class MinutePacer:
 
 
 class StatsClient(ApiFootball):
-    def __init__(self, *, max_requests=7000, daily_reserve=300, now=None, sleep=None, **kwargs):
+    def __init__(
+        self,
+        *,
+        max_requests=7000,
+        daily_reserve=300,
+        now=None,
+        sleep=None,
+        people_probe=False,
+        **kwargs,
+    ):
         if type(max_requests) is not int or not 1 <= max_requests <= 7000:
             raise ValueError("max_requests 必须为 1–7000")
         if type(daily_reserve) is not int or daily_reserve < 300:
             raise ValueError("日常预留至少 300")
+        if people_probe:
+            from zucai.cloud_probe import require_probe_actions
+
+            require_probe_actions()
         super().__init__(**kwargs)
         self.now = now or (lambda: datetime.now(UTC))
         self.quota.now = self.now
-        self.limiter = MinutePacer(self.now, sleep or time.sleep)
-        self.max_requests = max_requests
+        self.limiter = MinutePacer(
+            self.now, sleep or time.sleep, minimum_seconds=6.1 if people_probe else 1
+        )
+        self.max_requests = min(max_requests, PEOPLE_PROBE_LIMIT) if people_probe else max_requests
         self.daily_reserve = daily_reserve
+        self.people_probe = people_probe
         self.stopped = None
         self.last_http = None
         self.session.hooks.setdefault("response", []).append(self._observe_response)
+
+    def fetch_people(self, endpoint, *, team_id):
+        if not self.people_probe or endpoint not in PEOPLE_ENDPOINTS or type(team_id) is not int:
+            raise ValueError("教练、转会及球队名单仅允许在 people probe 中请求")
+        if team_id < 1:
+            raise ValueError("people probe 球队编号须为正整数")
+        if self.stopped or self.request_count >= self.max_requests:
+            raise StatsStopped(self.stopped or "已达 people probe 请求上限")
+        return self._request(
+            API + "/" + endpoint + "?" + urlencode({"team": team_id}),
+            name="people-" + endpoint.replace("/", "-"),
+        )
 
     def _observe_response(self, response, *args, **kwargs):
         # Observe transport status even when HTML/unsafe JSON cannot be archived.

@@ -618,6 +618,7 @@ Actions → **Run workflow** 选择代码分支后使用以下参数（`days` �
 `seasons` 供赛季 probe（留空用 `2021-2026`）及 identity（留空用 `2025,2026`；
 显式给出时允许 2021–2026，一请求一季）；
 `probe_kind=leagues` 只查元数据，不接收年份；`from_season` / `to_season` 仅供 backfill，含首尾。
+教练、转会和球队名单的只读探测由审查者在 Football cloud feeds 选择 `operation=probe`、`options={"probe_kind":"people"}`，`leagues` 和 `seasons` 留空。
 
 T30 的 `probe_kind=stats` 只在手动 Actions 中探测逐场技术统计、事件、阵容、球员与伤停。
 默认联赛为七个桥接联赛、十一采集联赛和欧冠 2（欧冠只请求元数据）；默认年份 `2022,2024,2026`。
