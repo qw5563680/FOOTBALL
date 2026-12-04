@@ -12,7 +12,7 @@ from test_stats_workflow import condition, evaluate, jobs, script, step
 from zucai.schedule_gate import decide_early_run
 
 EARLY = "40 7 * * *"
-FOLLOWUPS = {"sporttery", "predict", "scoreboard", "digest"}
+FOLLOWUPS = {"sporttery", "web-facts", "predict", "scoreboard", "digest"}
 
 
 def run_job_conditions(
@@ -26,7 +26,9 @@ def run_job_conditions(
         "apis",
         "stats-backfill",
         "sporttery",
+        "web-facts",
         "predict",
+        "web-research",
         "scoreboard",
         "digest",
     ):

@@ -66,7 +66,8 @@ def test_daily_on_legacy_tag_still_collects_and_publishes_apis(ref):
     mode = re.search(r"FEED_MODE: \$\{\{ (.*?) \}\}", WORKFLOW.read_text()).group(1)
     assert evaluate(mode, **context) == "apis"
     results = run_job_conditions(cron="", **context)
-    assert all(results[name] == "success" for name in CHAIN)
+    assert all(results[name] == "success" for name in CHAIN - {"web-facts"})
+    assert results["web-facts"] == ("success" if ref == "main" else "skipped")
 
 
 def expression(value, name):
@@ -123,7 +124,7 @@ def test_daily_summary_header_in_every_active_job_including_gate_only_skip(tmp_p
     context = daily(**{"inputs.gate": gate})
     flag = evaluate(expression(workflow, "ZUCAI_DAILY_GATE"), **context)
     assert flag == str(gate).lower()
-    for name in CHAIN | {"schedule-gate"}:
+    for name in (CHAIN - {"web-facts"}) | {"schedule-gate"}:
         job = jobs()[name]
         header = step("Identify manual daily chain", job).split("\n      - ", 1)[0]
         assert evaluate(condition(header), **context)
@@ -149,7 +150,7 @@ def test_daily_preserves_failure_guards_status_arguments_and_run_provenance():
     job = jobs()["predict"]
     assert "needs.apis.result != 'failure'" in condition(job)
     assert "!cancelled()" in condition(job)
-    assert "needs: [schedule-gate, apis, sporttery]" in job
+    assert "needs: [schedule-gate, apis, sporttery, web-facts]" in job
     prediction = step("Train configured leagues", job)
     assert "SPORTTERY_STATUS: ${{ needs.sporttery.result }}" in prediction
     assert '--sporttery-status "$SPORTTERY_STATUS"' in prediction
