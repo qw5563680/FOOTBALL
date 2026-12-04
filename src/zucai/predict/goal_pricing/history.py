@@ -1,0 +1,624 @@
+"""Cutoff-scoped score, team-stat, event and coach views for T142."""
+
+import re
+import sqlite3
+from bisect import bisect_left, insort
+from collections import defaultdict
+from dataclasses import dataclass
+from functools import lru_cache
+from math import isfinite
+from pathlib import Path
+
+import pandas as pd
+from sqlalchemy import create_engine, inspect, select
+from sqlalchemy.orm import Session
+
+from zucai.cross_day_decisions import load_decisions
+from zucai.models import Match, MatchEvent, MatchLineup, MatchStat, Result, Team
+from zucai.predict import availability
+from zucai.predict.base import availability_sources, utc
+from zucai.predict.pooled import SOURCES, _known_training_history, source_eligible_history
+from zucai.predict.seasons import season_bounds, season_for
+from zucai.predict.training_sources import actual_result_leagues
+from zucai.result_source_identity import load_result_identities
+from zucai.result_source_links import load_result_links
+from zucai.source_result_quarantine import exclude_pending_fd_overlaps, pending_fd_identity_overlaps
+from zucai.sources.fd_apif_counterpart import read_archive_training_claims
+from zucai.stats_match_identity import matches_provider_fixture
+
+CONSERVATIVE = "conservative"
+THREE_HOURS = "three_hours"
+POLICIES = (CONSERVATIVE, THREE_HOURS)
+_SIDES = ("home", "away")
+_SOURCE_RANK = {source: rank for rank, source in enumerate(SOURCES)}
+_7_DAYS = pd.Timedelta(days=7)
+_14_DAYS = pd.Timedelta(days=14)
+_3_HOURS = pd.Timedelta(hours=3)
+_FIXTURE_FIELDS = (
+    "match_id",
+    "member_ids",
+    "source",
+    "league",
+    "kickoff_utc",
+    "home_id",
+    "away_id",
+    "home",
+    "away",
+)
+
+
+def _check_policy(policy):
+    if policy not in POLICIES:
+        raise ValueError("未知的进球定价技术资料可知时间口径")
+
+
+def effective_technical_time(kickoff, captured, available, basis, *, policy=CONSERVATIVE):
+    """A later capture may carry a historical assumed clock; exactly seven days does not."""
+    _check_policy(policy)
+    kickoff, captured = utc(kickoff), utc(captured)
+    if basis not in ("backfilled", "captured"):
+        return None
+    if basis == "backfilled" or captured - kickoff > _7_DAYS:
+        return (
+            kickoff + _3_HOURS
+            if policy == THREE_HOURS
+            else kickoff.normalize() + pd.Timedelta(days=7 - kickoff.weekday(), hours=12)
+        )
+    return max(captured, utc(available)) if available is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class _Observation:
+    captured: pd.Timestamp
+    version: int
+    provider: str
+    fixture_id: str
+    key: str
+    side: str
+    value: object
+    conservative: pd.Timestamp | None
+    three_hours: pd.Timestamp | None
+
+
+def _read_fixtures(session):
+    matches = {}
+    query = select(
+        Match.match_id,
+        Match.source,
+        Match.league,
+        Match.home_team_id,
+        Match.away_team_id,
+        Match.kickoff_utc,
+        Match.counterpart_id,
+        Match.result_checked_utc,
+    )
+    for row in session.execute(query):
+        matches[row.match_id] = dict(
+            match_id=row.match_id,
+            source=row.source,
+            league=row.league,
+            home_id=row.home_team_id,
+            away_id=row.away_team_id,
+            kickoff_utc=utc(row.kickoff_utc),
+            counterpart_id=row.counterpart_id,
+            result_checked_utc=row.result_checked_utc,
+        )
+    return matches
+
+
+def _read_results(session, fixtures, links):
+    fields = (
+        "home_goals",
+        "away_goals",
+        "ht_home_goals",
+        "ht_away_goals",
+        "available_utc",
+        "available_source",
+    )
+    rows = session.execute(
+        select(Result.match_id, *(getattr(Result, key) for key in fields))
+        .join(Match, Match.match_id == Result.match_id)
+        .where(Match.status == "finished")
+        .order_by(Match.kickoff_utc, Match.match_id)
+    )
+    frame = pd.DataFrame(
+        {**fixtures[row.match_id], **{key: getattr(row, key) for key in fields}} for row in rows
+    )
+    if frame.empty:
+        return frame
+    for name in ("kickoff_utc", "available_utc"):
+        frame[name] = pd.to_datetime(frame[name], utc=True, format="ISO8601")
+    for name in ("ht_home_goals", "ht_away_goals"):
+        frame[name] = frame[name].astype("Int64")
+    frame["available_source"] = availability_sources(frame)
+
+    needs_proof = frame.league.isin(actual_result_leagues()) & frame.source.isin(("apif", "fdorg"))
+    if not needs_proof.any():
+        return frame
+    identities = load_result_identities(session)
+    aliases = dict(session.execute(select(Team.id, Team.aliases)).all())
+
+    def provider_identity_verified(row):
+        pattern = re.compile(rf"{re.escape(row.source)}:{re.escape(row.league)}:team:[1-9][0-9]*")
+        return all(
+            sum(bool(pattern.fullmatch(alias)) for alias in aliases[team]) == 1
+            for team in (row.home_id, row.away_id)
+        )
+
+    frame["identity_verified_utc"] = frame.match_id.map(identities)
+    frame["provider_identity_verified"] = False
+    frame.loc[needs_proof, "provider_identity_verified"] = [
+        provider_identity_verified(row) for row in frame.loc[needs_proof].itertuples()
+    ]
+    frame.attrs["pending_fd_identity_overlaps"] = pending_fd_identity_overlaps(
+        session, frame, identities, links
+    )
+    frame.attrs["cross_day_decisions"] = load_decisions(session)
+    return source_eligible_history(frame)
+
+
+def _read_links(session, fixtures):
+    # Keep each proof's original time, as verified_match_groups does on the live path.
+    timed = [(left, right, utc(seen)) for left, right, seen in load_result_links(session)]
+    dated_pairs = {frozenset((left, right)) for left, right, _ in timed}
+    verified_fd = {
+        frozenset((apif, fd))
+        for apif, fd, failure in read_archive_training_claims(session)
+        if failure is None
+    }
+    needs_dated = actual_result_leagues()
+    legacy = set()
+    for left, match in fixtures.items():
+        right = match["counterpart_id"]
+        if right not in fixtures or frozenset((left, right)) in dated_pairs:
+            continue
+        other = fixtures[right]
+        sources = {match["source"], other["source"]}
+        old_pair = sources in ({"jc", "fd"}, {"jc", "fdorg"}) or (
+            sources == {"apif", "fd"} and frozenset((left, right)) in verified_fd
+        )
+        if (
+            old_pair
+            and (sources == {"jc", "fd"} or match["league"] not in needs_dated)
+            and all(match[key] == other[key] for key in ("league", "home_id", "away_id"))
+            and abs(match["kickoff_utc"] - other["kickoff_utc"]) <= _3_HOURS
+        ):
+            legacy.add(tuple(sorted((left, right))))
+    return [(left, right, None) for left, right in sorted(legacy)] + timed
+
+
+def _groups(fixtures, links, cutoff):
+    groups = {}
+    for left, right, known in links:
+        if (
+            known is not None
+            and known >= cutoff
+            or fixtures[left]["kickoff_utc"] >= cutoff
+            or fixtures[right]["kickoff_utc"] >= cutoff
+        ):
+            continue
+        joined = groups.get(left, (left,)) + groups.get(right, (right,))
+        members = tuple(sorted(set(joined)))
+        if len({fixtures[key]["source"] for key in members}) != len(members):
+            raise ValueError("进球定价同场证据含同来源的多个比赛")
+        for key in members:
+            groups[key] = members
+    return groups
+
+
+def _stat_value(row):
+    if row.value is None or not isfinite(row.value) or row.value < 0:
+        return None
+    return row.stat_key, float(row.value)
+
+
+def _event_value(row):
+    return row.event_type, row.detail or "", row.elapsed, row.extra
+
+
+def _coach_value(row):
+    coach = row.value.get("coach") if isinstance(row.value, dict) else None
+    coach_id = coach.get("id") if isinstance(coach, dict) else None
+    return coach_id if type(coach_id) is int and coach_id > 0 else None
+
+
+def _read_observations(session, fixtures, model, columns, decode, *conditions):
+    by_match = defaultdict(list)
+    if not inspect(session.connection()).has_table(model.__tablename__):
+        return by_match
+    query = select(
+        model.match_id,
+        model.team_id,
+        model.side,
+        model.captured_utc,
+        model.available_utc,
+        model.availability_basis,
+        model.version,
+        model.provider,
+        model.provider_fixture_id,
+        model.record_key,
+        *columns,
+    ).where(model.eligible_90.is_(True), model.extra_time_included.is_(False), *conditions)
+    for row in session.execute(query):
+        match = fixtures[row.match_id]
+        if row.team_id != match[f"{row.side}_id"]:
+            continue
+        kickoff, captured = match["kickoff_utc"], utc(row.captured_utc)
+        # Team lineups may genuinely have been observed before kickoff.
+        if model is not MatchLineup and captured <= kickoff:
+            continue
+        value = decode(row)
+        if value is None:
+            continue
+        assumption = dict(
+            kickoff=kickoff,
+            captured=captured,
+            available=row.available_utc,
+            basis=row.availability_basis,
+        )
+        by_match[row.match_id].append(
+            _Observation(
+                captured=captured,
+                version=row.version,
+                provider=row.provider,
+                fixture_id=row.provider_fixture_id,
+                key=row.record_key,
+                side=row.side,
+                value=value,
+                conservative=effective_technical_time(**assumption),
+                three_hours=effective_technical_time(**assumption, policy=THREE_HOURS),
+            )
+        )
+    return by_match
+
+
+def _latest(by_match, members, cutoff, policy):
+    selected = {}
+    for key in members:
+        for item in by_match.get(key, ()):
+            known = getattr(item, policy)
+            if known is None or known >= cutoff:
+                continue
+            if item.provider == "apif" and not matches_provider_fixture(members, item.fixture_id):
+                continue
+            logical_key = item.provider, item.fixture_id, item.key
+            previous = selected.get(logical_key)
+            if previous is None or (item.version, item.captured) > (
+                previous[0].version,
+                previous[0].captured,
+            ):
+                selected[logical_key] = (item, known)
+    return tuple(selected[key] for key in sorted(selected))
+
+
+def _stat_tier(provider, statistics):
+    if not statistics:
+        return "none"
+    if provider == "fd":
+        return "fd"
+    return "xg" if "expected_goals" in statistics else "api"
+
+
+def _select_provider(rows):
+    providers = defaultdict(set)
+    for item, _ in rows:
+        providers[item.provider].add(item.fixture_id)
+    for provider in ("apif", "fd"):
+        if len(providers[provider]) == 1:
+            return tuple((item, known) for item, known in rows if item.provider == provider)
+    return ()
+
+
+def _events_by_side(rows):
+    if not rows:
+        return {side: {} for side in _SIDES}
+    sides = {}
+    for side in _SIDES:
+        penalties = own_goals = 0
+        red_minutes = []
+        unknown_red_time = False
+        for item, _ in rows:
+            if item.side != side:
+                continue
+            kind, detail, elapsed, extra = item.value
+            detail = detail.casefold()
+            penalties += kind == "Goal" and detail == "penalty"
+            own_goals += kind == "Goal" and detail == "own goal"
+            if kind == "Card" and detail in ("red card", "second yellow card", "yellow red card"):
+                if elapsed is None:
+                    unknown_red_time = True
+                else:
+                    red_minutes.append(elapsed + (extra or 0))
+        sides[side] = dict(
+            penalties=penalties,
+            own_goals=own_goals,
+            red_minutes=tuple(sorted(red_minutes)),
+            red_fraction=None if unknown_red_time else (90 - min((90, *red_minutes))) / 90,
+        )
+    return sides
+
+
+@lru_cache(maxsize=8192)
+def _season_start(kickoff_day, league):
+    return season_bounds(season_for(kickoff_day, league), league)[0]
+
+
+class _Schedule:
+    """Materialize prior appearances as they became available, in chronological query order."""
+
+    def __init__(self, rows):
+        self._played_queue = iter(sorted(rows, key=lambda row: row["available_utc"]))
+        self._played_next = next(self._played_queue, None)
+        coaches = []
+        for row in rows:
+            for side in _SIDES:
+                coach = row.get(f"{side}_coach_id")
+                if coach is not None:
+                    known = max(row["available_utc"], row[f"{side}_coach_available_utc"])
+                    coaches.append((known, row["kickoff_utc"], row[f"{side}_id"], coach))
+        self._coach_queue = iter(sorted(coaches))
+        self._coach_next = next(self._coach_queue, None)
+        self._played = defaultdict(list)
+        self._coaches = defaultdict(list)
+
+    def advance(self, cutoff):
+        while self._played_next is not None and self._played_next["available_utc"] < cutoff:
+            row = self._played_next
+            for side in _SIDES:
+                insort(self._played[row[f"{side}_id"]], row["kickoff_utc"])
+            self._played_next = next(self._played_queue, None)
+        while self._coach_next is not None and self._coach_next[0] < cutoff:
+            _, kickoff, team, coach = self._coach_next
+            insort(self._coaches[team], (kickoff, coach))
+            self._coach_next = next(self._coach_queue, None)
+
+    def context(self, row, side):
+        kickoff = row["kickoff_utc"]
+        team = row[f"{side}_id"]
+        played = self._played.get(team, ())
+        start = _season_start(kickoff.normalize(), row["league"])
+        coaches = self._coaches.get(team, ())
+        new = False
+        if coaches:
+            since, latest = coaches[-1]
+            for date, coach in reversed(coaches[:-1]):
+                if coach != latest:
+                    # Match with the newly observed coach is its first appearance.
+                    new = len(played) - bisect_left(played, since) < 5
+                    break
+                since = date
+        return dict(
+            rest_days=(kickoff - played[-1]).total_seconds() / 86400 if played else None,
+            recent14=len(played) - bisect_left(played, kickoff - _14_DAYS),
+            season_games=len(played) - bisect_left(played, start),
+            new_coach_first_five=new,
+        )
+
+
+class HistoryCorpus:
+    """One offline archive scan with independent training and target-time views."""
+
+    def __init__(self, session):
+        fixtures = _read_fixtures(session)
+        team_names = dict(session.execute(select(Team.id, Team.name)).all())
+        for fixture in fixtures.values():
+            for side in _SIDES:
+                fixture[side] = team_names[fixture[f"{side}_id"]]
+        self._fixtures = fixtures
+        self._links = _read_links(session, fixtures)
+        self._results = _read_results(session, fixtures, self._links)
+        self._statistics = _read_observations(
+            session,
+            fixtures,
+            MatchStat,
+            (MatchStat.stat_key, MatchStat.value),
+            _stat_value,
+            MatchStat.endpoint.in_(("csv", "statistics")),
+        )
+        self._events = _read_observations(
+            session,
+            fixtures,
+            MatchEvent,
+            (MatchEvent.event_type, MatchEvent.detail, MatchEvent.elapsed, MatchEvent.extra),
+            _event_value,
+            MatchEvent.endpoint == "events",
+        )
+        self._coaches = _read_observations(
+            session,
+            fixtures,
+            MatchLineup,
+            (MatchLineup.value,),
+            _coach_value,
+            MatchLineup.endpoint == "lineups",
+            MatchLineup.role == "team",
+        )
+
+    def _eligible_results(self, cutoff):
+        if self._results.empty:
+            return self._results
+        source = self._results
+        # T126 may be absent during development. The formal replay is gated upstream.
+        restore = getattr(availability, "restore_fd_counterpart_availability", None)
+        if restore is not None:
+            source = restore(source, cutoff)
+        return _known_training_history(source, cutoff)
+
+    def _known_results(self, cutoff):
+        visible = self._eligible_results(cutoff)
+        if visible.empty:
+            return []
+        groups = _groups(self._fixtures, self._links, cutoff)
+        if visible.attrs.get("pending_fd_identity_overlaps"):
+            representatives = {key: groups.get(key, (key,))[0] for key in visible.match_id}
+            visible = exclude_pending_fd_overlaps(visible, groups=representatives, as_of=cutoff)
+        available = defaultdict(list)
+        selected = []
+        for row in visible.to_dict("records"):
+            members = groups.get(row["match_id"], (row["match_id"],))
+            row["member_ids"] = members
+            if len(members) == 1:
+                selected.append(row)
+            else:
+                available[members].append(row)
+        for rows in available.values():
+            if (
+                not any(row["source"] in ("jc", "fd") for row in rows)
+                and len({(row["home_goals"], row["away_goals"]) for row in rows}) > 1
+            ):
+                # Same cutoff conflict policy as the formal reader for paired API labels.
+                continue
+            best = min(rows, key=lambda row: (_SOURCE_RANK.get(row["source"], 99), row["match_id"]))
+            selected.append(best)
+        selected.sort(key=lambda row: (row["kickoff_utc"], row["match_id"]))
+        return selected
+
+    def _add_technical(self, row, cutoff, policy):
+        members = row["member_ids"]
+        stats = _select_provider(_latest(self._statistics, members, cutoff, policy))
+        events = _select_provider(_latest(self._events, members, cutoff, policy))
+        coaches = _select_provider(_latest(self._coaches, members, cutoff, policy))
+        stat_provider = stats[0][0].provider if stats else None
+        events_by_side = _events_by_side(events)
+        statistics = {side: {} for side in _SIDES}
+        for item, _ in stats:
+            stat, value = item.value
+            statistics[item.side][stat] = value
+        tiers = []
+        for side in _SIDES:
+            tier = _stat_tier(stat_provider, statistics[side])
+            tiers.append(tier)
+            coach = max(
+                ((item, seen) for item, seen in coaches if item.side == side),
+                key=lambda pair: (pair[0].captured, pair[0].version),
+                default=None,
+            )
+            row[f"{side}_stats"] = statistics[side]
+            row[f"{side}_stat_tier"] = tier
+            row[f"{side}_events"] = events_by_side[side]
+            row[f"{side}_coach_id"] = coach[0].value if coach is not None else None
+            row[f"{side}_coach_available_utc"] = coach[1] if coach is not None else None
+        row["stat_tier"] = max(tiers, key=("none", "fd", "api", "xg").index)
+        row["technical_available_utc"] = max(
+            (seen for _, seen in (*stats, *events, *coaches)), default=None
+        )
+
+    def view(self, as_of, *, policy=CONSERVATIVE, with_schedule=True):
+        """One representative label per verified component, known strictly before as_of."""
+        _check_policy(policy)
+        cutoff = utc(as_of)
+        rows = self._known_results(cutoff)
+        for row in rows:
+            self._add_technical(row, cutoff, policy)
+        if not with_schedule:
+            return rows
+        schedule = _Schedule(rows)
+        for row in rows:
+            schedule.advance(row["kickoff_utc"])
+            for side in _SIDES:
+                row[f"{side}_context"] = schedule.context(row, side)
+        return rows
+
+    def matches(self, since, as_of, *, policy=CONSERVATIVE):
+        """Select scored fixtures for a replay horizon without using their labels in targets."""
+        _check_policy(policy)
+        lower, upper = utc(since), utc(as_of)
+        rows = [row for row in self._known_results(upper) if row["kickoff_utc"] >= lower]
+        for row in rows:
+            self._add_technical(row, upper, policy)
+        return rows
+
+    def truncated(self, as_of, *, policy=CONSERVATIVE):
+        """Drop records outside the policy's visible archive before recomputing a fit.
+
+        The immutable database stays untouched. A retained assumed observation
+        follows its effective cutoff clock, regardless of its archived fetch time.
+        """
+        _check_policy(policy)
+        cutoff = utc(as_of)
+        cropped = object.__new__(HistoryCorpus)
+        cropped._fixtures = {
+            key: dict(row) for key, row in self._fixtures.items() if row["kickoff_utc"] < cutoff
+        }
+        cropped._results = self._eligible_results(cutoff).copy(deep=True)
+        provenance = cropped._results.attrs
+        if provenance.get("pending_fd_identity_overlaps"):
+            retained = set(cropped._results.match_id)
+            provenance["pending_fd_identity_overlaps"] = [
+                row
+                for row in provenance["pending_fd_identity_overlaps"]
+                if row["match_id"] in retained and row["fd_candidate_id"] in retained
+            ]
+        if provenance.get("cross_day_decisions"):
+            provenance["cross_day_decisions"] = [
+                row
+                for row in provenance["cross_day_decisions"]
+                if utc(row["effective_utc"]) < cutoff
+            ]
+        cropped._links = [
+            (left, right, seen)
+            for left, right, seen in self._links
+            if left in cropped._fixtures
+            and right in cropped._fixtures
+            and (seen is None or seen < cutoff)
+        ]
+
+        def available_observations(by_match):
+            visible = {}
+            for key, rows in by_match.items():
+                if key not in cropped._fixtures:
+                    continue
+                selected = [
+                    row
+                    for row in rows
+                    if (seen := getattr(row, policy)) is not None and seen < cutoff
+                ]
+                if selected:
+                    visible[key] = selected
+            return visible
+
+        cropped._statistics = available_observations(self._statistics)
+        cropped._events = available_observations(self._events)
+        cropped._coaches = available_observations(self._coaches)
+        return cropped
+
+    def targets(self, as_of, fixtures, *, policy=CONSERVATIVE, history=None):
+        """Prepare only pregame identity and context using history known at each cutoff."""
+        _check_policy(policy)
+        at = utc(as_of)
+        known = self.view(at, policy=policy, with_schedule=False) if history is None else history
+        schedule = _Schedule(known)
+        entries = list(enumerate(fixtures))
+        targets = [None] * len(entries)
+        for index, row in sorted(entries, key=lambda pair: pair[1]["kickoff_utc"]):
+            target = {key: row[key] for key in _FIXTURE_FIELDS if key in row}
+            target["kickoff_utc"] = utc(target["kickoff_utc"])
+            schedule.advance(min(at, target["kickoff_utc"]))
+            for side in _SIDES:
+                target[f"{side}_context"] = schedule.context(target, side)
+            targets[index] = target
+        return targets
+
+
+def load_corpus(database):
+    """Open the existing archive as an immutable read-only SQLite file."""
+    path = Path(database).resolve(strict=True)
+    uri = path.as_uri() + "?mode=ro&immutable=1"
+    engine = create_engine("sqlite+pysqlite://", creator=lambda: sqlite3.connect(uri, uri=True))
+    try:
+        with Session(engine) as session:
+            session.connection().exec_driver_sql("PRAGMA query_only=ON")
+            return HistoryCorpus(session)
+    finally:
+        engine.dispose()
+
+
+def future_rows_used(rows, as_of):
+    """Count selected result rows with an effective clock outside the fit cutoff."""
+    cutoff = utc(as_of)
+    return sum(
+        any(
+            seen is not None and seen >= cutoff
+            for seen in (row["available_utc"], row.get("technical_available_utc"))
+        )
+        for row in rows
+    )
