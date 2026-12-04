@@ -100,6 +100,10 @@ def _run_files(run_id: str, run: dict) -> set[str]:
             if forecast["absences_path"] != f"{directory}/absences.json":
                 raise ValueError("赛前缺阵路径与北京日 / run ID 不符")
             files.add(forecast["absences_path"])
+        if "web_facts_path" in forecast:
+            if forecast["web_facts_path"] != f"{directory}/web_facts.json":
+                raise ValueError("联网记录清单路径与北京日 / run ID 不符")
+            files.add(forecast["web_facts_path"])
         if "parlay_path" in forecast:
             if forecast["parlay_path"] != f"{directory}/parlay_sd.json":
                 raise ValueError("复式预测路径与北京日 / run ID 不符")
@@ -120,8 +124,13 @@ def _run_files(run_id: str, run: dict) -> set[str]:
     return files
 
 
-def verify_forecasts(archive: Path, *, allow_unknown_odds_time: bool = False) -> dict | None:
-    """Verify bytes and frozen report evidence without loading executable model pickles."""
+def verify_forecasts(
+    archive: Path,
+    *,
+    allow_unknown_odds_time: bool = False,
+    require_web_facts_receipts: bool = False,
+) -> dict | None:
+    """Verify frozen evidence. Published-archive audits can additionally require receipts."""
     manifest_path = _path(archive, MANIFEST)
     if not manifest_path.exists():
         if any((archive / name).exists() for name in ("models", "forecasts")):
@@ -161,6 +170,17 @@ def verify_forecasts(archive: Path, *, allow_unknown_odds_time: bool = False) ->
                     raise ValueError("预测批次与清单不符")
                 if {m["league"]: m["model_version"] for m in batch["models"]} != successes:
                     raise ValueError("预测模型与本次训练结果不符")
+                if require_web_facts_receipts and "web_facts_path" in forecast:
+                    from zucai.forecast_publication import _validated_receipt
+
+                    path = forecast["web_facts_path"]
+                    if (
+                        _validated_receipt(
+                            archive, forecast, path, "web_facts_", manifest["files"][path]
+                        )
+                        is None
+                    ):
+                        raise ValueError(f"联网记录清单缺少有效发布回执：{path}")
             if "coverage_path" in run:
                 from zucai.forecast_coverage import read_coverage
 
@@ -223,21 +243,35 @@ def attach_absences(archive: Path, document: dict, run_id: str, day: str) -> dic
     """Register one optional attachment without changing the parent forecast files."""
     from zucai.absences import validate_apif_document
 
+    return _attach_forecast_file(archive, document, run_id, day, "absences", validate_apif_document)
+
+
+def attach_web_facts(archive: Path, document: dict, run_id: str, day: str) -> dict:
+    """Freeze pointers to the web evidence visible at the batch cutoff."""
+    from zucai.absences import validate_web_facts_attachment
+
+    return _attach_forecast_file(
+        archive, document, run_id, day, "web_facts", validate_web_facts_attachment
+    )
+
+
+def _attach_forecast_file(archive, document, run_id, day, stem, validate):
     manifest = verify_forecasts(archive)
     run = manifest["runs"][run_id]
     entry = run["forecasts"][day]
-    if "absences_path" in entry:
+    path_field = f"{stem}_path"
+    if path_field in entry:
         return run
     batch = load_batch(_path(archive, f"{entry['path']}/forecast.json"))
-    validate_apif_document(document, batch, run_id)
-    name = f"{entry['path']}/absences.json"
+    validate(document, batch, run_id)
+    name = f"{entry['path']}/{stem}.json"
     path = _path(archive, name)
     index = archive / MANIFEST
     before = index.read_bytes()
-    with TemporaryDirectory(prefix=".absences-", dir=path.parent) as temporary:
+    with TemporaryDirectory(prefix=f".{stem}-", dir=path.parent) as temporary:
         staged = Path(temporary) / path.name
         _write(staged, document)
-        entry["absences_path"] = name
+        entry[path_field] = name
         manifest["files"][name] = digest(staged)
         staged_index = Path(temporary) / MANIFEST
         _write(staged_index, manifest)

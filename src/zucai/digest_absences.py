@@ -3,7 +3,6 @@
 import hashlib
 import json
 import logging
-import re
 from collections import Counter
 from pathlib import Path
 from urllib.parse import quote
@@ -14,15 +13,15 @@ from zucai.absences import (
     NOT_MENTIONED,
     OTHER_SIDE_LISTED,
     SIDES,
+    select_web_document,
     trusted,
     validate_apif_document,
-    validate_web_document,
+    web_enable_time,
 )
 from zucai.digest_display import BEIJING, _day, _instant, _match, _text
 from zucai.forecast_archive import _path
 
 LOG = logging.getLogger(__name__)
-CONFIG = Path(__file__).resolve().parents[2] / "data" / "web_facts.json"
 _DEFAULT = object()
 REASONS = {
     "rows_restore_failed": "行表恢复失败",
@@ -65,16 +64,6 @@ def _reason(code):
     return "名单未通过采集证据检查"
 
 
-def _web_enable_time():
-    try:
-        config = json.loads(CONFIG.read_bytes())
-        if config["enabled"] is True:
-            return _instant(config["enabled_at_utc"])
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return None
-    return None
-
-
 def _json_bytes(archive, path):
     content = _path(archive, path).read_bytes()
     return json.loads(content), hashlib.sha256(content).hexdigest()
@@ -104,44 +93,6 @@ def _apif(archive, match, entry, publications, files, now, cache):
     except (OSError, TypeError, ValueError, KeyError, AttributeError, OverflowError):
         LOG.warning("接口缺阵冻结件无法读取")
         return None
-
-
-def _web(archive, match, enabled_at):
-    if enabled_at is None:
-        return None
-    match_id = match["match_id"]
-    if not re.fullmatch(r"jc:[0-9]+", match_id):
-        return None
-    component = match_id.replace(":", "-", 1)
-    directory = f"web_research/facts/{_day(match['kickoff_utc'])}/{component}"
-    as_of, kickoff = (_instant(match[key]) for key in ("as_of_utc", "kickoff_utc"))
-    choices = []
-    try:
-        paths = sorted(_path(archive, directory).glob("*.json"))
-    except (ValueError, OSError):
-        return None
-    for path in paths:
-        if path.name.endswith(".raw.json"):
-            continue
-        try:
-            relative = f"{directory}/{path.name}"
-            document, sha = _json_bytes(archive, relative)
-            document = validate_web_document(document)
-            if document is None or document["match_id"] != match_id:
-                continue
-            stamp = _instant(document["collected_utc"])
-            if (
-                not enabled_at < stamp < as_of
-                or _instant(document["kickoff_utc"]) != kickoff
-                or path.stem != document["run_id"]
-            ):
-                continue
-            choices.append((stamp, document["run_id"], document, relative, sha))
-        except (OSError, TypeError, ValueError, KeyError, AttributeError, OverflowError):
-            LOG.warning("联网缺阵冻结件无法读取")
-    if not choices:
-        return None
-    return max(choices, key=lambda item: item[:2])[2:]
 
 
 def _match_rows(latest, batches, publications, kickoffs, now, planned_days, spillover):
@@ -287,7 +238,7 @@ def section(
     archive = Path(archive)
     now = _instant(now)
     enabled = (
-        _web_enable_time()
+        web_enable_time()
         if web_enabled_at is _DEFAULT
         else (_instant(web_enabled_at) if web_enabled_at is not None else None)
     )
@@ -314,7 +265,13 @@ def section(
             now,
             cache,
         )
-        web = _web(archive, match, enabled)
+        try:
+            web, _ = select_web_document(
+                archive, match["match_id"], match["kickoff_utc"], match["as_of_utc"], enabled
+            )
+        except (ValueError, OSError):
+            LOG.warning("联网缺阵冻结件无法读取")
+            web = None
         for item in (apif, web):
             if item is not None:
                 hashes[item[1]] = item[2]
