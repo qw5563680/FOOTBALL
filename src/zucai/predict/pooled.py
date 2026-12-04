@@ -7,6 +7,7 @@ import pandas as pd
 from sqlalchemy import select
 
 from zucai.models import Match
+from zucai.predict.availability import FD_REPLAY_RESTORED, restore_fd_counterpart_availability
 from zucai.predict.base import utc
 from zucai.predict.national_teams import NATIONAL_TRAINING, select_senior_matches
 from zucai.predict.placeholder_overlaps import (
@@ -362,6 +363,7 @@ def select_training_history(frame, as_of):
     linked = frame.attrs.get("linked_source_selection", False)
     source = source_eligible_history(frame) if linked else frame
     groups = _linked_groups(source, as_of=cutoff) if linked else None
+    source = restore_fd_counterpart_availability(source, cutoff)
     eligible = _known_training_history(source, cutoff).copy()
     eligible.attrs.pop(PLACEHOLDER_OVERLAP_EXCLUSIONS, None)
     if linked:
@@ -416,20 +418,24 @@ def fitting_history(frame, as_of, *, pooled):
 
 def evaluation_history(frame, as_of):
     """One final label per entity, with unavailable entities still counted."""
+    cutoff = utc(as_of)
     if not frame.attrs.get("linked_source_selection"):
-        exclusions = placeholder_overlap_exclusions(_known_training_history(frame, utc(as_of)))
+        source = restore_fd_counterpart_availability(frame, cutoff)
+        exclusions = placeholder_overlap_exclusions(_known_training_history(source, cutoff))
         if exclusions:
-            withheld = frame.match_id.isin(row["match_id"] for row in exclusions)
-            return frame.assign(available_utc=frame.available_utc.mask(withheld))
-        return frame
+            withheld = source.match_id.isin(row["match_id"] for row in exclusions)
+            return source.assign(available_utc=source.available_utc.mask(withheld))
+        return source
 
     source = source_eligible_history(frame)
-    groups = _linked_groups(source, as_of=pd.Timestamp(as_of))
-    selected = select_training_history(frame, as_of)
+    groups = _linked_groups(source, as_of=cutoff)
+    selected = select_training_history(frame, cutoff)
     covered = {groups[key] for key in selected.match_id}
     missing = source.loc[~source.match_id.map(groups).isin(covered)].copy()
     missing = linked_representatives(missing, groups=groups)
     missing["available_utc"] = pd.NaT
+    if FD_REPLAY_RESTORED in selected:
+        missing[FD_REPLAY_RESTORED] = False
     result = pd.concat([selected, missing]).sort_values(["kickoff_utc", "match_id"])
     result.attrs = frame.attrs.copy()
     return result
