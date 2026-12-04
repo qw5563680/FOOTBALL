@@ -1,0 +1,582 @@
+"""Fit the score-only and technical-data stages of the offline goal model."""
+
+from collections import defaultdict
+from dataclasses import dataclass
+from math import log
+
+import numpy as np
+import pandas as pd
+from scipy.optimize import minimize
+from scipy.special import gammaln
+
+from zucai.predict.base import utc
+from zucai.predict.derive import crs, had, hafu, ttg
+from zucai.predict.hafu_share import share_from_rows, tiered_share
+from zucai.predict.seasons import season_bounds, season_for
+
+EARNED_FEATURES = (
+    "expected_goals",
+    "shots_on_target",
+    "shots_inside_box",
+    "shots",
+    "shots_outside_box",
+    "shots_blocked",
+    "corners",
+    "possession",
+    "pass_accuracy",
+    "penalty_goals",
+    "red_fraction",
+    "opponent_red_fraction",
+)
+STAT_TIERS = ("xg", "api", "fd")
+_SCORE_VALUES = np.arange(10)
+_LOG_FACTORIALS = gammaln(_SCORE_VALUES + 1)
+
+
+@dataclass(frozen=True)
+class Parameters:
+    half_life_days: float = 365
+    mix: float = 0.5
+    shrink: float = 0.3
+    season_discount: float = 1.0
+    coach_discount: float = 1.0
+
+    def __post_init__(self):
+        values = (
+            self.half_life_days,
+            self.mix,
+            self.shrink,
+            self.season_discount,
+            self.coach_discount,
+        )
+        if (
+            not np.isfinite(values).all()
+            or self.half_life_days <= 0
+            or self.shrink <= 0
+            or not 0 <= self.mix <= 1
+            or not 0 < self.season_discount <= 1
+            or not 0 < self.coach_discount <= 1
+        ):
+            raise ValueError("进球定价参数无效")
+
+
+def _finite(value):
+    if isinstance(value, (int, float, np.number)) and np.isfinite(value):
+        return float(value)
+    return np.nan
+
+
+@dataclass(frozen=True)
+class _Regression:
+    mean: np.ndarray
+    scale: np.ndarray
+    coefficients: np.ndarray
+
+    def linear(self, values):
+        centered = np.where(np.isfinite(values), values - self.mean, 0.0)
+        return self.coefficients[0] + (centered / self.scale) @ self.coefficients[1:]
+
+
+def _fit_poisson(features, targets, weights, offset):
+    """Fit an intercept and L2-regularized standardized coefficients (alpha=1)."""
+    observed = np.isfinite(features)
+    counts = observed.sum(axis=0).clip(min=1)
+    mean = np.where(observed, features, 0).sum(axis=0) / counts
+    centered = np.where(observed, features - mean, 0.0)
+    scale = np.sqrt((centered**2).sum(axis=0) / counts)
+    scale[scale <= 1e-12] = 1.0
+    standardized = centered / scale
+    weights = weights / weights.sum()
+    initial = np.zeros(features.shape[1] + 1)
+    initial[0] = np.clip(
+        log(max(1e-8, np.dot(weights, targets)) / (weights @ np.exp(offset))), -18, 5
+    )
+
+    def objective(coefficients):
+        slopes = coefficients[1:]
+        log_rates = offset + coefficients[0] + standardized @ slopes
+        rates = np.exp(log_rates)
+        residual = weights * (rates - targets)
+        loss = weights @ (rates - targets * log_rates) + 0.5 * (slopes @ slopes)
+        gradient = np.r_[residual.sum(), standardized.T @ residual + slopes]
+        return loss, gradient
+
+    result = minimize(
+        objective,
+        initial,
+        method="L-BFGS-B",
+        jac=True,
+        bounds=[(-18, 5), *([(-6, 6)] * features.shape[1])],
+    )
+    if not result.success or not np.isfinite(result.fun):
+        raise ValueError(f"正则泊松拟合失败：{result.message}")
+    return _Regression(mean, scale, result.x)
+
+
+def _side_features(row, side):
+    stats = row.get(f"{side}_stats") or {}
+    tier = row.get(f"{side}_stat_tier", row.get("stat_tier", "none"))
+    if not stats or tier not in STAT_TIERS:
+        return None
+    if tier == "xg" and not np.isfinite(_finite(stats.get("expected_goals"))):
+        tier = "api"
+    other = "away" if side == "home" else "home"
+    events = row.get(f"{side}_events") or {}
+    counterpart = row.get(f"{other}_events") or {}
+    return tier, [
+        *(_finite(stats.get(key)) for key in EARNED_FEATURES[:-3]),
+        _finite(events.get("penalties")),
+        _finite(events.get("red_fraction")),
+        _finite(counterpart.get("red_fraction")),
+    ]
+
+
+def _scores(rows):
+    return np.array([(r["home_goals"], r["away_goals"]) for r in rows], dtype=float).reshape(-1, 2)
+
+
+def _visible(rows, cutoff):
+    # A known kickoff alone never makes a score available.
+    return [
+        row
+        for row in rows
+        if pd.notna(row.get("available_utc"))
+        and utc(row["kickoff_utc"]) < utc(row["available_utc"]) < cutoff
+    ]
+
+
+@dataclass(frozen=True)
+class EarnedGoals:
+    regressions: dict
+    counts: dict
+
+    @property
+    def coefficients(self):
+        return {
+            tier: {
+                "n_sides": self.counts[tier],
+                "intercept": float(regression.coefficients[0]),
+                "standardized_coefficients": dict(
+                    zip(EARNED_FEATURES, regression.coefficients[1:].tolist(), strict=True)
+                ),
+            }
+            for tier, regression in self.regressions.items()
+        }
+
+    def targets(self, rows):
+        rows = list(rows)
+        expected = _scores(rows)
+        additions = defaultdict(list)
+        for index, row in enumerate(rows):
+            if row.get("stat_tier", "none") not in STAT_TIERS:
+                continue
+            for column, side in enumerate(("home", "away")):
+                evidence = _side_features(row, side)
+                if evidence is not None and evidence[0] in self.regressions:
+                    tier, values = evidence
+                    additions[tier].append((index, column, values))
+        for tier, sides in additions.items():
+            ix, columns, features = zip(*sides, strict=True)
+            expected[ix, columns] = np.exp(self.regressions[tier].linear(np.asarray(features)))
+        return expected
+
+
+def fit_earned_goals(rows, cutoff=None):
+    """Fit the three evidence cohorts from known current-month training rows."""
+    features, targets = defaultdict(list), defaultdict(list)
+    rows = rows if cutoff is None else _visible(rows, utc(cutoff))
+    for row in rows:
+        if row.get("stat_tier", "none") not in STAT_TIERS:
+            continue
+        for side in ("home", "away"):
+            evidence = _side_features(row, side)
+            if evidence is not None:
+                tier, values = evidence
+                features[tier].append(values)
+                targets[tier].append(row[f"{side}_goals"])
+    regressions = {}
+    for tier in STAT_TIERS:
+        if tier in features:
+            count = len(features[tier])
+            regressions[tier] = _fit_poisson(
+                np.asarray(features[tier]),
+                np.asarray(targets[tier]),
+                np.ones(count),
+                np.zeros(count),
+            )
+    return EarnedGoals(regressions, {tier: len(values) for tier, values in features.items()})
+
+
+def mix_targets(actual, earned, weight):
+    return actual.copy() if weight == 0 else (1 - weight) * actual + weight * earned
+
+
+def _known_coach_changes(rows, cutoff):
+    previous = {}
+    changes = {}
+    for row in rows:
+        kickoff = utc(row["kickoff_utc"])
+        for side in ("home", "away"):
+            team, coach = row[f"{side}_id"], row.get(f"{side}_coach_id")
+            seen = row.get(f"{side}_coach_available_utc")
+            if pd.isna(coach) or pd.isna(seen) or utc(seen) >= cutoff:
+                continue
+            old = previous.get(team)
+            if old is not None and coach != old:
+                changes[team] = (kickoff, utc(seen))
+            previous[team] = coach
+    return changes
+
+
+def _weight_inputs(rows, cutoff, coach_changes):
+    dates = pd.DatetimeIndex([utc(row["kickoff_utc"]) for row in rows])
+    known = {
+        team: utc(change)
+        for team, (change, observed) in coach_changes.items()
+        if utc(change) < cutoff and utc(observed) < cutoff
+    }
+    starts = {
+        league: season_bounds(season_for(cutoff, league), league)[0]
+        for league in sorted({row["league"] for row in rows})
+    }
+    older = np.array(
+        [kickoff < starts[row["league"]] for row, kickoff in zip(rows, dates, strict=True)]
+    )
+    changes = np.array(
+        [
+            sum(team in known and kickoff < known[team] for team in (r["home_id"], r["away_id"]))
+            for r, kickoff in zip(rows, dates, strict=True)
+        ]
+    )
+    days = (cutoff - dates).total_seconds().to_numpy() / 86400
+    return days, older, changes
+
+
+def _weights(days, older, changes, parameters):
+    return (
+        np.exp2(-days / parameters.half_life_days)
+        * np.where(older, parameters.season_discount, 1.0)
+        * np.power(parameters.coach_discount, changes)
+    )
+
+
+def training_weights(rows, cutoff, parameters, coach_changes):
+    return _weights(*_weight_inputs(list(rows), utc(cutoff), coach_changes), parameters)
+
+
+def _context_values(fixture):
+    home = fixture.get("home_context") or {}
+    away = fixture.get("away_context") or {}
+    rest = _finite(home.get("rest_days")) - _finite(away.get("rest_days"))
+    congestion = _finite(home.get("recent14")) - _finite(away.get("recent14"))
+
+    def flags(row):
+        count = row.get("season_games")
+        early = np.nan if not np.isfinite(_finite(count)) else float(count < 5)
+        change = row.get("new_coach_first_five")
+        return early, np.nan if change is None else float(change)
+
+    return (rest, congestion, *flags(home)), (-rest, -congestion, *flags(away))
+
+
+@dataclass(frozen=True)
+class PreparedHistory:
+    cutoff: pd.Timestamp
+    team_index: dict
+    league_index: dict
+    attack: np.ndarray
+    defense: np.ndarray
+    leagues: np.ndarray
+    home: np.ndarray
+    actual: np.ndarray
+    earned: np.ndarray
+    weight_inputs: tuple
+    context: np.ndarray
+    half_samples: dict
+    all_half_sample: dict | None
+
+
+def _valid_share(report):
+    return report if report and 0 < report["share"] < 1 else None
+
+
+def prepare(rows, cutoff, *, earned=None, coach_changes=None):
+    """Materialize compact numerical arrays once for a weekly cutoff."""
+    cutoff = utc(cutoff)
+    rows = _visible(rows, cutoff)
+    if not rows:
+        raise ValueError("截点前没有可用赛果")
+    actual = _scores(rows)
+    if not np.isfinite(actual).all() or (actual < 0).any() or (actual % 1).any():
+        raise ValueError("进球定价训练要求有效的常规时间比分")
+    teams = sorted({row[f"{side}_id"] for row in rows for side in ("home", "away")})
+    league_names = sorted({row["league"] for row in rows})
+    team_index = {team: index for index, team in enumerate(teams)}
+    league_index = {league: index for index, league in enumerate(league_names)}
+    home = np.array([team_index[r["home_id"]] for r in rows])
+    away = np.array([team_index[r["away_id"]] for r in rows])
+    if (home == away).any():
+        raise ValueError("进球定价训练要求不同的主客队身份")
+    league = np.array([league_index[r["league"]] for r in rows])
+    venues = np.array([not r.get("neutral_venue", False) for r in rows], dtype=float)
+    # Flatten sides in home block / away block order for indexed likelihoods.
+    context = np.asarray([_context_values(r) for r in rows]).transpose(1, 0, 2).reshape(-1, 4)
+    weight_inputs = _weight_inputs(
+        rows,
+        cutoff,
+        _known_coach_changes(sorted(rows, key=lambda r: r["kickoff_utc"]), cutoff)
+        if coach_changes is None
+        else coach_changes,
+    )
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row["league"]].append(row)
+    if earned is None:
+        earned = fit_earned_goals(rows)
+    return PreparedHistory(
+        cutoff,
+        team_index,
+        league_index,
+        np.r_[home, away],
+        np.r_[away, home],
+        np.tile(league, 2),
+        np.r_[venues, np.zeros(len(rows))],
+        actual,
+        earned.targets(rows),
+        weight_inputs,
+        context,
+        {name: _valid_share(share_from_rows(games)) for name, games in groups.items()},
+        _valid_share(share_from_rows(rows)),
+    )
+
+
+def _fit_strength(data, parameters, weights):
+    """Joint competition/club likelihood with zero-centered Gaussian team priors."""
+    n_teams, n_leagues = len(data.team_index), len(data.league_index)
+    attacks, defenses = data.attack, data.defense
+    leagues, at_home = data.leagues, data.home
+    goal = mix_targets(data.actual, data.earned, parameters.mix).T.ravel()
+    team_stop = 2 * n_teams
+    league_stop = team_stop + n_leagues
+    regularization = parameters.shrink**-2
+    weight_sum = weights.sum()
+    weighted_n = np.bincount(leagues, weights=weights, minlength=n_leagues)
+    means = np.bincount(leagues, weights=weights * goal, minlength=n_leagues) / weighted_n
+    initial = np.r_[np.zeros(team_stop), np.log(np.maximum(means, 1e-5)), np.zeros(n_leagues)]
+
+    def log_rates(coefficients):
+        return (
+            coefficients[attacks]
+            + coefficients[n_teams + defenses]
+            + coefficients[team_stop + leagues]
+            + at_home * coefficients[league_stop + leagues]
+        )
+
+    def coordinate_sums(values):
+        return np.r_[
+            np.bincount(attacks, weights=values, minlength=n_teams),
+            np.bincount(defenses, weights=values, minlength=n_teams),
+            np.bincount(leagues, weights=values, minlength=n_leagues),
+            np.bincount(leagues, weights=at_home * values, minlength=n_leagues),
+        ]
+
+    # The diagonal Fisher information differs sharply between a recent league
+    # with thousands of rows and an old cup with one heavily discounted result.
+    # Rescale the optimization coordinates, preserving the objective and bounds.
+    curvature = coordinate_sums(weights * np.exp(log_rates(initial)))
+    curvature[:team_stop] += regularization
+    scales = np.sqrt(weight_sum / np.maximum(curvature, 1e-12))
+
+    def likelihood(coefficients):
+        coefficients = coefficients * scales
+        log_rate = log_rates(coefficients)
+        rates = np.exp(log_rate)
+        error = weights * (rates - goal)
+        strength = coefficients[:team_stop]
+        penalty = 0.5 * regularization * (strength @ strength)
+        loss = (weights @ (rates - goal * log_rate) + penalty) / weight_sum
+        gradient = coordinate_sums(error)
+        gradient[:team_stop] += regularization * strength
+        return loss, gradient * scales / weight_sum
+
+    bounds = np.array([(-6, 6)] * team_stop + [(-14, 5)] * n_leagues + [(-6, 6)] * n_leagues)
+    result = minimize(
+        likelihood,
+        initial / scales,
+        jac=True,
+        method="L-BFGS-B",
+        bounds=bounds / scales[:, None],
+        options={"maxiter": 500, "ftol": 1e-12, "gtol": 1e-8},
+    )
+    if not result.success or not np.isfinite(result.fun):
+        raise ValueError(f"球队攻防拟合失败：{result.message}")
+    coefficients = result.x * scales
+    return (
+        coefficients[:n_teams],
+        coefficients[n_teams:team_stop],
+        coefficients[team_stop:league_stop],
+        coefficients[league_stop:],
+        log_rates(coefficients),
+    )
+
+
+def _adjust_log_rates(log_rates, log_level, dispersion):
+    return log_level + dispersion * (log_rates - log_level)
+
+
+def _rho_interval(home, away):
+    # These limits are exactly the DC positivity constraints on the four cells.
+    return -0.999 / np.maximum(home, away), 0.999 / np.maximum(1.0, home * away)
+
+
+def _fit_score_shape(log_rates, log_strength, goals, weights):
+    home_old, away_old = log_rates.reshape(2, -1)
+    ys, zs = goals.T
+    score00 = (ys == 0) & (zs == 0)
+    score01 = (ys == 0) & (zs == 1)
+    score10 = (ys == 1) & (zs == 0)
+    score11 = (ys == 1) & (zs == 1)
+    weights = weights / weights.sum()
+
+    def state(log_dispersion, direction):
+        dispersion = np.exp(log_dispersion)
+        home_log = _adjust_log_rates(home_old, log_strength, dispersion)
+        away_log = _adjust_log_rates(away_old, log_strength, dispersion)
+        home, away = np.exp(home_log), np.exp(away_log)
+        low, high = _rho_interval(home, away)
+        rho = direction * (high.min() if direction >= 0 else -low.max())
+        return home, away, home_log, away_log, rho
+
+    def likelihood(proposal):
+        home, away, home_log, away_log, rho = state(*proposal)
+        adjust = np.ones(len(goals))
+        adjust[score00] -= home[score00] * away[score00] * rho
+        adjust[score01] += home[score01] * rho
+        adjust[score10] += away[score10] * rho
+        adjust[score11] -= rho
+        return weights @ (home + away - ys * home_log - zs * away_log - np.log(adjust))
+
+    # A finite log range keeps rates numerically evaluable during optimization.
+    result = minimize(
+        likelihood,
+        [0.0, 0.0],
+        method="Powell",
+        bounds=[(-2.3, 1.1), (-1.0, 1.0)],
+        options={"xtol": 1e-7, "ftol": 1e-10},
+    )
+    if not result.success or not np.isfinite(result.fun):
+        raise ValueError(f"比分分布校准失败：{result.message}")
+    rho = state(*result.x)[-1]
+    return float(np.exp(result.x[0])), float(rho)
+
+
+def score_matrix(home, away, *, league_mean, dispersion, rho):
+    home_log, away_log = _adjust_log_rates(np.log([home, away]), np.log(league_mean), dispersion)
+    home, away = np.exp([home_log, away_log])
+    low, high = _rho_interval(home, away)
+    rho = np.clip(rho, low, high)
+    home_probs = _SCORE_VALUES * home_log - _LOG_FACTORIALS
+    away_probs = _SCORE_VALUES * away_log - _LOG_FACTORIALS
+    # The common Poisson normalizers cancel once the 0–9 table is normalized.
+    joint = home_probs[:, None] + away_probs[None, :]
+    joint[0, 0] += np.log1p(-home * away * rho)
+    joint[0, 1] += np.log1p(home * rho)
+    joint[1, 0] += np.log1p(away * rho)
+    joint[1, 1] += np.log1p(-rho)
+    probabilities = np.exp(joint - joint.max())
+    return probabilities / probabilities.sum()
+
+
+@dataclass(frozen=True)
+class GoalPricing:
+    cutoff: pd.Timestamp
+    training_rows: int
+    team_index: dict
+    league_index: dict
+    attack: np.ndarray
+    defense: np.ndarray
+    log_league_rates: np.ndarray
+    home_advantage: np.ndarray
+    fallback_log_rate: float
+    fallback_home_advantage: float
+    match_factors: _Regression
+    dispersion: float
+    rho: float
+    half_samples: dict
+    all_half_sample: dict | None
+
+    def half_share(self, league):
+        return tiered_share(self.half_samples.get(league), self.all_half_sample)
+
+    def predict_score_matrix(self, fixture):
+        def strength(values, team):
+            index = self.team_index.get(team)
+            return values[index] if index is not None else 0.0
+
+        league = self.league_index.get(fixture["league"])
+        home_id, away_id = fixture["home_id"], fixture["away_id"]
+        level = self.log_league_rates[league] if league is not None else self.fallback_log_rate
+        advantage = (
+            self.home_advantage[league] if league is not None else self.fallback_home_advantage
+        )
+        base_home = level + strength(self.attack, home_id) + strength(self.defense, away_id)
+        base_away = level + strength(self.attack, away_id) + strength(self.defense, home_id)
+        if not fixture.get("neutral_venue", False):
+            base_home += advantage
+        home, away = np.exp(
+            [base_home, base_away] + self.match_factors.linear(_context_values(fixture))
+        )
+        return score_matrix(
+            home, away, league_mean=np.exp(level), dispersion=self.dispersion, rho=self.rho
+        )
+
+    def predict(self, fixture):
+        grid = self.predict_score_matrix(fixture)
+        share = self.half_share(fixture["league"])
+        return {
+            "score_matrix": grid.tolist(),
+            "expected_home_goals": float(grid.sum(axis=1) @ _SCORE_VALUES),
+            "expected_away_goals": float(grid.sum(axis=0) @ _SCORE_VALUES),
+            "probabilities": {
+                "had": had(grid),
+                "crs": crs(grid),
+                "ttg": ttg(grid),
+                "hafu": hafu(grid, share["share"]) if share is not None else None,
+            },
+            "half_share": share,
+        }
+
+
+def fit(rows, cutoff, parameters, *, earned=None, coach_changes=None):
+    if isinstance(rows, PreparedHistory):
+        data = rows
+        if data.cutoff != utc(cutoff):
+            raise ValueError("预处理记录的截点不符")
+    else:
+        data = prepare(rows, cutoff, earned=earned, coach_changes=coach_changes)
+    match_weights = _weights(*data.weight_inputs, parameters)
+    weights = np.tile(match_weights, 2)
+    attack, defense, league, advantage, logs = _fit_strength(data, parameters, weights)
+    factors = _fit_poisson(data.context, data.actual.T.ravel(), weights, logs)
+    logs += factors.linear(data.context)
+    dispersion, rho = _fit_score_shape(
+        logs, league[data.leagues[: len(data.actual)]], data.actual, match_weights
+    )
+    league_weights = np.bincount(data.leagues, weights=weights, minlength=len(league))
+    return GoalPricing(
+        data.cutoff,
+        len(data.actual),
+        data.team_index,
+        data.league_index,
+        attack,
+        defense,
+        league,
+        advantage,
+        float(np.average(league, weights=league_weights)),
+        float(np.average(advantage, weights=league_weights)),
+        factors,
+        dispersion,
+        rho,
+        data.half_samples,
+        data.all_half_sample,
+    )
