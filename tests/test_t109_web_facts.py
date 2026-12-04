@@ -327,7 +327,9 @@ def test_daily_cli_preserves_unrelated_archive_bytes_and_reports_writes(tmp_path
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     config = tmp_path / "config.json"
     settings = json.loads(facts.CONFIG.read_bytes())
-    config.write_text(json.dumps(settings), encoding="utf-8")
+    config.write_text(
+        json.dumps({**settings, "enabled": False, "enabled_at_utc": None}), encoding="utf-8"
+    )
     argv = ["--archive", str(archive), "--config", str(config), "--run-id", "daily-1"]
 
     def unexpected_provider():
