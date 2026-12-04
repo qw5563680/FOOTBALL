@@ -15,9 +15,9 @@ from zucai.stats_match_identity import matches_provider_fixture
 from zucai.t110_absence_pages import (
     KICKOFF_TOLERANCE,
     UNKNOWN_COUNTS,
-    count_fixture,
     latest_page,
     read_pages,
+    verified_fixture_roster,
 )
 
 SIDES = ("home", "away")
@@ -69,6 +69,7 @@ class _Observation:
     reason: str
     available: pd.Timestamp
     page: _Evidence
+    roster_rows: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,8 +104,8 @@ def _evidence(page):
 def _observation(page, evidence, injuries, index, available):
     # An unchanged player may retain the basis of its first row. Membership in
     # the verified whole page, not that row's first timestamp, proves this list.
-    counts, reason = count_fixture(page, injuries, index, basis=None, verify_identity=True)
-    return _Observation(counts, reason, available, evidence)
+    counts, reason, roster_rows = verified_fixture_roster(page, injuries, index)
+    return _Observation(counts, reason, available, evidence, roster_rows)
 
 
 def _cell(count=None, reason=None, source=None, available=None, page=None, fixture=None):
@@ -142,12 +143,17 @@ class AbsenceHistory:
                 return cls()
             root = Path(database).parent
         manifest = root / "state/stats_rows_manifest.json"
-        if not manifest.is_file() or json.loads(manifest.read_bytes()).get("version") != 3:
+        if not manifest.is_file():
+            return cls()
+        block = json.loads(manifest.read_bytes())
+        if block.get("version") != 3 or block.get("injury_receipts", []) == []:
             return cls()
         indices = {
             row["match_id"]: dict(row, kickoff_utc=utc(row["kickoff_utc"]))
             for row in _rows(session, ApifFixtureIndex, _INDEX_FIELDS)
         }
+        if not indices:
+            return cls()
         pages = read_pages(root, {row["league"] for row in indices.values()})
         injuries = {row["id"]: row for row in _rows(session, MatchInjury, _ROW_FIELDS)}
         by_scope = defaultdict(dict)
@@ -257,7 +263,7 @@ class AbsenceHistory:
         obs, source, reason = self._picked(index, latest_at, cutoff, mode)
         if obs is None:
             return _unknown(reason)
-        return {
+        cells = {
             f"{side}_absence": _cell(
                 count,
                 reason=("team_absent_from_capture" if obs.reason == "one_side" else obs.reason)
@@ -270,3 +276,6 @@ class AbsenceHistory:
             )
             for side, count in zip(SIDES, obs.counts, strict=True)
         }
+        if mode == "training":
+            cells["absence_roster_rows"] = obs.roster_rows
+        return cells

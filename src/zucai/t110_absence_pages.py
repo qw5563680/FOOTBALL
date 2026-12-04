@@ -145,38 +145,50 @@ def latest_page(candidates):
 
 def count_fixture(page, injuries, fixture, *, basis, verify_identity=False):
     """Count distinct missing players only on the sides shown in the selected receipt."""
+    counts, reason, _ = _fixture_roster(page, injuries, fixture, basis, verify_identity)
+    return counts, reason
+
+
+def verified_fixture_roster(page, injuries, fixture):
+    """Return model counts and the number of verified player rows behind those counts."""
+    return _fixture_roster(page, injuries, fixture, None, True)
+
+
+def _fixture_roster(page, injuries, fixture, basis, verify_identity):
+    unavailable = UNKNOWN_COUNTS, "unusable", 0
     if page is None or (fixtures := page.fixtures) is None:
-        return UNKNOWN_COUNTS, "unusable"
+        return unavailable
     snapshot = fixtures.get(fixture["provider_fixture_id"])
     if snapshot is None:
-        return UNKNOWN_COUNTS, "fixture_absent"
+        return UNKNOWN_COUNTS, "fixture_absent", 0
     if snapshot["rejected"] or snapshot["conflicts"]:
-        return UNKNOWN_COUNTS, "unusable"
+        return unavailable
     if verify_identity and any(
         not isinstance(item, dict) or item.get("reasons") != ["fixture_index_missing"]
         for item in snapshot["unresolved"]
     ):
-        return UNKNOWN_COUNTS, "unusable"
+        return unavailable
     indexed_kickoff = instant(fixture["kickoff_utc"]) if verify_identity else None
     side_by_id = {fixture[f"{side}_provider_id"]: side for side in ("home", "away")}
     listed = set()
+    verified_rows = set()
     missing = {"home": set(), "away": set()}
     for entry in snapshot["entries"]:
         if not isinstance(entry, dict) or type(entry.get("row_id")) is not int:
-            return UNKNOWN_COUNTS, "unusable"
+            return unavailable
         row = injuries.get(entry["row_id"])
         if (
             row is None
             or any(row[key] != entry.get(key) for key in ("raw_sha256", "record_key", "version"))
             or not instant(row["captured_utc"]) <= page.stamp <= instant(row["last_captured_utc"])
         ):
-            return UNKNOWN_COUNTS, "unusable"
+            return unavailable
         if indexed_kickoff is not None:
             kickoff = instant(row["fixture_kickoff_utc"])
             if abs(kickoff - indexed_kickoff) > KICKOFF_TOLERANCE or (
                 page.detail["daily"] and page.stamp >= kickoff
             ):
-                return UNKNOWN_COUNTS, "unusable"
+                return unavailable
         if basis is not None and row["availability_basis"] != basis:
             continue
         side = side_by_id.get(row["provider_team_id"])
@@ -190,21 +202,22 @@ def count_fixture(page, injuries, fixture, *, basis, verify_identity=False):
             or player < 1
             or row["injury_type"] not in INJURY_TYPES
         ):
-            return UNKNOWN_COUNTS, "unusable"
+            return unavailable
         current = (row["match_id"], row["team_id"], row["side"])
         expected = (fixture["match_id"], fixture[f"{side}_team_id"], side)
         if current != expected and not (
             (basis == "captured" or (verify_identity and page.detail["daily"]))
             and current == (None, None, None)
         ):
-            return UNKNOWN_COUNTS, "unusable"
+            return unavailable
         listed.add(side)
+        verified_rows.add(entry["row_id"])
         if row["injury_type"] == "Missing Fixture":
             missing[side].add(player)
     if not listed:
-        return UNKNOWN_COUNTS, "unusable"
+        return unavailable
     counts = tuple(len(missing[side]) if side in listed else None for side in ("home", "away"))
-    return counts, "both_listed" if len(listed) == 2 else "one_side"
+    return counts, "both_listed" if len(listed) == 2 else "one_side", len(verified_rows)
 
 
 def _attach(annotation, name, page, rows, fixture):

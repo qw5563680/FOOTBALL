@@ -716,11 +716,41 @@ def _read_frozen_run(archive, run_id, *, require_publication=False):
             if _validated_receipt(archive, forecast, name, "", manifest["files"][name]) is None:
                 raise ValueError(f"正式预测缺少有效发布回执：{name}")
         batches.append(load_batch(archive / name))
-    return run, batches
+    return run, batches, manifest["files"]
+
+
+def _read_frozen_absences(archive, run, batches, files):
+    """Return the verified API rosters published for these exact forecast batches."""
+    from zucai.absences import validate_apif_document
+    from zucai.forecast_publication import _validated_receipt
+
+    documents = {}
+    now = _now()
+    for batch in batches:
+        day = batch["input"]["kickoff_date_beijing"]
+        entry = run["forecasts"][day]
+        if not (name := entry.get("absences_path")):
+            continue
+        try:
+            expected = files[name]
+            receipt = _validated_receipt(archive, entry, name, "absences_", expected)
+            if receipt is None:
+                raise ValueError("赛前缺阵文件缺少有效发布回执")
+            if datetime.fromisoformat(receipt["published_utc"]) > now:
+                raise ValueError("赛前缺阵文件回执时间晚于本次后台读取")
+            content = (archive / name).read_bytes()
+            if sha256(content).hexdigest() != expected:
+                raise ValueError("赛前缺阵文件哈希不符")
+            documents[batch["batch_id"]] = validate_apif_document(
+                json.loads(content), batch, run["run_id"]
+            )
+        except (KeyError, OSError, TypeError, ValueError) as exc:
+            LOG.warning("进球定价后台沿用未知名单（%s）：%s", day, exc)
+    return documents
 
 
 def _resume_run(archive, run_id, production_state):
-    run, batches = _read_frozen_run(archive, run_id)
+    run, batches, _ = _read_frozen_run(archive, run_id)
     database = production_state / "zucai.db"
     if not database.is_file() or digest(database) != run["database_sha256"]:
         raise ValueError("实验阶段的训练库与正式冻结记录不符")
@@ -819,7 +849,7 @@ def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None
     archive = Path(archive).resolve()
     if reason is not None and reason not in GOAL_PRICING_UNAVAILABLE_REASONS:
         raise ValueError("无效进球定价后台未生成原因")
-    run, batches = _read_frozen_run(archive, run_id, require_publication=True)
+    run, batches, files = _read_frozen_run(archive, run_id, require_publication=True)
     missing = [
         batch
         for batch in batches
@@ -856,6 +886,7 @@ def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None
                     formal_seconds=formal_seconds,
                     technical=technical,
                     technical_restore_seconds=technical_restore_seconds,
+                    absences=_read_frozen_absences(archive, run, missing, files),
                 )
         except TechnicalRestoreError as exc:
             if reason is None:
@@ -878,6 +909,7 @@ def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None
                 technical_manifest_sha256=manifest_sha,
                 technical_rows=technical_rows,
                 technical_restore_seconds=technical_restore_seconds,
+                with_absences=True,
             )
             for batch in missing
         }

@@ -316,6 +316,7 @@ class PreparedHistory:
     half_samples: dict
     all_half_sample: dict | None
     absence_context: np.ndarray | None = None
+    absence_roster_rows: int = 0
 
 
 def _valid_share(report):
@@ -374,6 +375,7 @@ def prepare(rows, cutoff, *, earned=None, coach_changes=None):
         {name: _valid_share(share_from_rows(games)) for name, games in groups.items()},
         _valid_share(share_from_rows(rows)),
         absences,
+        sum(row.get("absence_roster_rows", 0) for row in rows),
     )
 
 
@@ -666,6 +668,14 @@ class GoalPricing:
         return impact
 
 
+class AbsenceFitError(ValueError):
+    """An absence-only fit failed after the baseline fit succeeded."""
+
+    def __init__(self, baseline):
+        super().__init__("缺阵因素拟合失败")
+        self.baseline = baseline
+
+
 def _fit(rows, cutoff, parameters, *, earned, coach_changes, with_absences):
     if isinstance(rows, PreparedHistory):
         data = rows
@@ -681,11 +691,12 @@ def _fit(rows, cutoff, parameters, *, earned, coach_changes, with_absences):
     # Estimate the injury effects while controlling for all four context factors.
     # Apply only the incremental effects to the original forecast and calibration,
     # so mean or unlisted counts reproduce the legacy fixture exactly.
-    absences = (
-        _fit_absence(data.context, data.absence_context, targets, weights, logs)
-        if with_absences
-        else None
-    )
+    absences, absence_error = None, None
+    if with_absences:
+        try:
+            absences = _fit_absence(data.context, data.absence_context, targets, weights, logs)
+        except ValueError as exc:
+            absence_error = exc
     logs += factors.linear(data.context)
     dispersion, rho = _fit_score_shape(
         logs, league[data.leagues[: len(data.actual)]], data.actual, match_weights
@@ -708,6 +719,8 @@ def _fit(rows, cutoff, parameters, *, earned, coach_changes, with_absences):
         data.half_samples,
         data.all_half_sample,
     )
+    if absence_error is not None:
+        raise AbsenceFitError(baseline) from absence_error
     return baseline, absences
 
 
