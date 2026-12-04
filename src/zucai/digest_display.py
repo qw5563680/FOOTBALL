@@ -44,10 +44,12 @@ def _match(row):
     return _text(row["match_id"])
 
 
-def _link(path, repository):
+def _link(path, repository, *, anchor=None):
     target = (
         f"https://github.com/{repository}/blob/data/football-feeds/{quote(path)}"
         if repository
         else "../" + quote(path)
     )
+    if anchor:
+        target += "#" + quote(anchor)
     return f"[{_text(path)}]({target})"

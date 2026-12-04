@@ -587,6 +587,8 @@ def generate(
             if key not in scored_keys or key in eligible_keys
         ]
         if set(summary["audit"]["active_keys"]) & scored_keys != previous_scored:
+            # This archived aggregate uses the original scores, including revoked publications.
+            summary.pop("market_scores", None)
             probability = summarize_scores(
                 scored,
                 at,
@@ -818,6 +820,7 @@ def generate(
             exclusions=exclusions,
             sfc_upsets=sfc_known_outcomes(sfc_frozen, result_matches, at),
             upset_matches=result_matches,
+            repository=repository,
         ),
         *_settlement_sections(
             scored,
