@@ -67,6 +67,71 @@ def test_training_connection_cannot_read_validation_labels(tmp_path):
         ]
 
 
+def test_t126_restores_only_fd_linked_labels_in_offline_rating_replay(tmp_path):
+    database = tmp_path / "scores.db"
+    engine = get_engine(database)
+    init_db(engine)
+    kickoff = utc("2026-09-15T12:00:00Z")
+    observed = kickoff + timedelta(days=30)
+    early = kickoff + timedelta(days=1)
+    with Session(engine) as session:
+        session.add_all([Team(id=1, name="甲"), Team(id=2, name="乙")])
+        session.flush()
+        for match_id, start, counterpart in (
+            ("jc:linked", kickoff, "fd:E0:linked"),
+            ("jc:unlinked", kickoff - timedelta(days=7), None),
+        ):
+            session.add(
+                Match(
+                    match_id=match_id,
+                    source="jc",
+                    league="英超",
+                    home_team_id=1,
+                    away_team_id=2,
+                    kickoff_utc=start,
+                    status="finished",
+                    counterpart_id=counterpart,
+                )
+            )
+            session.flush()
+            session.add(
+                Result(
+                    match_id=match_id,
+                    home_goals=2,
+                    away_goals=0,
+                    available_utc=observed,
+                    available_source="captured",
+                )
+            )
+        session.commit()
+    engine.dispose()
+    original = database.read_bytes()
+
+    with _RUNNER["score_session"](database, early) as session:
+        assert not session.scalars(select(Result)).all()
+    phase = _RUNNER["Phase"]("fixture", kickoff - timedelta(days=8), early)
+    targets, history_at, diagnostic = _RUNNER["_load_phase"](
+        database, phase, {"英超": {"sources": ["jc"]}}
+    )
+    assert {target.match_id: target.actual for target in targets} == {"jc:linked": 0}
+    assert diagnostic["official_scope_failures"] == {}
+    assumed = kickoff + timedelta(hours=3)
+    assert list(history_at(assumed)) == []
+    (row,) = history_at(early)
+    assert (row.match_id, row.available_source, row.available_utc) == (
+        "jc:linked",
+        "assumed",
+        assumed,
+    )
+    late = observed + timedelta(seconds=1)
+    late_rows = list(history_at(late))
+    assert {row.match_id for row in late_rows} == {"jc:linked", "jc:unlinked"}
+    assert {(row.available_source, row.available_utc) for row in late_rows} == {
+        ("captured", observed)
+    }
+    assert database.read_bytes() == original
+
+
 def _row(game_id, kickoff, *, away_id=2, league="英超", prior=False):
     return ReplayRow(
         match_id=game_id,

@@ -123,4 +123,4 @@ def test_facts_step_invokes_collector_with_scoped_manual_options(
     else:
         assert not (tmp_path / "git.log").exists()
     config = json.loads((Path(__file__).parents[1] / "data" / "web_facts.json").read_bytes())
-    assert config["enabled"] is False and config["enabled_at_utc"] is None
+    assert config["enabled"] is True and config["enabled_at_utc"] == "2026-12-04T05:00:00Z"

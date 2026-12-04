@@ -367,7 +367,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cd "$WORK_DIR"
-          python -m zucai.cloud_stats daily --archive ../cloud-data --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --max-requests 300
+          python -m zucai.cloud_stats daily --archive ../cloud-data --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --max-requests 300 --phase recent
       - name: Preserve captured statistics from already downloaded fd files
         id: collect_fd_stats
         if: ${{ env.FEED_MODE == 'apis' }}

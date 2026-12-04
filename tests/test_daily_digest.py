@@ -186,6 +186,186 @@ def test_top_warning_uses_only_this_visible_run(digest_archive, tmp_path, run_id
     assert snapshot(archive) == before
 
 
+@pytest.mark.parametrize(
+    ("expires", "observed", "expected"),
+    [
+        (
+            "2026-11-09T16:30:00+00:00",
+            "2026-11-02T08:00:00+00:00",
+            "接口订阅还有 6 天到期（到期日 2026-11-10）",
+        ),
+        ("2026-11-11T10:00:00+00:00", "2026-11-02T08:00:00+00:00", None),
+        ("2026-11-10T10:00:00+00:00", "2026-11-02T08:00:00+00:00", None),
+        (
+            "2026-11-03T09:59:59+00:00",
+            "2026-11-02T08:00:00+00:00",
+            "接口订阅已到期",
+        ),
+        (
+            "2026-11-03T10:00:00+00:00",
+            "2026-11-02T08:00:00+00:00",
+            "接口订阅已到期",
+        ),
+        ("2026-11-09T00:00:00+00:00", "2026-11-03T10:01:00+00:00", None),
+        ("2026-11-09T00:00:00+00:00", None, None),
+        ("offline-secret", "2026-11-02T08:00:00+00:00", None),
+    ],
+)
+def test_apif_subscription_warning_uses_archive_and_beijing_date(
+    digest_archive, tmp_path, expires, observed, expected
+):
+    from zucai.daily_digest import generate
+
+    path = digest_archive / "state/api_football_quota.json"
+    path.write_text(
+        json.dumps(
+            dict(
+                date_utc="2026-11-02",
+                used=100,
+                remaining=7400,
+                limit_day=7500,
+                subscription_expires_utc=expires,
+                subscription_observed_utc=observed,
+            )
+        )
+    )
+    manifest_path = digest_archive / "feed_manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest["files"]["state/api_football_quota.json"] = hashlib.sha256(
+        path.read_bytes()
+    ).hexdigest()
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False))
+
+    text = generate(digest_archive, tmp_path / "daily", now=NOW, run_id="current").read_text()
+    header = text.split("## ", 1)[0]
+    lines = [line for line in header.splitlines() if line.startswith("接口订阅")]
+    assert lines == ([expected] if expected else [])
+    assert "offline-secret" not in text
+
+
+@pytest.mark.parametrize(
+    ("record_run", "observed", "events", "expected"),
+    [
+        (
+            "fixture-2",
+            "2026-11-03T09:45:00+00:00",
+            {
+                "quota_limit_drop": {"previous": 7500, "current": 100},
+                "quota_blocked": {"used": 610, "limit_day": 100},
+            },
+            [
+                "接口每日额度由 7,500 变为 100",
+                "接口数据本班没有采集：额度不足（已用 610，上限 100）",
+            ],
+        ),
+        (
+            "fixture-2",
+            "2026-11-03T09:45:00+00:00",
+            {"quota_limit_drop": {"previous": 7500, "current": 100}},
+            ["接口每日额度由 7,500 变为 100"],
+        ),
+        (
+            "fixture-2",
+            "2026-11-03T09:45:00+00:00",
+            {"quota_blocked": {"used": 610, "limit_day": 100}},
+            ["接口数据本班没有采集：额度不足（已用 610，上限 100）"],
+        ),
+        (
+            "fixture-2",
+            "2026-11-03T09:45:00+00:00",
+            {"requests": 1, "quota_blocked": {"used": 610, "limit_day": 100}},
+            ["接口数据本班未采集完整：额度不足（已用 610，上限 100）"],
+        ),
+        (
+            "fixture-2",
+            "2026-11-03T09:45:00+00:00",
+            {"quota_blocked": {"used": 610, "limit_day": 100, "partial": True}},
+            ["接口数据本班未采集完整：额度不足（已用 610，上限 100）"],
+        ),
+        (
+            "fixture-1",
+            "2026-11-03T09:45:00+00:00",
+            {"quota_blocked": {"used": 610, "limit_day": 100}},
+            [],
+        ),
+        (
+            "fixture-2",
+            "2026-11-03T10:01:00+00:00",
+            {"quota_limit_drop": {"previous": 7500, "current": 100}},
+            [],
+        ),
+        (
+            "fixture-2",
+            "2026-11-03T09:45:00+00:00",
+            {
+                "quota_limit_drop": {"previous": 100, "current": 7500},
+                "quota_blocked": {"used": True, "limit_day": 100},
+            },
+            [],
+        ),
+        ("fixture-2", "2026-11-03T09:45:00+00:00", {}, []),
+    ],
+)
+def test_apif_quota_warnings_use_only_this_visible_collection_run(
+    digest_archive, tmp_path, record_run, observed, events, expected
+):
+    from zucai.daily_digest import generate
+
+    path = digest_archive / "feed_manifest.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["collection"]["apif"].update(
+        run_id=record_run,
+        observed_utc=observed,
+        status="partial",
+        errors=["2026-11-03: 配额不足或配额状态无效"],
+        requests=0,
+        remaining_quota=0,
+        limit_day=100,
+    )
+    manifest["collection"]["apif"].update(events)
+    path.write_text(json.dumps(manifest, ensure_ascii=False))
+
+    text = generate(digest_archive, tmp_path / "daily", now=NOW, run_id="fixture-2").read_text()
+    header = text.split("## ", 1)[0]
+    lines = [line for line in header.splitlines() if line.startswith(("接口每日", "接口数据本班"))]
+    assert lines == expected
+
+
+def test_cup_and_apif_notices_share_the_digest_header(digest_archive, tmp_path):
+    from zucai.daily_digest import generate
+    from zucai.digest_notify import _report_header
+    from zucai.forecast_archive import LATEST
+
+    feed_path = digest_archive / "feed_manifest.json"
+    feed = json.loads(feed_path.read_bytes())
+    feed["collection"]["apif"].update(
+        run_id="digest-late",
+        observed_utc="2026-11-03T09:45:00+00:00",
+        quota_limit_drop={"previous": 7500, "current": 100},
+    )
+    feed_path.write_text(json.dumps(feed, ensure_ascii=False))
+
+    forecasts_path = digest_archive / "forecast_manifest.json"
+    forecasts = json.loads(forecasts_path.read_bytes())
+    model = forecasts["runs"]["digest-late"]["leagues"]["测试联赛"]
+    model["cup_training_selection"] = {"excluded_teams": ["未纳入队"]}
+    latest_path = digest_archive / LATEST
+    latest = json.loads(latest_path.read_bytes())
+    latest["models"]["测试联赛"] = model
+    latest_path.write_text(json.dumps(latest, ensure_ascii=False))
+    forecasts["files"][LATEST] = hashlib.sha256(latest_path.read_bytes()).hexdigest()
+    forecasts_path.write_text(json.dumps(forecasts, ensure_ascii=False))
+
+    before = snapshot(digest_archive)
+    text = generate(digest_archive, tmp_path / "daily", now=NOW, run_id="digest-late").read_text()
+    notices = (
+        "接口每日额度由 7,500 变为 100\n\n"
+        "杯赛模型池有球队暂未纳入：测试联赛 1 支（与入选球队没有交手记录）"
+    )
+    assert notices in _report_header(text)
+    assert snapshot(digest_archive) == before
+
+
 @pytest.mark.parametrize("has_yesterday", [True, False])
 def test_daily_mean_uses_only_frozen_active_yesterday_values(
     digest_archive, tmp_path, has_yesterday

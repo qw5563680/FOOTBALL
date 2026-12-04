@@ -23,6 +23,7 @@ from sqlalchemy import select
 
 from zucai.models import Match
 from zucai.nations import LEAGUE as NATIONS_LEAGUE
+from zucai.predict.availability import restore_fd_counterpart_availability
 from zucai.predict.backtest import evaluate, read_archive_evidence, read_history
 from zucai.predict.base import utc
 from zucai.predict.dixon_coles import InsufficientHistory
@@ -476,7 +477,7 @@ def _team_targets(session, phase, entries, diagnostics, *, workers=1):
             labels = (
                 evaluation_history(games, phase.end)
                 if games.attrs.get("linked_source_selection")
-                else games
+                else restore_fd_counterpart_availability(games, phase.end)
             )
         except (InsufficientHistory, ValueError) as exc:
             diagnostics["official_scope_failures"][league] = dict(
@@ -563,7 +564,7 @@ def _team_targets(session, phase, entries, diagnostics, *, workers=1):
 
 def _rating_history_at(database, cutoff, leagues, diagnostics):
     """Select and quarantine each physical league independently at this exact cutoff."""
-    with score_session(database, cutoff) as session:
+    with score_session(database, cutoff, restore_fd_availability=True) as session:
         # Workers reuse only proof inputs independent of the result cutoff view.
         if database not in _ARCHIVE_EVIDENCE:
             _ARCHIVE_EVIDENCE[database] = read_archive_evidence(session)
@@ -583,7 +584,7 @@ def _load_phase(database, phase, entries, *, workers=1):
         unpaired_archive_ids={},
         rating_scope_failures=[],
     )
-    with score_session(database, phase.end) as session:
+    with score_session(database, phase.end, restore_fd_availability=True) as session:
         matches = _team_targets(session, phase, entries, diagnostics, workers=workers)
         if phase is VALIDATION:
             targets = {

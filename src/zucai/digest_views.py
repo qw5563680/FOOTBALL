@@ -19,6 +19,8 @@ from zucai.digest_odds import batch_odds_lines, collection_lines, odds_time, sam
 from zucai.market_blend import MODEL_NAME as BLEND_MODEL_NAME
 from zucai.predict.hafu_share import HAFU_LABELS, HAFU_SELECTIONS, HAFU_TIER_LABELS
 from zucai.prediction_disclosure import prior_footnote, prior_label
+from zucai.scoreboard.render import MARKET_SCORE_ANCHOR, MARKET_SCORE_LABELS, MARKET_SCORE_TITLE
+from zucai.scoreboard.render import number as scoreboard_number
 from zucai.scoreboard.score import enrich_prior_disclosures
 from zucai.upset import cell as upset_cell
 from zucai.upset_review import table as upset_review_table
@@ -584,6 +586,29 @@ def forecast_sections(
     return lines
 
 
+def _market_review(summary, now, repository):
+    if not summary or "market_scores" not in summary or _instant(summary["as_of_utc"]) > now:
+        return []
+    totals = summary["market_scores"]["total"]
+    link = _link("scoreboard/scoreboard.md", repository, anchor=MARKET_SCORE_ANCHOR)
+    lines = [
+        "",
+        f"### {MARKET_SCORE_TITLE}",
+        "",
+        f"记分表合计，截至北京时间 {_local(summary['as_of_utc'])}。"
+        f"模型 / 闭眼基线的明细见 {link}。",
+        "",
+    ]
+    for market, label in MARKET_SCORE_LABELS.items():
+        stats = totals[market]
+        lines.append(
+            f"- {label} {stats['n']} 场，Log Loss 差 {scoreboard_number(stats['difference'])}，"
+            f"首选命中率 {scoreboard_number(stats['model_accuracy'], True)} / "
+            f"{scoreboard_number(stats['baseline_accuracy'], True)}。"
+        )
+    return lines
+
+
 def review_sections(
     latest,
     observations,
@@ -599,6 +624,7 @@ def review_sections(
     exclusions=None,
     sfc_upsets=(),
     upset_matches=None,
+    repository=None,
 ):
     start = week_start(now)
     active = set((summary or {}).get("audit", {}).get("active_keys", []))
@@ -699,6 +725,7 @@ def review_sections(
             now,
         )
     )
+    lines.extend(_market_review(summary, now, repository))
     lines.extend(["", "### 竞彩完整清单逐号核对", ""])
     displayed = set(latest) if displayed_ids is None else displayed_ids | (set(rows) & set(latest))
     window = window or prediction_window([], now)

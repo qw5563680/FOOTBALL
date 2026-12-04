@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, aliased
 
 from zucai.models import ClosingOdds, Match, Odds, Result, Team
-from zucai.predict.availability import replay_history
+from zucai.predict.availability import FD_REPLAY_RESTORED, replay_history
 from zucai.predict.base import (
     availability_sources,
     normalize_sources,
@@ -46,6 +46,7 @@ from zucai.predict.seasons import (
     season_is_complete_eligible,
 )
 from zucai.predict.training_sources import apif_history_sources
+from zucai.sources.sporttery import BEIJING
 
 LOG = logging.getLogger(__name__)
 
@@ -565,7 +566,8 @@ def evaluate(
             or (availability_sources(history) == "replayed").any()
         ):
             raise ValueError("--strict-availability 与 --replay-known-after 互斥")
-        history = history.loc[availability_sources(history) != "assumed"]
+        history = history.loc[availability_sources(history) != "assumed"].copy()
+        history.attrs["strict_availability"] = True
     # Use labels available by the evaluation end. The full history remains the fit input.
     labels = evaluation_history(history, end)
     period = labels.loc[(labels.kickoff_utc >= start) & (labels.kickoff_utc < end)].copy()
@@ -602,6 +604,7 @@ def evaluate(
     season_skipped = defaultdict(Counter)
     training_count = assumed_training_count = replayed_training_count = 0
     evaluated_count = assumed_eval_count = replayed_eval_count = 0
+    restored_fd_kickoffs = {}
     closing = closing or {}
     for (season, boundary), fixtures in evaluation.groupby(["season", "fold_start"], sort=True):
         days = (parameters_by_season or {}).get(season, half_life_days)
@@ -666,6 +669,9 @@ def evaluate(
         replayed_training_count += model.replayed_training_rows
         # The share comes from exactly the rows this fold's fit consumed.
         fit_rows, _ = fitting_history(history, cutoff, pooled=pooled)
+        if FD_REPLAY_RESTORED in fit_rows:
+            restored = fit_rows.loc[fit_rows[FD_REPLAY_RESTORED].eq(True)]
+            restored_fd_kickoffs.update(zip(restored.match_id, restored.kickoff_utc, strict=True))
         fold_half = share_from_rows(fit_rows.to_dict("records"))
         fold_half = (
             dict(tier="pool" if pooled else "league", **fold_half)
@@ -709,6 +715,8 @@ def evaluate(
             if pooled:
                 record["league"] = row["league"]
             fold_records.append(record)
+            if row.get(FD_REPLAY_RESTORED) is True:
+                restored_fd_kickoffs[row["match_id"]] = row["kickoff_utc"]
             ht_actual = ht_outcome_from_scores(row.get("ht_home_goals"), row.get("ht_away_goals"))
             scored_league = row["league"] if pooled else league
             if pooled:
@@ -818,6 +826,18 @@ def evaluate(
         predictions=records,
         closing_note="收盘价是赛前最后报价，由出版方赛后发布，仅作参照上限",
     )
+    if restored_fd_kickoffs:
+        months = Counter(
+            kickoff.tz_convert(BEIJING).strftime("%Y-%m")
+            for kickoff in restored_fd_kickoffs.values()
+        )
+        count = len(restored_fd_kickoffs)
+        result["restored_fd_result_availability"] = dict(
+            count=count,
+            by_beijing_month=dict(sorted(months.items())),
+            note=f"还原了 {count} 场赛果的可知时间，按北京时间开球月份统计。"
+            "无 FD 同场关联的竞彩补采赛果继续按原采集时间计算。",
+        )
     if pooled:
         result.update(
             pooled=True,

@@ -10,6 +10,7 @@ from pathlib import Path
 from statistics import fmean
 
 from zucai.api_missed_dates import MISSED_DATES_FILE, missed_date_lines
+from zucai.apif_budget import utc_stamp
 from zucai.archive_originals import scan as scan_originals
 from zucai.cloud_feeds import archive_info, daily_collection
 from zucai.digest_aliases import pending_name_lines
@@ -61,6 +62,7 @@ from zucai.sfc_digest import published_reports
 from zucai.sfc_digest import section as sfc_section
 from zucai.sources.base import _atomic_write
 from zucai.stats_failures import REASON_CODES
+from zucai.stats_progress import progress_line
 from zucai.stats_schedule import daily_summary_lines
 from zucai.upset_review import sfc_known_outcomes, sfc_prematch_rows
 from zucai.web_research_digest import section as web_research_section
@@ -367,7 +369,7 @@ def _stats_reasons(codes):
     return sorted({code for code in codes if isinstance(code, str) and code in REASON_CODES})
 
 
-def _current_stats_record(record, run_id, at):
+def _current_collection_record(record, run_id, at):
     if not isinstance(record, dict) or record.get("run_id") != run_id:
         return {}
     try:
@@ -377,13 +379,15 @@ def _current_stats_record(record, run_id, at):
     return record if observed <= at else {}
 
 
-def _stats_collection_warnings(collection, report, *, run_id, at):
+def _stats_collection_warnings(collection, report, *, run_id, at, tail=None):
     report = report if isinstance(report, dict) else {}
-    injuries = _current_stats_record(report.get("daily_injuries"), run_id, at)
-    statistics = _current_stats_record(report.get("daily_statistics"), run_id, at)
+    injuries = _current_collection_record(report.get("daily_injuries"), run_id, at)
+    statistics = _current_collection_record(report.get("daily_statistics"), run_id, at)
     injury_lines = daily_summary_lines(injuries, None)
     statistic_lines = daily_summary_lines(None, statistics)
     lines = [*injury_lines, *statistic_lines]
+    if line := progress_line(report.get("stats_progress"), tail, at):
+        lines.append(line)
     reported = {
         code
         for record, notes in ((injuries, injury_lines), (statistics, statistic_lines))
@@ -406,6 +410,44 @@ def _stats_collection_warnings(collection, report, *, run_id, at):
                 continue
         reason = "、".join(reasons) or "COLLECTION_FAILED"
         lines.append(f"技术统计采集：{label} {status}（{reason}）。")
+    return lines
+
+
+def _apif_subscription_warning(quota, at):
+    try:
+        expires = utc_stamp(quota.get("subscription_expires_utc"))
+        observed = utc_stamp(quota.get("subscription_observed_utc"))
+        expiry_day = _day(expires)
+    except (ValueError, OverflowError):
+        return None
+    if observed > at:
+        return None
+    if expires <= at:
+        return "接口订阅已到期"
+    days = (expires - at).days
+    if days < 7:
+        return f"接口订阅还有 {days} 天到期（到期日 {expiry_day}）"
+    return None
+
+
+def _apif_quota_warnings(quota, report, *, run_id, at):
+    lines = []
+    if subscription := _apif_subscription_warning(quota, at):
+        lines.extend([subscription, ""])
+    report = _current_collection_record(report, run_id, at)
+    drop = report.get("quota_limit_drop")
+    if isinstance(drop, dict):
+        previous, current = drop.get("previous"), drop.get("current")
+        if type(previous) is int and type(current) is int and 0 < current < previous:
+            lines.extend([f"接口每日额度由 {previous:,} 变为 {current:,}", ""])
+    blocked = report.get("quota_blocked")
+    if isinstance(blocked, dict):
+        used, limit = blocked.get("used"), blocked.get("limit_day")
+        if type(used) is int and used >= 0 and type(limit) is int and limit > 0:
+            requests = report.get("requests")
+            partial = blocked.get("partial") is True or (type(requests) is int and requests > 0)
+            capture = "未采集完整" if partial else "没有采集"
+            lines.extend([f"接口数据本班{capture}：额度不足（已用 {used:,}，上限 {limit:,}）", ""])
     return lines
 
 
@@ -449,8 +491,13 @@ def generate(
 
     pending_history = {}
     publications = publication_times(archive, manifest, pending=pending_history)
+    collection = feed.get("collection", {})
     stats_warnings = _stats_collection_warnings(
-        stats_collection, feed.get("collection", {}).get("stats"), run_id=run_id, at=at
+        stats_collection,
+        collection.get("stats"),
+        run_id=run_id,
+        at=at,
+        tail=collection.get("stats_tail"),
     )
     experiment_details, experiment_warnings = experimental_activity(
         archive, manifest, at, publications=publications
@@ -548,6 +595,8 @@ def generate(
             if key not in scored_keys or key in eligible_keys
         ]
         if set(summary["audit"]["active_keys"]) & scored_keys != previous_scored:
+            # This archived aggregate uses the original scores, including revoked publications.
+            summary.pop("market_scores", None)
             probability = summarize_scores(
                 scored,
                 at,
@@ -699,6 +748,7 @@ def generate(
         "",
         watchdog_line(watchdog),
         "",
+        *_apif_quota_warnings(quota, collection.get("apif"), run_id=run_id, at=at),
         *training_cup_exclusion_lines(training_run, at),
         *(
             [f"存档原件校验不符：{originals['mismatch_count']} 份。"]
@@ -778,6 +828,7 @@ def generate(
             exclusions=exclusions,
             sfc_upsets=sfc_known_outcomes(sfc_frozen, result_matches, at),
             upset_matches=result_matches,
+            repository=repository,
         ),
         *_settlement_sections(
             scored,

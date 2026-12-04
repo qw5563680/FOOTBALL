@@ -111,7 +111,7 @@ def files(root):
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
-def test_archive_roundtrip_four_outputs_exact_disclaimer_idempotency_and_no_mutation(
+def test_archive_roundtrip_outputs_exact_disclaimer_idempotency_and_no_mutation(
     scoreboard_archive, monkeypatch, tmp_path
 ):
     from zucai.scoreboard.command import run
@@ -132,6 +132,7 @@ def test_archive_roundtrip_four_outputs_exact_disclaimer_idempotency_and_no_muta
         "ledger.jsonl",
         "summary.json",
         "scoreboard.md",
+        "markets.jsonl",
     }
     text = (board / "scoreboard.md").read_text()
     assert text.startswith("非购买建议 · BET 禁用 · 虚拟资金模拟 · 竞彩含抽水\n")
@@ -168,6 +169,57 @@ def test_corrupt_ledger_fails_before_replacing_any_other_file(scoreboard_archive
     ledger.write_bytes(ledger.read_bytes() + b"{}\n")
     before = files(scoreboard_archive)
     with pytest.raises(ValueError, match="SHA256"):
+        run(scoreboard_archive, as_of=NOW)
+    assert files(scoreboard_archive) == before
+
+
+def test_backfill_market_scores_from_legacy_board_preserves_original_bytes(scoreboard_archive):
+    from zucai.scoreboard.command import run
+
+    archive = scoreboard_archive
+    board = archive / "scoreboard"
+    early = NOW
+    later = "2026-11-06T00:00:00Z"
+    first = run(archive, as_of=early)
+    scored = (board / "scored.jsonl").read_bytes()
+    original = (board / "markets.jsonl").read_bytes()
+    assert original
+    ledger = (board / "ledger.jsonl").read_bytes()
+
+    # An older archive had the same scoring evidence but no market sidecar or manifest entry.
+    first["files"].pop("markets.jsonl")
+    first.pop("market_scores")
+    (board / "summary.json").write_text(json.dumps(first), encoding="utf-8")
+    (board / "markets.jsonl").unlink()
+    backfilled = run(archive, as_of=early)
+    assert (board / "scored.jsonl").read_bytes() == scored
+    assert (board / "ledger.jsonl").read_bytes() == ledger
+    assert (board / "markets.jsonl").read_bytes() == original
+    assert backfilled["files"]["markets.jsonl"] == hashlib.sha256(original).hexdigest()
+
+    summary = run(archive, as_of=later)
+    extended = (board / "markets.jsonl").read_bytes()
+    assert extended.startswith(original) and len(extended) > len(original)
+    rows = [json.loads(line) for line in extended.splitlines()]
+    scored_rows = [json.loads(line) for line in (board / "scored.jsonl").read_bytes().splitlines()]
+    assert [row["record_id"] for row in rows] == [row["record_id"] for row in scored_rows]
+    assert len({row["record_id"] for row in rows}) == len(rows)
+    assert summary["market_scores"]["total"]["score"]["n"] == 5
+    assert summary["market_scores"]["total"]["total_goals"]["n"] == 5
+    assert summary["market_scores"]["missing_matrix"] == 0
+
+    run(archive, as_of=later)
+    assert (board / "markets.jsonl").read_bytes() == extended
+
+
+def test_corrupt_market_scores_fail_before_replacing_files(scoreboard_archive):
+    from zucai.scoreboard.command import run
+
+    run(scoreboard_archive, as_of=NOW)
+    markets = scoreboard_archive / "scoreboard/markets.jsonl"
+    markets.write_bytes(markets.read_bytes() + b"{}\n")
+    before = files(scoreboard_archive)
+    with pytest.raises(ValueError, match=r"SHA256.*markets\.jsonl"):
         run(scoreboard_archive, as_of=NOW)
     assert files(scoreboard_archive) == before
 

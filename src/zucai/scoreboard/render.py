@@ -6,6 +6,13 @@ from zucai.sources.sporttery import BEIJING
 
 DISCLAIMER = "非购买建议 · BET 禁用 · 虚拟资金模拟 · 竞彩含抽水"
 SINGLE_BIAS = "单关偏差：本模拟假设均可单关，竞彩部分场次实际不开单关；未模拟奖金封顶等其他规则。"
+MARKET_SCORE_TITLE = "比分、总进球、半全场"
+MARKET_SCORE_ANCHOR = "比分总进球半全场"
+MARKET_SCORE_LABELS = {
+    "score": "比分",
+    "total_goals": "总进球",
+    "half_full_time": "半全场（实验）",
+}
 
 
 def number(value, percent=False):
@@ -30,6 +37,77 @@ def _quality_table():
         "| 范围 | 前瞻 n | 市场 n | 模型 LL | 模型 Brier |"
         " 等概率 LL | 等概率 Brier | 市场 LL | 市场 Brier |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+
+
+def _market_difference(value):
+    difference = number(value["difference"])
+    if value["interval"] is None:
+        return difference
+    low, high = value["interval"]
+    return f"{difference} [{number(low)}, {number(high)}]"
+
+
+def _market_score_rows(groups):
+    if not any(stats["n"] for markets in groups.values() for stats in markets.values()):
+        return ["暂无"]
+    rows = []
+    for group, markets in groups.items():
+        for market, label in MARKET_SCORE_LABELS.items():
+            if not (stats := markets.get(market)):
+                continue
+            details = "—"
+            if market == "score":
+                details = f"前五命中率 {number(stats['top_five_accuracy'], True)}"
+            if market == "total_goals":
+                details = (
+                    "模型平均预期进球 / 实际平均进球 "
+                    f"{number(stats['expected_goals'])} / {number(stats['actual_goals'])}"
+                )
+            difference = _market_difference(stats)
+            if 0 < stats["weeks"] < 8:
+                difference += "<br>周数不足，区间仅供参考"
+            rows.append(
+                f"| {_md(group)} | {label} | {stats['n']} | {number(stats['model_log_loss'])} | "
+                f"{number(stats['baseline_log_loss'])} | {difference} | "
+                f"{number(stats['model_accuracy'], True)} / "
+                f"{number(stats['baseline_accuracy'], True)} | {details} |"
+            )
+            if stats["n"] and (parts := stats.get("decomposition")):
+                conditional = "比分" if market == "score" else "半场"
+                rows.append(
+                    f"| {_md(group)} | {label} · 拆开看 | — | — | — | "
+                    f"胜平负 {_market_difference(parts['outcome'])}<br>"
+                    f"定了胜平负后的{conditional} {_market_difference(parts['conditional'])}"
+                    " | — | — |"
+                )
+    return [
+        "| 范围 | 玩法 | 场数 | 模型 Log Loss | 闭眼 Log Loss | 差及 95% 区间 |"
+        " 首选命中率（模型 / 闭眼） | 其他指标 |",
+        "| --- | --- | ---: | ---: | ---: | --- | ---: | --- |",
+        *rows,
+    ]
+
+
+def _market_scores(summary):
+    return [
+        "",
+        f"## {MARKET_SCORE_TITLE}",
+        "",
+        "差为模型 Log Loss 减闭眼基线 Log Loss，负数表示模型更好。"
+        "闭眼基线使用各批次截点前三年的历史比例。95% 区间按 UTC 周整块重抽样 2,000 次。",
+        "比分、半全场的两项拆分之和等于对应玩法的总差。"
+        f"跳过缺少冻结比分矩阵的评分记录 {summary['missing_matrix']} 条。",
+        "",
+        "### 合计",
+        "",
+        *_market_score_rows({"总计": summary["total"]}),
+        "",
+        "### 分赛事",
+        "",
+        "单项玩法有至少 30 场配对评分才列出。",
+        "",
+        *_market_score_rows(summary["leagues"]),
     ]
 
 
@@ -97,6 +175,8 @@ def render_scoreboard(summary):
             ("unrecorded", "是否使用默认实力未记录"),
         ):
             lines.append(_quality_row(label, quality["prior_strata"][key]))
+    if "market_scores" in summary:
+        lines.extend(_market_scores(summary["market_scores"]))
     lines += ["", "## 虚拟账户 · 默认 1.05", "", *_accounts(accounts["1.05"]), ""]
     for league, value in quality["leagues"].items():
         if value["drift"]["warning"]:
