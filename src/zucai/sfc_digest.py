@@ -3,6 +3,7 @@
 from datetime import timedelta
 
 from zucai.digest_context import archived_sfc_issues
+from zucai.formal_model import GOAL_PRICING, frozen_formal_model
 from zucai.identity_pending import pending_label
 from zucai.prediction_disclosure import prior_footnote, prior_label
 from zucai.report.render import BEIJING, _beijing, _md, _percent, _timestamp
@@ -40,7 +41,18 @@ def published_reports(archive, now, *, pending_history=None):
     )
 
 
-def section(archive, feed, summary, now, link, *, pending_history=None, reports=None, run_id=None):
+def section(
+    archive,
+    feed,
+    summary,
+    now,
+    link,
+    *,
+    pending_history=None,
+    reports=None,
+    run_id=None,
+    formal_model=None,
+):
     if reports is None:
         reports = published_reports(archive, now, pending_history=pending_history)
     settled, _ = read_settled(archive, summary)
@@ -152,7 +164,16 @@ def section(archive, feed, summary, now, link, *, pending_history=None, reports=
             ]
     pick_nine_settled = (summary or {}).get("sfc", {}).get("pick_nine_multi", {})
     lines.extend(
-        _issue_lines(name, issue, reports, settled, now, link, pick_nine_settled=pick_nine_settled)
+        _issue_lines(
+            name,
+            issue,
+            reports,
+            settled,
+            now,
+            link,
+            pick_nine_settled=pick_nine_settled,
+            formal_model=formal_model,
+        )
     )
     return lines + pending_short_names
 
@@ -294,7 +315,9 @@ def _pick_nine_score_line(settled, number, path, report, now, link):
     return None
 
 
-def _issue_lines(name, issue, reports, settled, now, link, *, pick_nine_settled=None):
+def _issue_lines(
+    name, issue, reports, settled, now, link, *, pick_nine_settled=None, formal_model=None
+):
     number = issue["issue_no"]
     check = verification_at(issue.get("official_verification"), now)
     okooo = is_okooo(issue.get("source_url"))
@@ -321,6 +344,15 @@ def _issue_lines(name, issue, reports, settled, now, link, *, pick_nine_settled=
         choices = [
             (path, report) for path, report in choices if fixture_lineup(report["rows"]) == current
         ]
+    awaiting_formal = False
+    if formal_model is not None and (not end or _timestamp(end) > now):
+        matching = [
+            (path, report)
+            for path, report in choices
+            if frozen_formal_model(report.get("forecast_batch", {})) == formal_model
+        ]
+        awaiting_formal = bool(choices and not matching)
+        choices = matching
     differences = check.get("differences", [])
     conflicts = [d for d in differences if d.get("status") == "conflict"]
     # A stale third-party lineup cannot certify a current set of official selections.
@@ -374,13 +406,19 @@ def _issue_lines(name, issue, reports, settled, now, link, *, pick_nine_settled=
     frozen_status = (report or {}).get("source", {}).get("official_verification", {}).get("status")
     if report:
         report_line = f"报告生成：{_beijing(report['generated_utc'])}（北京时间）。"
+        batch = report.get("forecast_batch", {})
+        if batch.get("formal_model") == GOAL_PRICING:
+            report_line += (
+                f"本期预测来自进球定价（实验，版本 {_md(batch['formal_model_version'])}）。"
+            )
     elif latest_frozen:
         frozen_url = (latest_frozen[1].get("source") or {}).get("url")
-        detail = (
-            "当前名单来源与此前冻结报告不同，本期尚无同来源冻结报告。"
-            if is_okooo(frozen_url) != okooo
-            else "场次或主客对阵存在差异，当前展示采用第三方场次快照；"
-        )
+        if awaiting_formal and not lineup_conflict:
+            detail = "本期尚无当前正式模型版本的冻结报告，暂列场次。"
+        elif is_okooo(frozen_url) != okooo:
+            detail = "当前名单来源与此前冻结报告不同，本期尚无同来源冻结报告。"
+        else:
+            detail = "场次或主客对阵存在差异，当前展示采用第三方场次快照；"
         report_line = detail + f"历史冻结报告见{link(latest_frozen[0] + '/sfc.json')}。"
     else:
         report_line = "尚无当日冻结报告。"
@@ -494,7 +532,7 @@ def _issue_lines(name, issue, reports, settled, now, link, *, pick_nine_settled=
         lines += [note, ""]
     if eligible and (note := prior_footnote(rows)):
         lines.extend([_md(note), ""])
-    if eligible and (note := own_fixture_note(rows)):
+    if eligible and (note := own_fixture_note(rows, batch=report.get("forecast_batch"))):
         lines.extend([_md(note), ""])
     if combo:
         lines += [

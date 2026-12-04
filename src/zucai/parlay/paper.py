@@ -12,6 +12,7 @@ from zucai.scoreboard.paper import (
     decision_digest,
     paper_context_allowed,
     paper_fixture_allowed,
+    paper_orders_paused,
     paper_version_allowed,
 )
 from zucai.scoreboard.score import instant, outcome, record_key, result_reason
@@ -97,7 +98,7 @@ def _official_fixture_group(document, group):
     )
 
 
-def advance_ledger(documents, results, existing, at):
+def advance_ledger(documents, results, existing, at, *, orders_paused=False):
     ledger = deepcopy(existing)
     keys = {r["record_id"] for r in ledger}
     if len(keys) != len(ledger):
@@ -110,9 +111,12 @@ def advance_ledger(documents, results, existing, at):
                 raise ValueError("F 冻结注单被修改")
             if row["record_type"] == "ticket":
                 _settle(row, results, at)
+    if orders_paused:
+        _settle_groups(ledger)
+        return ledger
     locked_batches = {r["batch_id"] for r in ledger}
     for doc in sorted(documents, key=lambda d: (instant(d["generated_utc"]), d["batch_id"])):
-        if doc.get("batch_scope") == "jc_spillover":
+        if doc.get("batch_scope") == "jc_spillover" or paper_orders_paused(doc):
             continue
         rule = doc["rule"]
         if rule not in SUPPORTED_RULES:

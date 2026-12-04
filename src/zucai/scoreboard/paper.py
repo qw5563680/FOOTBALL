@@ -6,6 +6,7 @@ from collections import defaultdict
 from copy import deepcopy
 from decimal import ROUND_DOWN, Decimal
 
+from zucai.formal_model import GOAL_PRICING, frozen_formal_model
 from zucai.prediction_disclosure import uses_unknown_team_prior
 from zucai.scoreboard.score import (
     OUTCOMES,
@@ -27,12 +28,32 @@ ACCOUNTS = {
     "E": "三串一",
 }
 INITIAL = 10000
+PAPER_PAUSE_NOTICE = "新模型按转正规程重新攒场次，纸面账户暂停新单；历史账目见记分表"
 PAPER_VERSION_FIELDS = (
     "model_definition_id",
     "model_definition",
     "source_variant",
     "paper_eligible",
 )
+
+
+def paper_orders_paused(frozen):
+    """Only the batch's effective model and its recorded fallback affect new orders."""
+    return frozen_formal_model(frozen).name == GOAL_PRICING or bool(
+        frozen.get("formal_fallback_reason")
+    )
+
+
+def settled_on(records, day, *, as_of=None):
+    """Receipts whose recorded settlement falls on this Beijing calendar day."""
+    cutoff = instant(as_of) if as_of is not None else None
+    return [
+        row
+        for row in records
+        if (settlement := row.get("settlement"))
+        and (stamp := instant(settlement["settled_utc"])).astimezone(BEIJING).date() == day
+        and (cutoff is None or stamp <= cutoff)
+    ]
 
 
 def paper_fixture_allowed(row):
@@ -191,7 +212,7 @@ def _leg(row, selection, market):
     }
 
 
-def advance_ledger(forecasts, results, existing, as_of):
+def advance_ledger(forecasts, results, existing, as_of, *, orders_paused=False):
     ledger = deepcopy(existing)
     keys = {r["record_id"] for r in ledger}
     if len(keys) != len(ledger):
@@ -201,11 +222,15 @@ def advance_ledger(forecasts, results, existing, as_of):
             if row.get("decision_sha256") != decision_digest(row):
                 raise ValueError("注单的冻结字段已被修改")
             _settle(row, results, as_of)
+    if orders_paused:
+        return ledger
     batches = defaultdict(list)
     paper_forecasts = [
         row
         for row in forecasts
         if paper_fixture_allowed(row)
+        and not paper_orders_paused(row)
+        and not (row.get("forecast_path") or "").endswith("/dixon_coles.json")
         and not row.get("sfc_only")
         and row.get("batch_scope") != "jc_spillover"
     ]

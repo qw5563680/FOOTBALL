@@ -1,7 +1,8 @@
 """Plain-text probability and virtual-account evidence, never execution guidance."""
 
+from zucai.formal_model import DIXON_COLES
 from zucai.report.render import _md
-from zucai.scoreboard.score import instant
+from zucai.scoreboard.score import formal_period_label, instant
 from zucai.sources.sporttery import BEIJING
 
 DISCLAIMER = "非购买建议 · BET 禁用 · 虚拟资金模拟 · 竞彩含抽水"
@@ -89,26 +90,34 @@ def _market_score_rows(groups):
     ]
 
 
-def _market_scores(summary):
-    return [
+def _market_scores(summary, periods):
+    groups = summary.get("by_formal_model", {DIXON_COLES: summary})
+    heading = "####" if periods else "###"
+    lines = [
         "",
         f"## {MARKET_SCORE_TITLE}",
         "",
         "差为模型 Log Loss 减闭眼基线 Log Loss，负数表示模型更好。"
         "闭眼基线使用各批次截点前三年的历史比例。95% 区间按 UTC 周整块重抽样 2,000 次。",
-        "比分、半全场的两项拆分之和等于对应玩法的总差。"
-        f"跳过缺少冻结比分矩阵的评分记录 {summary['missing_matrix']} 条。",
-        "",
-        "### 合计",
-        "",
-        *_market_score_rows({"总计": summary["total"]}),
-        "",
-        "### 分赛事",
-        "",
-        "单项玩法有至少 30 场配对评分才列出。",
-        "",
-        *_market_score_rows(summary["leagues"]),
     ]
+    for name, group in groups.items():
+        if periods:
+            lines += ["", f"### {formal_period_label(name, periods[name])}", ""]
+        lines += [
+            "比分、半全场的两项拆分之和等于对应玩法的总差。"
+            f"跳过缺少冻结比分矩阵的评分记录 {group['missing_matrix']} 条。",
+            "",
+            f"{heading} 合计",
+            "",
+            *_market_score_rows({"总计": group["total"]}),
+            "",
+            f"{heading} 分赛事",
+            "",
+            "单项玩法有至少 30 场配对评分才列出。",
+            "",
+            *_market_score_rows(group["leagues"]),
+        ]
+    return lines
 
 
 def _accounts(accounts):
@@ -127,9 +136,77 @@ def _accounts(accounts):
     return lines
 
 
+def _quality(quality, *, grouped):
+    lines = [*_quality_table(), _quality_row("总计", quality["total"])]
+    for league, value in quality["leagues"].items():
+        label = (
+            league
+            + " · "
+            + "/".join(value["p2_labels"])
+            + " · "
+            + ("前瞻已验证" if value["prospective_verified"] else "仅历史证据")
+        )
+        lines.append(_quality_row(label, value))
+    if "prior_strata" in quality:
+        lines += [
+            "",
+            "#### 默认实力分层" if grouped else "### 默认实力分层",
+            "",
+            "沿用相同有效预测和原评分；未记录不能视为双方均已知，不改变原总分或验证门槛。",
+            "",
+            *_quality_table(),
+        ]
+        for key, label in (
+            ("default_strength", "使用默认实力"),
+            ("known_teams", "双方均已知"),
+            ("unrecorded", "是否使用默认实力未记录"),
+        ):
+            lines.append(_quality_row(label, quality["prior_strata"][key]))
+    return lines
+
+
+def _quality_details(quality, *, heading):
+    lines = ["", f"{heading} 按联赛与模型版本", "", *_quality_table()]
+    for value in quality["league_versions"]:
+        lines.append(_quality_row(value["league"] + " / " + value["model_version"], value))
+    lines += ["", f"{heading} 按月", "", *_quality_table()]
+    for month, value in quality["months"].items():
+        lines.append(_quality_row(month, value))
+    lines += [
+        "",
+        f"{heading} 10 桶校准与平局偏差",
+        "",
+        "每场三个选项分别入桶；空桶为未知，桶内 n 合计为三倍场数。"
+        "平局偏差 = 平均预测平局概率 − 实际平局率。",
+    ]
+    for league, value in quality["leagues"].items():
+        lines += [
+            "",
+            f"{heading}# {_md(league)}",
+            "",
+            "| 概率列 | 桶下界 | 选项 n | 平均概率 | 实际频率 |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+        for column, label in (("model", "模型"), ("uniform", "等概率"), ("market", "冻结市场")):
+            for bucket in value[column]["calibration"]:
+                lines.append(
+                    f"| {label} | {bucket['lower']:.1f} | {bucket['n']} | "
+                    f"{number(bucket['mean_p'], True)} | {number(bucket['observed'], True)} |"
+                )
+            lines.append(f"\n{label}平局偏差：{number(value[column]['draw_bias'], True)}。\n")
+    return lines
+
+
 def render_scoreboard(summary):
-    quality, accounts = summary["probability"], summary["accounts"]
-    passed = [name for name, value in quality["leagues"].items() if value["prospective_verified"]]
+    probability, accounts = summary["probability"], summary["accounts"]
+    groups = probability.get("by_formal_model", {DIXON_COLES: probability})
+    periods = summary.get("formal_model_periods", {})
+    leagues = {
+        f"{name} / {league}" if periods else league: value
+        for name, group in groups.items()
+        for league, value in group["leagues"].items()
+    }
+    passed = [name for name, value in leagues.items() if value["prospective_verified"]]
     lines = [
         DISCLAIMER,
         "",
@@ -148,37 +225,17 @@ def render_scoreboard(summary):
         "",
         "## 概率质量",
         "",
-        *_quality_table(),
     ]
-    lines.append(_quality_row("总计", quality["total"]))
-    for league, value in quality["leagues"].items():
-        label = (
-            league
-            + " · "
-            + "/".join(value["p2_labels"])
-            + " · "
-            + ("前瞻已验证" if value["prospective_verified"] else "仅历史证据")
-        )
-        lines.append(_quality_row(label, value))
-    if "prior_strata" in quality:
-        lines += [
-            "",
-            "### 默认实力分层",
-            "",
-            "沿用相同有效预测和原评分；未记录不能视为双方均已知，不改变原总分或验证门槛。",
-            "",
-            *_quality_table(),
-        ]
-        for key, label in (
-            ("default_strength", "使用默认实力"),
-            ("known_teams", "双方均已知"),
-            ("unrecorded", "是否使用默认实力未记录"),
-        ):
-            lines.append(_quality_row(label, quality["prior_strata"][key]))
+    for name, group in groups.items():
+        if periods:
+            lines += [f"### {formal_period_label(name, periods[name])}", ""]
+        lines += _quality(group, grouped=bool(periods))
+        if periods:
+            lines.append("")
     if "market_scores" in summary:
-        lines.extend(_market_scores(summary["market_scores"]))
+        lines.extend(_market_scores(summary["market_scores"], periods))
     lines += ["", "## 虚拟账户 · 默认 1.05", "", *_accounts(accounts["1.05"]), ""]
-    for league, value in quality["leagues"].items():
+    for league, value in leagues.items():
         if value["drift"]["warning"]:
             lines.append(
                 f"🟡 {_md(league)} 漂移告警：连续四个完整周平局偏差超 5 个百分点，"
@@ -257,34 +314,10 @@ def render_scoreboard(summary):
                     f"| {threshold} | {key} | {point['week']} | "
                     f"{point['equity']:.2f} | {point['cash']:.2f} |"
                 )
-    lines += ["", "## 按联赛与模型版本", "", *_quality_table()]
-    for value in quality["league_versions"]:
-        lines.append(_quality_row(value["league"] + " / " + value["model_version"], value))
-    lines += ["", "## 按月", "", *_quality_table()]
-    for month, value in quality["months"].items():
-        lines.append(_quality_row(month, value))
-    lines += [
-        "",
-        "## 10 桶校准与平局偏差",
-        "",
-        "每场三个选项分别入桶；空桶为未知，桶内 n 合计为三倍场数。"
-        "平局偏差 = 平均预测平局概率 − 实际平局率。",
-    ]
-    for league, value in quality["leagues"].items():
-        lines += [
-            "",
-            f"### {_md(league)}",
-            "",
-            "| 概率列 | 桶下界 | 选项 n | 平均概率 | 实际频率 |",
-            "| --- | ---: | ---: | ---: | ---: |",
-        ]
-        for column, label in (("model", "模型"), ("uniform", "等概率"), ("market", "冻结市场")):
-            for bucket in value[column]["calibration"]:
-                lines.append(
-                    f"| {label} | {bucket['lower']:.1f} | {bucket['n']} | "
-                    f"{number(bucket['mean_p'], True)} | {number(bucket['observed'], True)} |"
-                )
-            lines.append(f"\n{label}平局偏差：{number(value[column]['draw_bias'], True)}。\n")
+    for name, group in groups.items():
+        if periods:
+            lines += ["", f"## {formal_period_label(name, periods[name])} · 评分明细"]
+        lines += _quality_details(group, heading="###" if periods else "##")
     lines += [
         "",
         "门槛：联赛前瞻 n ≥ 200 且模型 LL ≤ 等概率 LL；模拟门槛仅看 A / 1.05，"

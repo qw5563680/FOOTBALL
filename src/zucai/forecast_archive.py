@@ -321,6 +321,12 @@ def verify_forecasts(
                 if formal.name == GOAL_PRICING:
                     path = forecast["goal_pricing_path"]
                     _validate_formal_goal(_read(_path(archive, path)), batch, run)
+                    if absence_path := forecast.get("absences_path"):
+                        from zucai.absences import validate_apif_document
+
+                        validate_apif_document(
+                            _read(_path(archive, absence_path)), batch, run["run_id"]
+                        )
                     if require_goal_pricing_receipts:
                         from zucai.forecast_publication import _require_formal_goal_receipts
 

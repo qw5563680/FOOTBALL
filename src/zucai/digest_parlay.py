@@ -4,9 +4,11 @@ import copy
 import hashlib
 import json
 from datetime import timedelta
+from decimal import Decimal
 
 from zucai.digest_display import _link, _match, _number, _text
 from zucai.forecast_archive import _path
+from zucai.formal_model import GOAL_PRICING, frozen_formal_model
 from zucai.parlay import dedup
 from zucai.parlay.archive import load_documents
 from zucai.parlay.paper import publication_view, read_ledger, render, summarize
@@ -16,6 +18,7 @@ from zucai.prediction_disclosure import (
     prior_label,
     uses_unknown_team_prior,
 )
+from zucai.scoreboard.paper import PAPER_PAUSE_NOTICE, paper_orders_paused, settled_on
 from zucai.scoreboard.score import instant
 from zucai.sources.sporttery import BEIJING
 
@@ -182,6 +185,20 @@ def _prior_group(group):
     )
 
 
+def _reference_board_lines(boards, matches, now):
+    lines = []
+    for board in boards:
+        groups = [
+            group
+            for group in board["groups"] + board["reference_groups"]
+            if not _prior_group(group) and _current(group, matches, now)
+        ]
+        name = LEVEL.get(board["name"], board["name"])
+        lines.append(f"{_text(name)}：{len(groups)} 组参考，未进入 F 账本。")
+        lines.extend(_reference(group) for group in groups)
+    return lines
+
+
 def _disclosed_document(archive, manifest, document):
     """Enrich a display copy from its exact original evidence, never ledger input."""
     doc = copy.deepcopy(document)
@@ -247,7 +264,18 @@ def _disclosed_document(archive, manifest, document):
     return doc
 
 
-def section(archive, manifest, summary, now, repository, *, matches, previous=None):
+def section(
+    archive,
+    manifest,
+    summary,
+    now,
+    repository,
+    *,
+    matches,
+    previous=None,
+    formal_run=None,
+    orders_paused=False,
+):
     documents = load_documents(archive, manifest, now)
     latest = {doc["day"]: doc for doc in documents}
     latest_batches = {}
@@ -263,28 +291,43 @@ def section(archive, manifest, summary, now, repository, *, matches, previous=No
     }
     today = instant(now).astimezone(BEIJING).date()
     wanted = {today.isoformat(), (today + timedelta(days=1)).isoformat()}
+    paused = orders_paused or paper_orders_paused(formal_run or {})
+    goal_formal = frozen_formal_model(formal_run or {}).name == GOAL_PRICING
     display_limit = max(
         (doc["config"]["max_groups"] for day, doc in latest.items() if day in wanted), default=3
     )
     lines = [
         "## 二串一候选（单选＋双选，纸面）",
         "",
-        "非购买建议 · BET 禁用。可执行性一律未核实；各榜只作对照，跨榜重合不算新增分散机会。",
+        PAPER_PAUSE_NOTICE
+        if paused
+        else "非购买建议 · BET 禁用。可执行性一律未核实；各榜只作对照，跨榜重合不算新增分散机会。",
         "",
     ]
+    market_lines, experiment_lines = [], []
     displayed, versions = 0, {}
     used_matches, used_teams = set(), set()
     for day, doc in sorted(latest.items()):
         if day not in wanted:
             continue
-        doc = _disclosed_document(archive, manifest, doc)
         versions[doc["batch_id"]] = doc["sha256"]
-        lines += [
+        source = [
             f"冻结来源：{_link(doc['path'], repository)}；批次 {_text(doc['batch_id'])}；"
             f"规则 {_text(doc['rule'])}；"
             f"本批生效 UTC {_text(doc.get('rule_effective_utc', doc['generated_utc']))}。",
             "",
         ]
+        if paused or paper_orders_paused(doc):
+            market_lines += source + _reference_board_lines([doc["market_reference"]], matches, now)
+            if not goal_formal and frozen_formal_model(doc).name != GOAL_PRICING:
+                disclosed = _disclosed_document(archive, manifest, doc)
+                if disclosed["experimental_boards"]:
+                    experiment_lines += source + _reference_board_lines(
+                        disclosed["experimental_boards"], matches, now
+                    )
+            continue
+        doc = _disclosed_document(archive, manifest, doc)
+        lines += source
         for group in doc["groups"]:
             if _prior_group(group):
                 lines.append("含默认实力的旧冻结组移出当前主候选，原票与复盘保留。")
@@ -333,15 +376,7 @@ def section(archive, manifest, summary, now, repository, *, matches, previous=No
             ("市场参考榜", [doc["market_reference"]]),
         ):
             lines += ["", f"#### {label}", ""]
-            for board in boards:
-                groups = [
-                    g
-                    for g in board["groups"] + board["reference_groups"]
-                    if not _prior_group(g) and _current(g, matches, now)
-                ]
-                name = LEVEL.get(board["name"], board["name"])
-                lines.append(f"{_text(name)}：{len(groups)} 组参考，未进入 F 账本。")
-                lines.extend(_reference(group) for group in groups)
+            lines += _reference_board_lines(boards, matches, now)
         if doc["diagnostics"]:
             lines.append(
                 "诊断："
@@ -380,21 +415,24 @@ def section(archive, manifest, summary, now, repository, *, matches, previous=No
                 f"替换前版 {_text(doc['previous_version_sha256'][:12])}；"
                 f"被替换组 {_text(','.join(doc['replaced_groups']) or '无')}，旧版仍保留。"
             )
-    lines += ["", f"本版合格主候选 {displayed} 组；不足不凑数。", ""]
+    if not paused:
+        lines += ["", f"本版合格主候选 {displayed} 组；不足不凑数。", ""]
     from zucai.digest_context import observed_results
 
     ledger, publication_audit = publication_view(
         documents, observed_results(matches), read_ledger(archive, summary), now
     )
     account_summary = (summary or {}).get("parlay_sd")
-    if publication_audit["filtered_in_memory"]:
+    if not paused and publication_audit["filtered_in_memory"]:
         account_summary = summarize(ledger, observed_results(matches), now)
-    if account_summary:
+    if not paused and account_summary:
         lines += render({**account_summary, "deduplication": dedup.summarize(ledger)}).splitlines()
     records = {r["record_id"]: r for r in ledger if r["record_type"] == "group"}
     pending = []
     for row in records.values():
-        if row["settlement"]:
+        if row["settlement"] and (
+            not paused or instant(row["settlement"]["settled_utc"]) <= instant(now)
+        ):
             continue
         first = min(instant(row["frozen"][side]["kickoff_utc"]) for side in ("single", "double"))
         pending.append(
@@ -402,11 +440,19 @@ def section(archive, manifest, summary, now, repository, *, matches, previous=No
                 record_id=row["record_id"], phase="upcoming" if first > instant(now) else "started"
             )
         )
-    lines.append(
-        f"F 待结：发报时未开球 {sum(p['phase'] == 'upcoming' for p in pending)} 组；"
-        f"已开球、赛果未核对 {sum(p['phase'] == 'started' for p in pending)} 组。"
-        "取消或结果证据不足保持待结。"
-    )
+    if pending or not paused:
+        lines.append(
+            f"F 待结：发报时未开球 {sum(p['phase'] == 'upcoming' for p in pending)} 组；"
+            f"已开球、赛果未核对 {sum(p['phase'] == 'started' for p in pending)} 组。"
+            "取消或结果证据不足保持待结。"
+        )
+    if paused and (daily := settled_on(records.values(), today, as_of=now)):
+        profit = sum(Decimal(str(r["settlement"]["profit"])) for r in daily)
+        lines.append(
+            f"F 当日结算 {len(daily)} 组，"
+            f"覆盖 {sum(r['settlement']['covered'] for r in daily)} 组，"
+            f"整组盈亏 {profit:+.2f} 元。"
+        )
     if previous is not None:
         previous_pending = previous.get("parlay_pending", [])
         settled = [
@@ -414,10 +460,17 @@ def section(archive, manifest, summary, now, repository, *, matches, previous=No
             for p in previous_pending
             if p["record_id"] in records and records[p["record_id"]]["settlement"]
         ]
-        lines.append(
-            f"F 较上一版：原待结 {len(previous_pending)} 组，本版补结 {len(settled)} 组，"
-            f"其中覆盖 {sum(s['covered'] for s in settled)} 组、"
-            f"盈利 {sum(s['status'] == 'profit' for s in settled)} 组、"
-            f"亏损 {sum(s['status'] == 'loss' for s in settled)} 组；两者分别记账。"
-        )
+        if paused:
+            settled = [s for s in settled if instant(s["settled_utc"]) <= instant(now)]
+        if settled or not paused:
+            lines.append(
+                f"F 较上一版：原待结 {len(previous_pending)} 组，本版补结 {len(settled)} 组，"
+                f"其中覆盖 {sum(s['covered'] for s in settled)} 组、"
+                f"盈利 {sum(s['status'] == 'profit' for s in settled)} 组、"
+                f"亏损 {sum(s['status'] == 'loss' for s in settled)} 组；两者分别记账。"
+            )
+    if experiment_lines:
+        lines += ["", "## 实验模型参考榜", "", *experiment_lines]
+    if paused or market_lines:
+        lines += ["", "## 市场参考榜", "", *(market_lines or ["今明两日尚无已发布的市场参考榜。"])]
     return lines + [""], pending, versions

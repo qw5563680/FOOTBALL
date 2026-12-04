@@ -81,6 +81,32 @@ def frozen_formal_model(document):
     return _selection(document["formal_model"], document["formal_model_version"])
 
 
+def formal_row_context(batch):
+    """Carry the batch choice into a row view without changing ordinary legacy records."""
+    model = frozen_formal_model(batch)
+    if model.name == GOAL_PRICING:
+        return model.fields()
+    if reason := batch.get("formal_fallback_reason"):
+        return {"formal_fallback_reason": reason}
+    return {}
+
+
+def matches_formal_prediction(row, batch):
+    model = frozen_formal_model(batch)
+    return row.get("model_name") == model.name and (
+        model.name == DIXON_COLES or row.get("model_version") == model.version
+    )
+
+
+def formal_predictions(batch):
+    """Keep exclusions and the formal model's predicted rows from the primary file."""
+    return [
+        row
+        for row in batch["predictions"]
+        if row["status"] != "predicted" or matches_formal_prediction(row, batch)
+    ]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", required=True, type=Path)

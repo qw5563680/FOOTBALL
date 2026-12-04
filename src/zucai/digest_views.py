@@ -3,6 +3,7 @@
 import re
 from collections import Counter, defaultdict
 from datetime import datetime, time, timedelta
+from statistics import fmean
 
 from zucai.digest_context import (
     catalog_gaps,
@@ -16,12 +17,14 @@ from zucai.digest_context import (
 )
 from zucai.digest_display import BEIJING, _instant, _link, _match, _number, _probabilities, _text
 from zucai.digest_odds import batch_odds_lines, collection_lines, odds_time, same_collection_attempt
+from zucai.formal_model import DIXON_COLES, GOAL_PRICING, frozen_formal_model
 from zucai.market_blend import MODEL_NAME as BLEND_MODEL_NAME
+from zucai.predict.derive import ttg
 from zucai.predict.hafu_share import HAFU_LABELS, HAFU_SELECTIONS, HAFU_TIER_LABELS
 from zucai.prediction_disclosure import prior_footnote, prior_label
 from zucai.scoreboard.render import MARKET_SCORE_ANCHOR, MARKET_SCORE_LABELS, MARKET_SCORE_TITLE
 from zucai.scoreboard.render import number as scoreboard_number
-from zucai.scoreboard.score import enrich_prior_disclosures
+from zucai.scoreboard.score import enrich_prior_disclosures, formal_period_label
 from zucai.upset import cell as upset_cell
 from zucai.upset_review import table as upset_review_table
 
@@ -160,7 +163,15 @@ def _local(value):
 
 
 def jc_sales_day_section(
-    catalog, skipped, latest, exclusions, today, *, window, backup_replacement_reasons=None
+    catalog,
+    skipped,
+    latest,
+    exclusions,
+    today,
+    *,
+    window,
+    backup_replacement_reasons=None,
+    goal_pricing=False,
 ):
     """The archived sales-day list sets the denominator, even after kickoff."""
     lines = [f"## 竞彩销售日 {today}（北京时间）", ""]
@@ -187,9 +198,10 @@ def jc_sales_day_section(
     lines += [f"应有 {len(rows)} 场、已预测 {len(rows) - len(gaps)} 场、缺 {len(gaps)} 场。"]
     if gaps:
         lines += ["缺失编号：" + "、".join(map(_text, sorted(by_number))) + "。"]
+    model_heading = "进球定价（实验）" if goal_pricing else "球队模型"
     lines += [
         "",
-        "| 竞彩编号 | 北京开球 | 对阵 | 球队模型（主胜 / 平 / 客胜） | "
+        f"| 竞彩编号 | 北京开球 | 对阵 | {model_heading}（主胜 / 平 / 客胜） | "
         "预测生成（北京时间） | 状态 | 爆冷 |",
         "| --- | --- | --- | --- | --- | --- | --- |",
     ]
@@ -219,9 +231,9 @@ def jc_sales_day_section(
             if kickoff == "未记录":
                 reasons.append("目录未记录有效开球时间")
             probability, generated = "—", "—"
-            status = (
-                "未预测：" + "；".join(reasons) + "；球队＋市场（实验）未生成（球队模型未生成）"
-            )
+            status = "未预测：" + "；".join(reasons)
+            if not goal_pricing:
+                status += "；球队＋市场（实验）未生成（球队模型未生成）"
             upset = upset_cell({})
         else:
             prediction = predicted[row["match_id"]]
@@ -242,7 +254,7 @@ def jc_sales_day_section(
     return lines + [""]
 
 
-def strength_lines(rows):
+def strength_lines(rows, *, goal_pricing=False):
     """Attack/defence indices and expected goals frozen with each forecast, if present."""
     shown = [
         row
@@ -252,7 +264,7 @@ def strength_lines(rows):
     if not shown:
         return []
     lines = [
-        "#### 进攻 / 防守强度（球队模型）",
+        "#### 进攻 / 防守强度" if goal_pricing else "#### 进攻 / 防守强度（球队模型）",
         "",
         "| 联赛 / 对阵 | 主队 进攻 / 防守 | 客队 进攻 / 防守 | 预期进球（主 : 客） |",
         "| --- | --- | --- | --- |",
@@ -261,7 +273,9 @@ def strength_lines(rows):
         values = row["team_strengths"]
         cells = []
         for side in ("home", "away"):
-            cell = f"{values[f'{side}_attack_index']:.0f} / {values[f'{side}_defence_index']:.0f}"
+            cell = " / ".join(
+                _number(values.get(f"{side}_{kind}_index"), 0) for kind in ("attack", "defence")
+            )
             if values.get(f"{side}_default_strength"):
                 cell += "（默认实力）"
             cells.append(cell)
@@ -295,7 +309,7 @@ def formal_fallback_lines(run):
     return [f"本班新模型没算出来（{label}），正式预测由旧模型出。", ""]
 
 
-def prediction_source_lines(run):
+def prediction_source_lines(run, *, include_candidates=True):
     snapshot = run.get("feed_snapshot")
     lines = []
     if run.get("sporttery_publish_status") == "failure":
@@ -317,7 +331,7 @@ def prediction_source_lines(run):
             "旧冻结未记录数据提交与竞彩更新时间；"
             f"输入清单 SHA256：{_text(run.get('feed_manifest_sha256'))}。"
         )
-    if status := run.get("source_version_status"):
+    if include_candidates and (status := run.get("source_version_status")):
         label = {"complete": "成功", "partial": "部分失败", "failed": "失败"}[status["status"]]
         lines.append(
             f"新来源候选：{label}；阶段 {_text(status['stage'])}；"
@@ -379,6 +393,72 @@ def _known_unstarted_lines(
     return lines + ([""] if lines else [])
 
 
+def _top_scores(row):
+    return (
+        "；".join(
+            f"{_text(s['score'])} {_number(s['probability'], 2, percent=True)}"
+            for s in row.get("top_scores", [])[:5]
+        )
+        or "未提供"
+    )
+
+
+def _half_full(row):
+    half = row.get("half_full_time")
+    if not half or half.get("status") != "experimental":
+        return "—"
+    probs = " ".join(
+        f"{HAFU_LABELS[key]} {_number(half['probabilities'][key], 2, percent=True)}"
+        for key in HAFU_SELECTIONS
+    )
+    tier = HAFU_TIER_LABELS.get(half["share_tier"], half["share_tier"])
+    return f"{probs}；占比 {half['share']:.4f}（{tier}，{half['share_ht_matches']} 场）"
+
+
+def _goal_table(rows, batch, frozen_rows, checked_at):
+    lines = [
+        "| 竞彩编号 | 北京开球 | 联赛 / 对阵 | "
+        f"进球定价（实验，{_text(batch['formal_model_version'])}）"
+        " 胜 / 平 / 负 | 比分前五 | 总进球（0 至 7+） | 半全场 | 竞彩赔率（胜 / 平 / 负）"
+        " | 市场参考（胜 / 平 / 负） | 冻结赔率采集时间（北京时间） | 爆冷 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for row in sorted(rows, key=_order):
+        matchup = f"{_text(row.get('league'))} / {_match(row)}"
+        if row.get("jc_backup"):
+            matchup += f"；{JC_BACKUP_LABEL}"
+        cells = [_text(row.get("jc_num")), _local(row["kickoff_utc"]), matchup]
+        if row["status"] != "predicted":
+            cells.extend([f"未生成（{_text(row.get('reason'))}）", "—", "—", "—"])
+        else:
+            probability = _probabilities(row)
+            if note := prior_label(row):
+                probability += "；" + _text(note)
+            goals = " ".join(
+                f"{k}球 {_number(p, 2, percent=True)}" for k, p in ttg(row["score_matrix"]).items()
+            )
+            half = (
+                _half_full(row)
+                if row.get("half_full_time")
+                else _text((row.get("half_full_time_missing") or {}).get("reason", "未生成"))
+            )
+            cells.extend([probability, _top_scores(row), goals, half])
+        prices = (_market_of(row) or {}).get("prices")
+        cells.extend(
+            [
+                " / ".join(_number(prices.get(k), 2) for k in "hda") if prices else "未记录",
+                _market_cell(row),
+                odds_time(row, checked_at=checked_at, frozen_row=frozen_rows.get(row["match_id"])),
+                upset_cell(row),
+            ]
+        )
+        lines.append("| " + " | ".join(cells) + " |")
+    lines.extend(["", *strength_lines(rows, goal_pricing=True), *_market_gap_line(rows)])
+    if note := prior_footnote(rows):
+        lines.extend([_text(note), ""])
+    return lines
+
+
 def _batch_section(path, batch, repository, now, matches, displayed_ids, runs, *, display_rows):
     lines = []
     lines.extend(
@@ -396,7 +476,8 @@ def _batch_section(path, batch, repository, now, matches, displayed_ids, runs, *
         ),
         {},
     )
-    lines.extend(prediction_source_lines(source_run))
+    goal_pricing = frozen_formal_model(batch).name == GOAL_PRICING
+    lines.extend(prediction_source_lines(source_run, include_candidates=not goal_pricing))
     lines.extend(batch_odds_lines({**batch, "predictions": display_rows}, source_run))
     checked_at = (source_run.get("feed_snapshot") or {}).get("schedule_updated_utc")
     # A rescheduled exclusion can reword the model and market explanations for display.
@@ -408,6 +489,10 @@ def _batch_section(path, batch, repository, now, matches, displayed_ids, runs, *
     ]
     if not rows:
         return lines
+    if displayed_ids is not None:
+        displayed_ids.update(row["match_id"] for row in rows)
+    if goal_pricing:
+        return [*lines, *_goal_table(rows, batch, frozen_rows, checked_at)]
     has_half = any(row.get("half_full_time") for row in rows)
     lines.extend(
         [
@@ -430,8 +515,6 @@ def _batch_section(path, batch, repository, now, matches, displayed_ids, runs, *
         )
         if row.get("jc_backup"):
             head += f"；{JC_BACKUP_LABEL}"
-        if displayed_ids is not None:
-            displayed_ids.add(row["match_id"])
         upset = upset_cell(row)
         fusion, changed = _fusion_cell(row)
         odds = odds_time(row, checked_at=checked_at, frozen_row=frozen_rows.get(row["match_id"]))
@@ -445,13 +528,7 @@ def _batch_section(path, batch, repository, now, matches, displayed_ids, runs, *
                 f"{odds} |" + (" — |" if has_half else "") + f" {upset} |"
             )
             continue
-        scores = (
-            "；".join(
-                f"{_text(s['score'])} {_number(s['probability'], 2, percent=True)}"
-                for s in row.get("top_scores", [])[:5]
-            )
-            or "未提供"
-        )
+        scores = _top_scores(row)
         status = "可用" if row.get("p2_ready") is True else "实验"
         disclosure = prior_label(row)
         if disclosure:
@@ -460,17 +537,7 @@ def _batch_section(path, batch, repository, now, matches, displayed_ids, runs, *
         reference = _text(version)
         if re.fullmatch(r"[0-9a-fA-F]{64}", version):
             reference = versions.setdefault(version, f"M{len(versions) + 1}")
-        half = row.get("half_full_time")
-        half_text = "—"
-        if half and half.get("status") == "experimental":
-            probs = " ".join(
-                f"{HAFU_LABELS[key]} {_number(half['probabilities'][key], 2, percent=True)}"
-                for key in HAFU_SELECTIONS
-            )
-            tier = HAFU_TIER_LABELS.get(half["share_tier"], half["share_tier"])
-            half_text = (
-                f"{probs}；占比 {half['share']:.4f}（{tier}，{half['share_ht_matches']} 场）"
-            )
+        half_text = _half_full(row)
         lines.append(
             f"{head} | {_probabilities(row)} | {_market_cell(row)} | {fusion} | "
             f"{_text(row['model_name'])} / {reference} | "
@@ -626,44 +693,19 @@ def _market_review(summary, now, repository):
     return lines
 
 
-def review_sections(
+def _review_group(
+    rows,
     latest,
-    observations,
+    scores,
     matches,
-    scored,
     summary,
-    catalog,
-    skipped,
     now,
+    sfc_upsets,
+    upset_matches,
+    repository,
     *,
-    displayed_ids=None,
-    window=None,
-    exclusions=None,
-    sfc_upsets=(),
-    upset_matches=None,
-    repository=None,
+    split=False,
 ):
-    start = week_start(now)
-    active = set((summary or {}).get("audit", {}).get("active_keys", []))
-    scores = {
-        (r["match_id"], r["batch_id"]): r
-        for r in scored
-        if r["record_id"] in active and _instant(r["available_utc"]) <= now
-    }
-    rows = {
-        key: row
-        for key, row in observations.items()
-        if row.get("kickoff_utc") and start <= _instant(row["kickoff_utc"]) <= now
-    }
-    rows.update(
-        {key: row for key, row in latest.items() if start <= _instant(row["kickoff_utc"]) <= now}
-    )
-    for key, row in matches.items():
-        if row.get("jc_num") and kickoff_day(row) and start <= _instant(row["kickoff_utc"]) <= now:
-            rows.setdefault(key, row)
-    for row in catalog or []:
-        if kickoff_day(row) and start <= _instant(row["kickoff_utc"]) <= now:
-            rows.setdefault(row["match_id"], {**row, **matches.get(row["match_id"], {})})
     settled = []
     pending = 0
     for key in rows:
@@ -676,8 +718,6 @@ def review_sections(
     # Count existing predictions against existing labels; never recompute LL/Brier.
     hits = sum(max("hda", key=r["model_probabilities"].get) == r["actual"] for r in settled)
     lines = [
-        "## 复盘（本周已开球）",
-        "",
         f"已结 {len(settled)} 场、猜对 {hits} 场、猜错 {len(settled) - hits} 场、"
         f"待核对 {pending} 场。",
         "以记分板 active_keys 对应的最后一次有效赛前预测统计；缺失预测不计命中率。"
@@ -687,6 +727,9 @@ def review_sections(
         "实际比分 | 首项命中 | 冻结批次 | 冻结赔率采集时间（北京时间） |",
         "| --- | --- | --- | --- | --- | --- | --- |",
     ]
+    if split:
+        ll = _number(fmean(r["model"]["log_loss"] for r in settled)) if settled else "—"
+        lines.insert(1, f"本周 Log Loss：{ll}（{len(settled)} 场）。")
     for key, row in sorted(rows.items(), key=lambda pair: _order(pair[1])):
         frozen = latest.get(key)
         score = scores.get((key, frozen["batch_id"])) if frozen else None
@@ -743,6 +786,91 @@ def review_sections(
         )
     )
     lines.extend(_market_review(summary, now, repository))
+    return lines
+
+
+def review_sections(
+    latest,
+    observations,
+    matches,
+    scored,
+    summary,
+    catalog,
+    skipped,
+    now,
+    *,
+    displayed_ids=None,
+    window=None,
+    exclusions=None,
+    sfc_upsets=(),
+    formal_periods=None,
+    upset_matches=None,
+    repository=None,
+):
+    start = week_start(now)
+    active = set((summary or {}).get("audit", {}).get("active_keys", []))
+    scores = {
+        (r["match_id"], r["batch_id"]): r
+        for r in scored
+        if r["record_id"] in active and _instant(r["available_utc"]) <= now
+    }
+    rows = {
+        key: row
+        for key, row in observations.items()
+        if row.get("kickoff_utc") and start <= _instant(row["kickoff_utc"]) <= now
+    }
+    rows.update(
+        {key: row for key, row in latest.items() if start <= _instant(row["kickoff_utc"]) <= now}
+    )
+    for key, row in matches.items():
+        if row.get("jc_num") and kickoff_day(row) and start <= _instant(row["kickoff_utc"]) <= now:
+            rows.setdefault(key, row)
+    for row in catalog or []:
+        if kickoff_day(row) and start <= _instant(row["kickoff_utc"]) <= now:
+            rows.setdefault(row["match_id"], {**row, **matches.get(row["match_id"], {})})
+    lines = ["## 复盘（本周已开球）", ""]
+    periods = formal_periods or (summary or {}).get("formal_model_periods", {})
+    if GOAL_PRICING in periods:
+        sfc_upsets = list(sfc_upsets)
+        market_groups = (summary or {}).get("market_scores", {}).get("by_formal_model", {})
+        for name, period in periods.items():
+            lines.extend([f"### {formal_period_label(name, period)}", ""])
+            group = {
+                key: row
+                for key, row in rows.items()
+                if (key in latest or key in observations)
+                and row.get("formal_model", DIXON_COLES) == name
+            }
+            markets = (
+                dict(summary, market_scores=market_groups[name]) if name in market_groups else None
+            )
+            lines.extend(
+                _review_group(
+                    group,
+                    latest,
+                    scores,
+                    matches,
+                    markets,
+                    now,
+                    [
+                        (row, actual)
+                        for row, actual in sfc_upsets
+                        if row.get("formal_model", DIXON_COLES) == name
+                    ],
+                    upset_matches,
+                    repository,
+                    split=True,
+                )
+            )
+        for key, row in sorted(rows.items(), key=lambda item: _order(item[1])):
+            if key not in latest and key not in observations:
+                lines.append(f"- {_text(row.get('jc_num'))} {_match(row)}：无可查的赛前预测。")
+    else:
+        lines.extend(
+            _review_group(
+                rows, latest, scores, matches, summary, now, sfc_upsets, upset_matches, repository
+            )
+        )
     lines.extend(["", "### 竞彩完整清单逐号核对", ""])
     displayed = set(latest) if displayed_ids is None else displayed_ids | (set(rows) & set(latest))
     window = window or prediction_window([], now)

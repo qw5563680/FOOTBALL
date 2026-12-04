@@ -14,10 +14,11 @@ from zucai.digest_context import audit_rows
 from zucai.features.injuries import InjuryFeatures
 from zucai.forecast_archive import MANIFEST, _path, verify_forecasts
 from zucai.forecast_publication import publication_times
+from zucai.formal_model import formal_row_context
+from zucai.frozen_models import load_frozen_batch
 from zucai.models import Match, Team
 from zucai.parlay.single_double import RULE, SUPPORTED_RULES, Config, build
-from zucai.report.render import load_batch
-from zucai.scoreboard.paper import paper_fixture_allowed
+from zucai.scoreboard.paper import paper_fixture_allowed, paper_orders_paused
 from zucai.scoreboard.score import instant
 from zucai.sources.base import _atomic_write
 
@@ -153,6 +154,7 @@ def load_documents(archive, manifest, as_of, *, publications=None):
             documents.append(
                 {
                     **doc,
+                    **formal_row_context(batch),
                     **({"parent_jc_backup_ids": backup_ids} if backup_ids else {}),
                     "batch_scope": "jc_spillover" if _is_spillover(run, day, batch) else None,
                     "path": name,
@@ -169,13 +171,16 @@ def publish_document(archive, run_id, day, document, *, clock=None):
     clock = clock or (lambda: datetime.now(UTC))
     manifest = verify_forecasts(archive)
     before = (archive / MANIFEST).read_bytes()
-    entry = manifest["runs"][run_id]["forecasts"][day]
+    run = manifest["runs"][run_id]
+    entry = run["forecasts"][day]
     if document["batch_id"] != entry["batch_id"] or document["rule"] != RULE:
         raise ValueError("复式批次不匹配")
     name = entry["path"] + "/parlay_sd.json"
     previous = None
     if entry.get("parlay_path"):
-        return manifest["runs"][run_id]
+        return run
+    if paper_orders_paused(run) and (document["groups"] or document["boards"]):
+        raise ValueError("本批暂停纸面新单，不能发布模型候选")
     doc = dict(document)
     doc["previous_version_sha256"] = digest(archive / name) if previous else None
     doc["replaced_groups"] = sorted(
@@ -227,7 +232,7 @@ def freeze(
         if day in run.get("sfc_extra_dates", []) or entry.get("parlay_path"):
             continue  # A changed rule/configuration never rewrites an already frozen batch.
         path = entry["path"] + "/forecast.json"
-        batch = load_batch(archive / path)
+        batch = load_frozen_batch(archive, entry)
         if _is_spillover(run, day, batch):
             continue
         experimental = (

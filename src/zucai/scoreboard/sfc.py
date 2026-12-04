@@ -7,6 +7,7 @@ from statistics import fmean
 from zucai.cloud_feeds import digest
 from zucai.digest_context import archived_sfc_issues
 from zucai.forecast_archive import _path
+from zucai.formal_model import DIXON_COLES, GOAL_PRICING, frozen_formal_model
 from zucai.prediction_disclosure import prior_disclosure
 from zucai.report.sfc import (
     disclosed_rows,
@@ -14,10 +15,11 @@ from zucai.report.sfc import (
     pick_nine_multi_plan,
     requires_frozen_lineup,
 )
-from zucai.scoreboard.score import instant, outcome, result_reason
+from zucai.scoreboard.score import formal_period_label, instant, outcome, result_reason
 from zucai.sfc_okooo_names import is_okooo
 from zucai.sfc_reports import read_reports
 from zucai.sfc_sequence import known_official, period_windows, verification_at
+from zucai.sources.sporttery import BEIJING
 
 
 def read_settled(archive, summary):
@@ -57,6 +59,7 @@ def _prior_groups(rows):
 def _disclosed_settlement(archive, record):
     """Recover exact old-report evidence in memory; never rewrite settled JSONL rows."""
     original = {}
+    model_fields = {}
     name = record.get("report_path")
     if name and record.get("report_sha256"):
         path = _path(archive, name)
@@ -66,6 +69,9 @@ def _disclosed_settlement(archive, record):
             report = json.loads(path.read_bytes())
             if report.get("issue_no") == record["issue_no"]:
                 original = {(row["seq"], row["match_id"]): row for row in disclosed_rows(report)}
+                formal = frozen_formal_model(report.get("forecast_batch", {}))
+                if formal.name == GOAL_PRICING:
+                    model_fields = formal.fields()
     rows = []
     for row in record["rows"]:
         source = original.get((row["seq"], row["match_id"]))
@@ -77,7 +83,7 @@ def _disclosed_settlement(archive, record):
             if evidence["used"] is not True or source_evidence["used"] is True:
                 evidence = source_evidence
         rows.append({**row, "prior_disclosure": evidence})
-    return {**record, "rows": rows, "prior_groups": _prior_groups(rows)}
+    return {**record, **model_fields, "rows": rows, "prior_groups": _prior_groups(rows)}
 
 
 def prior_group_text(groups):
@@ -174,7 +180,7 @@ def _settle_pick_nine(archive, reports, results, at, feed):
     return settled
 
 
-def settle(archive, results, existing, at, *, feed=None):
+def settle(archive, results, existing, at, *, feed=None, model_periods=None):
     known = {row["issue_no"] for row in existing}
     reports = read_reports(archive)
     latest = {}
@@ -223,9 +229,11 @@ def settle(archive, results, existing, at, *, feed=None):
             )
         if len(rows) != 14:
             continue
+        formal = frozen_formal_model(report.get("forecast_batch", {}))
         added.append(
             {
                 "issue_no": number,
+                **(formal.fields() if formal.name == GOAL_PRICING else {}),
                 "report_path": path + "/sfc.json",
                 "report_sha256": digest(archive / path / "sfc.json"),
                 "report_generated_utc": report["generated_utc"],
@@ -245,11 +253,8 @@ def settle(archive, results, existing, at, *, feed=None):
         _disclosed_settlement(archive, r) for r in records if instant(r["settled_utc"]) <= at
     ]
     summary = {
-        "issues": len(visible),
-        "average_single_hits": fmean(r["single_hits"] for r in visible) if visible else None,
-        "hit_distribution": dict(sorted(Counter(str(r["single_hits"]) for r in visible).items())),
+        **_formal_statistics(visible, model_periods or {}),
         "latest": max(visible, key=lambda r: r["issue_no"]) if visible else None,
-        "prior_groups": _prior_groups([row for record in visible for row in record["rows"]]),
         "diagnostic": True,
         "bet_allowed": False,
     }
@@ -258,19 +263,60 @@ def settle(archive, results, existing, at, *, feed=None):
     return added, summary
 
 
-def render_diagnostics(summary):
-    section = summary.get("sfc")
-    if section is None:
-        return ""
+def _statistics(records):
+    return {
+        "issues": len(records),
+        "average_single_hits": fmean(r["single_hits"] for r in records) if records else None,
+        "hit_distribution": dict(sorted(Counter(str(r["single_hits"]) for r in records).items())),
+        "prior_groups": _prior_groups([row for record in records for row in record["rows"]]),
+    }
+
+
+def _formal_statistics(records, periods):
+    if GOAL_PRICING not in periods and all(r.get("formal_model") != GOAL_PRICING for r in records):
+        return _statistics(records)
+    groups = {}
+    for name in (DIXON_COLES, GOAL_PRICING):
+        group = [r for r in records if frozen_formal_model(r).name == name]
+        period = periods.get(name)
+        if period is None:
+            if not group:
+                continue
+            dates = [
+                instant(r["report_generated_utc"]).astimezone(BEIJING).date().isoformat()
+                for r in group
+            ]
+            period = {"first_date": min(dates), "last_date": max(dates)}
+        groups[name] = {**_statistics(group), "period": period}
+    return {"by_formal_model": groups}
+
+
+def _render_statistics(section):
     avg = section["average_single_hits"]
     average = avg if avg is not None else "未提供"
     distribution = json.dumps(section["hit_distribution"], ensure_ascii=False)
     return (
-        "\n## 14 场胜负彩诊断\n\n"
         f"已结 {section['issues']} 期；平均单选命中：{average} / 14。\n\n"
         f"命中数分布（命中场数:期数）：{distribution}。\n\n"
         + prior_group_text(section.get("prior_groups"))
         + "\n\n"
+    )
+
+
+def render_diagnostics(summary):
+    section = summary.get("sfc")
+    if section is None:
+        return ""
+    if groups := section.get("by_formal_model"):
+        body = "".join(
+            f"### {formal_period_label(name, group['period'])}\n\n" + _render_statistics(group)
+            for name, group in groups.items()
+        )
+    else:
+        body = _render_statistics(section)
+    return (
+        "\n## 14 场胜负彩诊断\n\n"
+        + body
         + "缺模型场次没有单选首项，逐期同时记录 single_evaluated；复式不可行时全中诊断为空。"
         "仅作诊断，不设资金账户、不估奖金，BET 禁用。\n"
     )

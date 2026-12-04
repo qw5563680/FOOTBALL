@@ -5,15 +5,22 @@ import json
 import math
 import sqlite3
 from collections import Counter, defaultdict
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from zucai.cloud_feeds import digest
 from zucai.forecast_archive import verify_forecasts
 from zucai.forecast_publication import publication_times
+from zucai.formal_model import (
+    DIXON_COLES,
+    GOAL_PRICING,
+    formal_predictions,
+    formal_row_context,
+    frozen_formal_model,
+)
+from zucai.frozen_models import frozen_batch_path, load_frozen_batch
 from zucai.predict.hafu_share import HAFU_LABELS, HAFU_SELECTIONS, ht_outcome_from_scores
 from zucai.prediction_disclosure import prior_disclosure
-from zucai.report.render import load_batch
 from zucai.sources.sporttery import BEIJING
 
 OUTCOMES = "hda"
@@ -47,14 +54,17 @@ def load_forecasts(archive: Path, as_of: datetime, *, publications=None) -> list
     }
     rows = []
     for name in sorted(expected):
-        batch = load_batch(archive / name)
+        batch = load_frozen_batch(archive, name)
         if instant(batch["generated_utc"]) > instant(as_of):
             continue
         scope = "jc_spillover" if name in spillover_paths else batch.get("input", {}).get("scope")
-        for prediction in batch["predictions"]:
+        context = formal_row_context(batch)
+        sha = digest(archive / name)
+        for prediction in formal_predictions(batch):
             rows.append(
                 {
                     **prediction,
+                    **context,
                     **(
                         {"model_definition_schema": batch["model_definition_schema"]}
                         if "model_definition_schema" in batch
@@ -65,10 +75,35 @@ def load_forecasts(archive: Path, as_of: datetime, *, publications=None) -> list
                     "published_utc": publications.get(name, {}).get("published_utc"),
                     "publication_evidence": publications.get(name),
                     "forecast_path": name,
-                    "forecast_sha256": digest(archive / name),
+                    "forecast_sha256": sha,
                 }
             )
     return rows
+
+
+def formal_model_periods(runs, publications, as_of):
+    """Beijing generation dates of official batches already visible at this cutoff."""
+    at = instant(as_of)
+    dates = defaultdict(list)
+    for run in runs:
+        name = frozen_formal_model(run).name
+        for entry in run["forecasts"].values():
+            published = publications.get(frozen_batch_path(entry), {}).get("published_utc")
+            generated = instant(entry["generated_utc"])
+            if published and generated <= at and instant(published) <= at:
+                dates[name].append(generated.astimezone(BEIJING).date().isoformat())
+    return {
+        name: {"first_date": min(dates[name]), "last_date": max(dates[name])}
+        for name in (DIXON_COLES, GOAL_PRICING)
+        if dates[name]
+    }
+
+
+def formal_period_label(name, period):
+    old = name == DIXON_COLES
+    day = date.fromisoformat(period["last_date" if old else "first_date"])
+    stamp = f"{day.month} 月 {day.day} 日"
+    return f"旧模型，到 {stamp}止" if old else f"新模型，自 {stamp}起"
 
 
 def read_results(database: Path) -> dict:
@@ -150,8 +185,26 @@ def published_score_keys(scored, forecasts, as_of):
     return {
         row["record_id"]
         for row in scored
-        if row["match_id"] in latest and row["batch_id"] == latest[row["match_id"]]["batch_id"]
+        if row["match_id"] in latest and score_matches_forecast(row, latest[row["match_id"]])
     }
+
+
+def score_matches_forecast(score, forecast):
+    """Older scores need no new fields, but must identify the same official prediction."""
+    if (
+        score["batch_id"] != forecast["batch_id"]
+        or score.get("validation_status") == "experimental_unadopted"
+    ):
+        return False
+    return all(
+        score.get(key) is None or score[key] == forecast.get(key)
+        for key in (
+            "model_name",
+            "model_version",
+            "forecast_path",
+            "forecast_sha256",
+        )
+    )
 
 
 def frozen_market(row):
@@ -286,7 +339,13 @@ def score_forecasts(forecasts, results, existing, as_of, *, experimental=False):
                 },
                 **{
                     key: row[key]
-                    for key in ("model_definition_id", "source_variant", "paper_eligible")
+                    for key in (
+                        "model_definition_id",
+                        "source_variant",
+                        "paper_eligible",
+                        "formal_model",
+                        "formal_model_version",
+                    )
                     if key in row
                 },
                 "record_id": key,
@@ -524,3 +583,37 @@ def summarize_scores(scored, as_of, *, active_keys=None, forecast_rows=None):
             {"league": league, "model_version": version, **_aggregate(values)}
         )
     return result
+
+
+def summarize_formal_scores(scored, as_of, *, active_keys, forecast_rows, periods, runs=()):
+    """Report the last official prediction per match under its own frozen model."""
+    split = GOAL_PRICING in periods
+    names = periods if split else (DIXON_COLES,)
+    summaries = {}
+    for name in names:
+        group = [row for row in scored if row["model_name"] == name] if split else scored
+        summaries[name] = summarize_scores(
+            group, as_of, active_keys=active_keys, forecast_rows=forecast_rows
+        )
+    # Legacy leagues can have no fixtures at all, including failed training runs.
+    empty = _aggregate([])
+    for run in runs:
+        name = frozen_formal_model(run).name
+        if name not in summaries or instant(run["generated_utc"]) > instant(as_of):
+            continue
+        for league, model in run["leagues"].items():
+            summaries[name]["leagues"].setdefault(
+                league,
+                {
+                    **empty,
+                    "p2_labels": [model.get("p2_label", "P2 实验")],
+                    "prospective_verified": False,
+                    "drift": {
+                        "warning": False,
+                        "four_weeks_draw_bias": False,
+                        "last_100_log_loss": False,
+                        "weeks": [],
+                    },
+                },
+            )
+    return {"by_formal_model": summaries} if split else summaries[DIXON_COLES]

@@ -474,6 +474,6 @@ def test_forecast_loader_keeps_parent_definition_marker_for_paper_guard(tmp_path
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps(batch), encoding="utf-8")
     monkeypatch.setattr(score, "verify_forecasts", lambda archive: {"files": {relative: "test"}})
-    monkeypatch.setattr(score, "load_batch", lambda path: batch)
+    monkeypatch.setattr(score, "load_frozen_batch", lambda archive, path: batch)
     loaded = score.load_forecasts(tmp_path, DECISION, publications={})
     assert loaded[0]["model_definition_schema"] == 1

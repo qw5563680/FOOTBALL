@@ -7,6 +7,7 @@ from datetime import UTC, date, timedelta
 from decimal import Decimal
 
 from zucai.forecast_archive import _path
+from zucai.formal_model import formal_row_context, frozen_formal_model
 from zucai.scoreboard.score import instant, prematch_rows
 from zucai.sources.sporttery import BEIJING, LEGACY_AUDIT_MONTH
 
@@ -81,6 +82,7 @@ def frozen_rows(batches, matches, now, *, forecast_hashes=None, publications=Non
         for prediction in batch["predictions"]:
             row = {**matches.get(prediction["match_id"], {}), **prediction}
             row.update({k: batch[k] for k in ("batch_id", "generated_utc", "as_of_utc", "mode")})
+            row.update(formal_row_context(batch))
             row["published_utc"] = (publications or {}).get(path, {}).get("published_utc")
             row["forecast_path"] = path
             if path in (forecast_hashes or {}):
@@ -102,6 +104,26 @@ def frozen_rows(batches, matches, now, *, forecast_hashes=None, publications=Non
         for row in sorted(rows, key=lambda r: (instant(r["generated_utc"]), r["batch_id"]))
     }
     return latest, observations
+
+
+def formal_report_context(batches, publications, now):
+    """Determine switches from published prematch freezes visible to this edition."""
+    visible = []
+    for path, batch in batches:
+        published = publications.get(path, {}).get("published_utc")
+        if batch["mode"] != "prematch" or not published:
+            continue
+        generated, released = instant(batch["generated_utc"]), instant(published)
+        if generated <= released <= now:
+            visible.append((generated, released, path, batch))
+    previous = frozen_formal_model({})
+    current, change = None, None
+    for _, released, _, current in sorted(visible, key=lambda row: row[:3]):
+        model = frozen_formal_model(current)
+        if not current.get("formal_fallback_reason") and model != previous:
+            previous = model
+            change = (released, model)
+    return current or {}, change
 
 
 def jc_digest_batch(batch, *, spillover=False):
