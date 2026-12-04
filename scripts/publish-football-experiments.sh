@@ -150,10 +150,12 @@ code_sha=$(git -C "$(dirname "$publisher")/.." rev-parse --verify HEAD)
 
 run_goal_pricing() {
   # Reserve time to discard an interrupted worktree and confirm two pinned pushes.
+  # Both technical-row restoration and inference share this 15-minute compute budget.
   local budget=$((deadline - SECONDS - 300))
   if (( budget > 895 )); then budget=895; fi
   (( budget > 0 )) || return 124
-  PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+  ZUCAI_GITHUB_DEADLINE="$(($(date -u +%s) + budget))" \
+    PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
     within_budget "$budget" python -m zucai.cloud_predict goal-pricing --archive "$scratch" \
       --run-id "$run_id" --production-state "$state" --code-sha "$code_sha"
 }

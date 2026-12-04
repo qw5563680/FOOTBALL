@@ -16,14 +16,16 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from test_forecast_archive import staged_run
+from test_stats_rows import LocalRelease, publish
 from test_train_output_t16 import training_db as training_db
 from zucai.models import Match, MatchEvent, MatchLineup, MatchStat, Result, Team
 from zucai.predict.base import utc
 from zucai.predict.derive import crs, had, hafu, ttg
-from zucai.predict.goal_pricing import daily
+from zucai.predict.goal_pricing import daily, technical
 from zucai.predict.goal_pricing.history import load_corpus
 from zucai.predict.goal_pricing.model import Parameters, fit, fit_earned_goals, prepare
 from zucai.report.render import load_batch, write_report
+from zucai.stats_archive import ROWS_MANIFEST
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = daily.DEFAULT_PARAMS
@@ -49,7 +51,7 @@ BATCH = {
 
 
 @pytest.fixture
-def daily_database(training_db):
+def technical_case(training_db, tmp_path):
     engine = create_engine(f"sqlite:///{training_db}")
     with Session(engine) as session, session.begin():
         names = {team.name: team.id for team in session.scalars(select(Team))}
@@ -77,8 +79,51 @@ def daily_database(training_db):
             result.ht_away_goals = int(result.away_goals >= 2)
             # This offline sample supplies the added half scores one minute after the result.
             result.available_utc = utc(result.available_utc) + timedelta(minutes=1)
+    frozen = tmp_path / "frozen/zucai.db"
+    frozen.parent.mkdir()
+    shutil.copyfile(training_db, frozen)
+    with Session(engine) as session, session.begin():
+        for i in (1, 2, 3, 4):
+            match = session.get(Match, f"fd:t16-{i}")
+            captured = utc(match.kickoff_utc) + timedelta(hours=4)
+            session.add(
+                MatchStat(
+                    provider="fd",
+                    provider_fixture_id=match.match_id,
+                    endpoint="csv",
+                    record_key="home:shots",
+                    match_id=match.match_id,
+                    team_id=match.home_team_id,
+                    side="home",
+                    period_basis="90",
+                    extra_time_included=False,
+                    eligible_90=True,
+                    captured_utc=captured,
+                    available_utc=captured,
+                    availability_basis="captured",
+                    raw_sha256=str(i) * 64,
+                    raw_location="offline:t147",
+                    parser_version="offline-t147",
+                    version=1,
+                    stat_key="shots",
+                    raw_value=4 * i,
+                    value=4 * i,
+                    unit="count",
+                )
+            )
     engine.dispose()
-    return training_db
+    release = LocalRelease(tmp_path / "release")
+    block = publish(training_db, tmp_path / "published", release)
+    return frozen, training_db.parent / ROWS_MANIFEST, release, block
+
+
+@pytest.fixture
+def daily_database(technical_case, tmp_path):
+    frozen, manifest, release, _ = technical_case
+    database = tmp_path / "restored/zucai.db"
+    database.parent.mkdir()
+    technical.restore_technical_database(frozen, database, manifest, release=release)
+    return database
 
 
 def _build(database, batch=BATCH, *, measure=False):
@@ -88,6 +133,8 @@ def _build(database, batch=BATCH, *, measure=False):
         RUN,
         code_sha=CODE_SHA,
         formal_seconds=12.5 if measure else None,
+        technical=technical.read_technical_inputs(database),
+        technical_restore_seconds=3.25 if measure else None,
         params_path=CONFIG,
         measure=measure,
     )[batch["batch_id"]]
@@ -106,9 +153,19 @@ def test_parameters_equal_the_frozen_t142_selection():
     )
 
 
-def test_batch_coverage_and_probabilities_match_the_direct_model(daily_database):
+def test_batch_coverage_and_probabilities_match_the_direct_model(daily_database, technical_case):
+    frozen, manifest, _, _ = technical_case
     doc = _build(daily_database, measure=True)
-    assert doc["database_sha256"] == sha256(daily_database.read_bytes()).hexdigest()
+    assert doc["database_sha256"] == sha256(frozen.read_bytes()).hexdigest()
+    assert doc["technical_manifest_sha256"] == sha256(manifest.read_bytes()).hexdigest()
+    assert doc["technical_rows"] == {
+        "match_stats": 4,
+        "match_events": 0,
+        "match_lineups": 0,
+        "match_injuries": 0,
+    }
+    assert doc["technical_training_matches"] == 4
+    assert doc["timings_seconds"]["restore_technical"] == 3.25
     assert doc["code_sha"] == CODE_SHA
     assert doc["timings_seconds"]["formal_train_predict"] == 12.5
     assert all(doc["timings_seconds"][name] > 0 for name in ("read", "fit", "predict"))
@@ -125,19 +182,12 @@ def test_batch_coverage_and_probabilities_match_the_direct_model(daily_database)
     )
 
     cutoff = utc(CUT)
-    corpus = load_corpus(daily_database)
-    history = corpus.view(cutoff)
-    month = cutoff.normalize().replace(day=1)
-    earned = fit_earned_goals(corpus.view(month, with_schedule=False), cutoff=month)
-    prepared = prepare(history, cutoff, earned=earned)
-    model = fit(prepared, cutoff, daily._load_parameters(CONFIG)[0])
-    assert doc["training_matches"] == model.training_rows == len(history)
-    targets = corpus.targets(
-        cutoff, [corpus.fixture(KNOWN), corpus.fixture(NEW_TEAM)], history=history
-    )
-    for target in targets:
-        row = rows[target["match_id"]]
-        expected = model.predict(target)
+    with_stats, training_count = _direct_model(daily_database, cutoff)
+    without_stats, _ = _direct_model(frozen, cutoff)
+    assert doc["training_matches"] == training_count
+    assert with_stats[KNOWN]["score_matrix"] != without_stats[KNOWN]["score_matrix"]
+    for match_id, expected in with_stats.items():
+        row = rows[match_id]
         assert {key: row[key] for key in expected} == expected
         grid = row["score_matrix"]
         probabilities = row["probabilities"]
@@ -153,6 +203,19 @@ def test_batch_coverage_and_probabilities_match_the_direct_model(daily_database)
         assert all(
             sum(values.values()) == pytest.approx(1, abs=1e-12) for values in probabilities.values()
         )
+
+
+def _direct_model(database, cutoff):
+    corpus = load_corpus(database)
+    history = corpus.view(cutoff)
+    month = cutoff.normalize().replace(day=1)
+    earned = fit_earned_goals(corpus.view(month, with_schedule=False), cutoff=month)
+    prepared = prepare(history, cutoff, earned=earned)
+    model = fit(prepared, cutoff, daily._load_parameters(CONFIG)[0])
+    targets = corpus.targets(
+        cutoff, [corpus.fixture(KNOWN), corpus.fixture(NEW_TEAM)], history=history
+    )
+    return {target["match_id"]: model.predict(target) for target in targets}, model.training_rows
 
 
 def test_repeat_cutoff_fits_once_and_reuses_the_monthly_regression(daily_database, monkeypatch):
@@ -180,21 +243,12 @@ def test_repeat_cutoff_fits_once_and_reuses_the_monthly_regression(daily_databas
         RUN,
         code_sha=CODE_SHA,
         formal_seconds=None,
+        technical=technical.read_technical_inputs(daily_database),
         params_path=CONFIG,
         measure=False,
     )
     assert calls == {"load_corpus": 1, "fit": 2, "fit_earned_goals": 1}
     assert docs[BATCH["batch_id"]]["predictions"] == docs["2"]["predictions"]
-    with pytest.raises(ValueError, match="正式冻结记录不符"):
-        daily.build_attachments(
-            daily_database,
-            batches,
-            RUN,
-            code_sha=CODE_SHA,
-            formal_seconds=None,
-            expected_database_sha256="0" * 64,
-        )
-    assert calls["load_corpus"] == 1
 
 
 def _append_late_evidence(database):
@@ -278,10 +332,11 @@ def test_post_cutoff_records_and_odds_removal_leave_computed_bytes_identical(
     daily_database, tmp_path
 ):
     original = _build(daily_database)
-    original_sha = original.pop("database_sha256")
+    database_sha = sha256(daily_database.read_bytes()).hexdigest()
     assert all(part not in json.dumps(original) for part in ("odds", "market", "closing"))
 
-    future = tmp_path / "future.db"
+    future = tmp_path / "future/zucai.db"
+    future.parent.mkdir()
     shutil.copyfile(daily_database, future)
     _append_late_evidence(future)
     corpus = load_corpus(future)
@@ -293,17 +348,27 @@ def test_post_cutoff_records_and_odds_removal_leave_computed_bytes_identical(
     assert rows_later[STARTED]["home_coach_id"] == 142
     assert rows_at[STARTED]["home_events"] != rows_later[STARTED]["home_events"]
 
-    no_odds = tmp_path / "without-odds.db"
+    release = LocalRelease(tmp_path / "future-release")
+    publish(future, tmp_path / "future-assets", release)
+    restored_future = tmp_path / "restored-future/zucai.db"
+    restored_future.parent.mkdir()
+    technical.restore_technical_database(
+        future, restored_future, future.parent / ROWS_MANIFEST, release=release
+    )
+    output = _build(restored_future)
+    provenance = {"database_sha256", "technical_manifest_sha256", "technical_rows"}
+    assert all(output[key] != original[key] for key in provenance)
+    assert json.dumps({key: value for key, value in output.items() if key not in provenance}) == (
+        json.dumps({key: value for key, value in original.items() if key not in provenance})
+    )
+
+    no_odds = daily_database.with_name("without-odds.db")
     shutil.copyfile(daily_database, no_odds)
     with closing(sqlite3.connect(no_odds)) as connection, connection:
         connection.execute("DROP TABLE odds")
         connection.execute("DROP TABLE closing_odds")
-    for database in (future, no_odds):
-        output = _build(database)
-        # The file fingerprint must truthfully identify the different SQLite file.
-        assert output.pop("database_sha256") != original_sha
-        assert json.dumps(output).encode() == json.dumps(original).encode()
-    assert sha256(daily_database.read_bytes()).hexdigest() == original_sha
+    assert json.dumps(_build(no_odds)).encode() == json.dumps(original).encode()
+    assert sha256(daily_database.read_bytes()).hexdigest() == database_sha
 
 
 def test_cli_replays_a_frozen_batch_and_uses_only_reference_telemetry(daily_database, tmp_path):
@@ -316,7 +381,9 @@ def test_cli_replays_a_frozen_batch_and_uses_only_reference_telemetry(daily_data
     write_report(batch, directory)
     daily_attachment = _build(daily_database, batch, measure=True)
     reference = tmp_path / "reference.json"
-    reference.write_text(json.dumps(daily_attachment, ensure_ascii=False, indent=2) + "\n")
+    reference.write_bytes(
+        (json.dumps(daily_attachment, ensure_ascii=False, indent=2) + "\n").encode()
+    )
     args = [
         sys.executable,
         "-m",
@@ -380,3 +447,106 @@ def test_offline_match_list_keeps_prediction_when_half_time_data_are_missing(
     assert row["probabilities"]["had"] is not None
     assert row["probabilities"]["hafu"] is row["half_share"] is None
     assert row["half_share_reason_code"] == "no_usable_half_time_training_sample"
+
+
+def test_local_restore_cli_and_manifest_proof(technical_case, tmp_path):
+    frozen, manifest, release, block = technical_case
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    for asset in block["row_shards"]:
+        shutil.copyfile(
+            release.root / asset["tag"] / asset["name"], cache / f"{asset['sha256']}.jsonl.zst"
+        )
+    original = frozen.read_bytes()
+    destination = tmp_path / "offline-restored"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "zucai.predict.goal_pricing.technical",
+            "--database",
+            str(frozen),
+            "--manifest",
+            str(manifest),
+            "--shard-cache",
+            str(cache),
+            "--out",
+            str(destination),
+        ],
+        check=True,
+    )
+    database = destination / "zucai.db"
+    assert technical.read_technical_inputs(database).rows["match_stats"] == 4
+    assert frozen.read_bytes() == original
+    pinned = destination / ROWS_MANIFEST
+    pinned.write_bytes(pinned.read_bytes() + b"\n")
+    with pytest.raises(technical.TechnicalRestoreError, match="SHA256"):
+        technical.read_technical_inputs(database)
+    pinned.write_bytes(manifest.read_bytes())
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("DELETE FROM match_stats WHERE id=1")
+    with pytest.raises(ValueError, match="各表行数"):
+        technical.read_technical_inputs(database)
+
+
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [
+        ("missing", "technical_restore_failed"),
+        ("sha", "technical_data_invalid"),
+        ("count", "technical_data_invalid"),
+        ("manifest", "technical_data_invalid"),
+        ("database", "technical_data_invalid"),
+        ("empty", "technical_data_empty"),
+    ],
+)
+def test_failed_restore_never_leaves_prediction_rows(technical_case, tmp_path, damage, reason):
+    frozen, manifest, release, block = technical_case
+    expected = {}
+    shard = block["row_shards"][0]
+    asset = release.root / shard["tag"] / shard["name"]
+    if damage == "missing":
+        asset.unlink()
+    elif damage == "sha":
+        original = asset.read_bytes()
+        asset.write_bytes(b"x" + original[1:])
+    elif damage == "count":
+        block["counts"]["match_stats"] += 1
+        shard["counts"]["match_stats"] += 1
+        shard["rows"] += 1
+        manifest.write_text(json.dumps(block), encoding="utf-8")
+    elif damage == "manifest":
+        expected["expected_manifest_sha256"] = "0" * 64
+    elif damage == "database":
+        expected["expected_database_sha256"] = "0" * 64
+    elif damage == "empty":
+        publish(frozen, tmp_path / "empty-assets", release)
+        manifest = frozen.parent / ROWS_MANIFEST
+    before = frozen.read_bytes()
+    database = tmp_path / "failed.db"
+    with pytest.raises(technical.TechnicalRestoreError) as err:
+        technical.restore_technical_database(
+            frozen, database, manifest, release=release, **expected
+        )
+    assert err.value.reason_code == reason
+    assert not database.exists()
+    assert frozen.read_bytes() == before
+    document = daily.unavailable_attachment(
+        BATCH,
+        RUN,
+        reason=reason,
+        code_sha=CODE_SHA,
+        database_sha256=sha256(before).hexdigest(),
+        formal_seconds=None,
+        technical_manifest_sha256=err.value.manifest_sha256,
+    )
+    assert document["reason_code"] == reason
+    assert document["predictions"] == [] and document["technical_rows"] is None
+
+
+def test_no_early_enough_statistics_blocks_fitting(daily_database, monkeypatch):
+    batch = dict(BATCH, as_of_utc="2026-08-01T00:00Z")
+    monkeypatch.setattr(daily, "fit", lambda *_: pytest.fail("fit ran without usable statistics"))
+    with pytest.raises(technical.TechnicalRestoreError) as err:
+        _build(daily_database, batch)
+    assert err.value.reason_code == "technical_training_empty"

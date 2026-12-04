@@ -7,6 +7,7 @@ import os
 import re
 from collections import Counter
 from datetime import UTC, datetime, time, timedelta
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -744,13 +745,56 @@ def record_experiment_unavailable(archive, run_id, production_state, *, reason):
     return _freeze_injury_attachments(archive, database, run, batches, captured_injuries)
 
 
-def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None):
+def _goal_pricing_technical_source(archive, run, directory, *, restore):
+    from zucai.predict.goal_pricing.technical import TechnicalRestoreError
+    from zucai.publication_history import git_read
+    from zucai.stats_archive import ROWS_MANIFEST
+
+    commit = run.get("feed_snapshot", {}).get("commit")
+    manifest_sha = None
+    try:
+        if not isinstance(commit, str) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", commit):
+            raise ValueError("正式冻结记录缺少采集提交")
+        git_read(archive, "merge-base", "--is-ancestor", commit, "HEAD")
+        feed_raw = git_read(archive, "show", f"{commit}:feed_manifest.json")
+        if sha256(feed_raw).hexdigest() != run["feed_manifest_sha256"]:
+            raise ValueError("正式冻结的采集清单哈希不符")
+        files = json.loads(feed_raw)["files"]
+        manifest_sha = files[ROWS_MANIFEST]
+        if not isinstance(manifest_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", manifest_sha):
+            manifest_sha = None
+            raise ValueError("正式冻结的技术数据清单哈希无效")
+        if restore:
+            for key in (
+                ROWS_MANIFEST,
+                "state/audit/stats_ingest_audit.csv",
+                "state/audit/injuries_ingest_audit.csv",
+            ):
+                if key in files:
+                    raw = git_read(archive, "show", f"{commit}:{key}")
+                    if sha256(raw).hexdigest() != files[key]:
+                        raise ValueError(f"正式冻结的技术数据文件哈希不符：{key}")
+                    destination = directory / key
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_bytes(raw)
+    except (KeyError, TypeError, ValueError, OSError) as exc:
+        raise TechnicalRestoreError(
+            "technical_data_invalid", str(exc), manifest_sha256=manifest_sha
+        ) from exc
+    return directory / ROWS_MANIFEST, manifest_sha
+
+
+def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None, release=None):
     """Add isolated goal-pricing evidence to a disposable worktree after formal publication."""
     from zucai.forecast_archive import attach_goal_pricing
     from zucai.predict.goal_pricing.daily import (
         DEFAULT_PARAMS,
         build_attachments,
         unavailable_attachment,
+    )
+    from zucai.predict.goal_pricing.technical import (
+        TechnicalRestoreError,
+        restore_technical_database,
     )
 
     archive = Path(archive).resolve()
@@ -765,17 +809,43 @@ def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None
     if not missing:
         return run
     formal_seconds = run.get("formal_train_predict_seconds")
-    if reason is None:
-        database = Path(production_state).resolve() / "zucai.db"
-        documents = build_attachments(
-            database,
-            missing,
-            run_id,
-            code_sha=code_sha,
-            formal_seconds=formal_seconds,
-            expected_database_sha256=run["database_sha256"],
-        )
-    else:
+    technical_restore_seconds = manifest_sha = technical_rows = None
+    with TemporaryDirectory(prefix="zucai-goal-pricing-") as temporary:
+        started = perf_counter()
+        try:
+            directory = Path(temporary)
+            technical_manifest, manifest_sha = _goal_pricing_technical_source(
+                archive, run, directory, restore=reason is None
+            )
+            if reason is None:
+                database = directory / "restored.db"
+                technical = restore_technical_database(
+                    Path(production_state).resolve() / "zucai.db",
+                    database,
+                    technical_manifest,
+                    expected_database_sha256=run["database_sha256"],
+                    expected_manifest_sha256=manifest_sha,
+                    release=release,
+                )
+                technical_restore_seconds = perf_counter() - started
+                technical_rows = technical.rows
+                documents = build_attachments(
+                    database,
+                    missing,
+                    run_id,
+                    code_sha=code_sha,
+                    formal_seconds=formal_seconds,
+                    technical=technical,
+                    technical_restore_seconds=technical_restore_seconds,
+                )
+        except TechnicalRestoreError as exc:
+            if reason is None:
+                reason = exc.reason_code
+                if technical_restore_seconds is None:
+                    technical_restore_seconds = perf_counter() - started
+                LOG.warning("进球定价后台技术数据不可用（%s）：%s", reason, exc)
+            manifest_sha = manifest_sha or exc.manifest_sha256
+    if reason is not None:
         params_sha = digest(DEFAULT_PARAMS) if DEFAULT_PARAMS.is_file() else None
         documents = {
             batch["batch_id"]: unavailable_attachment(
@@ -786,6 +856,9 @@ def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None
                 database_sha256=run["database_sha256"],
                 formal_seconds=formal_seconds,
                 params_sha256=params_sha,
+                technical_manifest_sha256=manifest_sha,
+                technical_rows=technical_rows,
+                technical_restore_seconds=technical_restore_seconds,
             )
             for batch in missing
         }
@@ -799,6 +872,7 @@ def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         if reason is None:
             timings = [doc["timings_seconds"] for doc in documents.values()]
+            restore = timings[0]["restore_technical"]
             read = timings[0]["read"]
             fit_by_cutoff = {
                 doc["as_of_utc"]: doc["timings_seconds"]["fit"] for doc in documents.values()
@@ -806,11 +880,14 @@ def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None
             fit = sum(fit_by_cutoff.values())
             predict = sum(batch["predict"] for batch in timings)
             duration = (
-                f"{read + fit + predict:.3f} 秒"
-                f"（读数 {read:.3f}、拟合 {fit:.3f}、出预测 {predict:.3f} 秒）"
+                f"{restore + read + fit + predict:.3f} 秒"
+                f"（取回技术行 {restore:.3f}、读数 {read:.3f}、"
+                f"拟合 {fit:.3f}、出预测 {predict:.3f} 秒）"
             )
         else:
             duration = f"后台未生成（{reason}），分段用时不可用"
+            if technical_restore_seconds is not None:
+                duration += f"，已耗技术行取回时间 {technical_restore_seconds:.3f} 秒"
         formal_duration = f"{formal_seconds:.3f} 秒" if formal_seconds is not None else "未记录"
         with Path(summary).open("a", encoding="utf-8") as output:
             output.write(
