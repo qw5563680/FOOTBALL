@@ -5,6 +5,7 @@ import hashlib
 import sqlite3
 
 import pandas as pd
+import pytest
 
 from test_injuries_storage import KICKOFF, document, ingest
 from test_injuries_storage import injury_database as injury_database
@@ -70,8 +71,12 @@ def test_latest_pregame_page_beats_backfill_and_unlisted_side_stays_missing(inju
     assert home["provider_fixture_id"] == "100" and len(home["receipt_sha256"]) == 64
     assert away["listed"] is False and away["missing_n"] is None
     assert away["reason"] == "team_absent_from_capture"
-    for mode in ("strict", "historical"):
-        target = _target(corpus, _WEEKLY, mode)
+    (fixture,) = corpus.matches(_WEEKLY, _MONDAY + pd.Timedelta(days=1))
+    targets = corpus.targets(_WEEKLY, [fixture])
+    for target in (
+        _target(corpus, _WEEKLY, "strict"),
+        *corpus.optimistic_reference_absences(_WEEKLY, targets),
+    ):
         assert target["home_absence"] == home
         assert target["away_absence"] == away
     assert _target(corpus, _WEEKLY, "cutoff")["home_absence"]["missing_n"] is None
@@ -100,11 +105,31 @@ def test_backfill_available_after_following_monday_and_excluded_from_strict(inju
         assert later["home_absence"]["available_utc"] == _MONDAY
         assert later["home_absence"]["captured_utc"] == pd.Timestamp(_LATE_FETCH)
         assert future_rows_used([later], _MONDAY) == 1
-    historical = _target(corpus, _WEEKLY, "historical")
-    assert historical["home_absence"]["missing_n"] == 1
-    assert historical["home_absence"]["available_utc"] > historical["kickoff_utc"]
-    assert _target(corpus, _WEEKLY, "strict")["home_absence"]["missing_n"] is None
+    (fixture,) = corpus.matches(_WEEKLY, _MONDAY + pd.Timedelta(days=1))
+    targets = corpus.targets(_WEEKLY, [fixture])
+    assert "home_absence" not in targets[0]
+    (reference,) = corpus.optimistic_reference_absences(_WEEKLY, targets)
+    assert reference["home_absence"]["missing_n"] == 1
+    assert reference["home_absence"]["available_utc"] > reference["kickoff_utc"]
+    (strict,) = corpus.target_absences(_WEEKLY, targets)
+    for side in ("home", "away"):
+        assert strict[f"{side}_absence"]["missing_n"] is None
+        assert strict[f"{side}_absence"]["receipt_sha256"] is None
+    assert corpus.target_absences(_MONDAY + pd.Timedelta(days=1), targets) == [strict]
+    with pytest.raises(ValueError, match="未知的进球定价伤停回放口径"):
+        corpus.target_absences(_WEEKLY, targets, absence_mode="optimistic_reference")
+    with pytest.raises(ValueError, match="未知的进球定价伤停回放口径"):
+        corpus.targets(_WEEKLY, [fixture], absence_mode="optimistic_reference")
+    capture_only = corpus.truncated_absence_receipts(fixture["kickoff_utc"])
+    assert capture_only.target_absences(_WEEKLY, targets) == [strict]
+    assert capture_only.optimistic_reference_absences(_WEEKLY, targets) == [strict]
     assert "home_absence" not in _training(load_corpus(database), _MONDAY)
+    sha = reference["home_absence"]["receipt_sha256"]
+    (database.parent / "state/injuries_captures" / f"{sha}.json.gz").unlink()
+    without_late_page = load_corpus(database, with_absences=True)
+    assert without_late_page.target_absences(_WEEKLY, targets) == [strict]
+    (without_reference,) = without_late_page.optimistic_reference_absences(_WEEKLY, targets)
+    assert without_reference["home_absence"]["missing_n"] is None
 
 
 def test_cutoff_truncates_late_receipts_and_never_binds_a_different_fixture(injury_database):
@@ -124,12 +149,14 @@ def test_cutoff_truncates_late_receipts_and_never_binds_a_different_fixture(inju
         ]
         is None
     )
-    assert (
-        corpus.target_absences(_WEEKLY, original, absence_mode="strict")[0]["home_absence"][
-            "missing_n"
-        ]
-        == 2
+    (strict,) = corpus.target_absences(_WEEKLY, original)
+    assert strict["home_absence"]["missing_n"] == 2
+    (actual_only,) = corpus.truncated_absence_receipts(fixture["kickoff_utc"]).target_absences(
+        _WEEKLY, original
     )
+    assert actual_only == strict
+    (early,) = corpus.truncated_absence_receipts(_CAPTURE).target_absences(_WEEKLY, original)
+    assert early["home_absence"]["missing_n"] is None
     (mismatch,) = corpus.target_absences(
         _WEEKLY, [dict(fixture, home_id=fixture["away_id"])], absence_mode="strict"
     )

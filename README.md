@@ -99,7 +99,8 @@ T146 随新竞彩批次冻结 `web_facts.json`，保存截点前可见的联网�
 T142 进球定价离线回放使用 `python -m zucai.predict.goal_pricing.replay --db <静态库> --out <新目录> --as-of <UTC截点>`。
 
 T148 比较同一场比赛有无缺阵人数时的概率：`PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m zucai.predict.goal_pricing.absence_replay --db <静态库> --out <新目录> --as-of <UTC截点>`。
-静态库旁需有已核验的伤停整页回执、审计和技术归档清单。回放将事后名单与真实赛前名单分组展示。
+静态库旁需有已核验的伤停整页回执、审计和技术归档清单。缺阵正则强度固定为 1。回放默认按开球前名单出预测，
+判定只看至少一侧有真实赛前名单的比赛。加 `--reference` 可另算使用事后名单的参考表，其结果偏乐观。
 
 射正混合目标（T130）读取已恢复 90 分钟技术行的库副本，逐周对照正式模型与固定五五平均候选。结束日为 UTC 排除边界，默认九个射正联赛。
 

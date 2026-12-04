@@ -1,4 +1,4 @@
-"""Run the frozen T148 selection and holdout against offline injury receipts."""
+"""Run the fixed T148 strict holdout against offline injury receipts."""
 
 import json
 import shutil
@@ -17,14 +17,13 @@ from zucai.sources.apif_stats import instant
 from zucai.sources.base import RawStore
 
 WINDOWS = dict(
-    selection_start="2026-09-24T00:00Z",
     holdout_start="2026-10-05T00:00Z",
     as_of="2026-10-16T00:00Z",
     fixture=True,
 )
 
 
-def _archive(tracking_db):
+def _archive(tracking_db, *, target_backfill=True):
     matches = (37, 59, 65, 72, 73)
     entries = {}
     with closing(sqlite3.connect(tracking_db)) as db, db:
@@ -105,7 +104,7 @@ def _archive(tracking_db):
             59: ([(1, missing), (2, missing)], [(3, questionable)]),
             65: ([(1, missing), (2, missing)], []),
             72: ([(1, missing), (2, missing)], []),
-            73: ([], [(3, questionable)]),
+            **({73: ([], [(3, questionable)])} if target_backfill else {}),
         },
         "2029-01-20T08:00:00Z",
         daily=False,
@@ -115,34 +114,48 @@ def _archive(tracking_db):
     _seal(tracking_db)
 
 
-def test_frozen_three_alpha_selection_paired_holdout_and_immutable_no_odds(
+def _predictions(path):
+    return {
+        row["match_id"]: row for line in path.read_text().splitlines() if (row := json.loads(line))
+    }
+
+
+def test_fixed_strict_holdout_reproducible_with_no_odds_or_optimistic_targets(
     training_db, tmp_path, monkeypatch
 ):
+    alternative = tmp_path / "without-target-backfill"
+    alternative.mkdir()
+    stripped_target = alternative / "test.db"
+    shutil.copyfile(training_db, stripped_target)
+    _archive(stripped_target, target_backfill=False)
     _archive(training_db)
     original = replay.AbsenceReplay.holdout
     frozen_shas = []
 
-    def holdout(self, folds, alpha, predictions_file):
+    def holdout(self, folds, predictions_file, *, reference_file=None):
         stage = predictions_file.parent
-        data = (stage / "selection.json").read_bytes()
+        data = (stage / "fixed-parameters.json").read_bytes()
         digest = sha256(data).hexdigest()
-        assert (stage / "selection.sha256").read_text() == f"{digest}  selection.json\n"
+        assert (stage / "fixed-parameters.sha256").read_text() == (
+            f"{digest}  fixed-parameters.json\n"
+        )
         frozen_shas.append(digest)
-        selection = json.loads(data)
-        assert [trial["alpha"] for trial in selection["trials"]] == [1, 0.1, 0.01]
-        assert set(selection["market_counts"]) == {"had", "crs", "ttg", "hafu"}
-        assert selection["parameters"]["absence_alpha"] == alpha
+        params = json.loads(data)
+        assert params == replay._fixed_parameters(replay.BASELINE_FILE)
+        assert params["absence_regularization"] == 1
+        assert "absence_alpha" not in params["parameters"]
+        assert not (stage / "selection.json").exists()
         assert all(
-            match["kickoff_utc"] >= replay.utc(selection["end_utc"])
+            match["kickoff_utc"] >= replay.utc(WINDOWS["holdout_start"])
             for _, fixtures in folds
             for match in fixtures
         )
         assert not predictions_file.exists()
-        return original(self, folds, alpha, predictions_file)
+        return original(self, folds, predictions_file, reference_file=reference_file)
 
     monkeypatch.setattr(replay.AbsenceReplay, "holdout", holdout)
     source = training_db.read_bytes()
-    first, second, third = (tmp_path / name for name in ("first", "second", "no-odds"))
+    first, second, third = (tmp_path / name for name in ("strict", "repeat", "no-odds"))
     summary = replay.run(training_db, first, **WINDOWS)
     assert replay.run(training_db, second, **WINDOWS) == summary
     assert {p.name: p.read_bytes() for p in first.iterdir()} == {
@@ -155,55 +168,106 @@ def test_frozen_three_alpha_selection_paired_holdout_and_immutable_no_odds(
         db.execute("DROP TABLE odds")
         db.execute("DROP TABLE closing_odds")
     assert replay.run(stripped, third, **WINDOWS) == summary
-    for name in ("selection.json", "selection.sha256", "predictions.jsonl", "summary.json"):
+    for name in (
+        "fixed-parameters.json",
+        "fixed-parameters.sha256",
+        "predictions.jsonl",
+        "summary.json",
+    ):
         assert (first / name).read_bytes() == (third / name).read_bytes()
+
+    reference = tmp_path / "reference"
+    with_reference = replay.run(training_db, reference, reference=True, **WINDOWS)
+    assert all(
+        with_reference["groups"][group] == stats for group, stats in summary["groups"].items()
+    )
+    assert with_reference["groups"]["reference"]["n"] == 3
+    assert with_reference["groups"]["reference"]["label"] == "参考，偏乐观"
+    assert with_reference["audit"] == summary["audit"]
+    assert (reference / "predictions.jsonl").read_bytes() == (
+        first / "predictions.jsonl"
+    ).read_bytes()
+    assert not (first / "reference-optimistic.jsonl").exists()
+    assert "reference" not in summary["groups"]
+    with pytest.raises(ValueError, match="名单口径"):
+        replay.summarize_predictions(reference / "reference-optimistic.jsonl")
 
     manifest = json.loads((first / "manifest.json").read_bytes())
     assert manifest["status"] == "合成样本验收"
-    assert frozen_shas == [manifest["selection_sha256"]] * 3
+    assert manifest["reference"] is None
+    assert frozen_shas == [manifest["fixed_parameters_sha256"]] * 4
     assert summary["decision"] is None
     groups = summary["groups"]
-    assert [groups[group]["n"] for group in ("all", "listed", "strict")] == [11, 3, 2]
-    assert groups["listed"]["markets"]["had"]["blocks"] == 2
-    assert groups["listed"]["markets"]["hafu"]["n"] == 3
-    assert groups["strict"]["markets"]["crs"]["interval"] is not None
-    assert summary["leagues"]["英超"]["n"] == 3
-    assert [summary["leagues"][league]["n"] for league in ("欧冠", "欧罗巴")] == [0, 0]
+    assert [groups[group]["n"] for group in ("all", "strict")] == [11, 2]
+    strict = groups["strict"]
+    assert strict["utc_weeks"] == 2
+    assert strict["weeks_warning"] == "周数不够，区间不可靠"
+    assert strict["markets"]["hafu"]["n"] == 2
+    assert strict["markets"]["crs"]["interval"] is not None
+    assert summary["leagues"]["英超"]["strict"]["n"] == 2
+    assert with_reference["leagues"]["英超"]["reference"]["n"] == 3
+    assert [summary["leagues"][league]["strict"]["n"] for league in ("欧冠", "欧罗巴")] == [0, 0]
     audit = summary["audit"]
     assert audit["checked"] == groups["all"]["n"] and audit["identical"]
+    assert audit["listed_checked"] == strict["n"]
     assert audit["used_after_cutoff"] == 0 and not audit["mismatches"]
     assert any(row["training_matches_with_list"] for row in summary["weekly"].values())
     assert summary["example"]["count_after"] == summary["example"]["count_before"] + 1
-    rows = [json.loads(line) for line in (first / "predictions.jsonl").read_text().splitlines()]
-    by_id = {row["match_id"]: row for row in rows}
-    assert by_id["fd:t16-65"]["absences"]["historical"]["home"]["missing_n"] == 1
-    assert by_id["fd:t16-72"]["absences"]["strict"]["home"]["missing_n"] == 0
-    assert by_id["fd:t16-73"]["absences"]["historical"]["away"]["source"] == "backfilled"
-    assert by_id["fd:t16-73"]["strict_prediction"] is None
-    assert all(not row["bet_allowed"] and row["status"] == "实验未验证" for row in rows)
-    report = (first / "report.md").read_text()
-    for term in ("合成样本验收", "欧冠", "欧联", "严格赛前名单", "2,000", "效果估得过高"):
+    by_id = _predictions(first / "predictions.jsonl")
+    examples = _predictions(reference / "reference-optimistic.jsonl")
+    assert by_id["fd:t16-65"]["absences"]["home"]["missing_n"] == 1
+    assert by_id["fd:t16-72"]["absences"]["home"]["missing_n"] == 0
+    assert by_id["fd:t16-72"]["absences"]["home"]["captured_utc"] > by_id["fd:t16-72"]["cutoff_utc"]
+    assert all(cell["missing_n"] is None for cell in by_id["fd:t16-73"]["absences"].values())
+    assert examples["fd:t16-73"]["absences"]["away"]["source"] == "backfilled"
+    assert examples["fd:t16-73"]["roster_scope"] == "参考，偏乐观"
+    assert all(not row["bet_allowed"] and row["status"] == "实验未验证" for row in by_id.values())
+    without = tmp_path / "target-backfill-removed"
+    replay.run(stripped_target, without, **WINDOWS)
+    assert replay._json(by_id["fd:t16-73"]) == replay._json(
+        _predictions(without / "predictions.jsonl")["fd:t16-73"]
+    )
+    report = (reference / "report.md").read_text()
+    for term in ("合成样本验收", "欧冠", "欧联", "严格赛前名单", "2,000", "参考，偏乐观"):
         assert term in report
+    assert "周数不够，区间不可靠" in report
     for line in (first / "SHA256SUMS").read_text().splitlines():
         digest, filename = line.split("  ")
         assert digest == sha256((first / filename).read_bytes()).hexdigest()
 
 
-def test_adoption_uses_only_the_listed_group_and_the_lower_bound():
+def test_fixed_parameters_must_match_the_t147_config(tmp_path):
+    expected = dict(
+        half_life_days=730, mix=0.5, shrink=0.3, season_discount=1.0, coach_discount=1.0
+    )
+    assert replay._fixed_parameters(replay.BASELINE_FILE) == {
+        "baseline_version": "t142-v1",
+        "parameters": expected,
+        "absence_regularization": 1,
+    }
+    path = tmp_path / "goal_pricing.json"
+    path.write_text(json.dumps(dict(model_version="t142-v1", parameters=expected)))
+    assert replay._fixed_parameters(path)["parameters"] == expected
+    path.write_text(json.dumps(dict(model_version="t142-v1", parameters=dict(expected, mix=0.25))))
+    with pytest.raises(ValueError, match="goal_pricing.json 不一致"):
+        replay._fixed_parameters(path)
+
+
+def test_adoption_uses_only_strict_and_the_lower_bound():
     summary = {
         "audit": dict(checked=200, identical=True, used_after_cutoff=0),
         "groups": {
-            "listed": {"markets": {key: {"interval": [-1, 2]} for key in replay.BUCKETS}},
+            "strict": {"markets": {key: {"interval": [-1, 2]} for key in replay.BUCKETS}},
             "all": {"markets": {"had": {"interval": [1, 2]}}},
-            "strict": {"markets": {"had": {"interval": [1, 2]}}},
+            "reference": {"markets": {"had": {"interval": [1, 2]}}},
         },
     }
     assert replay._decision(summary, fixture=False) == "带上"
-    summary["groups"]["listed"]["markets"]["hafu"]["interval"] = [0.0, 2]
+    summary["groups"]["strict"]["markets"]["hafu"]["interval"] = [0.0, 2]
     assert replay._decision(summary, fixture=False) == "带上"
-    summary["groups"]["listed"]["markets"]["hafu"]["interval"] = [0.00001, 2]
+    summary["groups"]["strict"]["markets"]["hafu"]["interval"] = [0.00001, 2]
     assert replay._decision(summary, fixture=False) == "不带"
-    summary["groups"]["listed"]["markets"]["hafu"]["interval"] = None
+    summary["groups"]["strict"]["markets"]["hafu"]["interval"] = None
     with pytest.raises(ValueError, match="四个玩法"):
         replay._decision(summary, fixture=False)
 
@@ -224,17 +288,24 @@ def test_season_boundary_forecast_folds_share_their_actual_kickoff_week(tmp_path
             "league": "欧冠",
             "actual": {"home_goals": 1, "away_goals": 0},
             "predictions": {"t142-v1": left, "t148-v1": right},
-            "strict_prediction": right,
-            "absences": {"historical": {"home": {"listed": True}}},
+            "roster_scope": replay.STRICT_LABEL,
+            "absences": {
+                "home": {"listed": True, "source": "captured", "captured_utc": cutoff},
+            },
         }
         for idx, (kickoff, cutoff) in enumerate(clocks)
     ]
     path = tmp_path / "predictions.jsonl"
     path.write_bytes(b"".join(replay._json(row) for row in rows))
     score = replay.summarize_predictions(path)
-    assert score["leagues"]["欧冠"]["n"] == 3
-    for scope in ("all", "listed", "strict"):
+    assert score["leagues"]["欧冠"]["strict"]["n"] == 3
+    for scope in ("all", "strict"):
         market = score["groups"][scope]["markets"]["had"]
         assert market["n"] == 3
         assert market["blocks"] == 2
         assert len(market["interval"]) == 2
+
+    rows[0]["absences"]["home"]["captured_utc"] = rows[0]["kickoff_utc"]
+    path.write_bytes(b"".join(replay._json(row) for row in rows))
+    with pytest.raises(ValueError, match="缺少开球前的采集证明"):
+        replay.summarize_predictions(path)

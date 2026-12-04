@@ -2,7 +2,7 @@
 
 import logging
 import math
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 from zucai.predict.goal_pricing.model import Parameters
 
@@ -35,7 +35,7 @@ def select_parameters(score_candidates):
             dict(
                 round=index,
                 coordinate=name,
-                parameters=candidate.as_dict(),
+                parameters=asdict(candidate),
                 log_loss=loss,
                 selected=position == winner,
             )

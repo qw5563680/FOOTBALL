@@ -3,7 +3,7 @@
 from zucai.predict.base import utc
 
 _MARKETS = dict(had="胜平负", crs="比分", ttg="总进球", hafu="半全场")
-_SCOPES = {"all": "留出全部", "listed": "至少一侧已列出", "strict": "严格赛前名单"}
+_SCOPES = {"all": "留出全部（严格口径）", "strict": "严格赛前名单", "reference": "参考，偏乐观"}
 _EUROPE = {"欧冠": "欧冠", "欧罗巴": "欧联"}
 
 
@@ -39,7 +39,7 @@ def _conclusion(markets):
 
 
 def render(summary, manifest):
-    group = summary["groups"]["listed"]
+    strict = summary["groups"]["strict"]
     cutoff = utc(manifest["as_of_utc"])
     lines = [
         "# T148 缺阵人数留出回放",
@@ -56,13 +56,20 @@ def render(summary, manifest):
         )
     lines.extend(
         [
-            f"至少一侧有名单的 {group['n']:,} 场，四个玩法的 Log Loss 变化为"
-            + _conclusion(group["markets"]),
-            "主表允许使用事后补录的最终名单，可能把效果估得过高。严格表只用已保存的开球前名单。",
+            f"严格表有 {strict['n']:,} 场、覆盖 {strict['utc_weeks']} 个 UTC 周。"
+            "只按这组比赛判定。四个玩法的 Log Loss 变化为" + _conclusion(strict["markets"]),
+            *([f"{strict['weeks_warning']}。"] if strict["weeks_warning"] else []),
+            "严格表允许使用直到开球前才查到的名单，日常预测通常更早。"
+            "这组比赛可用来挡住明显变差，样本较少，无法证明变准。",
+            (
+                "参考，偏乐观。该表允许使用事后补录的最终名单，仅供比较，不参与判定和截点抽查。"
+                if "reference" in summary["groups"]
+                else "参考，偏乐观的对照表默认关闭。"
+            ),
             "",
             f"留出截点（北京时间）`{cutoff.tz_convert('Asia/Shanghai').isoformat()}`，"
-            f"UTC `{cutoff.isoformat()}`。缺阵正则强度 {summary['alpha']:g}。"
-            f"选参文件 SHA256 `{manifest['selection_sha256']}`。",
+            f"UTC `{cutoff.isoformat()}`。缺阵正则强度固定为 1。"
+            f"固定参数文件 SHA256 `{manifest['fixed_parameters_sha256']}`。",
             "",
             "## 留出评估",
             "",
@@ -75,6 +82,8 @@ def render(summary, manifest):
         ]
     )
     for scope, label in _SCOPES.items():
+        if scope not in summary["groups"]:
+            continue
         group = summary["groups"][scope]
         for key, market_label in _MARKETS.items():
             market = group["markets"][key]
@@ -89,15 +98,18 @@ def render(summary, manifest):
     lines.extend(
         [
             "",
-            "## 各赛事至少一侧已列出",
+            "## 各赛事至少一侧有名单",
             "",
-            "| 赛事 | 场数 | 胜平负差 | 比分差 | 总进球差 | 半全场差 |",
-            "| --- | ---: | ---: | ---: | ---: | ---: |",
+            "| 赛事 | 范围 | 场数 | 胜平负差 | 比分差 | 总进球差 | 半全场差 |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
     for league, entries in summary["leagues"].items():
-        changes = " | ".join(_delta(entries["markets"][key]["difference"]) for key in _MARKETS)
-        lines.append(f"| {_EUROPE.get(league, league)} | {entries['n']} | {changes} |")
+        for scope, table in entries.items():
+            changes = " | ".join(_delta(table["markets"][key]["difference"]) for key in _MARKETS)
+            lines.append(
+                f"| {_EUROPE.get(league, league)} | {_SCOPES[scope]} | {table['n']} | {changes} |"
+            )
     lines.extend(
         [
             "",
@@ -127,12 +139,11 @@ def render(summary, manifest):
             "",
             "## 截点抽查",
             "",
-            f"裁掉截点后可知的赛果、技术记录、伤停名单等资料，独立重算 {audit['checked']} 场，"
-            f"差异 {len(audit['mismatches'])} 场。检查到进入训练的超时记录 "
+            f"移除训练截点后可知的赛果、技术记录和伤停名单，并单独移除每场开球时或"
+            f"之后采到的名单。严格口径独立重算 {audit['checked']} 场，其中 "
+            f"{audit['listed_checked']} 场至少一侧有赛前名单。"
+            f"证据或概率差异 {len(audit['mismatches'])} 场，进入训练的超时记录 "
             f"{audit['used_after_cutoff']} 行。",
-            "",
-            "选参按四个玩法各自的平均 Log Loss 等权取平均，各候选按玩法使用相同样本。"
-            "离最小损失不到 0.0005 时，选更接近强度 1 的值。留出只评估冻结后的一个强度。",
             "",
         ]
     )

@@ -1,7 +1,7 @@
 """Offline checks for centered, sign-constrained absence effects."""
 
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from itertools import product
 from math import exp, factorial, log
 
@@ -65,12 +65,11 @@ def test_joint_fit_reuses_t142_and_changes_only_non_neutral_absence_counts(monke
         return fit_strength(data, parameters, weights)
 
     monkeypatch.setattr(model, "_fit_strength", track_strength)
-    baseline, variants = model.fit_pair(rows, CUTOFF, params, absence_alphas=model.ABSENCE_ALPHAS)
+    baseline, learned = model.fit_pair(rows, CUTOFF, params)
     assert calls == [CUTOFF]
-    assert list(variants) == [1.0, 0.1, 0.01]
     assert _json(baseline.predict(FIXTURE)) == _json(legacy_prediction)
-    learned = variants[0.1]
     assert learned.attack is baseline.attack and learned.defense is baseline.defense
+    assert learned.absence_diagnostics["alpha"] == 1.0
     assert learned.absence_diagnostics["mean_missing_n"] == {"own": 3.0, "opponent": 3.0}
     assert learned.absence_diagnostics["training_matches_with_list"] == len(rows)
     assert learned.absence_diagnostics["direction_zeroed"] == {"own": False, "opponent": False}
@@ -104,8 +103,7 @@ def test_joint_fit_reuses_t142_and_changes_only_non_neutral_absence_counts(monke
 
 def test_direction_restrictions_refit_wrong_sign_to_zero():
     rows = _training(own_direction=1, opponent_direction=-1)
-    baseline, variants = model.fit_pair(rows, CUTOFF, model.Parameters(), absence_alphas=(0.1,))
-    candidate = variants[0.1]
+    baseline, candidate = model.fit_pair(rows, CUTOFF, model.Parameters())
     assert candidate.absence_diagnostics["direction_zeroed"] == {"own": True, "opponent": True}
     assert candidate.absence_diagnostics["log_change_per_player"] == {"own": 0.0, "opponent": 0.0}
     fixture = dict(FIXTURE, home_absence=_listed(7, CUTOFF))
@@ -113,7 +111,7 @@ def test_direction_restrictions_refit_wrong_sign_to_zero():
 
 
 def test_one_extra_absence_matches_manual_poisson_rate_adjustment():
-    fitted = model.fit(_training(), CUTOFF, model.Parameters(absence_alpha=0.1))
+    _, fitted = model.fit_pair(_training(), CUTOFF, model.Parameters())
     # Fix both baseline scoring rates at 1.5 and remove shape corrections so
     # that the adjusted 10×10 score distribution can be calculated directly.
     simple = replace(
@@ -145,9 +143,9 @@ def test_absence_training_excludes_evidence_at_or_after_cutoff():
         late[f"{side}_absence"] = _listed(10, at)
     prepared = model.prepare([late, *rows[1:]], CUTOFF)
     assert np.isnan(prepared.absence_context[[0, len(rows)]]).all()
-    params = model.Parameters(absence_alpha=0.01)
-    loaded = model.fit(prepared, CUTOFF, params)
-    cropped = model.fit([early, *rows[1:]], CUTOFF, params)
+    params = model.Parameters()
+    _, loaded = model.fit_pair(prepared, CUTOFF, params)
+    _, cropped = model.fit_pair([early, *rows[1:]], CUTOFF, params)
     assert loaded.absence_diagnostics == cropped.absence_diagnostics
     assert loaded.absence_diagnostics["training_matches_with_list"] == len(rows) - 1
     fixture = dict(FIXTURE, home_absence=_listed(8, CUTOFF))
@@ -155,15 +153,14 @@ def test_absence_training_excludes_evidence_at_or_after_cutoff():
 
 
 def test_absence_parameters_preserve_legacy_serialization():
-    baseline = model.Parameters().as_dict()
-    assert baseline == {
+    assert asdict(model.Parameters()) == {
         "half_life_days": 365,
         "mix": 0.5,
         "shrink": 0.3,
         "season_discount": 1.0,
         "coach_discount": 1.0,
     }
-    assert model.Parameters(absence_alpha=0.01).as_dict() == {**baseline, "absence_alpha": 0.01}
-    for invalid in (0.0, 0.5, "0.01", True):
-        with pytest.raises(ValueError, match="进球定价参数无效"):
-            model.Parameters(absence_alpha=invalid)
+    with pytest.raises(TypeError):
+        model.Parameters(absence_alpha=0.01)
+    with pytest.raises(TypeError):
+        model.fit_pair(_training(), CUTOFF, model.Parameters(), absence_alphas=(0.01,))

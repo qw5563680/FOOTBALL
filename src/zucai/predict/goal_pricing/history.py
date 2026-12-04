@@ -4,6 +4,7 @@ import re
 import sqlite3
 from bisect import bisect_left, insort
 from collections import defaultdict
+from copy import copy
 from dataclasses import dataclass
 from functools import lru_cache
 from math import isfinite
@@ -17,7 +18,11 @@ from zucai.cross_day_decisions import load_decisions
 from zucai.models import Match, MatchEvent, MatchLineup, MatchStat, Result, Team
 from zucai.predict import availability
 from zucai.predict.base import availability_sources, utc
-from zucai.predict.goal_pricing.absence_history import TARGET_MODES, AbsenceHistory
+from zucai.predict.goal_pricing.absence_history import (
+    OPTIMISTIC_REFERENCE,
+    TARGET_MODES,
+    AbsenceHistory,
+)
 from zucai.predict.pooled import SOURCES, _known_training_history, source_eligible_history
 from zucai.predict.seasons import season_bounds, season_for
 from zucai.predict.training_sources import actual_result_leagues
@@ -512,7 +517,7 @@ class HistoryCorpus:
         for row in rows:
             self._add_technical(row, cutoff, policy)
             if self._absences is not None:
-                row.update(self._absences.cells(row, cutoff))
+                row.update(self._absences.cells(row, cutoff, mode="training"))
         if not with_schedule:
             return rows
         schedule = _Schedule(rows)
@@ -607,16 +612,29 @@ class HistoryCorpus:
             else targets
         )
 
-    def target_absences(self, as_of, targets, *, absence_mode):
-        """Attach a replay roster without changing the prepared target or schedule."""
+    def truncated_absence_receipts(self, as_of):
+        """Independently remove unavailable target receipts for the strict replay audit."""
+        if self._absences is None:
+            raise ValueError("未读取归档伤停名单")
+        cropped = copy(self)
+        cropped._absences = self._absences.truncated(utc(as_of), actual_only=True)
+        return cropped
+
+    def target_absences(self, as_of, targets, *, absence_mode="strict"):
+        """Attach only real pregame captures, or enforce the narrower audit cutoff."""
         if absence_mode not in TARGET_MODES:
             raise ValueError("未知的进球定价伤停回放口径")
+        return self._target_absences(as_of, targets, absence_mode)
+
+    def optimistic_reference_absences(self, as_of, targets):
+        """Attach hindsight observations for an explicitly enabled offline reference."""
+        return self._target_absences(as_of, targets, OPTIMISTIC_REFERENCE)
+
+    def _target_absences(self, as_of, targets, mode):
         if self._absences is None:
             raise ValueError("未读取归档伤停名单")
         cutoff = utc(as_of)
-        return [
-            dict(row, **self._absences.cells(row, cutoff, mode=absence_mode)) for row in targets
-        ]
+        return [dict(row, **self._absences.cells(row, cutoff, mode=mode)) for row in targets]
 
 
 def load_corpus(database, *, with_absences=False):

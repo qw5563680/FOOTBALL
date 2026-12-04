@@ -21,7 +21,8 @@ from zucai.t110_absence_pages import (
 )
 
 SIDES = ("home", "away")
-TARGET_MODES = ("historical", "strict", "cutoff")
+TARGET_MODES = ("strict", "cutoff")
+OPTIMISTIC_REFERENCE = "optimistic_reference"
 _INDEX_FIELDS = (
     "match_id",
     "provider_fixture_id",
@@ -191,14 +192,18 @@ class AbsenceHistory:
             page.__dict__.pop("fixtures", None)
         return times, tuple(captures)
 
-    def truncated(self, cutoff):
+    def truncated(self, cutoff, *, actual_only=False):
         captures = {}
         for key, (times, pages) in self.captures.items():
             end = bisect_left(times, cutoff)
             captures[key] = times[:end], pages[:end]
-        backfills = {
-            fixture: item for fixture, item in self.backfills.items() if item.available < cutoff
-        }
+        backfills = (
+            None
+            if actual_only
+            else {
+                fixture: item for fixture, item in self.backfills.items() if item.available < cutoff
+            }
+        )
         return AbsenceHistory(self.indices, captures, backfills)
 
     def _index(self, row):
@@ -229,18 +234,18 @@ class AbsenceHistory:
                 return obs, "captured", None
             if fixture in capture.counts:
                 return capture.counts[fixture], "captured", None
-        if mode in ("strict", "cutoff"):
+        if mode not in ("training", OPTIMISTIC_REFERENCE):
             return (
                 None,
                 None,
                 "fixture_absent_from_capture" if position >= 0 else "capture_receipt_missing",
             )
         backfill = self.backfills.get(fixture)
-        if backfill is not None and (mode == "historical" or backfill.available < cutoff):
+        if backfill is not None and (mode == OPTIMISTIC_REFERENCE or backfill.available < cutoff):
             return backfill, "backfilled", None
         return None, None, "capture_receipt_missing"
 
-    def cells(self, row, cutoff, *, mode="training"):
+    def cells(self, row, cutoff, *, mode="strict"):
         index, reason = self._index(row)
         if index is None:
             return _unknown(reason)

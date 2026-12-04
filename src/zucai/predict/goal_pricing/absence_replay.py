@@ -4,9 +4,10 @@ import argparse
 import json
 import logging
 from collections import defaultdict
-from dataclasses import replace
+from contextlib import nullcontext
+from dataclasses import asdict
 from datetime import timedelta
-from math import expm1, fsum, isfinite, log
+from math import expm1, fsum, log
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -18,17 +19,15 @@ from zucai.predict.base import utc
 from zucai.predict.goal_pricing import MODEL_NAME, MODEL_VERSION
 from zucai.predict.goal_pricing.evaluation import BOOTSTRAP, BUCKETS, _paired, actual_buckets
 from zucai.predict.goal_pricing.history import future_rows_used, load_corpus
-from zucai.predict.goal_pricing.model import ABSENCE_ALPHAS, Parameters, fit_earned_goals, fit_pair
+from zucai.predict.goal_pricing.model import Parameters, fit_earned_goals, fit_pair
 from zucai.predict.goal_pricing.replay import (
     AUDIT_SEED,
     AUDIT_SIZE,
     HOLDOUT_START,
-    SELECTION_START,
     _digest,
     _folds,
     _json,
 )
-from zucai.predict.goal_pricing.selection import TOLERANCE
 
 LOG = logging.getLogger(__name__)
 ABSENCE_VERSION = "t148-v1"
@@ -38,16 +37,15 @@ BASELINE = Parameters(
 ACTUAL_FIELDS = ("home_goals", "away_goals", "ht_home_goals", "ht_away_goals")
 SIDES = ("home", "away")
 EUROPE = {"欧冠": "欧冠", "欧罗巴": "欧联"}
-SCOPES = ("all", "listed", "strict")
+STRICT_LABEL = "严格赛前名单"
+REFERENCE_LABEL = "参考，偏乐观"
+MIN_STRICT_WEEKS = 12
+BASELINE_FILE = Path(__file__).resolve().parents[4] / "data/model/goal_pricing.json"
 ARCHIVE_FILES = ("state/stats_rows_manifest.json", f"state/audit/{AUDIT_NAME}")
 
 
 def _listed(target):
     return any(target.get(f"{side}_absence", {}).get("listed", False) for side in SIDES)
-
-
-def _counts(target):
-    return tuple(target.get(f"{side}_absence", {}).get("missing_n") for side in SIDES)
 
 
 def _losses(prediction, realized):
@@ -56,48 +54,6 @@ def _losses(prediction, realized):
         for pool, outcome in realized.items()
         if (probabilities := prediction["probabilities"].get(pool)) is not None
     }
-
-
-def select_alpha(folds, replay):
-    totals = {alpha: defaultdict(float) for alpha in ABSENCE_ALPHAS}
-    counts = defaultdict(int)
-    for fold_number, (cutoff, fixtures) in enumerate(folds, start=1):
-        rows, targets, earned = replay.prepared(cutoff, fixtures)
-        targets = replay.corpus.target_absences(cutoff, targets, absence_mode="historical")
-        _, candidates = fit_pair(
-            rows, cutoff, BASELINE, absence_alphas=ABSENCE_ALPHAS, earned=earned
-        )
-        for fixture, target in zip(fixtures, targets, strict=True):
-            realized = actual_buckets(fixture)
-            losses = {
-                alpha: _losses(candidates[alpha].predict(target), realized)
-                for alpha in ABSENCE_ALPHAS
-            }
-            available = losses[ABSENCE_ALPHAS[0]].keys()
-            if any(scores.keys() != available for scores in losses.values()):
-                raise ValueError("正则候选须按玩法在完全相同的比赛上选参")
-            for pool in available:
-                counts[pool] += 1
-                for alpha, scores in losses.items():
-                    totals[alpha][pool] += scores[pool]
-        LOG.info("T148 选参已完成 %d/%d 周折", fold_number, len(folds))
-    if any(not counts[pool] for pool in BUCKETS):
-        raise ValueError("四个玩法的选参窗口都须有可用赛果与预测")
-    trials = []
-    for alpha in ABSENCE_ALPHAS:
-        markets = {pool: totals[alpha][pool] / counts[pool] for pool in BUCKETS}
-        loss = fsum(markets.values()) / len(BUCKETS)
-        if not isfinite(loss):
-            raise ValueError("正则候选须有有限损失")
-        trials.append(dict(alpha=alpha, markets=markets, log_loss=loss))
-    best = min(trial["log_loss"] for trial in trials)
-    winner = min(
-        (trial for trial in trials if trial["log_loss"] - best < TOLERANCE),
-        key=lambda trial: (abs(trial["alpha"] - 1.0), trial["log_loss"]),
-    )
-    for trial in trials:
-        trial["selected"] = trial is winner
-    return winner["alpha"], trials, dict(counts)
 
 
 def _score(week, baseline, candidate, realized):
@@ -118,12 +74,12 @@ def _summary(scores, *, intervals):
             losses = [row[name][0] for _, row in observations]
             pair[f"{name}_log_loss"] = fsum(losses) / len(losses) if losses else None
         markets[pool] = pair
-    return dict(n=len(scores), markets=markets)
+    return dict(n=len(scores), utc_weeks=len({week for week, _ in scores}), markets=markets)
 
 
-def summarize_predictions(path):
-    """Score archived predictions using the kickoff week, including season-boundary folds."""
-    groups = {group: [] for group in SCOPES}
+def _score_predictions(path, *, reference=False):
+    all_scores = []
+    listed_scores = []
     leagues = defaultdict(list)
     seen = set()
     with path.open(encoding="utf-8") as stream:
@@ -133,31 +89,77 @@ def summarize_predictions(path):
             if key in seen:
                 raise ValueError(f"留出窗口比赛重复：{key}")
             seen.add(key)
-            kickoff = utc(row["kickoff_utc"]).date()
+            cutoff = utc(row["kickoff_utc"])
+            scope = REFERENCE_LABEL if reference else STRICT_LABEL
+            if row["roster_scope"] != scope:
+                raise ValueError(f"{key} 的名单口径与评分文件不一致")
+            evidence = row["absences"].values()
+            if not reference and any(
+                cell.get("listed")
+                and (
+                    cell.get("source") != "captured"
+                    or not cell.get("captured_utc")
+                    or utc(cell["captured_utc"]) >= cutoff
+                )
+                for cell in evidence
+            ):
+                raise ValueError(f"{key} 的严格名单缺少开球前的采集证明")
+            kickoff = cutoff.date()
             week = kickoff - timedelta(days=kickoff.weekday())
             realized = actual_buckets(row)
             league = row["league"]
             base = row["predictions"][MODEL_VERSION]
             candidate = row["predictions"][ABSENCE_VERSION]
             score = _score(week, base, candidate, realized)
-            groups["all"].append(score)
+            all_scores.append(score)
             leagues.setdefault(league, [])
-            if any(evidence.get("listed") for evidence in row["absences"]["historical"].values()):
-                groups["listed"].append(score)
+            if any(cell.get("listed") for cell in evidence):
+                listed_scores.append(score)
                 leagues[league].append(score)
-            if (strict := row["strict_prediction"]) is not None:
-                groups["strict"].append(_score(week, base, strict, realized))
-    for league in EUROPE:
-        leagues.setdefault(league, [])
+            elif reference:
+                raise ValueError("参考表只保存至少一侧有名单的比赛")
+    return all_scores, listed_scores, leagues
+
+
+def summarize_predictions(path, reference_path=None):
+    """Score strict predictions and the optional reference as independent tables."""
+    all_scores, strict, leagues = _score_predictions(path)
+    groups = {
+        name: _summary(scores, intervals=True)
+        for name, scores in (("all", all_scores), ("strict", strict))
+    }
+    groups["strict"]["weeks_warning"] = (
+        "周数不够，区间不可靠" if groups["strict"]["utc_weeks"] < MIN_STRICT_WEEKS else None
+    )
+    reference_leagues = None
+    if reference_path is not None:
+        _, listed, reference_leagues = _score_predictions(reference_path, reference=True)
+        groups["reference"] = dict(_summary(listed, intervals=True), label=REFERENCE_LABEL)
+    league_names = set(leagues) | set(EUROPE)
+    if reference_leagues is not None:
+        league_names.update(reference_leagues)
+    league_scores = {}
+    for league in sorted(league_names):
+        league_scores[league] = {"strict": _summary(leagues.get(league, ()), intervals=False)}
+        if reference_leagues is not None:
+            league_scores[league]["reference"] = dict(
+                _summary(reference_leagues.get(league, ()), intervals=False),
+                label=REFERENCE_LABEL,
+            )
+    return {"groups": groups, "leagues": league_scores}
+
+
+def _absence_evidence(target):
     return {
-        "groups": {name: _summary(scores, intervals=True) for name, scores in groups.items()},
-        "leagues": {
-            name: _summary(scores, intervals=False) for name, scores in sorted(leagues.items())
-        },
+        side: {
+            field: value.isoformat() if hasattr(value, "isoformat") else value
+            for field, value in target.get(f"{side}_absence", {}).items()
+        }
+        for side in SIDES
     }
 
 
-def _prediction(fixture, target, base, candidate, strict, strict_prediction, cutoff):
+def _prediction(fixture, target, base, candidate, cutoff, *, reference=False):
     return dict(
         match_id=fixture["match_id"],
         league=fixture["league"],
@@ -172,17 +174,8 @@ def _prediction(fixture, target, base, candidate, strict, strict_prediction, cut
         bet_allowed=False,
         model_versions=[MODEL_VERSION, ABSENCE_VERSION],
         predictions={MODEL_VERSION: base, ABSENCE_VERSION: candidate},
-        absences={
-            group: {
-                side: {
-                    field: value.isoformat() if hasattr(value, "isoformat") else value
-                    for field, value in evidence.get(f"{side}_absence", {}).items()
-                }
-                for side in SIDES
-            }
-            for group, evidence in (("historical", target), ("strict", strict))
-        },
-        strict_prediction=strict_prediction,
+        absences=_absence_evidence(target),
+        roster_scope=REFERENCE_LABEL if reference else STRICT_LABEL,
     )
 
 
@@ -203,49 +196,45 @@ class AbsenceReplay:
             self.earned[monthly] = fit_earned_goals(monthly_rows, cutoff=monthly)
         return rows, targets, self.earned[monthly]
 
-    def _audit_week(self, cutoff, batch, targets, historical, checked, candidate, alpha, audit):
+    def _audit_week(self, cutoff, batch, strict_targets, checked, candidate, audit):
         independent = AbsenceReplay(self.corpus.truncated(cutoff))
         rows, rebuilt, earned = independent.prepared(cutoff, [batch[i] for i in checked])
-        _, models = fit_pair(rows, cutoff, BASELINE, absence_alphas=(alpha,), earned=earned)
-        rebuilt_historical = [
-            dict(
-                target,
-                **{f"{side}_absence": historical[index][f"{side}_absence"] for side in SIDES},
-            )
-            for index, target in zip(checked, rebuilt, strict=True)
-        ]
-        cutoff_targets = self.corpus.target_absences(
-            cutoff, [targets[i] for i in checked], absence_mode="cutoff"
-        )
-        rebuilt_cutoff = independent.corpus.target_absences(cutoff, rebuilt, absence_mode="cutoff")
+        _, independent_model = fit_pair(rows, cutoff, BASELINE, earned=earned)
         self.used_after_cutoff += independent.used_after_cutoff
-        for index, frozen, present, cropped in zip(
-            checked, rebuilt_historical, cutoff_targets, rebuilt_cutoff, strict=True
-        ):
+        for index, target in zip(checked, rebuilt, strict=True):
             key = batch[index]["match_id"]
+            kickoff = target["kickoff_utc"]
+            cropped = self.corpus.truncated_absence_receipts(kickoff)
+            (independent_target,) = cropped.target_absences(kickoff, [target])
+            strict = strict_targets[index]
             audit["sample"].append(key)
-            if _json(candidate.predict(historical[index])) != _json(
-                models[alpha].predict(frozen)
-            ) or _json(candidate.predict(present)) != _json(models[alpha].predict(cropped)):
+            audit["listed_checked"] += _listed(strict)
+            if _absence_evidence(strict) != _absence_evidence(independent_target) or _json(
+                candidate.predict(strict)
+            ) != _json(independent_model.predict(independent_target)):
                 audit["mismatches"].append(key)
 
-    def holdout(self, folds, alpha, predictions_file):
+    def holdout(self, folds, predictions_file, *, reference_file=None):
         n = sum(len(fixtures) for _, fixtures in folds)
         rng = np.random.default_rng(AUDIT_SEED)
         sampled = set(rng.choice(n, size=min(AUDIT_SIZE, n), replace=False))
-        audit = dict(sample=[], mismatches=[])
+        audit = dict(sample=[], mismatches=[], listed_checked=0)
         weekly = {}
         example = None
         offset = 0
-        with predictions_file.open("wb") as stream:
+        reference_context = (
+            reference_file.open("wb") if reference_file is not None else nullcontext()
+        )
+        with predictions_file.open("wb") as stream, reference_context as reference_stream:
             for cutoff, batch in folds:
                 rows, targets, earned = self.prepared(cutoff, batch)
-                historical = self.corpus.target_absences(cutoff, targets, absence_mode="historical")
-                strict = self.corpus.target_absences(cutoff, targets, absence_mode="strict")
-                baseline, candidates = fit_pair(
-                    rows, cutoff, BASELINE, absence_alphas=(alpha,), earned=earned
+                strict = self.corpus.target_absences(cutoff, targets)
+                reference = (
+                    self.corpus.optimistic_reference_absences(cutoff, targets)
+                    if reference_stream is not None
+                    else ()
                 )
-                candidate = candidates[alpha]
+                baseline, candidate = fit_pair(rows, cutoff, BASELINE, earned=earned)
                 diagnostics = candidate.absence_diagnostics
                 weekly[cutoff.isoformat()] = {
                     **diagnostics,
@@ -253,28 +242,27 @@ class AbsenceReplay:
                 }
                 checked = [i for i in range(len(batch)) if offset + i in sampled]
                 if checked:
-                    self._audit_week(
-                        cutoff, batch, targets, historical, checked, candidate, alpha, audit
-                    )
-                for fixture, target, strict_target in zip(batch, historical, strict, strict=True):
+                    self._audit_week(cutoff, batch, strict, checked, candidate, audit)
+                for index, (fixture, target) in enumerate(zip(batch, strict, strict=True)):
                     base = baseline.predict(target)
                     new = candidate.predict(target)
                     if example is None and _listed(target):
                         example = _example(candidate, target)
-                    strict_prediction = None
-                    if _listed(strict_target):
-                        strict_prediction = (
-                            new
-                            if _counts(target) == _counts(strict_target)
-                            else candidate.predict(strict_target)
-                        )
-                    stream.write(
-                        _json(
-                            _prediction(
-                                fixture, target, base, new, strict_target, strict_prediction, cutoff
+                    stream.write(_json(_prediction(fixture, target, base, new, cutoff)))
+                    if reference_stream is not None and _listed(reference[index]):
+                        alternate = reference[index]
+                        reference_stream.write(
+                            _json(
+                                _prediction(
+                                    fixture,
+                                    alternate,
+                                    base,
+                                    candidate.predict(alternate),
+                                    cutoff,
+                                    reference=True,
+                                )
                             )
                         )
-                    )
                 offset += len(batch)
                 LOG.info("T148 留出 %s，已评分 %d/%d 场", cutoff.isoformat(), offset, n)
         audit.update(
@@ -283,7 +271,7 @@ class AbsenceReplay:
             used_after_cutoff=self.used_after_cutoff,
         )
         return dict(
-            **summarize_predictions(predictions_file),
+            **summarize_predictions(predictions_file, reference_file),
             audit=audit,
             weekly=weekly,
             example=example,
@@ -333,9 +321,9 @@ def _decision(summary, *, fixture):
     audit = summary["audit"]
     if not audit["identical"] or audit["used_after_cutoff"] or audit["checked"] < AUDIT_SIZE:
         raise ValueError("正式回放的截点抽查不通过")
-    intervals = [item["interval"] for item in summary["groups"]["listed"]["markets"].values()]
+    intervals = [item["interval"] for item in summary["groups"]["strict"]["markets"].values()]
     if any(interval is None for interval in intervals):
-        raise ValueError("已列名单组的四个玩法均须有足够赛果计算区间")
+        raise ValueError("严格表四个玩法均须有足够赛果计算区间")
     return "不带" if any(interval[0] > 0 for interval in intervals) else "带上"
 
 
@@ -343,24 +331,37 @@ def _archive_hashes(root):
     return {name: _digest(path) for name in ARCHIVE_FILES if (path := root / name).is_file()}
 
 
+def _fixed_parameters(config_file):
+    document = asdict(BASELINE)
+    if config_file.is_file():
+        saved = json.loads(config_file.read_bytes())
+        if saved.get("model_version") != MODEL_VERSION or saved.get("parameters") != document:
+            raise ValueError("T148 固定参数与 data/model/goal_pricing.json 不一致")
+    return dict(
+        baseline_version=MODEL_VERSION,
+        parameters=document,
+        absence_regularization=1,
+    )
+
+
 def run(
     database,
     out,
     *,
     as_of,
-    selection_start=SELECTION_START,
     holdout_start=HOLDOUT_START,
     fixture=False,
+    reference=False,
 ):
-    """Freeze the selected alpha and its digest before evaluating a single holdout."""
-    start, boundary, end = map(utc, (selection_start, holdout_start, as_of))
-    if not start < boundary < end:
-        raise ValueError("选参窗和留出窗须非空、按时间顺序且互不重叠")
+    """Freeze the fixed parameters before evaluating a single strict holdout."""
+    boundary, end = map(utc, (holdout_start, as_of))
+    if not boundary < end:
+        raise ValueError("留出窗起点必须早于截止时间")
     if not fixture:
         if not hasattr(availability, "restore_fd_counterpart_availability"):
             raise ValueError("正式回放须使用 T126 的赛果可知时间")
-        if (start, boundary) != (utc(SELECTION_START), utc(HOLDOUT_START)):
-            raise ValueError("正式回放须使用 T142 固定选参窗和留出窗")
+        if boundary != utc(HOLDOUT_START):
+            raise ValueError("正式回放须使用 T142 固定留出窗")
     database = Path(database).resolve(strict=True)
     out = Path(out).resolve()
     if out.exists():
@@ -379,40 +380,27 @@ def run(
     with TemporaryDirectory(prefix="goal-pricing-absence-", dir=out.parent) as temp:
         stage = Path(temp) / "complete"
         stage.mkdir()
-        selection_file = stage / "selection.json"
-        folds = _folds(corpus.matches(start, boundary))
-        alpha, trials, counts = select_alpha(folds, replay)
-        selection_file.write_bytes(
-            _json(
-                dict(
-                    start_utc=start.isoformat(),
-                    end_utc=boundary.isoformat(),
-                    n=sum(len(rows) for _, rows in folds),
-                    market_counts=counts,
-                    objective="mean_of_four_paired_market_mean_log_losses",
-                    tolerance=TOLERANCE,
-                    parameters=replace(BASELINE, absence_alpha=alpha).as_dict(),
-                    trials=trials,
-                )
-            )
+        fixed_file = stage / "fixed-parameters.json"
+        fixed_file.write_bytes(_json(_fixed_parameters(BASELINE_FILE)))
+        fixed_sha = _digest(fixed_file)
+        (stage / "fixed-parameters.sha256").write_text(
+            f"{fixed_sha}  fixed-parameters.json\n", encoding="utf-8", newline="\n"
         )
-        selection_sha = _digest(selection_file)
-        (stage / "selection.sha256").write_text(
-            f"{selection_sha}  selection.json\n", encoding="utf-8", newline="\n"
-        )
-        LOG.info("T148 选参已冻结，正则=%s，SHA256 %s，开始留出", alpha, selection_sha)
+        LOG.info("T148 固定缺阵正则为 1，参数 SHA256 %s，开始严格留出", fixed_sha)
+        reference_file = stage / "reference-optimistic.jsonl" if reference else None
         holdout = _folds(corpus.matches(boundary, end))
         if not holdout:
             raise ValueError("留出窗口没有可用的已知赛果")
-        summary = replay.holdout(holdout, alpha, stage / "predictions.jsonl")
+        summary = replay.holdout(
+            holdout, stage / "predictions.jsonl", reference_file=reference_file
+        )
         if _digest(database) != source_sha or (wal.exists() and wal.stat().st_size):
             raise ValueError("回放期间 SQLite 副本发生变化")
         if _archive_hashes(database.parent) != archive_sha:
             raise ValueError("回放期间伤停采集回执或分片清单发生变化")
-        if _digest(selection_file) != selection_sha:
-            raise ValueError("留出评估期间选参文件发生变化")
+        if _digest(fixed_file) != fixed_sha:
+            raise ValueError("留出评估期间固定参数文件发生变化")
         summary["decision"] = _decision(summary, fixture=fixture)
-        summary["alpha"] = alpha
         (stage / "summary.json").write_bytes(_json(summary))
         manifest = dict(
             model_name=MODEL_NAME,
@@ -421,11 +409,12 @@ def run(
             bet_allowed=False,
             database_sha256=source_sha,
             archive_sha256=archive_sha,
-            selection_sha256=selection_sha,
+            fixed_parameters_sha256=fixed_sha,
+            reference=REFERENCE_LABEL if reference else None,
             holdout_start_utc=boundary.isoformat(),
             as_of_utc=end.isoformat(),
             holdout_rows=summary["groups"]["all"]["n"],
-            future_removal="independent corpus truncation, including effective absence clock",
+            future_removal="independent training cutoff and pre-kickoff target receipt truncation",
         )
         (stage / "manifest.json").write_bytes(_json(manifest))
         from zucai.predict.goal_pricing.absence_report import render
@@ -445,8 +434,8 @@ def main():
     parser.add_argument("--db", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--as-of", required=True)
-    parser.add_argument("--selection-start", default=SELECTION_START)
     parser.add_argument("--holdout-start", default=HOLDOUT_START)
+    parser.add_argument("--reference", action="store_true", help=f"另出{REFERENCE_LABEL}表")
     parser.add_argument("--fixture", action="store_true", help="只验证小型离线夹具，产出标记为合成")
     logging.basicConfig(level=logging.INFO)
     args = vars(parser.parse_args())
