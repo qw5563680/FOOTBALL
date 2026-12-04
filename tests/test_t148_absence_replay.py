@@ -206,3 +206,35 @@ def test_adoption_uses_only_the_listed_group_and_the_lower_bound():
     summary["groups"]["listed"]["markets"]["hafu"]["interval"] = None
     with pytest.raises(ValueError, match="四个玩法"):
         replay._decision(summary, fixture=False)
+
+
+def test_season_boundary_forecast_folds_share_their_actual_kickoff_week(tmp_path):
+    left = {"probabilities": {"had": {"h": 0.5, "d": 0.25, "a": 0.25}}}
+    right = {"probabilities": {"had": {"h": 0.6, "d": 0.2, "a": 0.2}}}
+    clocks = (
+        ("2026-06-30T17:00:00Z", "2026-06-28T23:59:59.999999Z"),
+        ("2026-07-01T16:00:00Z", "2026-06-30T23:59:59.999999Z"),
+        ("2026-07-07T12:00:00Z", "2026-07-05T23:59:59.999999Z"),
+    )
+    rows = [
+        {
+            "match_id": f"apif:{idx}",
+            "kickoff_utc": kickoff,
+            "cutoff_utc": cutoff,
+            "league": "欧冠",
+            "actual": {"home_goals": 1, "away_goals": 0},
+            "predictions": {"t142-v1": left, "t148-v1": right},
+            "strict_prediction": right,
+            "absences": {"historical": {"home": {"listed": True}}},
+        }
+        for idx, (kickoff, cutoff) in enumerate(clocks)
+    ]
+    path = tmp_path / "predictions.jsonl"
+    path.write_bytes(b"".join(replay._json(row) for row in rows))
+    score = replay.summarize_predictions(path)
+    assert score["leagues"]["欧冠"]["n"] == 3
+    for scope in ("all", "listed", "strict"):
+        market = score["groups"][scope]["markets"]["had"]
+        assert market["n"] == 3
+        assert market["blocks"] == 2
+        assert len(market["interval"]) == 2

@@ -1,6 +1,7 @@
 """Compare counts of confirmed absences on the frozen T142 offline windows."""
 
 import argparse
+import json
 import logging
 from collections import defaultdict
 from dataclasses import replace
@@ -120,6 +121,42 @@ def _summary(scores, *, intervals):
     return dict(n=len(scores), markets=markets)
 
 
+def summarize_predictions(path):
+    """Score archived predictions using the kickoff week, including season-boundary folds."""
+    groups = {group: [] for group in SCOPES}
+    leagues = defaultdict(list)
+    seen = set()
+    with path.open(encoding="utf-8") as stream:
+        for line in stream:
+            row = json.loads(line)
+            key = row["match_id"]
+            if key in seen:
+                raise ValueError(f"留出窗口比赛重复：{key}")
+            seen.add(key)
+            kickoff = utc(row["kickoff_utc"]).date()
+            week = kickoff - timedelta(days=kickoff.weekday())
+            realized = actual_buckets(row)
+            league = row["league"]
+            base = row["predictions"][MODEL_VERSION]
+            candidate = row["predictions"][ABSENCE_VERSION]
+            score = _score(week, base, candidate, realized)
+            groups["all"].append(score)
+            leagues.setdefault(league, [])
+            if any(evidence.get("listed") for evidence in row["absences"]["historical"].values()):
+                groups["listed"].append(score)
+                leagues[league].append(score)
+            if (strict := row["strict_prediction"]) is not None:
+                groups["strict"].append(_score(week, base, strict, realized))
+    for league in EUROPE:
+        leagues.setdefault(league, [])
+    return {
+        "groups": {name: _summary(scores, intervals=True) for name, scores in groups.items()},
+        "leagues": {
+            name: _summary(scores, intervals=False) for name, scores in sorted(leagues.items())
+        },
+    }
+
+
 def _prediction(fixture, target, base, candidate, strict, strict_prediction, cutoff):
     return dict(
         match_id=fixture["match_id"],
@@ -196,12 +233,9 @@ class AbsenceReplay:
         n = sum(len(fixtures) for _, fixtures in folds)
         rng = np.random.default_rng(AUDIT_SEED)
         sampled = set(rng.choice(n, size=min(AUDIT_SIZE, n), replace=False))
-        groups = {group: [] for group in SCOPES}
-        leagues = defaultdict(list)
         audit = dict(sample=[], mismatches=[])
         weekly = {}
         example = None
-        known_ids = set()
         offset = 0
         with predictions_file.open("wb") as stream:
             for cutoff, batch in folds:
@@ -222,34 +256,17 @@ class AbsenceReplay:
                     self._audit_week(
                         cutoff, batch, targets, historical, checked, candidate, alpha, audit
                     )
-                # fold_cutoff is the final microsecond of the preceding Sunday.
-                weekly_block = cutoff.date() + timedelta(days=1)
                 for fixture, target, strict_target in zip(batch, historical, strict, strict=True):
-                    key = fixture["match_id"]
-                    if key in known_ids:
-                        raise ValueError(f"留出窗口比赛重复：{key}")
-                    known_ids.add(key)
-                    realized = actual_buckets(fixture)
                     base = baseline.predict(target)
                     new = candidate.predict(target)
-                    score = _score(weekly_block, base, new, realized)
-                    groups["all"].append(score)
-                    league = fixture["league"]
-                    leagues.setdefault(league, [])
-                    if _listed(target):
-                        groups["listed"].append(score)
-                        leagues[league].append(score)
-                        if example is None:
-                            example = _example(candidate, target)
+                    if example is None and _listed(target):
+                        example = _example(candidate, target)
                     strict_prediction = None
                     if _listed(strict_target):
                         strict_prediction = (
                             new
                             if _counts(target) == _counts(strict_target)
                             else candidate.predict(strict_target)
-                        )
-                        groups["strict"].append(
-                            _score(weekly_block, base, strict_prediction, realized)
                         )
                     stream.write(
                         _json(
@@ -260,18 +277,13 @@ class AbsenceReplay:
                     )
                 offset += len(batch)
                 LOG.info("T148 留出 %s，已评分 %d/%d 场", cutoff.isoformat(), offset, n)
-        for league in EUROPE:
-            leagues.setdefault(league, [])
         audit.update(
             checked=len(audit["sample"]),
             identical=not audit["mismatches"],
             used_after_cutoff=self.used_after_cutoff,
         )
         return dict(
-            groups={name: _summary(scores, intervals=True) for name, scores in groups.items()},
-            leagues={
-                name: _summary(scores, intervals=False) for name, scores in sorted(leagues.items())
-            },
+            **summarize_predictions(predictions_file),
             audit=audit,
             weekly=weekly,
             example=example,
