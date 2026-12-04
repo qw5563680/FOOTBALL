@@ -1,87 +1,134 @@
-"""Check routing of T109 without running Actions or using a provider."""
+"""Exercise the facts job and its prerequisites without Actions or a provider."""
 
 import json
 import os
+import re
 import subprocess
-from pathlib import Path
 
 import pytest
 
-from test_stats_workflow import condition, evaluate, jobs, script, step
+from test_early_schedule_workflow import run_job_conditions
+from test_stats_workflow import OPERATIONS, WORKFLOW, condition, evaluate, jobs, script, step
 
 MODE = "fromJSON(inputs.options || '{}').mode"
+FACTS = "Collect prematch absence and lineup facts"
 
 
-@pytest.mark.parametrize("mode", ["", "facts"])
-def test_manual_web_modes_are_mutually_exclusive(mode):
-    job = jobs()["web-research"]
+@pytest.mark.parametrize(("mode", "expected"), [("", "web-research"), ("facts", "web-facts")])
+def test_manual_web_modes_are_mutually_exclusive(mode, expected):
     context = {
+        "github.event_name": "workflow_dispatch",
         "inputs.operation": "web-research",
         MODE: mode,
-        "steps.install_research.outcome": "success",
-        "steps.research.outcome": "skipped",
-        "steps.publish_research.outcome": "skipped",
     }
-    assert evaluate(condition(job), **context)
-    t70 = step("Run independent prematch research", job)
-    facts = step("Collect prematch absence and lineup facts", job)
-    assert evaluate(condition(t70), **context) is (mode != "facts")
-    assert evaluate(condition(facts), **context) is (mode == "facts")
+    results = run_job_conditions(cron="", **context)
+    assert {name for name, result in results.items() if result == "success"} == {expected}
+    assert FACTS in jobs()["web-facts"]
+    assert "zucai.web_research" not in jobs()["web-facts"]
+    assert FACTS not in jobs()["web-research"]
 
 
-def test_daily_facts_routes_only_after_confirmed_prediction_and_publishes_only_changes():
-    job = jobs()["web-research"]
-    context = {
-        "github.event_name": "schedule",
-        "inputs.operation": "",
-        MODE: "",
-        "steps.install_research.outcome": "success",
-        "steps.research.outcome": "skipped",
-        "steps.publish_research.outcome": "skipped",
-        "needs.predict.result": "success",
-    }
-    assert not evaluate(condition(job), **context)
-    context["needs.predict.outputs.publication_confirmed"] = "success"
-    assert evaluate(condition(job), **context)
-    facts = step("Collect prematch absence and lineup facts", job)
-    assert evaluate(condition(facts), **context)
-    publish = step("Publish frozen facts evidence", job)
-    context = {"steps.facts.outcome": "success", "steps.facts.outputs.facts_written": "false"}
-    assert not evaluate(condition(publish), **context)
-    context["steps.facts.outputs.facts_written"] = "true"
-    assert evaluate(condition(publish), **context)
-    context["steps.facts.outcome"] = "failure"
-    assert not evaluate(condition(publish), **context)
-    assert job.index("Publish frozen research evidence") < job.index(
-        "Collect prematch absence and lineup facts"
+def test_daily_chain_wires_facts_between_sporttery_and_predict():
+    workflow = jobs()
+    facts = workflow["web-facts"]
+    predict = workflow["predict"]
+    assert "needs: [schedule-gate, apis, sporttery]" in facts
+    assert "needs: [schedule-gate, apis, sporttery, web-facts]" in predict
+    assert condition(facts).startswith("!cancelled()")
+    assert condition(predict).startswith("!cancelled()")
+    assert "needs.predict" not in condition(facts)
+    assert "needs.sporttery.result" not in condition(facts)
+    assert "needs.apis.result != 'failure'" in condition(facts)
+    assert "needs.web-facts" not in condition(predict)
+    assert "continue-on-error: ${{ inputs.operation != 'web-research' }}" in facts
+    assert "needs: [schedule-gate, predict, web-research]" in workflow["scoreboard"]
+    assert "needs: [schedule-gate, apis, scoreboard, sporttery]" in workflow["digest"]
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure", "timed_out", "skipped"])
+@pytest.mark.parametrize("dispatch", [False, True])
+def test_facts_result_does_not_change_the_daily_predict_route(dispatch, outcome):
+    context = (
+        {"github.event_name": "workflow_dispatch", "inputs.operation": "daily"} if dispatch else {}
     )
-    artifact = step("Keep independent research evidence even on publish conflict", job)
-    assert "cloud-data/web_research/facts/*/*/" in artifact
-    assert "cloud-data/scoreboard/web_facts/" in artifact
+    results = run_job_conditions(
+        cron="40 9 * * *", outcomes={"sporttery": "failure", "web-facts": outcome}, **context
+    )
+    assert results["sporttery"] == "failure"
+    assert results["web-facts"] == outcome
+    assert results["predict"] == results["scoreboard"] == results["digest"] == "success"
+
+
+@pytest.mark.parametrize("operation", (*OPERATIONS, "candidate-review", "repair-originals"))
+def test_other_manual_operations_skip_facts(operation):
+    assert not evaluate(condition(jobs()["web-facts"]), **{"inputs.operation": operation})
 
 
 @pytest.mark.parametrize(
-    ("operation", "research_outcome", "publish_outcome", "archive"),
+    "context",
     [
-        ("daily", "skipped", "skipped", "cloud-data"),
-        ("daily", "success", "success", "cloud-data"),
-        ("daily", "success", "failure", "cloud-facts"),
-        ("daily", "failure", "skipped", "cloud-facts"),
-        ("web-research", "skipped", "skipped", "cloud-data"),
+        {"needs.apis.result": "failure"},
+        {"github.ref_name": "feature"},
+        {"github.ref_type": "tag"},
+        {"needs.schedule-gate.result": "success", "needs.schedule-gate.outputs.run_early": "false"},
     ],
 )
-def test_facts_step_invokes_collector_with_scoped_manual_options(
-    tmp_path, operation, research_outcome, publish_outcome, archive
-):
-    facts = step("Collect prematch absence and lineup facts", jobs()["web-research"])
+def test_daily_facts_follows_main_and_existing_prediction_gate(context):
+    ctx = {"github.event_name": "schedule", "inputs.operation": "", **context}
+    assert not evaluate(condition(jobs()["web-facts"]), **ctx)
+
+
+@pytest.mark.parametrize("context", [{"github.ref_name": "feature"}, {"github.ref_type": "tag"}])
+def test_manual_facts_requires_the_main_branch(context):
+    ctx = {"inputs.operation": "web-research", MODE: "facts", **context}
+    assert not evaluate(condition(jobs()["web-facts"]), **ctx)
+
+
+def test_facts_job_preserves_time_limits_publish_guard_and_evidence():
+    job = jobs()["web-facts"]
+    facts = step(FACTS, job)
+    publish = step("Publish frozen facts evidence", job)
+    artifact = step("Keep facts evidence even on publish conflict", job)
+    assert int(re.search(r"^    timeout-minutes: (\d+)$", job, re.M)[1]) <= 14
+    assert "timeout-minutes: 9" in facts
+    assert "ref: data/football-feeds" in job and "fetch-depth: 0" in job
+    assert "working-directory: cloud-data" in publish
+    assert "bash ../app/scripts/publish-football-feeds.sh" in publish
+    assert "!cancelled()" in condition(artifact)
+    assert "name: web-research-${{ github.run_id }}-${{ github.run_attempt }}" in artifact
+    assert "retention-days: 90" in artifact and "if-no-files-found: ignore" in artifact
+    evidence = "${{ github.run_id }}-${{ github.run_attempt }}"
+    for path in (
+        f"cloud-dat[aA]/web_research/facts/*/*/{evidence}.json",
+        f"cloud-data/web_research/facts/*/*/{evidence}.raw.json",
+        f"cloud-data/scoreboard/web_facts/{evidence}.json",
+    ):
+        assert path in artifact
+
+
+@pytest.mark.parametrize(
+    ("outcome", "written"), [("success", "true"), ("success", "false"), ("failure", "true")]
+)
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_facts_publishes_only_successful_changes(outcome, written, cancelled):
+    publish = step("Publish frozen facts evidence", jobs()["web-facts"])
+    assert bool(
+        evaluate(
+            condition(publish).replace("!cancelled()", repr(not cancelled)),
+            **{"steps.facts.outcome": outcome, "steps.facts.outputs.facts_written": written},
+        )
+    ) is (not cancelled and outcome == "success" and written == "true")
+
+
+@pytest.mark.parametrize("operation", ["daily", "web-research"])
+def test_facts_step_preserves_collector_arguments_and_uses_fresh_archive(tmp_path, operation):
+    body = script(step(FACTS, jobs()["web-facts"]))
+    assert "worktree" not in body
     launcher = tmp_path / "python"
     launcher.write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
     launcher.chmod(0o755)
-    git = tmp_path / "git"
-    git.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> git.log\n')
-    git.chmod(0o755)
     completed = subprocess.run(
-        ["bash", "-euc", script(facts).split("      -", 1)[0]],
+        ["bash", "-euc", body],
         cwd=tmp_path,
         env={
             **os.environ,
@@ -89,8 +136,6 @@ def test_facts_step_invokes_collector_with_scoped_manual_options(
             "GITHUB_RUN_ID": "32",
             "GITHUB_RUN_ATTEMPT": "2",
             "ZUCAI_OPERATION": operation,
-            "T70_RESEARCH_OUTCOME": research_outcome,
-            "T70_PUBLISH_OUTCOME": publish_outcome,
             "GITHUB_OUTPUT": str(tmp_path / "output.txt"),
             "FACTS_MAX_MATCHES": "8",
             "FACTS_MAX_COST": "0.25",
@@ -103,7 +148,7 @@ def test_facts_step_invokes_collector_with_scoped_manual_options(
         "-m",
         "zucai.web_facts",
         "--archive",
-        archive,
+        "cloud-data",
         "--config",
         "app/data/web_facts.json",
         "--run-id",
@@ -114,13 +159,8 @@ def test_facts_step_invokes_collector_with_scoped_manual_options(
             else []
         ),
     ]
-    assert (tmp_path / "output.txt").read_text() == f"archive={archive}\n"
-    if archive == "cloud-facts":
-        assert (tmp_path / "git.log").read_text() == (
-            "-C cloud-data worktree add --detach ../cloud-facts "
-            "refs/remotes/origin/data/football-feeds\n"
-        )
-    else:
-        assert not (tmp_path / "git.log").exists()
-    config = json.loads((Path(__file__).parents[1] / "data" / "web_facts.json").read_bytes())
+
+
+def test_daily_facts_activation_stays_at_the_configured_time():
+    config = json.loads((WORKFLOW.parents[2] / "data/web_facts.json").read_bytes())
     assert config["enabled"] is True and config["enabled_at_utc"] == "2026-12-04T05:00:00Z"

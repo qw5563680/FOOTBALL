@@ -98,6 +98,23 @@ T146 随新竞彩批次冻结 `web_facts.json`，保存截点前可见的联网�
 
 T142 进球定价离线回放使用 `python -m zucai.predict.goal_pricing.replay --db <静态库> --out <新目录> --as-of <UTC截点>`。
 
+T147 每班正式预测及现有实验落盘后，在正式冻结库的隔离副本中按同一数据提交的清单恢复技术行，再计算 `goal_pricing.json`。
+恢复失败、校验不符、清单缺有效技术统计或截点前没有可用技术统计时，附件记录「后台未生成」及原因代码。
+后台计时包括取回技术行、读数、拟合和出预测，另列正式模型训练加出预测用时，供三天并行验收。日报和记分表继续读取各自原有的文件。
+
+断网复算一班可先从本地缓存恢复技术行。缓存可保留 Release 的 `<tag>/<asset>` 目录结构。
+
+```bash
+python -m zucai.predict.goal_pricing.technical \
+  --database <冻结库> --manifest <当班stats_rows_manifest.json> \
+  --shard-cache <已下载的分片目录> --out <新的恢复目录>
+PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+  python -m zucai.predict.goal_pricing.daily --database <恢复目录>/zucai.db \
+  --batch <冻结批次目录> --run-id <运行号> --code-sha <完整提交号> --out <新文件>
+```
+
+加 `--reference <已发布的goal_pricing.json>` 可核对技术清单、恢复行数和概率，并带回原用时和生成时刻以比较整份附件。
+
 T148 比较同一场比赛有无缺阵人数时的概率：`PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m zucai.predict.goal_pricing.absence_replay --db <静态库> --out <新目录> --as-of <UTC截点>`。
 静态库旁需有已核验的伤停整页回执、审计和技术归档清单。缺阵正则强度固定为 1。回放默认按开球前名单出预测，
 判定只看至少一侧有真实赛前名单的比赛。加 `--reference` 可另算使用事后名单的参考表，其结果偏乐观。
@@ -117,8 +134,12 @@ python -m zucai.predict.experiments.shots_replay --db work/feeds.db \
 
 由 DeepSeek 审查者在 `main` 的 Football cloud feeds 手动试跑。选择 `operation=web-research`，在
 `options` 填 `{"mode":"facts","max_matches":10,"facts_max_cost":"0.30"}`。单批最多 10 场，实际可用额度受
-仓库 `data/web_facts.json` 的累计试跑上限约束。每日开关在三项门槛通过后于 2026-12-04 打开。日报展示的联网记录从当天 05:25Z 那次达标试跑算起（所有者 2026-12-04 定，启用时间登记为 05:00Z）。冻结资料仅供「赛前缺阵一览」和质量统计，
-首发保留来源原句。完整路径和验收门槛见[架构说明](docs/ARCHITECTURE.md#t109-赛前联网事实)。
+仓库 `data/web_facts.json` 的累计试跑上限约束。手动试跑的证据见 `web-research-<运行号>-<尝试号>` 附件。
+
+T145 将每日的 `web-facts` 作业排在竞彩同步之后、预测之前，使当班发布且早于预测截点的联网记录可在当班日报显示。
+自动采集每班最多 20 场、每日最多 1 美元。采集失败、超时或跳过时，预测仍按原条件运行。
+每日开关在三项门槛通过后于 2026-12-04 打开。所有者当天确认纳入 05:25Z 的达标试跑，启用时间登记为 05:00Z。
+冻结资料供「赛前缺阵一览」和质量统计使用，首发保留来源原句。完整路径和验收门槛见[架构说明](docs/ARCHITECTURE.md#t109-赛前联网事实)。
 
 ### 赛前联网取数后运行球队模型（开发验证）
 
@@ -140,7 +161,7 @@ zucai predict --data-first --db data/zucai.db --match-id "$MATCH_ID" --model-fil
 
 核对同联赛历史里的 API-Football 角球、射门和射正时，可用 `--apif-statistics-raw <原件.json>` 加载已有原件，旁边须有原来的 `.meta.json`。复用上面的 `--replay` 命令即可零请求演练。实时 `--apif-statistics-requests` 默认为 0，经授权的单场试跑可显式设为 1。官方来源优先补合格缺项，网页只查询其余缺项，已经取得的网页证据仍参与冲突核对。详细证据见 [#283 官方统计离线复现](reports/prematch-official-statistics/README.md)。
 
-T70 联网研究线由审查者在 `main` 的 Football cloud feeds 选择 `operation=web-research`，在 `options` 填入 `web_research_max_cost`（本次获批的估算上限）做单场试跑。每日默认关闭，配置与证据见[运行说明](docs/ARCHITECTURE.md#t70-联网研究线)。
+T70 联网研究线由审查者在 `main` 的 Football cloud feeds 选择 `operation=web-research`，在 `options` 直接填入 `web_research_max_cost`（本次获批的估算上限）做单场试跑。每日默认关闭，配置与证据见[运行说明](docs/ARCHITECTURE.md#t70-联网研究线)。
 
 澳客足彩只读探测在 Football cloud feeds 中选择本分支、`operation=probe`，选项填 `{"probe_kind":"okooo-sfc","issues":"26169,26170"}`。运行后打开 `okooo-public-*` 附件逐场核对。
 
@@ -389,9 +410,9 @@ GitHub 的 cron 可能排队迟到，设定 10:40 不代表当天一定在 10:40
 Windows 采集机可安装本地计划任务，在同一组六个时间点叫醒 `Football daily watchdog`，由已有保险检查判断是否补跑。
 日报顶部会写清本档的检查时间和触发来源。安装、换令牌和卸载步骤见[采集机闹钟](docs/RUNNER.md#采集机闹钟t101)。
 
-需要补跑时，在 Actions 选择 **`operation=daily`**，一次完成采集 → 竞彩同步 → 预测 → 记分板 → 日报，
+需要补跑时，在 Actions 选择 **`operation=daily`**，一次完成采集、竞彩同步、联网事实采集、预测、记分板和日报，
 不用再分三次等待。默认 **`gate=false`**，不检查期次；勾选 **`gate=true`** 则先只读已有胜负彩期次，
-明确今明没有停售期次就跳过整条链，摘要写「跳过提前班次」；有期次或无法判断时运行五个 job。
+明确今明没有停售期次就跳过整条链，摘要写「跳过提前班次」。有期次或无法判断时继续运行。
 例如 dispatch 输入 `{"operation":"daily"}` 或 `{"operation":"daily","gate":true}`。
 daily 使用定时采集的默认范围（days=3、slot=auto），不使用针对其他单独操作的覆盖选项；
 gate 对其他操作不生效。原来的三条 cron 均保留，不保证准点，也不在仓库引入外部调度器。
@@ -401,18 +422,21 @@ gate 对其他操作不生效。原来的三条 cron 均保留，不保证准点
 | `schedule-gate` | `ubuntu-latest` | 15:40 班或手动 daily 勾选 gate 时读取 `state/sfc/` 判定；不请求体育数据 |
 | `apis` | `ubuntu-latest`，不依赖运行器变量 | fdorg 九个国内联赛及欧冠共用前后各 `days` 个 UTC 日窗口，默认 3，共 7 天一次请求；apif 固定今天、昨天、前天，过滤配置含欧罗巴、欧协联，通常各一次请求；fd 距上次完整成功采集满 7 个 UTC 自然日时拉已核验联赛当季，无成功记录则本班补采，假设延时仍为 3h |
 | `sporttery` | 仓库变量 `FOOTBALL_FEEDS_RUNNER` 指定的标签 | 官方在售赛程与赛果 `sync` 后，分别单次请求 `/sfc/` 与 `/jczq/` 根页，归档并关联当期14场；未配置时整个 job 显示 skipped |
+| `web-facts` | `ubuntu-latest`，14 分钟上限 | 在 `main` 的日常链中，竞彩同步结束后从已核实的在售快照采集赛前事实。手动 `operation=web-research` 配合 `mode: facts` 进入此作业 |
 | `predict` | `ubuntu-latest`，总上限 130 分钟 | 每次定时采集后（含迟到班次）或手动 `operation=predict`；先发布正式预测及 14 场诊断，确认后才运行实验，实验计算预算 30 分钟 |
-| `scoreboard` | `ubuntu-latest`，30 分钟上限 | 早晚班均更新赛后评分和虚拟账户；等待 `predict` 结束，预测失败仍可结算旧批次；另支持手动 `operation=scoreboard` |
+| `web-research` | `ubuntu-latest`，14 分钟上限 | T70 联网研究线。每日默认关闭，启用时使用本班已确认发布的预测。另支持不带 `mode` 的 `operation=web-research` 单场试跑 |
+| `scoreboard` | `ubuntu-latest`，30 分钟上限 | 早晚班均更新赛后评分和虚拟账户，等待预测及 T70 作业结束。预测失败时仍可结算旧批次，另支持手动 `operation=scoreboard` |
 | `digest` | `ubuntu-latest`，15 分钟上限 | 等待 `scoreboard`，把冻结数字写成每日摘要并推送到当月 Issue；另支持手动 `operation=digest` |
 | `stats-backfill` | `ubuntu-latest`，300 分钟上限 | 只在手动 `operation=stats-backfill` 时运行；独立恢复数据库、按范围续跑技术数据，与其他 job 共用写锁 |
 | `candidate-review` | `ubuntu-latest`，15 分钟上限 | 审查者手动选择已提交的核验计划；只恢复归档、处置待核队列和发布审计，不采集、训练、记账或发日报 |
 
-定时五个 job 依赖顺序为 `apis → sporttery → predict → scoreboard → digest`，各自恢复最新数据，整个工作流共用 `write-football-feed-data` concurrency，不取消正在运行的任务。
-daily 沿用相同顺序与失败处理：apis 失败则不预测，预测失败仍可结算旧批次并发日报；竞彩 job 的真实状态传给预测与日报。
+`main` 定时和手动 `daily` 的作业依赖顺序为 `apis → sporttery → web-facts → predict → web-research → scoreboard → digest`。
+北京时间 15:40 定时档经期次检查允许后从 `sporttery` 开始。各作业恢复最新数据，整个工作流共用 `write-football-feed-data` 并发锁，正在运行的任务可继续完成。
+`apis` 失败则跳过预测，预测失败时仍可结算旧批次并发日报。竞彩作业的真实状态传给预测与日报。
 T88 将正式训练及冻结步骤的 90 分钟上限、30 分钟实验计算和 10 分钟发布与收尾余量计入 `predict` 总上限。
 Actions 摘要分别记录正式与实验阶段耗时，以及实验启动的 UTC 时间。实验超时、报错或发布失败时，
 已经发布的正式预测可继续结算，日报沿用「未生成」及原因的展示。
-daily 各 job 的 Actions 摘要首行是「手动整条链（gate=true/false）」。feed 清单保留原字符串 `run`，
+手动 `daily` 的期次检查、常规采集、竞彩同步、预测、记分和日报作业在 Actions 摘要首行记录「手动整条链（gate=true/false）」。feed 清单保留原字符串 `run`，
 另记 `event_name` / `operation`；forecast 清单每条 `runs` 也记录这两个字段。定时为 `schedule` / null，
 补跑为 `workflow_dispatch` / `daily`，旧清单仍可恢复。同一天补跑时日报的更新次数沿用原有计数。
 普通操作写回前先 fetch 再 rebase；发布最多尝试 3 轮，fetch / push 遇远端 5xx 或临时网络错误均间隔 30 秒重试。

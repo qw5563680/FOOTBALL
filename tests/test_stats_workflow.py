@@ -50,6 +50,7 @@ def evaluate(expression, **overrides):
         "github.event.schedule": "",
         "inputs.operation": "stats-backfill",
         "inputs.gate": False,
+        "fromJSON(inputs.options || '{}').mode": "",
         "fromJSON(inputs.options || '{}').probe_kind": "",
         "github.ref_name": "main",
         "github.ref_type": "branch",
@@ -128,6 +129,7 @@ def test_all_dispatch_operation_job_conditions(operation):
         "jc-catalogue": False,
         "okooo-public-probe": False,
         "backup-source-probe": False,
+        "web-facts": False,
         "web-research": False,
     }
     assert {

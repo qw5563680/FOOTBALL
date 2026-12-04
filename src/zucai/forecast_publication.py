@@ -20,6 +20,11 @@ from zucai.sfc_publication import PUBLISHED_REF
 from zucai.sources.base import _atomic_write
 
 LOG = logging.getLogger(__name__)
+ATTACHMENT_LABELS = {
+    "absences_": "赛前缺阵",
+    "web_facts_": "联网记录清单",
+    "goal_pricing_": "进球定价后台附件",
+}
 
 
 def candidates(manifest):
@@ -32,8 +37,7 @@ def candidates(manifest):
                 "experimental_",
                 "parlay_",
                 "source_versions_",
-                "absences_",
-                "web_facts_",
+                *ATTACHMENT_LABELS,
             ):
                 if entry.get(prefix + "path"):
                     yield entry, entry[prefix + "path"], prefix
@@ -43,15 +47,14 @@ def _requires_receipt(entry, prefix):
     return entry.get("publication_required") or prefix in {
         "source_versions_",
         "coverage_",
-        "absences_",
-        "web_facts_",
+        *ATTACHMENT_LABELS,
     }
 
 
 def _candidate_generation(archive, entry, path, prefix):
     """Later evidence cannot inherit the primary batch's earlier clock."""
-    if prefix in {"absences_", "web_facts_"}:
-        label = "赛前缺阵" if prefix == "absences_" else "联网记录清单"
+    if prefix in ATTACHMENT_LABELS:
+        label = ATTACHMENT_LABELS[prefix]
         if path != f"{entry['path']}/{prefix[:-1]}.json":
             raise ValueError(f"{label}发布时间路径与主批次不符")
         document = _read(_path(Path(archive), path))
@@ -177,8 +180,10 @@ def publication_times(
 ):
     """New batches require receipts; old batches alone may use commit timestamps."""
     resolved, legacy = {}, {}
-    entries = list(candidates(manifest))
-    for entry, path, prefix in entries:
+    for entry, path, prefix in candidates(manifest):
+        # The daily report and settlement consume this index; goal pricing stays in its own lane.
+        if prefix == "goal_pricing_":
+            continue
         if entry.get(prefix + "publication_evidence"):
             receipt = _validated_receipt(archive, entry, path, prefix, manifest["files"].get(path))
             if receipt is not None:
@@ -204,7 +209,7 @@ def publication_times(
     return resolved
 
 
-def confirm_publication(archive, *, published_ref=PUBLISHED_REF, clock=None):
+def confirm_publication(archive, *, published_ref=PUBLISHED_REF, clock=None, goal_pricing_run=None):
     """Called only after successful push and refresh of the remote-tracking ref.
 
     Commit time is never used as the new receipt time. The timestamp is sampled
@@ -212,9 +217,23 @@ def confirm_publication(archive, *, published_ref=PUBLISHED_REF, clock=None):
     """
     archive = Path(archive).resolve()
     manifest = verify_forecasts(archive)
+    if goal_pricing_run is None:
+        candidates_to_confirm = [
+            candidate for candidate in candidates(manifest) if candidate[2] != "goal_pricing_"
+        ]
+    else:
+        run = (manifest or {}).get("runs", {}).get(goal_pricing_run)
+        if run is None:
+            raise ValueError(f"进球定价后台附件的预测运行不存在：{goal_pricing_run}")
+        forecasts = run["forecasts"].values()
+        if any("goal_pricing_path" not in entry for entry in forecasts):
+            raise ValueError(f"预测运行缺少进球定价后台附件：{goal_pricing_run}")
+        candidates_to_confirm = [
+            (entry, entry["goal_pricing_path"], "goal_pricing_") for entry in forecasts
+        ]
     pending = [
         (entry, path, prefix)
-        for entry, path, prefix in candidates(manifest)
+        for entry, path, prefix in candidates_to_confirm
         if _requires_receipt(entry, prefix) and not entry.get(prefix + "publication_evidence")
     ]
     evidence = git_evidence(
@@ -238,6 +257,10 @@ def confirm_publication(archive, *, published_ref=PUBLISHED_REF, clock=None):
         entry[prefix + "published_utc"] = receipt["published_utc"]
         entry[prefix + "publication_evidence"] = receipt
         changed.append(path)
+    if goal_pricing_run is not None:
+        for entry, path, prefix in candidates_to_confirm:
+            if _validated_receipt(archive, entry, path, prefix, manifest["files"][path]) is None:
+                raise ValueError(f"进球定价后台附件缺少有效发布回执：{path}")
     if changed:
         from tempfile import TemporaryDirectory
 
@@ -252,8 +275,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--published-ref", default=PUBLISHED_REF)
+    parser.add_argument("--goal-pricing-run")
     args = parser.parse_args(argv)
-    confirm_publication(args.archive, published_ref=args.published_ref)
+    confirm_publication(
+        args.archive, published_ref=args.published_ref, goal_pricing_run=args.goal_pricing_run
+    )
 
 
 if __name__ == "__main__":

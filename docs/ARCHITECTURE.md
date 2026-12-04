@@ -1453,25 +1453,27 @@ T121 在 T116 的德国杯、意大利杯池中分别加入德超杯、意超杯
 
 T39 保留 UTC 02:40 / 09:40，新增 UTC 07:40（北京15:40）。`schedule-gate` 只在新班次读取
 数据分支 `state/sfc/` 的停售日期：当日/次日有期次运行，明确没有则结束，缺失、损坏、未知截止或
-读取失败则保守运行。该班次跳过 apis，仅 sporttery → predict → scoreboard → digest。
+读取失败则保守运行。该班次跳过 `apis`，获准后从 `sporttery` 开始。
 
 T43 的 `workflow_dispatch operation=daily` 用于补跑 GitHub cron 排队迟到的整条链，三条 cron 与全局写锁不变。
 工作流入口如下；旧操作的采集范围、失败处理和业务计算均保持原义：
 
 | 入口 | 期次检查 | 后续 job |
 | --- | --- | --- |
-| schedule 02:40 / 09:40 UTC | 不运行 gate | apis → sporttery → predict → scoreboard → digest |
-| schedule 07:40 UTC | schedule-gate | 允许时 sporttery → predict → scoreboard → digest；仍跳过 apis |
-| daily，gate=false（默认） | 不运行 gate | apis → sporttery → predict → scoreboard → digest |
-| daily，gate=true | schedule-gate | 允许时运行五个 job；明确无期次时五个均跳过 |
+| schedule 02:40 / 09:40 UTC | 不运行 gate | apis → sporttery → web-facts → predict → web-research → scoreboard → digest |
+| schedule 07:40 UTC | schedule-gate | 允许时 sporttery → web-facts → predict → web-research → scoreboard → digest |
+| daily，gate=false（默认） | 不运行 gate | apis → sporttery → web-facts → predict → web-research → scoreboard → digest |
+| daily，gate=true | schedule-gate | 允许时执行 daily 链。明确无期次时跳过下游 |
 | apis / sync / predict / scoreboard / digest 等原手动操作 | 不受 gate 影响 | 保留各自原来的范围与后续 job |
 
 gate 成功且 `run_early=false` 才拦住下游；无法读取或 gate 失败时沿用保守执行。apis 新增对 gate 的依赖，
-使用 `!cancelled()` 避免正常跳过 gate 时被 Actions 隐含 `success()` 拦截；四个后续 job 沿用相同守卫。
+使用 `!cancelled()` 避免正常跳过 gate 时被 Actions 隐含 `success()` 拦截。`web-facts` 跟随预测的 gate 判断，
+日常联网作业只在 `main` 执行。
 daily 强制 `--slot auto` 和默认 days=3；按实际 UTC 09:00 分早晚，fd 仍仅 UTC 周一 early。
 predict 保留 `needs.apis.result != 'failure'`，预测失败不妨碍记分板结算旧批次；digest 继续显式依赖 sporttery，
 把其真实状态与本次 run ID 传给 daily_digest，更新次数沿用 T39 已送达版本计数，不改报告内容规则。
-daily 各 job 摘要先写「手动整条链（gate=…）」；Windows sporttery 在设置好 Git Bash 后写入，gate 单独跳过时也有该标记。
+手动 `daily` 的期次检查、常规采集、竞彩同步、预测、记分和日报作业在摘要首行写「手动整条链（gate=…）」。
+Windows sporttery 在设置好 Git Bash 后写入，gate 判定跳过下游时也有该标记。
 dispatch 保持10项输入：新增 boolean gate 默认 false，将原 slot 放入已有 options JSON，仍为 auto/early/late、默认 auto，
 采集前验证枚举；daily 不读取其他操作的 options。没有外部调度实现，不修改 docs/RUNNER.md。
 
@@ -1481,7 +1483,7 @@ dispatch 保持10项输入：新增 boolean gate 默认 false，将原 slot 放�
 非 Actions 默认 local / null。旧清单缺这两个字段仍可校验和恢复，表行、已冻结文件与 manifest 版本不变。
 
 每次 schedule / daily 采集后（早晚班及迟到班次）或 `workflow_dispatch operation=predict` 运行 hosted
-`predict` job，依赖 `apis` 和 `sporttery`；手动 apis 不触发预测。定时采集传 `--slot auto`，
+`predict` job，依赖 `apis`、`sporttery` 和 `web-facts`。预测按原条件在事实作业结束后继续。手动 apis 不触发预测。定时采集传 `--slot auto`，
 以实际 UTC 09:00 为界判定 early/late，apis job 输出 slot；fd 仍仅 UTC 周一 early 采集。沿用工作流级 `write-football-feed-data` 锁，
 `apis` 失败或整体取消时不运行，竞彩 job 跳过仍运行并提示「竞彩数据非今日」。手动 predict 不采集。
 `sporttery_stale` 同时检查竞彩 job 结果、`through_beijing` 与 `collection.jc.schedule_status`；
@@ -2432,14 +2434,24 @@ summary.experiments.rules 固定：每联赛前瞻共同n≥200；实验−正�
 球队模型、实验模型和模拟账户没有这份文件的读取入口。
 
 `data/web_facts.json` 控制每日是否运行、启用时间、每日额度、场数与累计试跑额度。每日配置缺省关闭，直到
-累计 30 场的最终提示词版本通过任务单的三项门槛；门槛已于 2026-12-04 通过（32 场次），每日开关随即打开。每班最多 20 场，六联赛最多 5 场作对照，先查其它联赛。
+累计 30 场的最终提示词版本通过任务单的三项门槛。门槛已于 2026-12-04 通过（32 场次），每日开关随即打开。
+自动采集每班最多 20 场，每日预算上限 1 美元。六联赛最多 5 场作对照，先查其它联赛。
 启用时间登记为 `2026-12-04T05:00:00Z`，早于开关实际合并的时间（约 06:51Z）：所有者 2026-12-04 决定把当天 05:25Z 那次达标试跑
 （运行 47273522816，10 场）采到的记录也放进日报。「赛前缺阵一览」展示的是采集时间晚于这个时刻、且早于该场预测截点的联网记录；
 更早的三次试跑不展示。每日采集到启用时刻才开工，日报用它筛选记录，T146 将它随预测冻结供联网出处清单复核。
 候选为当前在售、尚未开球且距开球 20 分钟至 36 小时的比赛。首次查询和临近开球的重查共用任务单到期规则。
 批次最多 8 分钟，在 6 分半后不再发起新场，补救请求需要至少 90 秒。每日及试跑分别按已留存的用量约束后续批次。
-工作流沿用预测发布确认之后的 `web-research` 作业，手动 `mode=facts` 跳过 T70，最多 10 场。
-两个入口均关闭时，每班额外检出和安装一次，采集器不写产物。T70 失败时，联网事实从已发布的远端数据快照继续，两者的失败现场各自保留。
+
+T145 将事实采集交给 `web-facts` 作业，在 `sporttery` 结束后、`predict` 开始前串行运行。
+作业从刚检出的数据分支读取已核实的在售与身份快照，竞彩同步失败时可使用之前的归档。
+当班新证据在预测前发布，合格记录可进入当班日报，并避免在预测的实验发布阶段改动数据分支头。
+每日入口限 `main` 的定时班和手动 `daily`，沿用预测的期次检查与 `apis` 失败守卫。事实作业失败、超时或跳过时，
+预测按原条件继续运行。作业上限 14 分钟，采集步骤上限 9 分钟。采集成功且写入新记录时才发布。
+
+手动 `operation=web-research` 配合 `options` 中的 `mode: facts` 只运行 `web-facts`，使用 `max_matches`（最多 10 场）和 `facts_max_cost`。
+事实证据保存在 `web-research-<运行号>-<尝试号>` 附件。只填 T70 的单场费用选项时运行 `web-research`。
+两种手动试跑沿用相同的附件名称和压缩包内的 `cloud-data/` 路径前缀。
+启用日常 T70 时，它继续在正式预测确认发布后运行，证据保存在 `web-research-t70-<运行号>-<尝试号>` 附件。记分板和日报随后生成。
 
 累计质量快照存于 `scoreboard/web_facts/<运行号>.json`，保留估算金额和接口给出的实际费用字段，缺实际费用时写明。
 赶上率按最后发布的赛前预测批次截点核对，六联赛队次对照读取 T112 已发布的接口冻结件，另报相邻成功记录人数的稳定性。
@@ -2556,6 +2568,20 @@ missing_last_starters_n 原值作为双方阵容完整子集的附加分析列�
 dates 模式逐份读取各日期原件自己的 sidecar 抓取时间；均作为 `seen` 传给导入器。
 `imported_utc` 继续使用本次证据执行截点。前者记录原始观察，后者记录本次实际重放，不能互相替代。
 检查端、数据库结构及证据核对规则不变；全部重放只在临时副本执行。
+
+## T147 进球定价后台附件
+
+正式预测和发布回执确认后，既有实验线沿用原时间预算。脚本随后确认远端正式基线，另开工作树运行进球定价。
+从正式预测记录的采集提交核对 `feed_manifest.json` 及其中登记的技术行清单。用 `stats_rows.restore_rows` 在冻结库的临时副本上恢复技术行，
+核对分片哈希、大小和各表总行数，保留该次的技术审计和伤停回执。冻结库原件及哈希保持原样。取回、校验、读数和计算都计入后台 15 分钟上限。
+恢复失败、技术统计为空、截点前没有可用技术统计或超时时，后台保存原因和空的预测列表。从同一份合格副本和截点调用 T142 的训练、权重和比分分布逻辑，
+采用 `data/model/goal_pricing.json` 的五个固定参数。同一截点只拟合一次球队实力，应得进球回归按月复用。
+
+`forecasts/<开球北京日>/<run>/goal_pricing.json` 覆盖正式 `forecast.json` 中的预测与排除项。每场记录比赛身份、开球、截点、生成状态、训练场数、从联赛均值估计的球队、预期进球和比分矩阵。胜平负、总进球、31 档比分、半全场从这张矩阵推导。缺少可用的历史半场比分时保留半全场缺项及原因。
+附件头登记实验状态、禁止投注、批次、运行号、代码和参数版本、冻结库 SHA-256、技术行清单 SHA-256、各技术表行数和训练里有可用技术统计的场数。
+作业摘要和附件列出取回技术行、读数、拟合、出预测各段耗时以及正式训练加出预测耗时。断网复算使用同一份技术行清单和本地分片恢复副本，运行模型前核对恢复记录。
+
+附件和哈希单独登记，必须有对应发布回执。写入使用可核验的远端基线，已发布的附件不能被重算覆盖。没有附件的旧批次依旧可读。日报、记分板和纸面串关沿用已有输入。数据库表结构保持不变。
 
 ## T148 进球定价缺阵人数
 

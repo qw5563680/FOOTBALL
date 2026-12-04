@@ -847,8 +847,66 @@ jobs:
         run: |
           printf '%s\n' 'GitHub 接口调用 0 次，余量未知，恢复时间未知。' >> "$GITHUB_STEP_SUMMARY"
 
-  predict:
+  web-facts:
     needs: [schedule-gate, apis, sporttery]
+    # The verified sale snapshot can still be used if Sporttery did not finish this run.
+    if: ${{ !cancelled() && github.ref_name == 'main' && github.ref_type == 'branch' && ((github.event_name == 'workflow_dispatch' && inputs.operation == 'web-research' && fromJSON(inputs.options || '{}').mode == 'facts') || ((needs.schedule-gate.result != 'success' || needs.schedule-gate.outputs.run_early != 'false') && needs.apis.result != 'failure' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily')))) }}
+    continue-on-error: ${{ inputs.operation != 'web-research' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: data/football-feeds
+          path: cloud-data
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install project for prematch facts
+        run: python -m pip install -e ./app
+      - name: Collect prematch absence and lineup facts
+        id: facts
+        timeout-minutes: 9
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          FACTS_MAX_MATCHES: ${{ fromJSON(inputs.options || '{}').max_matches }}
+          FACTS_MAX_COST: ${{ fromJSON(inputs.options || '{}').facts_max_cost }}
+        run: |
+          args=(--archive cloud-data --config app/data/web_facts.json --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")
+          if [[ "$ZUCAI_OPERATION" == web-research ]]; then
+            args+=(--manual --max-matches "$FACTS_MAX_MATCHES" --max-cost "$FACTS_MAX_COST")
+          fi
+          python -m zucai.web_facts "${args[@]}"
+      - name: Publish frozen facts evidence
+        if: ${{ !cancelled() && steps.facts.outcome == 'success' && steps.facts.outputs.facts_written == 'true' }}
+        working-directory: cloud-data
+        run: bash ../app/scripts/publish-football-feeds.sh
+      - name: Keep facts evidence even on publish conflict
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-research-${{ github.run_id }}-${{ github.run_attempt }}
+          # Anchor the ZIP at the workspace so the cloud-data/ prefix is preserved.
+          path: |
+            cloud-dat[aA]/web_research/facts/*/*/${{ github.run_id }}-${{ github.run_attempt }}.json
+            cloud-data/web_research/facts/*/*/${{ github.run_id }}-${{ github.run_attempt }}.raw.json
+            cloud-data/scoreboard/web_facts/${{ github.run_id }}-${{ github.run_attempt }}.json
+          retention-days: 90
+          if-no-files-found: ignore
+      - name: Summarize GitHub API calls
+        if: ${{ always() }}
+        continue-on-error: true
+        run: |
+          printf '%s\n' 'GitHub 接口调用 0 次，余量未知，恢复时间未知。' >> "$GITHUB_STEP_SUMMARY"
+
+  predict:
+    # Wait for the facts job to finish writing before the forecast takes its data snapshot.
+    needs: [schedule-gate, apis, sporttery, web-facts]
     if: ${{ !cancelled() && (needs.schedule-gate.result != 'success' || needs.schedule-gate.outputs.run_early != 'false') && needs.apis.result != 'failure' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.operation == 'daily' || inputs.operation == 'predict'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 130
@@ -960,10 +1018,10 @@ jobs:
 
   web-research:
     needs: [predict]
-    if: ${{ !cancelled() && github.ref_name == 'main' && github.ref_type == 'branch' && ((github.event_name == 'workflow_dispatch' && inputs.operation == 'web-research') || (needs.predict.result == 'success' && needs.predict.outputs.publication_confirmed == 'success' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily')))) }}
+    if: ${{ !cancelled() && github.ref_name == 'main' && github.ref_type == 'branch' && ((github.event_name == 'workflow_dispatch' && inputs.operation == 'web-research' && fromJSON(inputs.options || '{}').mode != 'facts') || (vars.FOOTBALL_WEB_RESEARCH_ENABLED == 'true' && needs.predict.result == 'success' && needs.predict.outputs.publication_confirmed == 'success' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily')))) }}
     continue-on-error: ${{ inputs.operation != 'web-research' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 22
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
         with:
@@ -978,11 +1036,9 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install project for the independent research job
-        id: install_research
         run: python -m pip install -e ./app
       - name: Run independent prematch research
         id: research
-        if: ${{ (inputs.operation == 'web-research' && fromJSON(inputs.options || '{}').mode != 'facts') || (inputs.operation != 'web-research' && vars.FOOTBALL_WEB_RESEARCH_ENABLED == 'true') }}
         timeout-minutes: 9
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
@@ -1000,51 +1056,19 @@ jobs:
           fi
           python -m zucai.web_research "${args[@]}"
       - name: Publish frozen research evidence
-        id: publish_research
         if: ${{ steps.research.outcome == 'success' }}
         working-directory: cloud-data
-        run: bash ../app/scripts/publish-football-feeds.sh
-      - name: Collect prematch absence and lineup facts
-        id: facts
-        if: ${{ !cancelled() && steps.install_research.outcome == 'success' && (inputs.operation != 'web-research' || fromJSON(inputs.options || '{}').mode == 'facts') }}
-        timeout-minutes: 9
-        env:
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-          FACTS_MAX_MATCHES: ${{ fromJSON(inputs.options || '{}').max_matches }}
-          FACTS_MAX_COST: ${{ fromJSON(inputs.options || '{}').facts_max_cost }}
-          T70_RESEARCH_OUTCOME: ${{ steps.research.outcome }}
-          T70_PUBLISH_OUTCOME: ${{ steps.publish_research.outcome }}
-        run: |
-          archive=cloud-data
-          # Keep a failed T70 run's local material for its artifact. Facts starts from published data.
-          if [[ "$T70_RESEARCH_OUTCOME" != skipped && "$T70_PUBLISH_OUTCOME" != success ]]; then
-            archive=cloud-facts
-            git -C cloud-data worktree add --detach "../$archive" refs/remotes/origin/data/football-feeds
-          fi
-          printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
-          args=(--archive "$archive" --config app/data/web_facts.json --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")
-          if [[ "$ZUCAI_OPERATION" == web-research ]]; then
-            args+=(--manual --max-matches "$FACTS_MAX_MATCHES" --max-cost "$FACTS_MAX_COST")
-          fi
-          python -m zucai.web_facts "${args[@]}"
-      - name: Publish frozen facts evidence
-        if: ${{ !cancelled() && steps.facts.outcome == 'success' && steps.facts.outputs.facts_written == 'true' }}
-        working-directory: ${{ steps.facts.outputs.archive }}
         run: bash ../app/scripts/publish-football-feeds.sh
       - name: Keep independent research evidence even on publish conflict
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: web-research-${{ github.run_id }}-${{ github.run_attempt }}
+          # A daily run can also have a facts artifact. Manual modes are mutually exclusive.
+          name: ${{ inputs.operation == 'web-research' && 'web-research' || 'web-research-t70' }}-${{ github.run_id }}-${{ github.run_attempt }}
+          # Anchor the ZIP at the workspace so the cloud-data/ prefix is preserved.
           path: |
-            cloud-data/web_research/runs/${{ github.run_id }}-${{ github.run_attempt }}
+            cloud-dat[aA]/web_research/runs/${{ github.run_id }}-${{ github.run_attempt }}
             cloud-data/forecasts/*/*/web_research/${{ github.run_id }}-${{ github.run_attempt }}
-            cloud-data/web_research/facts/*/*/${{ github.run_id }}-${{ github.run_attempt }}.json
-            cloud-data/web_research/facts/*/*/${{ github.run_id }}-${{ github.run_attempt }}.raw.json
-            cloud-data/scoreboard/web_facts/${{ github.run_id }}-${{ github.run_attempt }}.json
-            cloud-facts/web_research/facts/*/*/${{ github.run_id }}-${{ github.run_attempt }}.json
-            cloud-facts/web_research/facts/*/*/${{ github.run_id }}-${{ github.run_attempt }}.raw.json
-            cloud-facts/scoreboard/web_facts/${{ github.run_id }}-${{ github.run_attempt }}.json
           retention-days: 90
           if-no-files-found: ignore
       - name: Summarize GitHub API calls

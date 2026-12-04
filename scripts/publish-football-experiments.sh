@@ -40,38 +40,26 @@ finish() {
   printf '\n实验阶段用时：%s 秒。%s\n' "$(($(date -u +%s) - started))" "$result" \
     >> "$GITHUB_STEP_SUMMARY"
 }
-trap finish EXIT
-printf '\n实验阶段开始：%s（北京时间 %s）。计算预算上限 %s 秒。\n' \
-  "$(date -u -d "@$started" +%FT%TZ)" \
-  "$(TZ=Asia/Shanghai date -d "@$started" '+%F %T')" "$compute_budget" >> "$GITHUB_STEP_SUMMARY"
-
-if ! state=$(cd "$2" && pwd -P); then
-  result+="；正式冻结输入不可读。"
-  exit 0
-fi
 
 refresh_data_ref() {
   within_budget 60 git -C "$1" fetch origin "$refspec"
 }
 
-if ! refresh_data_ref "$archive" || [[ $(git -C "$archive" rev-parse "$ref") != "$official" ]]; then
-  result="实验未启动；远端正式基线未确认。"
-  exit 0
-fi
-
 new_worktree() {
-  scratch=$(mktemp -d "$(dirname "$state")/t88-experiments.XXXXXX") || return
-  within_budget 60 git -C "$archive" worktree add --detach "$scratch" "$official"
+  local base=$1 prefix=$2
+  scratch=$(mktemp -d "$(dirname "$state")/$prefix.XXXXXX") || return
+  within_budget 60 git -C "$archive" worktree add --detach "$scratch" "$base"
 }
 
 publish_with_receipts() {
-  local published
-  (cd "$scratch" && PUBLISH_EXPECTED_BASE="$official" within_budget 120 bash "$publisher") || return
+  local base=$1 published
+  shift
+  (cd "$scratch" && PUBLISH_EXPECTED_BASE="$base" within_budget 120 bash "$publisher") || return
   attachment_pushed=true
   published=$(git -C "$scratch" rev-parse HEAD) || return
   refresh_data_ref "$scratch" || return
   [[ $(git -C "$scratch" rev-parse "$ref") == "$published" ]] || return
-  within_budget 60 python -m zucai.forecast_publication --archive "$scratch" --published-ref "$ref" ||
+  within_budget 60 python -m zucai.forecast_publication --archive "$scratch" --published-ref "$ref" "$@" ||
     return
   (cd "$scratch" && PUBLISH_EXPECTED_BASE="$published" within_budget 120 bash "$publisher")
 }
@@ -88,35 +76,116 @@ run_experiments() {
       --production-state "$state"
 }
 
-if new_worktree && run_experiments; then
-  if publish_with_receipts; then
-    result="实验阶段归档及发布回执已确认。"
+run_existing_stage() (
+  trap finish EXIT
+  if new_worktree "$official" t88-experiments && run_experiments; then
+    if publish_with_receipts "$official"; then
+      result="实验阶段归档及发布回执已确认。"
+      return 0
+    fi
+    if [[ "$attachment_pushed" == true ]]; then
+      result="实验归档已推送，发布回执未确认（experiment_publication_failed）。"
+      return 0
+    fi
+    reason=experiment_publication_failed
+  else
+    case $? in
+      124|137) reason=experiment_timeout ;;
+      130|143) reason=experiment_cancelled ;;
+      *) reason=experiment_failed ;;
+    esac
+  fi
+  result="实验未生成（$reason）"
+  if ! remove_worktree || ! refresh_data_ref "$archive" ||
+     [[ $(git -C "$archive" rev-parse "$ref") != "$official" ]]; then
+    # An ambiguous push or concurrent update may already have published evidence.
+    result+="；远端未确认仍在正式基线，保留远端现有归档。"
+    return 0
+  fi
+  if new_worktree "$official" t88-experiments && within_budget 180 \
+    python -m zucai.cloud_predict experiment-unavailable --archive "$scratch" --run-id "$run_id" \
+    --production-state "$state" --reason "$reason" && publish_with_receipts "$official"; then
+    result+="；缺席原因及发布回执已确认。"
+  else
+    result+="；缺席原因未确认发布。"
+  fi
+)
+
+printf '\n实验阶段开始：%s（北京时间 %s）。计算预算上限 %s 秒。\n' \
+  "$(date -u -d "@$started" +%FT%TZ)" \
+  "$(TZ=Asia/Shanghai date -d "@$started" '+%F %T')" "$compute_budget" >> "$GITHUB_STEP_SUMMARY"
+if ! state=$(cd "$2" && pwd -P); then
+  result+="；正式冻结输入不可读。"
+  finish
+  exit 0
+fi
+if ! refresh_data_ref "$archive" || [[ $(git -C "$archive" rev-parse "$ref") != "$official" ]]; then
+  result="实验未启动；远端正式基线未确认。"
+  finish
+  exit 0
+fi
+run_existing_stage || printf '实验阶段异常退出。\n' >&2
+
+# Give goal pricing its own clock and worktree after the existing experiments finish.
+started=$(date -u +%s)
+deadline=$((SECONDS + 21 * 60))
+if [[ -n "${PREDICT_OPTIONAL_DEADLINE:-}" ]] && (( job_deadline < deadline )); then
+  deadline=$job_deadline
+fi
+result="后台未生成（failed）"
+finish_goal_pricing() {
+  remove_worktree || printf '进球定价后台工作树清理失败。\n' >&2
+  printf '\n进球定价后台阶段用时：%s 秒。%s\n' "$(($(date -u +%s) - started))" "$result" \
+    >> "$GITHUB_STEP_SUMMARY"
+}
+trap finish_goal_pricing EXIT
+
+if ! refresh_data_ref "$archive" ||
+   ! goal_base=$(git -C "$archive" rev-parse "$ref") ||
+   ! git -C "$archive" merge-base --is-ancestor "$official" "$goal_base"; then
+  result+="；远端正式基线未确认。"
+  exit 0
+fi
+code_sha=$(git -C "$(dirname "$publisher")/.." rev-parse --verify HEAD)
+
+run_goal_pricing() {
+  # Reserve time to discard an interrupted worktree and confirm two pinned pushes.
+  # Both technical-row restoration and inference share this 15-minute compute budget.
+  local budget=$((deadline - SECONDS - 300))
+  if (( budget > 895 )); then budget=895; fi
+  (( budget > 0 )) || return 124
+  ZUCAI_GITHUB_DEADLINE="$(($(date -u +%s) + budget))" \
+    PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+    within_budget "$budget" python -m zucai.cloud_predict goal-pricing --archive "$scratch" \
+      --run-id "$run_id" --production-state "$state" --code-sha "$code_sha"
+}
+
+if new_worktree "$goal_base" t147-goal-pricing && run_goal_pricing; then
+  if publish_with_receipts "$goal_base" --goal-pricing-run "$run_id"; then
+    result="进球定价后台附件及发布回执已确认。"
     exit 0
   fi
   if [[ "$attachment_pushed" == true ]]; then
-    result="实验归档已推送，发布回执未确认（experiment_publication_failed）。"
+    result="进球定价后台附件已推送，发布回执未确认（publication_failed）。"
     exit 0
   fi
-  reason=experiment_publication_failed
+  reason=publication_failed
 else
   case $? in
-    124|137) reason=experiment_timeout ;;
-    130|143) reason=experiment_cancelled ;;
-    *) reason=experiment_failed ;;
+    124|137) reason=timeout ;;
+    *) reason=failed ;;
   esac
 fi
-
-result="实验未生成（$reason）"
+result="后台未生成（$reason）"
 if ! remove_worktree || ! refresh_data_ref "$archive" ||
-   [[ $(git -C "$archive" rev-parse "$ref") != "$official" ]]; then
-  # An ambiguous push or concurrent update may already have published evidence.
-  result+="；远端未确认仍在正式基线，保留远端现有归档。"
+   [[ $(git -C "$archive" rev-parse "$ref") != "$goal_base" ]]; then
+  result+="；远端基线已变化，保留远端现有归档。"
   exit 0
 fi
-
-if new_worktree && within_budget 180 \
-  python -m zucai.cloud_predict experiment-unavailable --archive "$scratch" --run-id "$run_id" \
-  --production-state "$state" --reason "$reason" && publish_with_receipts; then
+if new_worktree "$goal_base" t147-goal-pricing && within_budget 60 \
+  python -m zucai.cloud_predict goal-pricing --archive "$scratch" --run-id "$run_id" \
+  --production-state "$state" --code-sha "$code_sha" --reason "$reason" &&
+  publish_with_receipts "$goal_base" --goal-pricing-run "$run_id"; then
   result+="；缺席原因及发布回执已确认。"
 else
   result+="；缺席原因未确认发布。"
