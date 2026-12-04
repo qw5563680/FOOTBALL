@@ -30,25 +30,43 @@ def raw_json(value):
 
 def capture_injuries(database, batches):
     """Read each batch's strict injury evidence from the restored experiment DB."""
+    matches, _ = capture_injury_views(database, batches)
+    return matches
+
+
+def capture_injury_views(database, batches, *, catalogue_scope=False):
+    """Keep the paper model's evidence apart from extra catalogue fixtures."""
     engine = get_engine(database)
-    evidence = {}
+    evidence, catalogue = {}, {}
     try:
         with engine.connect() as connection:
             connection.exec_driver_sql("PRAGMA query_only=ON")
             with Session(bind=connection) as session:
                 builder = InjuryFeatures(session)
                 for batch in batches:
-                    matches = {}
+                    matches, expanded = {}, {}
                     for match_id in sorted(batch_match_ids(batch)):
                         match = builder.matches.get(match_id)
-                        if match is not None:
-                            matches[match_id] = builder.build(
-                                match, as_of=batch["as_of_utc"], mode="strict"
+                        if match is None:
+                            continue
+                        legacy = builder.build(match, as_of=batch["as_of_utc"], mode="strict")
+                        matches[match_id] = legacy
+                        if (
+                            catalogue_scope
+                            and legacy["home"]["missing_n"]["missing_reason"]
+                            == "no_injury_source_for_league"
+                        ):
+                            candidate = builder.build(
+                                match, as_of=batch["as_of_utc"], mode="strict", catalogue_scope=True
                             )
+                            if candidate != legacy:
+                                expanded[match_id] = candidate
                     evidence[batch["batch_id"]] = matches
+                    if expanded:
+                        catalogue[batch["batch_id"]] = expanded
     finally:
         engine.dispose()
-    return evidence
+    return evidence, catalogue
 
 
 def _injury_diagnostics(batch, matches):

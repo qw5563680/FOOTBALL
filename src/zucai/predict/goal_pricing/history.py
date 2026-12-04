@@ -17,6 +17,7 @@ from zucai.cross_day_decisions import load_decisions
 from zucai.models import Match, MatchEvent, MatchLineup, MatchStat, Result, Team
 from zucai.predict import availability
 from zucai.predict.base import availability_sources, utc
+from zucai.predict.goal_pricing.absence_history import TARGET_MODES, AbsenceHistory
 from zucai.predict.pooled import SOURCES, _known_training_history, source_eligible_history
 from zucai.predict.seasons import season_bounds, season_for
 from zucai.predict.training_sources import actual_result_leagues
@@ -398,7 +399,7 @@ class _Schedule:
 class HistoryCorpus:
     """One offline archive scan with independent training and target-time views."""
 
-    def __init__(self, session):
+    def __init__(self, session, *, with_absences=False, absence_root=None):
         fixtures = _read_fixtures(session)
         team_names = dict(session.execute(select(Team.id, Team.name)).all())
         for fixture in fixtures.values():
@@ -432,6 +433,7 @@ class HistoryCorpus:
             MatchLineup.endpoint == "lineups",
             MatchLineup.role == "team",
         )
+        self._absences = AbsenceHistory.read(session, root=absence_root) if with_absences else None
 
     def _eligible_results(self, cutoff):
         if self._results.empty:
@@ -509,6 +511,8 @@ class HistoryCorpus:
         rows = self._known_results(cutoff)
         for row in rows:
             self._add_technical(row, cutoff, policy)
+            if self._absences is not None:
+                row.update(self._absences.cells(row, cutoff))
         if not with_schedule:
             return rows
         schedule = _Schedule(rows)
@@ -579,9 +583,10 @@ class HistoryCorpus:
         cropped._statistics = available_observations(self._statistics)
         cropped._events = available_observations(self._events)
         cropped._coaches = available_observations(self._coaches)
+        cropped._absences = self._absences.truncated(cutoff) if self._absences is not None else None
         return cropped
 
-    def targets(self, as_of, fixtures, *, policy=CONSERVATIVE, history=None):
+    def targets(self, as_of, fixtures, *, policy=CONSERVATIVE, history=None, absence_mode=None):
         """Prepare only pregame identity and context using history known at each cutoff."""
         _check_policy(policy)
         at = utc(as_of)
@@ -596,10 +601,25 @@ class HistoryCorpus:
             for side in _SIDES:
                 target[f"{side}_context"] = schedule.context(target, side)
             targets[index] = target
-        return targets
+        return (
+            self.target_absences(at, targets, absence_mode=absence_mode)
+            if absence_mode is not None
+            else targets
+        )
+
+    def target_absences(self, as_of, targets, *, absence_mode):
+        """Attach a replay roster without changing the prepared target or schedule."""
+        if absence_mode not in TARGET_MODES:
+            raise ValueError("未知的进球定价伤停回放口径")
+        if self._absences is None:
+            raise ValueError("未读取归档伤停名单")
+        cutoff = utc(as_of)
+        return [
+            dict(row, **self._absences.cells(row, cutoff, mode=absence_mode)) for row in targets
+        ]
 
 
-def load_corpus(database):
+def load_corpus(database, *, with_absences=False):
     """Open the existing archive as an immutable read-only SQLite file."""
     path = Path(database).resolve(strict=True)
     uri = path.as_uri() + "?mode=ro&immutable=1"
@@ -607,7 +627,7 @@ def load_corpus(database):
     try:
         with Session(engine) as session:
             session.connection().exec_driver_sql("PRAGMA query_only=ON")
-            return HistoryCorpus(session)
+            return HistoryCorpus(session, with_absences=with_absences, absence_root=path.parent)
     finally:
         engine.dispose()
 
@@ -618,7 +638,11 @@ def future_rows_used(rows, as_of):
     return sum(
         any(
             seen is not None and seen >= cutoff
-            for seen in (row["available_utc"], row.get("technical_available_utc"))
+            for seen in (
+                row["available_utc"],
+                row.get("technical_available_utc"),
+                *(row.get(f"{side}_absence", {}).get("available_utc") for side in _SIDES),
+            )
         )
         for row in rows
     )

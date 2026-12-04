@@ -1,7 +1,7 @@
 """Fit the score-only and technical-data stages of the offline goal model."""
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from math import log
 
 import numpy as np
@@ -29,6 +29,9 @@ EARNED_FEATURES = (
     "opponent_red_fraction",
 )
 STAT_TIERS = ("xg", "api", "fd")
+ABSENCE_ALPHAS = (1.0, 0.1, 0.01)
+_ABSENCE_FEATURES = ("own", "opponent")
+_ABSENCE_LIMIT = 10
 _SCORE_VALUES = np.arange(10)
 _LOG_FACTORIALS = gammaln(_SCORE_VALUES + 1)
 
@@ -40,6 +43,7 @@ class Parameters:
     shrink: float = 0.3
     season_discount: float = 1.0
     coach_discount: float = 1.0
+    absence_alpha: float | None = None
 
     def __post_init__(self):
         values = (
@@ -56,8 +60,20 @@ class Parameters:
             or not 0 <= self.mix <= 1
             or not 0 < self.season_discount <= 1
             or not 0 < self.coach_discount <= 1
+            or (
+                self.absence_alpha is not None
+                and (
+                    isinstance(self.absence_alpha, bool) or self.absence_alpha not in ABSENCE_ALPHAS
+                )
+            )
         ):
             raise ValueError("进球定价参数无效")
+
+    def as_dict(self):
+        parameters = asdict(self)
+        if self.absence_alpha is None:
+            del parameters["absence_alpha"]
+        return parameters
 
 
 def _finite(value):
@@ -77,8 +93,8 @@ class _Regression:
         return self.coefficients[0] + (centered / self.scale) @ self.coefficients[1:]
 
 
-def _fit_poisson(features, targets, weights, offset):
-    """Fit an intercept and L2-regularized standardized coefficients (alpha=1)."""
+def _fit_poisson(features, targets, weights, offset, *, alphas=None, slope_bounds=None):
+    """Fit an intercept and L2-regularized standardized coefficients."""
     observed = np.isfinite(features)
     counts = observed.sum(axis=0).clip(min=1)
     mean = np.where(observed, features, 0).sum(axis=0) / counts
@@ -97,8 +113,9 @@ def _fit_poisson(features, targets, weights, offset):
         log_rates = offset + coefficients[0] + standardized @ slopes
         rates = np.exp(log_rates)
         residual = weights * (rates - targets)
-        loss = weights @ (rates - targets * log_rates) + 0.5 * (slopes @ slopes)
-        gradient = np.r_[residual.sum(), standardized.T @ residual + slopes]
+        ridge = slopes if alphas is None else alphas * slopes
+        loss = weights @ (rates - targets * log_rates) + 0.5 * (slopes @ ridge)
+        gradient = np.r_[residual.sum(), standardized.T @ residual + ridge]
         return loss, gradient
 
     result = minimize(
@@ -106,7 +123,7 @@ def _fit_poisson(features, targets, weights, offset):
         initial,
         method="L-BFGS-B",
         jac=True,
-        bounds=[(-18, 5), *([(-6, 6)] * features.shape[1])],
+        bounds=[(-18, 5), *(slope_bounds or [(-6, 6)] * features.shape[1])],
     )
     if not result.success or not np.isfinite(result.fun):
         raise ValueError(f"正则泊松拟合失败：{result.message}")
@@ -279,6 +296,25 @@ def _context_values(fixture):
     return (rest, congestion, *flags(home)), (-rest, -congestion, *flags(away))
 
 
+def _absence_count(fixture, side, cutoff=None):
+    evidence = fixture.get(f"{side}_absence") or {}
+    if evidence.get("listed") is not True:
+        return np.nan
+    available = evidence.get("available_utc")
+    if cutoff is not None and (pd.isna(available) or utc(available) >= cutoff):
+        return np.nan
+    count = evidence.get("missing_n")
+    if isinstance(count, bool) or not isinstance(count, (int, np.integer)) or count < 0:
+        return np.nan
+    return float(min(count, _ABSENCE_LIMIT))
+
+
+def _absence_values(fixture, cutoff=None):
+    home = _absence_count(fixture, "home", cutoff)
+    away = _absence_count(fixture, "away", cutoff)
+    return (home, away), (away, home)
+
+
 @dataclass(frozen=True)
 class PreparedHistory:
     cutoff: pd.Timestamp
@@ -294,6 +330,7 @@ class PreparedHistory:
     context: np.ndarray
     half_samples: dict
     all_half_sample: dict | None
+    absence_context: np.ndarray | None = None
 
 
 def _valid_share(report):
@@ -321,6 +358,10 @@ def prepare(rows, cutoff, *, earned=None, coach_changes=None):
     venues = np.array([not r.get("neutral_venue", False) for r in rows], dtype=float)
     # Flatten sides in home block / away block order for indexed likelihoods.
     context = np.asarray([_context_values(r) for r in rows]).transpose(1, 0, 2).reshape(-1, 4)
+    absences = None
+    if any("home_absence" in row or "away_absence" in row for row in rows):
+        counts = np.asarray([_absence_values(row, cutoff) for row in rows])
+        absences = counts.transpose(1, 0, 2).reshape(-1, 2)
     weight_inputs = _weight_inputs(
         rows,
         cutoff,
@@ -347,6 +388,7 @@ def prepare(rows, cutoff, *, earned=None, coach_changes=None):
         context,
         {name: _valid_share(share_from_rows(games)) for name, games in groups.items()},
         _valid_share(share_from_rows(rows)),
+        absences,
     )
 
 
@@ -488,6 +530,48 @@ def score_matrix(home, away, *, league_mean, dispersion, rho):
 
 
 @dataclass(frozen=True)
+class _AbsenceFit:
+    alpha: float
+    means: np.ndarray
+    per_player: np.ndarray
+    direction_zeroed: np.ndarray
+    listed_matches: int
+
+    def adjustment(self, values):
+        values = np.asarray(values)
+        return np.where(np.isfinite(values), values - self.means, 0.0) @ self.per_player
+
+
+def _fit_absence(context, counts, targets, weights, offset, alpha):
+    listed = (
+        0 if counts is None else int(np.isfinite(counts[:, 0]).reshape(2, -1).any(axis=0).sum())
+    )
+    if not listed:
+        return _AbsenceFit(alpha, np.zeros(2), np.zeros(2), np.zeros(2, dtype=bool), listed)
+    features = np.column_stack((context, counts))
+    context_size = context.shape[1]
+    alphas = np.r_[np.ones(context_size), alpha, alpha]
+    regression = _fit_poisson(features, targets, weights, offset, alphas=alphas)
+    own, opponent = regression.coefficients[-2:]
+    wrong_sign = np.array([own > 0, opponent < 0])
+    if wrong_sign.any():
+        bounds = [(-6, 6)] * context_size + [
+            (0, 0) if wrong_sign[0] else (-6, 0),
+            (0, 0) if wrong_sign[1] else (0, 6),
+        ]
+        regression = _fit_poisson(
+            features, targets, weights, offset, alphas=alphas, slope_bounds=bounds
+        )
+    return _AbsenceFit(
+        alpha,
+        regression.mean[-2:],
+        regression.coefficients[-2:] / regression.scale[-2:],
+        wrong_sign,
+        listed,
+    )
+
+
+@dataclass(frozen=True)
 class GoalPricing:
     cutoff: pd.Timestamp
     training_rows: int
@@ -504,6 +588,32 @@ class GoalPricing:
     rho: float
     half_samples: dict
     all_half_sample: dict | None
+    absence_factors: _AbsenceFit | None = None
+
+    @property
+    def absence_diagnostics(self):
+        fit = self.absence_factors
+        if fit is None:
+            return None
+        return {
+            "alpha": fit.alpha,
+            "mean_missing_n": dict(
+                zip(
+                    _ABSENCE_FEATURES,
+                    fit.means.tolist() if fit.listed_matches else [None, None],
+                    strict=True,
+                )
+            ),
+            "log_change_per_player": dict(
+                zip(_ABSENCE_FEATURES, fit.per_player.tolist(), strict=True)
+            ),
+            "direction_zeroed": dict(
+                zip(_ABSENCE_FEATURES, fit.direction_zeroed.tolist(), strict=True)
+            ),
+            "training_matches_with_list": fit.listed_matches,
+            "training_matches": self.training_rows,
+            "training_share_with_list": fit.listed_matches / self.training_rows,
+        }
 
     def half_share(self, league):
         return tiered_share(self.half_samples.get(league), self.all_half_sample)
@@ -523,9 +633,12 @@ class GoalPricing:
         base_away = level + strength(self.attack, away_id) + strength(self.defense, home_id)
         if not fixture.get("neutral_venue", False):
             base_home += advantage
-        home, away = np.exp(
-            [base_home, base_away] + self.match_factors.linear(_context_values(fixture))
-        )
+        logs = [base_home, base_away] + self.match_factors.linear(_context_values(fixture))
+        if self.absence_factors is not None:
+            adjustment = self.absence_factors.adjustment(_absence_values(fixture))
+            if adjustment.any():
+                logs += adjustment
+        home, away = np.exp(logs)
         return score_matrix(
             home, away, league_mean=np.exp(level), dispersion=self.dispersion, rho=self.rho
         )
@@ -546,8 +659,40 @@ class GoalPricing:
             "half_share": share,
         }
 
+    def absence_impact(self, fixture, *, baseline=None, candidate=None):
+        if self.absence_factors is None:
+            return None
+        values = _absence_values(fixture)
+        changed = self.absence_factors.adjustment(values).any()
+        if changed:
+            if baseline is None:
+                baseline = replace(self, absence_factors=None).predict(fixture)
+            if candidate is None:
+                candidate = self.predict(fixture)
+        impact = {"reason": None if np.isfinite(values).any() else "没查到名单，未调整"}
+        for index, side in enumerate(("home", "away")):
+            evidence = fixture.get(f"{side}_absence") or {}
+            count = values[index][0]
+            goal_key = f"expected_{side}_goals"
+            captured = evidence.get("captured_utc")
+            delta = candidate[goal_key] - baseline[goal_key] if changed else 0.0
+            impact[side] = {
+                "missing_n": int(evidence["missing_n"]) if np.isfinite(count) else None,
+                "effective_missing_n": int(count) if np.isfinite(count) else None,
+                "source": evidence.get("source"),
+                "captured_utc": None if pd.isna(captured) else utc(captured).isoformat(),
+                "expected_goals_delta": delta,
+            }
+        return impact
 
-def fit(rows, cutoff, parameters, *, earned=None, coach_changes=None):
+
+def fit_pair(rows, cutoff, parameters, *, absence_alphas, earned=None, coach_changes=None):
+    """Fit the legacy forecast and absence candidates from the same team strength."""
+    absence_alphas = tuple(absence_alphas)
+    for alpha in absence_alphas:
+        if alpha is None:
+            raise ValueError("缺阵正则参数未指定")
+        replace(parameters, absence_alpha=alpha)
     if isinstance(rows, PreparedHistory):
         data = rows
         if data.cutoff != utc(cutoff):
@@ -557,13 +702,21 @@ def fit(rows, cutoff, parameters, *, earned=None, coach_changes=None):
     match_weights = _weights(*data.weight_inputs, parameters)
     weights = np.tile(match_weights, 2)
     attack, defense, league, advantage, logs = _fit_strength(data, parameters, weights)
-    factors = _fit_poisson(data.context, data.actual.T.ravel(), weights, logs)
+    targets = data.actual.T.ravel()
+    factors = _fit_poisson(data.context, targets, weights, logs)
+    # Estimate the injury effects while controlling for all four context factors.
+    # Apply only the incremental effects to the original forecast and calibration,
+    # so mean or unlisted counts reproduce the legacy fixture exactly.
+    absences = {
+        alpha: _fit_absence(data.context, data.absence_context, targets, weights, logs, alpha)
+        for alpha in absence_alphas
+    }
     logs += factors.linear(data.context)
     dispersion, rho = _fit_score_shape(
         logs, league[data.leagues[: len(data.actual)]], data.actual, match_weights
     )
     league_weights = np.bincount(data.leagues, weights=weights, minlength=len(league))
-    return GoalPricing(
+    baseline = GoalPricing(
         data.cutoff,
         len(data.actual),
         data.team_index,
@@ -580,3 +733,19 @@ def fit(rows, cutoff, parameters, *, earned=None, coach_changes=None):
         data.half_samples,
         data.all_half_sample,
     )
+    return baseline, {
+        alpha: replace(baseline, absence_factors=fit) for alpha, fit in absences.items()
+    }
+
+
+def fit(rows, cutoff, parameters, *, earned=None, coach_changes=None):
+    alpha = parameters.absence_alpha
+    baseline, variants = fit_pair(
+        rows,
+        cutoff,
+        parameters,
+        absence_alphas=() if alpha is None else (alpha,),
+        earned=earned,
+        coach_changes=coach_changes,
+    )
+    return baseline if alpha is None else variants[alpha]

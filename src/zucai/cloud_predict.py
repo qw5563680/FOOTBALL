@@ -560,13 +560,15 @@ def _freeze_additions(archive, stage, database, feed, batches, result, config, *
             LOG.exception("新来源候选失败状态写入失败；已冻结主运行保持原样")
 
     from zucai.experimental_archive import freeze_parallel
-    from zucai.parlay.archive import capture_injuries
+    from zucai.parlay.archive import capture_injury_views
     from zucai.predict.experiments.parallel import raw_json, sha
 
-    captured_injuries = {}
+    captured_injuries, catalogue_injuries = {}, {}
 
     def on_restored(working):
-        captured_injuries.update(capture_injuries(working, batches))
+        captured, catalogue = capture_injury_views(working, batches, catalogue_scope=True)
+        captured_injuries.update(captured)
+        catalogue_injuries.update(catalogue)
         if state is not None:
             staged = {
                 "run_id": run_id,
@@ -578,6 +580,8 @@ def _freeze_additions(archive, stage, database, feed, batches, result, config, *
                     for batch in batches
                 },
             }
+            for batch_id, matches in catalogue_injuries.items():
+                staged["batches"][batch_id]["catalogue_matches"] = matches
             _atomic_write(
                 state / "parlay-injuries.json", raw_json(dict(payload=staged, sha256=sha(staged)))
             )
@@ -590,10 +594,14 @@ def _freeze_additions(archive, stage, database, feed, batches, result, config, *
         if state is not None:
             raise  # The workflow discards this worktree and records the failure independently.
         LOG.exception("实验归档失败，已冻结的正式预测不受影响")
-    return _freeze_injury_attachments(archive, database, result, batches, captured_injuries)
+    return _freeze_injury_attachments(
+        archive, database, result, batches, captured_injuries, catalogue_injuries=catalogue_injuries
+    )
 
 
-def _freeze_injury_attachments(archive, database, run, batches, captured_injuries):
+def _freeze_injury_attachments(
+    archive, database, run, batches, captured_injuries, *, catalogue_injuries=None
+):
     from zucai.absences import make_apif_document
     from zucai.forecast_archive import attach_absences
     from zucai.parlay.archive import freeze
@@ -608,10 +616,14 @@ def _freeze_injury_attachments(archive, database, run, batches, captured_injurie
         if "absences_path" in run["forecasts"][day]:
             continue
         try:
+            batch_id = batch["batch_id"]
+            matches = captured_injuries.get(batch_id, {}) | (catalogue_injuries or {}).get(
+                batch_id, {}
+            )
             document = make_apif_document(
                 batch,
                 run_id,
-                captured_injuries.get(batch["batch_id"], {}),
+                matches,
                 generated_utc=_now().isoformat(),
             )
             run = attach_absences(archive, document, run_id, day)
@@ -650,28 +662,33 @@ def _read_staged_injuries(state, run_id, batches):
 
     path = state / "parlay-injuries.json"
     if not path.is_file():
-        return {}
+        return {}, {}
     try:
         record = json.loads(path.read_bytes())
         staged = record["payload"]
         if staged["run_id"] != run_id or sha(staged) != record["sha256"]:
             raise ValueError("赛前缺阵暂存与运行号或哈希不符")
-        captured = {}
+        captured, catalogue = {}, {}
         for batch in batches:
             batch_id = batch["batch_id"]
             evidence = staged["batches"][batch_id]
             matches = evidence["matches"]
+            expanded = evidence.get("catalogue_matches", {})
             if (
                 evidence["as_of_utc"] != batch["as_of_utc"]
                 or not isinstance(matches, dict)
                 or not matches.keys() <= batch_match_ids(batch)
+                or not isinstance(expanded, dict)
+                or not expanded.keys() <= matches.keys()
             ):
                 raise ValueError("赛前缺阵暂存与预测批次不符")
             captured[batch_id] = matches
-        return captured
+            if expanded:
+                catalogue[batch_id] = expanded
+        return captured, catalogue
     except (OSError, KeyError, TypeError, ValueError):
         LOG.exception("赛前缺阵暂存不可用；缺口保持未知")
-        return {}
+        return {}, {}
 
 
 def _resume_run(archive, run_id, production_state):
@@ -720,8 +737,10 @@ def record_experiment_unavailable(archive, run_id, production_state, *, reason):
     ]
     if missing:
         run = freeze_unavailable(archive, missing, run, reason=reason, clock=_now)
-    captured_injuries = _read_staged_injuries(state, run_id, batches)
-    return _freeze_injury_attachments(archive, database, run, batches, captured_injuries)
+    captured_injuries, catalogue_injuries = _read_staged_injuries(state, run_id, batches)
+    return _freeze_injury_attachments(
+        archive, database, run, batches, captured_injuries, catalogue_injuries=catalogue_injuries
+    )
 
 
 def main():

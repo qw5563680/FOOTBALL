@@ -7,7 +7,7 @@ import logging
 import math
 import sqlite3
 from collections import Counter, defaultdict
-from dataclasses import asdict, replace
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -260,7 +260,7 @@ def run(
                         start_utc=start.isoformat(),
                         end_utc=choice_end.isoformat(),
                         n=sum(len(fixtures) for _, fixtures in selection),
-                        parameters=asdict(params),
+                        parameters=params.as_dict(),
                         trials=trials,
                     )
                 )
@@ -292,7 +292,7 @@ def run(
                     unavailable[row["league"]][f"{model}:{reason or 'not_available'}"] += 1
             summary.update(
                 earned_coefficients=coefficients,
-                selected_parameters=asdict(params),
+                selected_parameters=params.as_dict(),
                 unavailable_comparators=dict(unavailable),
             )
             (stage / "summary.json").write_bytes(_json(summary))
