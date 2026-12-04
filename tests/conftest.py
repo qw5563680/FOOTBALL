@@ -9,6 +9,32 @@ def forbid_live_http():
         yield
 
 
+@pytest.fixture(autouse=True, scope="session")
+def old_model_pointer(tmp_path_factory):
+    """Tests written for the old model must not change with the committed formal-model
+    pointer; a test about the pointer itself passes the file it means explicitly."""
+    import json
+
+    import zucai.formal_model as formal_model
+
+    pointer = tmp_path_factory.mktemp("formal-model") / "formal_model.json"
+    pointer.write_text(
+        json.dumps(
+            {
+                "formal": formal_model.DIXON_COLES,
+                "version": None,
+                "changed_on": "2026-12-04",
+                "reason": "测试固定使用旧模型指针",
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(formal_model, "FORMAL_MODEL_PATH", pointer)
+        yield
+
+
 @pytest.fixture
 def sfc_fixture_clock(monkeypatch):
     """Judge the lottery period sequence at the time the archived sample pages were
