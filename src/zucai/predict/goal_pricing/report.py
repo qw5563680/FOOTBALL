@@ -1,5 +1,7 @@
 """Render the T142 held-out evidence already computed by offline evaluation."""
 
+from zucai.predict.base import utc
+
 _NAMES = dict(had="胜平负", crs="比分", ttg="总进球", hafu="半全场")
 _REFERENCES = dict(
     model="进球定价",
@@ -32,12 +34,14 @@ def _measure(label, measure):
 
 def render(summary, manifest):
     fixture = manifest["status"] == "合成样本验收"
+    cutoff = utc(manifest["as_of_utc"]).tz_convert("Asia/Shanghai").isoformat()
     lines = [
         "# 进球定价模型（实验）留出回放",
         "",
         "合成样本验收。" if fixture else f"本次离线回放{_status(summary['passed'])}。",
         f"留出 {summary['n']:,} 场；开奖玩法只按有效90分钟赛果评分。",
-        f"留出截点 `{manifest['as_of_utc']}`，选参文件 SHA256 `{manifest['selection_sha256']}`。",
+        f"留出截点（北京时间）`{cutoff}`，UTC `{manifest['as_of_utc']}`。",
+        f"选参文件 SHA256 `{manifest['selection_sha256']}`。",
         "",
         "## 四种玩法",
         "",

@@ -8,6 +8,6 @@
 python -m zucai.predict.goal_pricing.replay --db <静态库> --out <新目录> --as-of <UTC截点>
 ```
 
-程序先写入 `selection.json` 并计算 SHA256，再读取独立的留出窗口。`report.md` 列出四项成绩和门槛，`summary.json` 保存完整的分组结果。`manifest.json`、`SHA256SUMS` 和逐场预测可用于独立复核。正式回放产物发布后在此附归档位置、哈希和实跑耗时。
+选参和留出窗口按北京时间的比赛日期划分，每周训练截点按 UTC。程序先写入 `selection.json` 并计算 SHA256，再读取独立的留出窗口。`report.md` 列出四项成绩和门槛，`summary.json` 保存完整的分组结果。`manifest.json`、`SHA256SUMS` 和逐场预测可用于独立复核。正式回放产物发布后在此附归档位置、哈希和实跑耗时。
 
 [T142 任务单](../../docs/tasks/T142-goal-pricing-model-v1-offline-replay.md) · [T126 PR](https://github.com/qw5563680/FOOTBALL/pull/330)

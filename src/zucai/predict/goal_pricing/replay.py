@@ -30,8 +30,9 @@ from zucai.predict.goal_pricing.model import fit, fit_earned_goals, prepare
 from zucai.predict.goal_pricing.selection import select_parameters
 
 LOG = logging.getLogger(__name__)
-SELECTION_START = "2025-08-01T00:00Z"
-HOLDOUT_START = "2026-07-01T00:00Z"
+# Task sheet dates are Beijing days. Model fits still use UTC week cutoffs.
+SELECTION_START = "2025-08-01T00:00+08:00"
+HOLDOUT_START = "2026-07-01T00:00+08:00"
 AUDIT_SEED = 142
 AUDIT_SIZE = 200
 SCORE_LABELS = tuple(crs([[1.0]]))

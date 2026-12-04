@@ -20,6 +20,13 @@ WINDOWS = dict(
 )
 
 
+def test_default_windows_follow_beijing_days_and_folds_use_utc():
+    assert replay.utc(replay.SELECTION_START).isoformat() == "2025-07-31T16:00:00+00:00"
+    boundary = replay.utc(replay.HOLDOUT_START)
+    assert boundary.isoformat() == "2026-06-30T16:00:00+00:00"
+    assert replay.fold_cutoff(boundary, "weekly").isoformat() == "2026-06-28T23:59:59.999999+00:00"
+
+
 def test_replay_freezes_selection_before_holdout_and_reproduces_archive_bytes(
     training_db, tmp_path, monkeypatch
 ):
