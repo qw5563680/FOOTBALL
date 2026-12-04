@@ -173,7 +173,10 @@ def train(
     parameters = resolve_parameters(
         league, as_of=cutoff, params_file=params_file, half_life_days=half_life_days
     )
-    training = games.loc[availability_sources(games) != "assumed"] if strict_availability else games
+    training = games
+    if strict_availability:
+        training = games.loc[availability_sources(games) != "assumed"].copy()
+        training.attrs["strict_availability"] = True
     calibrate = parameters["draw_calibration"] if draw_calibration is None else draw_calibration
     parameters["draw_calibration"] = calibrate
     parameters["draw_calibration_source"] = (

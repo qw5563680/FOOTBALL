@@ -1018,6 +1018,13 @@ T05 在单一联赛和来源内封装 `penaltyblog==1.13.1` 的 Dixon–Coles �
 后训练模型，并在同一 JSON 的 `backtest` / `strict_backtest` 中并列提供两种回测。
 模型文件和预测元数据保存实际训练样本的 `availability_basis` 与 `assumed_training_share`。
 
+T126 在历史截点读取赛果时，竞彩 `captured` 赛果已有 `fd:` 同场编号且原可知时间比开球晚超过 48 小时，
+可以沿用 FD 的开球后 3 小时口径。推定时刻须早于截点，来源记 `assumed`。截点晚于原可知时间后，
+沿用原时间和来源。无 FD 同场编号的赛果沿用原采集时间。数据库记录不变。严格模式仍排除这些推定值，
+手工指定 `--replay-known-after` 仍执行 T11 的重放口径。
+有训练或成功评估用到这类推定赛果时，回测报告 `restored_fd_result_availability` 按比赛编号去重，
+列出还原场数和北京时间开球月份。假定占比依旧按实际训练样本和成功评估样本计算。
+
 T11 的 `train --replay-known-after 3h` 默认关闭，与 `--strict-availability` 互斥。`read_history`
 在读出后仅对 `captured/published` 且 `available_utc - kickoff_utc > 延时` 的行创建内存重放副本，
 将可知时间设为开球加延时，来源标为 `replayed`，并通过 `attrs["replay_delay"]` 保存延时。

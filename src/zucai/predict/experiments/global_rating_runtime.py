@@ -8,6 +8,10 @@ from sqlalchemy.orm import Session
 
 from zucai.db import get_engine
 from zucai.models import Match, Result, Team
+from zucai.predict.availability import (
+    fd_counterpart_replay_time,
+    restore_fd_counterpart_availability,
+)
 from zucai.predict.backtest import read_archive_evidence, read_history
 from zucai.predict.base import utc
 from zucai.predict.dixon_coles import InsufficientHistory
@@ -27,29 +31,43 @@ SELECTION_SHA256 = "aa7bdaa5b154d469d91475512222537e12c6deecda25ddac1c83e568088a
 
 
 @contextmanager
-def score_session(database, end):
+def score_session(database, end, *, restore_fd_availability=False):
     """Hide unavailable labels even from eager result-source validation."""
     upper = utc(end).to_pydatetime()
 
-    def could_know(available, kickoff):
+    def could_know(available, kickoff, source, counterpart_id, available_source):
         if available is None:
             return False
-        return datetime.fromisoformat(kickoff) < datetime.fromisoformat(available) < upper
+        if datetime.fromisoformat(kickoff) < datetime.fromisoformat(available) < upper:
+            return True
+        if not restore_fd_availability or source != "jc":
+            return False
+        assumed = fd_counterpart_replay_time(
+            source=source,
+            counterpart_id=counterpart_id,
+            available_source=available_source,
+            kickoff_utc=kickoff,
+            available_utc=available,
+        )
+        return assumed is not None and assumed < upper
 
     engine = get_engine(database)
     try:
         with engine.connect() as connection:
             connection.connection.driver_connection.create_function(
-                "t100_could_know", 2, could_know
+                "t100_could_know", 5, could_know
             )
             connection.exec_driver_sql("""
                 CREATE TEMP VIEW results AS
                 SELECT result.* FROM main.results AS result
                 JOIN main.matches AS match ON match.match_id = result.match_id
-                WHERE t100_could_know(result.available_utc, match.kickoff_utc)
+                WHERE t100_could_know(result.available_utc, match.kickoff_utc, match.source,
+                                     match.counterpart_id, result.available_source)
             """)
             connection.exec_driver_sql("PRAGMA query_only=ON")
-            with Session(bind=connection) as session:
+            with Session(
+                bind=connection, info={"restore_fd_availability": restore_fd_availability}
+            ) as session:
                 yield session
     finally:
         engine.dispose()
@@ -66,7 +84,10 @@ def rating_history(session, cutoff, leagues, failures, *, archive_evidence):
                 source_selection="cutoff",
                 archive_evidence=archive_evidence,
             )
-            known = source_eligible_history(games)["available_utc"]
+            eligible_source = source_eligible_history(games)
+            if session.info.get("restore_fd_availability"):
+                eligible_source = restore_fd_counterpart_availability(eligible_source, cutoff)
+            known = eligible_source["available_utc"]
             training = select_training_history(games.loc[known.index[known < cutoff]], cutoff)
         except InsufficientHistory:
             continue
