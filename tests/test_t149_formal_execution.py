@@ -48,6 +48,7 @@ def test_real_technical_worker_then_published_legacy_and_revert(
     tmp_path,
     monkeypatch,
 ):
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     archive, params = scheduled_archive
     state = tmp_path / "production-state"
     release = LocalRelease(tmp_path / "release")
@@ -177,6 +178,7 @@ def test_whole_batch_falls_back_after_formal_worker_failure(
     from zucai.cloud_feeds import digest
     from zucai.stats_archive import ROWS_MANIFEST
 
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     archive, params = scheduled_archive
     release = LocalRelease(tmp_path / "release")
     _add_release_technical_rows(archive, tmp_path, release)
