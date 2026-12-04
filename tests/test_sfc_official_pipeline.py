@@ -109,7 +109,7 @@ def test_26171_root_selects_26169_and_archives_verification(tmp_path, monkeypatc
     }
     assert on_sale == {"26169", "26170", "26171"}
     check = _state(archive, "26171")["official_verification"]
-    assert check["status"] == "pending"  # e.g. 伯恩茅 vs 伯恩茅斯, no approved mapping
+    assert check["status"] == "pending"  # e.g. 塞尔塔 vs 维戈塞尔塔, no approved mapping
     assert set(check["compared_fields"]) == {"issue_no", "sale_end_utc", "seq", "home", "away"}
     assert check["official"]["source_url"] == WENZHOU
     assert (
@@ -118,9 +118,11 @@ def test_26171_root_selects_26169_and_archives_verification(tmp_path, monkeypatc
     )
     assert len(check["official"]["fixtures"]) == 14
     assert any(
-        d["field"] == "away" and d["seq"] == 1 and d["status"] == "pending"
+        d["field"] == "home" and d["seq"] == 1 and d["status"] == "pending"
         for d in check["differences"]
     )
+    # 伯恩茅 -> 伯恩茅斯 was approved for 26178, so that side no longer differs.
+    assert all((d["seq"], d["field"]) != (1, "away") for d in check["differences"])
     assert all(d["field"] != "sale_end_utc" for d in check["differences"])
     assert "待核" in rendered
 
