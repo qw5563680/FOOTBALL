@@ -34,7 +34,7 @@ def test_only_authorized_actions_can_collect(monkeypatch, mode, event, actions):
     [
         ["--max-requests", "7001"],
         ["--endpoints", "odds"],
-        ["--leagues", "1"],
+        ["--leagues", "999999"],
         ["--seasons", "2021"],
         ["--run-id", "../invalid"],
     ],

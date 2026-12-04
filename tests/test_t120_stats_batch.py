@@ -25,6 +25,21 @@ TODAY = NOW + timedelta(hours=9)
 CAP = 5
 
 
+@pytest.fixture(autouse=True)
+def legacy_injury_catalogue(monkeypatch):
+    """The T120 fixture only has injury responses for its original two leagues."""
+    from zucai import stats_scope
+
+    supports = stats_scope.catalogue_supports
+
+    def legacy_supports(league_id, season, endpoint):
+        if endpoint == "injuries" and league_id not in INJURY_LEAGUES:
+            return None
+        return supports(league_id, season, endpoint)
+
+    monkeypatch.setattr(stats_scope, "catalogue_supports", legacy_supports)
+
+
 @pytest.fixture
 def backlog(batch):
     database, archive, _, _ = batch

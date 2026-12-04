@@ -1,0 +1,99 @@
+name: Football technical data tail
+on:
+  workflow_run:
+    workflows: [Football cloud feeds]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  admission:
+    if: ${{ github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      allowed: ${{ steps.admission.outputs.allowed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Check the completed daily chain and queue
+        id: admission
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: PYTHONPATH=src python3 -m zucai.stats_tail admit
+
+  collect:
+    needs: admission
+    if: ${{ needs.admission.outputs.allowed == 'true' }}
+    concurrency:
+      group: write-football-feed-data
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 270
+    permissions:
+      actions: read
+      contents: write
+    env:
+      WORK_DIR: work-stats-tail-${{ github.run_id }}-${{ github.run_attempt }}
+      ZUCAI_APIF_DAILY_CAP: ${{ vars.ZUCAI_APIF_DAILY_CAP }}
+      ZUCAI_GITHUB_RESERVE: '25'
+      ZUCAI_OPERATION: stats-tail
+    steps:
+      - name: Start the backfill clock and GitHub API budget
+        run: |
+          started=$(date -u +%s)
+          printf 'ZUCAI_STATS_TAIL_STARTED=%s\n' "$started" >> "$GITHUB_ENV"
+          printf 'ZUCAI_GITHUB_DEADLINE=%s\n' "$((started + 265 * 60))" >> "$GITHUB_ENV"
+          printf 'ZUCAI_GITHUB_USAGE_FILE=%s/zucai-github-api-%s-%s-%s.jsonl\n' \
+            "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_JOB" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: data/football-feeds
+          path: cloud-data
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install project for technical data backfill
+        run: python -m pip install -e ./app
+      - name: Continue historical technical data after the digest
+        id: stats_tail
+        env:
+          API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$WORK_DIR"
+          cd "$WORK_DIR"
+          python -m zucai.cloud_stats tail --archive ../cloud-data --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Publish verified technical records and cursor
+        if: ${{ !cancelled() && (steps.stats_tail.outcome == 'success' || steps.stats_tail.outcome == 'failure') }}
+        working-directory: cloud-data
+        run: bash ../app/scripts/publish-football-feeds.sh
+      - name: Keep technical originals and Release assets even on failure
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: stats-tail-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.WORK_DIR }}/data/raw
+            ${{ env.WORK_DIR }}/data/state
+            ${{ env.WORK_DIR }}/data/stats_assets
+          retention-days: 90
+          if-no-files-found: ignore
+      - name: Summarize GitHub API calls
+        if: ${{ always() }}
+        continue-on-error: true
+        run: |
+          if [[ -s "${ZUCAI_GITHUB_USAGE_FILE:-}" ]]; then
+            python -m zucai.github_api summary
+          fi

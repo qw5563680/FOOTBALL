@@ -7,6 +7,7 @@ import responses
 from test_stats_batch import batch as batch
 from test_stats_batch import register
 from test_t120_stats_batch import TODAY, _calls, _register_injuries, _run
+from test_t120_stats_batch import legacy_injury_catalogue as legacy_injury_catalogue
 from zucai.daily_digest import generate
 from zucai.stats_schedule import plan
 

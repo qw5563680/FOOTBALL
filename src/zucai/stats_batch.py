@@ -6,6 +6,7 @@ import logging
 import os
 import shutil
 import sqlite3
+from collections import Counter
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,7 +19,6 @@ from zucai.sources.football_data import CONFIG_ROOT, FootballDataCoUk
 from zucai.sources.sporttery import BEIJING
 from zucai.stats_client import (
     DETAILS,
-    INJURY_LEAGUES,
     LineupWindowMissed,
     StatsClient,
     StatsStopped,
@@ -42,7 +42,8 @@ from zucai.stats_schedule import (
     unsupported,
     write_daily_summary,
 )
-from zucai.stats_storage import ingest_apif, ingest_fd, link_archive
+from zucai.stats_storage import ingest_apif, ingest_fd, link_archive, write_audit
+from zucai.stats_tail import TailPaused
 
 LOG = logging.getLogger(__name__)
 
@@ -115,12 +116,20 @@ def _adopt(database, staged, archive, feed, meta, old, backups):
 
 def _batch_collection(original, report, *, fd_only):
     collection = original.get("collection", {})
+    if report["mode"] == "tail":
+        previous = collection.get("stats_tail", {}).get("requests_by_beijing_day", {})
+        counts = Counter(previous)
+        counts.update(report["requests_by_beijing_day"])
+        record = {key: value for key, value in report.items() if key != "status"}
+        record["tail_status"] = report["status"]
+        record["requests_by_beijing_day"] = dict(sorted(counts.items())[-8:])
+        return {**collection, "stats_tail": record}
     if fd_only:
         # The same workflow can run an FD-only batch after the APIF batch.
         previous = collection.get("stats", {})
         carried = {
             key: previous[key]
-            for key in ("daily_injuries", "daily_statistics")
+            for key in ("daily_injuries", "daily_statistics", "stats_progress")
             if isinstance(previous, dict) and key in previous
         }
         report = {**carried, **report}
@@ -137,7 +146,8 @@ def _quota_only(database, archive, original, report, *, fd_only):
         _atomic_write(target, quota.read_bytes())
         original["files"][key] = hashlib.sha256(target.read_bytes()).hexdigest()
     original["collection"] = _batch_collection(original, report, fd_only=fd_only)
-    original["collection_status"] = "partial"
+    if report["mode"] != "tail":
+        original["collection_status"] = "partial"
     save_json(archive / MANIFEST, original)
 
 
@@ -150,12 +160,17 @@ def collect_batch(
     run_id,
     now,
     daily=False,
+    phase=None,
+    tail_budget=None,
     resume=True,
     max_requests=7000,
     client_factory=StatsClient,
     fd_factory=FootballDataCoUk,
 ):
     database, archive = Path(database), Path(archive)
+    tail = phase == "tail"
+    if tail and (not daily or tail_budget is None):
+        raise ValueError("历史补采需要独立的停止策略")
     original = archive_info(archive)
     tag = "stats-raw-" + now.strftime("%Y%m")
     quota_path = database.parent / "state/api_football_quota.json"
@@ -169,7 +184,7 @@ def collect_batch(
         errors=[],
         run_id=run_id,
         observed_utc=now.isoformat(),
-        mode="daily" if daily else "backfill",
+        mode="tail" if tail else "daily" if daily else "backfill",
         resume=resume,
     )
     fd_only = daily and selection["endpoints"] == ["fd"]
@@ -178,14 +193,14 @@ def collect_batch(
         daily_injuries = report["daily_injuries"] = dict(
             **observed,
             date_beijing=now.astimezone(BEIJING).date().isoformat(),
-            planned=len(INJURY_LEAGUES.intersection(selection["leagues"])),
+            planned=0,
             ingested=0,
             requests=0,
             reason_codes=[],
         )
     else:
         daily_injuries = None
-    if daily and set(DETAILS).intersection(selection["endpoints"]):
+    if daily and not tail and set(DETAILS).intersection(selection["endpoints"]):
         report["daily_statistics"] = dict(**observed, requests=0, reason_codes=[])
     with TemporaryDirectory(prefix="stats-stage-", dir=database.parent.parent) as temp:
         root = Path(temp)
@@ -202,6 +217,18 @@ def collect_batch(
         source = client_factory(
             store=RawStore(raw_root), quota_path=quota_path, max_requests=max_requests
         )
+        tail_requests = Counter()
+        if tail:
+            report["requests_by_beijing_day"] = tail_requests
+
+            def tail_checkpoint(stamp):
+                reason = tail_budget.check(
+                    stamp, source.request_count, source.quota.describe()["remaining_quota"]
+                )
+                if reason:
+                    raise TailPaused(reason)
+
+            source.batch_preflight = tail_checkpoint
         stopped = None
         complete_xg = set()
         injuries = []
@@ -261,6 +288,7 @@ def collect_batch(
                 endpoint in ("statistics", "events", "lineups", "players")
                 and item["phase"] != "pregame"
                 and context["fixture"]["status"]["short"] not in {"FT", "AET", "PEN"}
+                and not context.get("direct")
             ):
                 record(cursor, item, "error", now, reason="完赛 fixture 状态尚未取得，不推断 FT")
                 add_issue(report, item["provider"], endpoint, "FIXTURE_NOT_FINISHED")
@@ -268,6 +296,8 @@ def collect_batch(
             count, page_count = source.request_count, len(source.pages)
             path, metadata = None, {}
             try:
+                if tail:
+                    tail_checkpoint(source.now())
                 if endpoint == "fd":
                     fd = fd_factory(store=RawStore(raw_root))
                     try:
@@ -314,6 +344,11 @@ def collect_batch(
                     resource = name if endpoint in {"index", "injuries"} else "fixtures/" + name
                     parsed = parse_response(path.read_bytes(), resource, parameters)
                     doc = json.loads(path.read_bytes())
+                    response_empty = (
+                        parsed["results"] == 0
+                        if endpoint in DETAILS and parsed["outcome"] in {"ok", "empty"}
+                        else None
+                    )
                     if parsed["outcome"] == "error":
                         if isinstance(doc.get("errors"), dict) and set(doc["errors"]) & {
                             "plan",
@@ -357,6 +392,7 @@ def collect_batch(
                             endpoint=endpoint,
                             raw_location=location(path),
                             daily=daily,
+                            **({"direct_context": context} if context.get("direct") else {}),
                         )
                         if result.get("rejected"):
                             parsed.update(
@@ -390,7 +426,7 @@ def collect_batch(
                             endpoint,
                             "XG_MISSING" if parsed["reason"] == "XG_MISSING" else "RESPONSE_EMPTY",
                         )
-                    record(
+                    entry = record(
                         cursor,
                         item,
                         parsed["outcome"],
@@ -402,14 +438,36 @@ def collect_batch(
                         raw_sha256=metadata["sha256"],
                         raw_location=location(path),
                         rejected_rows=result.get("rejected", 0),
+                        response_empty=response_empty,
                     )
+                    if entry and entry.get("circuit_opened"):
+                        write_audit(
+                            state / "audit/stats_ingest_audit.csv",
+                            [
+                                dict(
+                                    endpoint=endpoint,
+                                    provider_fixture_id=item["fixture_id"],
+                                    league=item["league"],
+                                    season=item["season"],
+                                    outcome="circuit_open",
+                                    reason="实测为空",
+                                    captured_utc=metadata["fetched_at_utc"],
+                                    raw_sha256=metadata["sha256"],
+                                    raw_location=location(path),
+                                )
+                            ],
+                        )
                 report["inserted"] += result.get("inserted", 0)
                 report["linked_existing"] += result.get("linked", 0)
                 report["rejected_rows"] += result.get("rejected", 0)
             except LineupWindowMissed as exc:
                 record(cursor, item, "missed", source.now(), reason=str(exc))
+            except TailPaused as exc:
+                stopped = report["tail_stop"] = str(exc)
             except StatsStopped as exc:
                 stopped = reason_code(exc)
+                if tail:
+                    report["tail_stop"] = "rate_limited" if stopped == "RATE_LIMITED" else "quota"
                 report["status"] = "partial"
                 report["errors"].append(str(exc))
                 add_issue(report, item["provider"], endpoint, stopped)
@@ -462,6 +520,10 @@ def collect_batch(
                     endpoint,
                     reason_code(exc, "fd_raw" if endpoint == "fd" else "collection"),
                 )
+            finally:
+                if tail and source.request_count > count:
+                    day = source.now().astimezone(BEIJING).date().isoformat()
+                    tail_requests[day] += source.request_count - count
 
         def collect_injuries(items):
             started = source.request_count
@@ -476,7 +538,6 @@ def collect_batch(
             return sum(
                 cursor["records"].get(item["key"], {}).get("outcome") in {"ok", "empty"}
                 for item in injuries
-                if item["league_id"] in INJURY_LEAGUES
             )
 
         def update_daily_report(failure=None):
@@ -508,6 +569,9 @@ def collect_batch(
                     dict(item, key=f"{item['key']}:{day}", phase="daily")
                     for item in injury_units(selection, now=now)
                 ]
+                daily_injuries["planned"] = sum(
+                    unsupported(item, {"unsupported": {}}) is None for item in injuries
+                )
                 prior_ingested = ingested_injuries()
             stage = "restore_rows"
             if original.get("technical_data", {}).get("version") in (2, 3):
@@ -530,7 +594,7 @@ def collect_batch(
                         record(cursor, item, "pending", now, reason="XG_MISSING")
             stage = "collection"
             report["identity"] = reconcile_fd_aliases(staged, run_id)
-            if daily:
+            if daily and not tail:
                 from zucai.stats_captured_fd import ingest_captured_files
 
                 stage = "fd_raw"
@@ -550,14 +614,23 @@ def collect_batch(
                 ):
                     handle(item)
             stage = "context_refresh"
-            report["context_updates"] = refresh_context(staged, raw_root, location)
+            report["context_updates"] = 0 if tail else refresh_context(staged, raw_root, location)
             stage = "collection"
-            if daily_injuries is not None:
+            injuries_waiting = daily_injuries is not None and phase == "recent"
+            if daily_injuries is not None and not injuries_waiting:
                 collect_injuries(injuries)
             injury_stop = stopped if daily else None
             for item, context in resume_units(
-                match_units(staged, selection, now, daily=daily), cursor, resume, daily=daily
+                match_units(staged, selection, now, daily=daily, phase=phase),
+                cursor,
+                resume,
+                daily=daily,
+                fixture_ordered=daily,
             ):
+                if injuries_waiting and item["phase"] != "pregame":
+                    injuries_waiting = False
+                    collect_injuries(injuries)
+                    injury_stop = stopped
                 if (
                     injury_stop
                     and context
@@ -572,11 +645,21 @@ def collect_batch(
                     add_issue(report, item["provider"], item["endpoint"], injury_stop)
                     break
                 handle(item, context)
+                if tail and stopped:
+                    break
+            if injuries_waiting:
+                collect_injuries(injuries)
             if not daily:
                 collect_injuries(injury_units(selection))
             report["requests"] = source.request_count
             update_daily_report()
             report["remaining_quota"] = source.quota.describe()["remaining_quota"]
+            if tail:
+                report["observed_utc"] = source.now().isoformat()
+            if phase is not None:
+                from zucai.stats_progress import progress
+
+                report["stats_progress"] = progress(staged, selection, cursor, source.now())
             source.session.close()
             if not daily and any(row["outcome"] == "error" for row in cursor["records"].values()):
                 report["status"] = "partial"
@@ -662,6 +745,9 @@ def collect_batch(
                 archive_failed=True,
                 errors=["技术归档失败，该批数据库/游标未提交：" + failure_reason(exc)],
             )
+            if tail:
+                report.update(tail_stop="archive_failed", observed_utc=source.now().isoformat())
+            report.pop("stats_progress", None)
             update_daily_report(failure=code)
             _quota_only(database, archive, original, report, fd_only=fd_only)
             write_daily_summary(report)

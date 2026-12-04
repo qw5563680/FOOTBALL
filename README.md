@@ -265,7 +265,7 @@ python -m zucai.cloud_predict experiments --archive ../cloud-experiments --run-i
 python -m zucai.cloud_predict experiment-unavailable --archive ../cloud-data --run-id manual-1 --production-state ../work-predict/production-state --reason experiment_timeout
 python -m zucai.cloud_feeds backfill --archive ../cloud-data --run-id history-1  # 全新隔离目录，一次性回填
 python -m zucai.cloud_stats backfill --archive ../cloud-data --run-id stats-1 --endpoints index,fd,statistics --leagues 39 --seasons 2025 --max-requests 7000 --resume  # 仅审查者在 Actions
-python -m zucai.cloud_stats daily --archive ../cloud-data --run-id stats-daily-1 --max-requests 300  # 复用晚班已恢复数据库和 fixtures 原件
+python -m zucai.cloud_stats daily --archive ../cloud-data --run-id stats-daily-1 --max-requests 300 --phase recent  # Actions 预测前只采近期
 python -m zucai.cloud_feeds backfill --archive ../cloud-data --run-id cups-cl-1 --source fdorg --leagues CL --from 2023 --to 2026
 python -m zucai.cloud_feeds backfill --archive ../cloud-data --run-id cups-el-ecl-1 --source apif --leagues 3,848 --from 2025 --to 2026
 python -m zucai.cloud_feeds probe --probe-kind stats --archive ../cloud-data --run-id stats-1 --source apif --leagues 3,848 --seasons 2024 --per-scope 2  # 仅审查者在 Actions 探测技术数据，不入库
@@ -448,28 +448,39 @@ API 单源、单窗口或单日期失败时继续其他采集并标记 `partial`
 数据库、归档校验和写回冲突仍使对应 job 失败。安全检查通过的原始响应和审计状态作为 Actions artifact 保留 90 天，
 可见性继承仓库权限；工作流不会将原始响应提交到 main。
 
-T32 技术数据通过审查者手动 `operation=stats-backfill` 接入，未新增 cron 或权限。
+审查者仍可通过手动 `operation=stats-backfill` 回填技术数据。
 默认 `endpoints=index,fd,statistics,events,lineups,players,injuries`，`max_requests=7000`、`resume=true`；
 `leagues` 可选 API 联赛 ID 或 fd 九主联赛代码，`seasons` 使用 2022 起供应商起始年（如 `2025`、`2022-2025`）。
 日职改制后按供应商结束年记季；默认范围包含已开始的 2027 季，显式 `seasons=2026` 不扩展。
 `resume=true` 在每个端点内先续跑已记录的未完成单元；`resume=false` 按所选范围重新枚举。
 两者都保留成功回执、空响应补抓间隔与 unsupported 记录，不提供清空历史或强制重复请求。
 索引覆盖七桥接联赛＋欧冠 2，每季 fixtures 一页；fd 仅九个主联赛季文件，免费且不使用 API key。
-接入顺序 statistics → events → lineups → players；xG 窗口自 2024 季起，injuries 仅英超、西甲、意甲、
-德甲、法甲、荷甲、丹超、瑞超、挪超、美职、澳超 11 联赛。首次验收顺序为 index → fd → 英超 2025 statistics。
-普通 `apis` 早晚班和手动 `daily` 在同一工作目录执行技术采集，每班最多 300 次。
-先请求当日 11 个伤停联赛的当前赛季页，已采页按北京日期的游标跳过，再用剩余额度补采逐场统计。
-运行摘要和日报顶部单独显示伤停已采页数及统计补采状态。历史回填保持先逐场统计、后伤停的顺序。
-每日技术采集复用已有 fixtures 原件刷新索引，普通赛程和 status 请求沿用现有采集。
-昨日完赛数据与开球前 60–30 分钟在售比赛的阵容依游标尝试。
-错过窗口记缺失，不补造赛前数据。技术归档失败不会阻断普通 feeds 的发布。
+手动回填沿用按端点采集的顺序 `statistics → events → lineups → players`，之后再处理伤停。
+T139 的逐场请求覆盖 [登记表](data/league_map.json) 中已导入赛程或赛果的接口赛事，原有 19 个赛事沿用既有口径。
+[赛季覆盖表](data/api_football/README.md) 用已归档目录生成。新增范围按赛季跳过目录明确不提供的端点，既有实测拒采规则优先。
+原 xG 缺失补采继续使用既有赛事范围和 2024 季起的窗口。
+伤停沿用原 11 个赛事，并纳入覆盖表明确提供的登记赛事。伤停仍按供应商赛季页请求，用北京时间日游标避免重复。
+
+预测前的 `daily --phase recent` 每班最多请求 300 次。逐场请求先处理开球前 60–30 分钟的在售首发，
+再按开球时间从近到远为最近三日窗口内已完场的比赛采集四个端点。较早的完场比赛留给独立的
+`Football technical data tail` 工作流。只有定时班或手动整条每日链的日报任务实际执行后才考虑启动补采。
+补采复用 `write-football-feed-data` 排队组和历史回填的归档方式，按开球从近到远逐场续采。
+
+补采在距下一定时班 20 分钟、已跑满 240 分钟、当天剩余不到 1,000 次、第 50 次请求及以后每 50 次检查发现有数据写入排队，
+或遇到现有限流和配额停止条件时收尾。任务上限为 270 分钟。正常停下时已完成的原件、游标和审计可供续采。
+同一赛事、同一赛季、同一端点连续 10 场收到空响应后记为「实测为空」，中间有非空数据则重新计数。
+日报顶部的补采进度按有效队列及已入库资料列出四项场数。本赛季可请求项完成后显示更早历史，有记录时列出昨日请求量及上次提前结束原因。
+
+首发或球员统计中缺少正整数供应商编号时只跳过该球员，记下姓名、号码和首发或替补身份。其他阵容结构错误仍整页拒收。
+已有索引时沿用核验索引。无索引的已完场 API-Football 比赛须能核实赛事、赛季及两侧编号，统计时段保留 `unknown`。
+错过赛前窗口只记缺失。补采的结果由独立工作流记录，已经结束的每日链状态和日报保留。
 
 技术请求间隔至少 1.0 秒，分钟响应头 remaining ≤ 20 等待下分钟，429 立即停止本批；
 历史批次除 reserve=10 外再预留日常 300 次，日常预算上限 300，历史单 run 上限 7000。
-**原有普通赛程与 status 的 6.1 秒间隔不变。** 空响应首抓后最多再补两次，每次间隔至少 7 天；
-unsupported 不重试，网络失败计配额且本轮不重试，HTTP 200 + errors 计失败。
+**原有普通赛程与 status 的 6.1 秒间隔不变。** 手动回填的空响应首抓后最多再补两次，每次间隔至少 7 天。
+每日模式的完场空响应可在后续班次按原游标补抓。unsupported 不重试，网络失败计配额且本轮不重试，HTTP 200 + errors 计失败。
 覆盖率按联赛 / 供应商赛季 / 端点 / 阶段保存应取、已取、有效、空值、失败、未支持；
-逐场分母是已链接比赛，index/fd 单位为页/文件；null 字段保留 null，不补 0。
+逐场分母是可核实的索引场次及接口已完场场次，按场次编号去重。index/fd 单位为页或文件。null 字段保留 null，不补 0。
 index 页和 fd 文件成功解析后记 ok，拒绝行写审计并单列 `rejected_rows`，不算整页失败、不因拒绝行在 resume 时重复请求；真正响应错误、解析失败或 HTTP 错误仍记失败。
 摘要只在异常节照录 `state/stats_coverage.json` 的冻结数字与观测 UTC。
 
