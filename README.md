@@ -110,7 +110,7 @@ python -m zucai.predict.experiments.shots_replay --db work/feeds.db \
 
 由 DeepSeek 审查者在 `main` 的 Football cloud feeds 手动试跑。选择 `operation=web-research`，在
 `options` 填 `{"mode":"facts","max_matches":10,"facts_max_cost":"0.30"}`。单批最多 10 场，实际可用额度受
-仓库 `data/web_facts.json` 的累计试跑上限约束。每日默认关闭。冻结资料仅供「赛前缺阵一览」和质量统计，
+仓库 `data/web_facts.json` 的累计试跑上限约束。每日开关在三项门槛通过后于 2026-12-04 打开。冻结资料仅供「赛前缺阵一览」和质量统计，
 首发保留来源原句。完整路径和验收门槛见[架构说明](docs/ARCHITECTURE.md#t109-赛前联网事实)。
 
 ### 赛前联网取数后运行球队模型（开发验证）
