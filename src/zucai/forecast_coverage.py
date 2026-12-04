@@ -15,6 +15,12 @@ from zucai.digest_context import (
     skip_is_evidence,
 )
 from zucai.forecast_archive import _path, _read
+from zucai.formal_model import (
+    GOAL_PRICING,
+    formal_row_context,
+    frozen_formal_model,
+    matches_formal_prediction,
+)
 from zucai.models import Match, Result, SfcIssue, Team
 from zucai.predict.pooled import POOL
 from zucai.report.sfc import _unmapped_reason
@@ -144,7 +150,7 @@ def _formal(candidates, identity, kickoff, generated, scope):
             for row in candidates
             if row.get("status") == "predicted"
             and row.get("mode") == "prematch"
-            and row.get("model_name") == "dixon-coles"
+            and matches_formal_prediction(row, row)
             and (scope != "jc" or not row.get("sfc_only"))
             and all(row.get(key) == identity[key] for key in ("source", "league", "home", "away"))
             and row.get("published_utc")
@@ -301,6 +307,9 @@ def _missing_reason(session, row, match, identity, skipped, exclusion, configure
 
 
 def _pool_label(row, forecast):
+    if forecast.get("formal_model") == GOAL_PRICING:
+        row["p2_label"] = "实验"
+        return
     pool_name = (forecast.get("model_definition") or {}).get("league")
     if (
         pool_name
@@ -366,20 +375,39 @@ def _row(
         row["formal_kickoff_utc"] = formal["kickoff_utc"]
         _pool_label(row, formal)
         return row
-    exclusion = next(
-        (p["reason"] for p in rows if p.get("status") == "excluded" and p.get("reason")), None
+    excluded = next(
+        (
+            p
+            for p in rows
+            if p.get("status") == "excluded"
+            and p.get("reason")
+            and (
+                p.get("formal_model") != GOAL_PRICING
+                or (
+                    identity
+                    and all(
+                        p.get(key) == identity[key] for key in ("source", "league", "home", "away")
+                    )
+                    and _time(p.get("kickoff_utc")) == _time(identity["kickoff_utc"])
+                )
+            )
+        ),
+        {},
     )
-    row["reason"], row["action"] = _missing_reason(
-        session,
-        {**source, "league": league},
-        match,
-        identity,
-        skipped,
-        exclusion,
-        configured,
-        scope,
-        api,
-    )
+    if identity and excluded.get("formal_model") == GOAL_PRICING:
+        row["reason"], row["action"] = excluded["reason"], "模型维护人核对冻结批次的排除依据"
+    else:
+        row["reason"], row["action"] = _missing_reason(
+            session,
+            {**source, "league": league},
+            match,
+            identity,
+            skipped,
+            excluded.get("reason"),
+            configured,
+            scope,
+            api,
+        )
     if scope == "sfc" and not identity and row.get("league"):
         if candidate := _placeholder_candidate(session, source):
             row["reason"] += "；同联赛同开球候选有球队仍为占位编号"
@@ -492,6 +520,15 @@ def build_coverage(
     if generated < as_of:
         raise ValueError("覆盖清单的生成时间早于数据截点")
     candidates = defaultdict(list)
+    batches = list(batches)
+    formal = frozen_formal_model(batches[0] if batches else {})
+    if formal.name == GOAL_PRICING:
+        configured_leagues = {
+            league
+            for batch in batches
+            for model in batch["models"]
+            for league in model["prediction_leagues"]
+        }
     for batch in batches:
         day = batch.get("input", {}).get("kickoff_date_beijing")
         path = f"forecasts/{day}/{run_id}/forecast.json" if day else None
@@ -499,13 +536,15 @@ def build_coverage(
             candidates[row["match_id"]].append(
                 {
                     **row,
+                    **formal_row_context(batch),
                     **{k: batch[k] for k in ("mode", "generated_utc", "as_of_utc")},
                     "published_utc": batch["generated_utc"],
                     "forecast_path": path,
                 }
             )
     for row in previous_rows:
-        candidates[row["match_id"]].append(row)
+        if frozen_formal_model(row) == formal:
+            candidates[row["match_id"]].append(row)
     history = historical_baseline(session, as_of)
     api = _api_history(session, as_of, configured_leagues)
     skipped = {
@@ -633,7 +672,7 @@ def _validate_baseline(row, scope, document, group):
         raise ValueError("覆盖清单包含无效基准概率")
 
 
-def coverage_summary(document):
+def coverage_summary(document, *, formal_only=False):
     today, tomorrow = _sale_days(document["as_of_utc"])
     groups = [(f"14 场 {number} 期", rows) for number, rows in document["sfc"].items()] + [
         (f"竞彩{label}", document["jc"][day])
@@ -643,6 +682,11 @@ def coverage_summary(document):
     counts = []
     for label, rows in groups:
         formal = sum(row["formal"] for row in rows)
+        if formal_only:
+            counts.append(
+                f"{label}：正式预测 {formal}/{len(rows)}，未生成 {len(rows) - formal}/{len(rows)}"
+            )
+            continue
         baseline = sum(bool(row["baseline"]) for row in rows)
         missing = len(rows) - formal - baseline
         counts.append(
@@ -652,7 +696,9 @@ def coverage_summary(document):
     return "覆盖情况｜" + ("；".join(counts) if counts else "暂无可核对的赛程名单")
 
 
-def latest_coverage(archive, manifest, now, *, feed=None, publications=None, forecast_rows=()):
+def latest_coverage(
+    archive, manifest, now, *, feed=None, publications=None, forecast_rows=(), formal_model=None
+):
     """Report only an observed, published view and never use a newer run in a past digest."""
     now = instant(now)
     if publications is None:
@@ -661,14 +707,17 @@ def latest_coverage(archive, manifest, now, *, feed=None, publications=None, for
         publications = publication_times(archive, manifest)
     documents = []
     for run in (manifest or {}).get("runs", {}).values():
+        if formal_model is not None and frozen_formal_model(run) != formal_model:
+            continue
         name = run.get("coverage_path")
         published = _time(publications.get(name, {}).get("published_utc"))
         if published is not None and published <= now:
             doc = read_coverage(archive, run)
-            documents.append((instant(doc["generated_utc"]), published, name, doc))
+            documents.append((instant(doc["generated_utc"]), published, name, doc, run))
     if not documents:
         return None
-    _, published, name, document = max(documents, key=lambda item: item[:3])
+    _, published, name, document, selected_run = max(documents, key=lambda item: item[:3])
+    selected = frozen_formal_model(selected_run)
     allowed_days = _sale_days(now)
     document["coverage_as_of_utc"] = document["as_of_utc"]
     document["as_of_utc"] = now.isoformat()
@@ -691,7 +740,14 @@ def latest_coverage(archive, manifest, now, *, feed=None, publications=None, for
     }
     candidates = defaultdict(list)
     for row in forecast_rows:
-        candidates[row["match_id"]].append(row)
+        if frozen_formal_model(row) == selected:
+            candidates[row["match_id"]].append(row)
+    formal_paths = {
+        entry["path"] + "/forecast.json"
+        for run in manifest["runs"].values()
+        if selected.name == GOAL_PRICING and frozen_formal_model(run) == selected
+        for entry in run.get("forecasts", {}).values()
+    }
     for scope in ("jc", "sfc"):
         for group, rows in document[scope].items():
             for row in rows:
@@ -729,7 +785,13 @@ def latest_coverage(archive, manifest, now, *, feed=None, publications=None, for
                     path = row.get("formal_forecast_path")
                     sent = _time(publications.get(path, {}).get("published_utc"))
                     original = _time(row.get("formal_kickoff_utc")) or kickoff
-                    if not (sent and kickoff and sent <= now and sent < min(kickoff, original)):
+                    if not (
+                        sent
+                        and kickoff
+                        and sent <= now
+                        and sent < min(kickoff, original)
+                        and (selected.name != GOAL_PRICING or path in formal_paths)
+                    ):
                         alternative = _formal(
                             candidates.get(row["match_id"], ()),
                             row["identity"],

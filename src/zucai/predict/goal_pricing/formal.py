@@ -12,6 +12,7 @@ from time import perf_counter
 
 from sqlalchemy import inspect as inspect_sqlite
 
+from zucai.absences import record_formal_usage
 from zucai.models import Match, Odds
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing import MODEL_NAME, MODEL_VERSION, daily
@@ -254,7 +255,7 @@ def attach_formal_market(session, batch):
             row["market"] = market
 
 
-def _capture_absences(database, batches, run_id):
+def _capture_absences(database, batches, run_id, *, generated_utc=None):
     from zucai.absences import make_apif_document
     from zucai.parlay import archive as parlay_archive
 
@@ -262,7 +263,7 @@ def _capture_absences(database, batches, run_id):
         captures, catalogue = capture_views(database, batches, catalogue_scope=True)
     else:
         captures, catalogue = parlay_archive.capture_injuries(database, batches), {}
-    completed = datetime.now(UTC)
+    completed = generated_utc or datetime.now(UTC)
     return {
         batch["batch_id"]: make_apif_document(
             batch,
@@ -295,7 +296,9 @@ def compute_request(request, *, release=None):
     batches, run_id = request["batches"], request["run_id"]
     absences = request.get("absences")
     if _supports_absences() and absences is None:
-        absences = _capture_absences(database, batches, run_id)
+        absences = _capture_absences(
+            database, batches, run_id, generated_utc=request.get("generated_utc")
+        )
     formal, documents = build_formal_batches(
         database,
         batches,
@@ -310,7 +313,11 @@ def compute_request(request, *, release=None):
     return {
         "formal_batches": formal,
         "goal_pricing_documents": documents,
-        "absences_documents": absences or {},
+        "absences_documents": {
+            batch_id: record_formal_usage(absences[batch_id], batch)
+            for batch_id, batch in formal.items()
+            if batch_id in (absences or {})
+        },
     }
 
 

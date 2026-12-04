@@ -4,12 +4,14 @@ import math
 from collections import defaultdict
 
 from zucai.cloud_feeds import digest
+from zucai.formal_model import DIXON_COLES
 from zucai.national_team_scope import NATIONS, SCOPE_VERSION
 from zucai.scoreboard.score import (
     instant,
     load_forecasts,
     prematch_rows,
     record_key,
+    score_matches_forecast,
     summarize_scores,
 )
 
@@ -59,6 +61,14 @@ def read_evidence(archive, as_of):
         return None
     forecasts = load_forecasts(archive, summary["as_of_utc"])
     latest = {r["match_id"]: r for r in prematch_rows(forecasts, summary["as_of_utc"])}
+    # The Dixon–Coles trainer can only use its own prospective promotion evidence.
+    scored = [
+        row
+        for row in scored
+        if row.get("model_name") == DIXON_COLES
+        and row["match_id"] in latest
+        and score_matches_forecast(row, latest[row["match_id"]])
+    ]
     active = [record_key(r["match_id"], r["batch_id"]) for r in latest.values()]
     probability = summarize_scores(scored, summary["as_of_utc"], active_keys=active)
     national = _national_evidence(scored, latest, summary["as_of_utc"])

@@ -33,9 +33,12 @@ def frozen_batch_path(forecast):
     )
 
 
-def load_frozen_batch(archive, forecast):
+def load_frozen_batch(archive, forecast, *, allow_unknown_odds_time=False):
     """Read the actual frozen model through the existing hash-checked batch reader."""
-    batch = load_batch(_path(Path(archive), frozen_batch_path(forecast)))
+    batch = load_batch(
+        _path(Path(archive), frozen_batch_path(forecast)),
+        allow_unknown_odds_time=allow_unknown_odds_time,
+    )
     frozen_formal_model(batch)
     return batch
 

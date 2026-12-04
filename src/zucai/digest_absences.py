@@ -13,6 +13,7 @@ from zucai.absences import (
     NOT_MENTIONED,
     OTHER_SIDE_LISTED,
     SIDES,
+    formal_used_roster,
     select_web_document,
     trusted,
     validate_apif_document,
@@ -20,6 +21,7 @@ from zucai.absences import (
 )
 from zucai.digest_display import BEIJING, _day, _instant, _match, _text
 from zucai.forecast_archive import _path
+from zucai.formal_model import GOAL_PRICING, frozen_formal_model
 
 LOG = logging.getLogger(__name__)
 _DEFAULT = object()
@@ -69,10 +71,9 @@ def _json_bytes(archive, path):
     return json.loads(content), hashlib.sha256(content).hexdigest()
 
 
-def _apif(archive, match, entry, publications, files, now, cache):
-    if entry is None:
+def _apif(archive, match, run, path, formal, publications, files, now, cache):
+    if path is None:
         return None
-    run, path = entry
     receipt = publications.get(path)
     if not receipt:
         return None
@@ -83,13 +84,23 @@ def _apif(archive, match, entry, publications, files, now, cache):
         cache_key = (path, match["batch_id"], match["as_of_utc"])
         if cache_key not in cache:
             document, sha = _json_bytes(archive, path)
-            batch = {k: match[k] for k in ("batch_id", "as_of_utc")}
+            batch = {k: match[k] for k in ("batch_id", "as_of_utc")} | formal.fields()
             if sha != files[path] or _instant(document["generated_utc"]) > published:
                 return None
             cache[cache_key] = validate_apif_document(document, batch, run), sha
         document, sha = cache[cache_key]
         item = document["matches"].get(match["match_id"])
-        return (item, path, sha) if item is not None else None
+        if item is None:
+            return None
+        primary = publications.get(match["forecast_path"], {})
+        # Older T148 files always said false. A shared publication identifies the original input.
+        original = item["model_used"]
+        if primary.get("commit") and receipt.get("commit"):
+            original = (primary["commit"], primary.get("ref")) == (
+                receipt["commit"],
+                receipt.get("ref"),
+            )
+        return item, path, sha, original
     except (OSError, TypeError, ValueError, KeyError, AttributeError, OverflowError):
         LOG.warning("接口缺阵冻结件无法读取")
         return None
@@ -203,7 +214,30 @@ def _sources(match, apif, web, uses_web):
     return " / ".join(sources) or "—"
 
 
-def _render_row(match, apif, web):
+def _model_note(formal, match, apif, web, original):
+    if formal.name != GOAL_PRICING:
+        return "未计入（正式模型不读伤停）"
+    if match.get("status") == "excluded":
+        return f"未计入（本场未生成正式预测：{_text(match['reason'])}）"
+    if formal.version != "t148-v1":
+        return "未计入（这个版本不带伤停）"
+    if original and formal_used_roster(formal, match, apif):
+        changes = []
+        for side in SIDES:
+            after = match["team_strengths"][f"{side}_expected_goals"]
+            before = after - match["absences"][side]["expected_goals_delta"]
+            changes.append(f"{before:.2f}→{after:.2f}")
+        return f"已计入：主队预期进球 {changes[0]}，客队 {changes[1]}"
+    if any(_listed(apif, side) for side in SIDES):
+        return "未计入（这份接口名单未用于本场正式预测）"
+    if any(_listed(web, side) for side in SIDES):
+        return "未计入（联网名单还没过对照门槛）"
+    if (match.get("absences") or {}).get("reason") == "没查到名单，未调整":
+        return "没查到名单，未调整"
+    return "未计入（缺少与本场正式预测对应的接口名单）"
+
+
+def _render_row(match, apif, web, model_note):
     numbers, names, uses_web = [], [], False
     for side in SIDES:
         use_web = not _listed(apif, side) and _listed(web, side)
@@ -217,7 +251,7 @@ def _render_row(match, apif, web):
     return (
         f"| {number} | {_match(match)} | {names[0]} | {names[1]} | "
         f"主 {numbers[0]} / 客 {numbers[1]} | {_sources(match, apif, web, uses_web)} | "
-        "未计入（正式模型不读伤停） |"
+        f"{model_note} |"
     )
 
 
@@ -234,7 +268,7 @@ def section(
     spillover=None,
     web_enabled_at=_DEFAULT,
 ):
-    """Render independently of models and return exact hashes of the evidence used."""
+    """Render the selected matches and return exact hashes of their roster evidence."""
     archive = Path(archive)
     now = _instant(now)
     enabled = (
@@ -244,22 +278,28 @@ def section(
     )
     manifest = manifest or {}
     entries = {
-        entry["path"] + "/forecast.json": (run_id, entry["absences_path"])
+        entry["path"] + "/forecast.json": (run_id, entry.get("absences_path"), run)
         for run_id, run in manifest.get("runs", {}).items()
         for entry in run["forecasts"].values()
-        if entry.get("absences_path")
     }
-    if not entries and enabled is None:
-        return [], {}
+    batches = tuple(batches)
+    parents = {path: batch for _, path, batch in batches}
     rows, cache, hashes, unavailable = [], {}, {}, Counter()
+    has_goal_rows = False
     api_n = web_n = 0
     for match in _match_rows(
         latest, batches, publications, kickoffs or {}, now, planned_days, spillover or {}
     ):
+        path = match["forecast_path"]
+        run_id, absence_path, run = entries.get(path, (None, None, {}))
+        formal = frozen_formal_model(parents.get(path, run))
+        has_goal_rows |= formal.name == GOAL_PRICING
         apif = _apif(
             archive,
             match,
-            entries.get(match["forecast_path"]),
+            run_id,
+            absence_path,
+            formal,
             publications,
             manifest.get("files", {}),
             now,
@@ -291,8 +331,9 @@ def section(
             unavailable[
                 "、".join(sorted(reasons)) or ("没有冻结名单" if not a and not w else "来源未提及")
             ] += 1
-        rows.append(_render_row(match, a, w))
-    if not hashes:
+        note = _model_note(formal, match, a, w, apif is not None and apif[3])
+        rows.append(_render_row(match, a, w, note))
+    if not hashes and not has_goal_rows:
         return [], {}
     n = sum(unavailable.values())
     details = "，".join(f"{key} {count} 场" for key, count in sorted(unavailable.items()))

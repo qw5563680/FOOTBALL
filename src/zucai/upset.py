@@ -1,6 +1,7 @@
 """Read-only upset diagnostics derived from one frozen team-model row."""
 
 from zucai.digest_display import _number
+from zucai.formal_model import DIXON_COLES, GOAL_PRICING, matches_formal_prediction
 from zucai.identity_pending import identity_pending
 from zucai.prediction_disclosure import uses_unknown_team_prior
 from zucai.report.render import OUTCOMES, _triplet
@@ -28,6 +29,10 @@ def _legacy_own_fixture(row):
 
 
 def _exclusion(row, sfc):
+    if row.get("model_name") not in (None, DIXON_COLES, GOAL_PRICING) or (
+        "formal_model" in row and not matches_formal_prediction(row, row)
+    ):
+        return "没有本批次正式模型概率"
     if row.get("kickoff_basis") == "placeholder":
         return "占位开球时间"
     mapping = row.get("mapping")

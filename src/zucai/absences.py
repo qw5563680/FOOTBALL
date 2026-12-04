@@ -10,6 +10,8 @@ from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from zucai.formal_model import frozen_formal_model, matches_formal_prediction
+
 LOG = logging.getLogger(__name__)
 _BEIJING = timezone(timedelta(hours=8))
 WEB_FACTS_CONFIG = Path(__file__).resolve().parents[2] / "data" / "web_facts.json"
@@ -443,6 +445,7 @@ def batch_match_ids(batch):
 def make_apif_document(
     batch, run_id, matches, *, generated_utc, default_reason="rows_restore_failed"
 ):
+    """Freeze the API page. Only the formal worker can attest to using this input."""
     output = {}
     for match_id in sorted(batch_match_ids(batch)):
         features = (matches or {}).get(match_id, {})
@@ -475,13 +478,57 @@ def make_apif_document(
     )
 
 
+def formal_used_roster(formal, prediction, roster):
+    """Match the selected T148 row's model inputs to both sides of this API page."""
+    if (
+        formal.version != "t148-v1"
+        or not prediction
+        or prediction.get("status") != "predicted"
+        or prediction["match_id"] != roster["match_id"]
+        or not matches_formal_prediction(prediction, formal.fields())
+    ):
+        return False
+    impact = prediction.get("absences")
+    if (
+        not impact
+        or impact["reason"] is not None
+        or not any(roster[side]["status"] == LISTED for side in SIDES)
+    ):
+        return False
+    return all(
+        impact[side]["missing_n"] == roster[side]["missing_n"]
+        and (
+            roster[side]["status"] != LISTED
+            or (
+                impact[side]["source"] == "captured"
+                and _instant(impact[side]["captured_utc"])
+                == _instant(roster["page"]["collected_utc"])
+            )
+        )
+        for side in SIDES
+    )
+
+
+def record_formal_usage(document, batch):
+    """Finalize the exact roster supplied to the formal calculation, before publication."""
+    formal = frozen_formal_model(batch)
+    rows = {row["match_id"]: row for row in batch["predictions"]}
+    return {
+        **document,
+        "matches": {
+            key: dict(roster, model_used=formal_used_roster(formal, rows.get(key), roster))
+            for key, roster in document["matches"].items()
+        },
+    }
+
+
 def _valid_apif_match(match_id, match, document):
     if (
         not _record_keys(match, APIF_MATCH)
         or match["match_id"] != match_id
         or match["status"] not in {"ok", UNAVAILABLE}
         or match["identity_path"] not in IDENTITY_PATHS
-        or match["model_used"] is not False
+        or type(match["model_used"]) is not bool
     ):
         return False
     page = match["page"]
@@ -539,7 +586,30 @@ def _valid_apif_match(match_id, match, document):
             or value["questionable_n"] != sum(row["status"] == "存疑" for row in records)
         ):
             return False
-    return (match["status"] == "ok") == any(match[side]["status"] != UNAVAILABLE for side in SIDES)
+    return (match["status"] == "ok") == any(
+        match[side]["status"] != UNAVAILABLE for side in SIDES
+    ) and (not match["model_used"] or any(match[side]["status"] == LISTED for side in SIDES))
+
+
+def _valid_formal_usage(matches, batch):
+    used = {key: roster for key, roster in matches.items() if roster["model_used"]}
+    if not used:
+        return True
+    if (
+        "formal_model" not in batch
+        and "models" not in batch
+        and all(row.keys() == {"match_id"} for row in batch.get("predictions", ()))
+    ):
+        # In CLI match-list mode there is no parent forecast to check. Only the counts are inputs.
+        return True
+    formal = frozen_formal_model(batch)
+    if formal.version != "t148-v1":
+        return False
+    if "predictions" not in batch:
+        # The digest validates the selected row separately after applying its display scope.
+        return True
+    rows = {row["match_id"]: row for row in batch["predictions"]}
+    return all(formal_used_roster(formal, rows.get(key), roster) for key, roster in used.items())
 
 
 def validate_apif_document(document, batch, run_id):
@@ -555,6 +625,7 @@ def validate_apif_document(document, batch, run_id):
             and isinstance(document["matches"], dict)
             and ("predictions" not in batch or document["matches"].keys() == batch_match_ids(batch))
             and all(_valid_apif_match(k, v, document) for k, v in document["matches"].items())
+            and _valid_formal_usage(document["matches"], batch)
         )
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
         valid = False

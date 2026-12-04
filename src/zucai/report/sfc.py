@@ -13,6 +13,8 @@ from pathlib import Path
 from sqlalchemy import select
 
 from zucai.db import get_engine, init_db, session_scope
+from zucai.formal_model import GOAL_PRICING, frozen_formal_model, matches_formal_prediction
+from zucai.frozen_models import load_frozen_batch
 from zucai.identity_pending import (
     identity_pending,
     pending_footnote,
@@ -32,6 +34,7 @@ from zucai.pick_nine import (
 )
 from zucai.predict.base import allows_fixture_source
 from zucai.predict.model_definitions import (
+    DEFINITION_FIELDS,
     EXPERIMENTAL_LEAGUES,
     FROZEN_DEFINITION_FIELDS,
     LEGACY_LEAGUES,
@@ -54,7 +57,6 @@ from zucai.report.render import (
     _percent,
     _timestamp,
     _validate_batch,
-    load_batch,
 )
 from zucai.sfc_okooo_names import is_okooo
 from zucai.sfc_publication import PUBLICATION_FIELDS, deadline_message, deadline_status
@@ -128,6 +130,29 @@ def _sfc_definition_matches(predicted, model, batch):
     )
 
 
+def _sfc_model(batch, predicted, goal_pricing):
+    if goal_pricing:
+        # _validate_batch checks this sole model's name, version, prediction_leagues
+        # and training cutoff. Its sources describe training, not fixture routing.
+        return batch["models"][0]
+    return next(
+        (
+            model
+            for model in reversed(batch["models"])
+            if model["model_name"] == predicted["model_name"]
+            and model["model_version"] == predicted["model_version"]
+            and predicted["league"] in model_targets(model)
+            and allows_fixture_source(
+                model,
+                predicted["source"],
+                sfc_only=predicted.get("sfc_only") is True,
+                for_report=True,
+            )
+        ),
+        None,
+    )
+
+
 def _unmapped_reason(row, mapping_reason):
     """Describe mapping evidence only; missing a binding does not prove sale status."""
     evidence = row.get("mapping_evidence") or {}
@@ -178,7 +203,7 @@ def _unmapped_reason(row, mapping_reason):
     return "尚无已核验的比赛对应关系"
 
 
-def own_fixture_note(rows):
+def own_fixture_note(rows, *, batch=None):
     """One line naming the rows whose fixture is the lottery list's own (T78)."""
     seqs = [
         str(row["seq"])
@@ -187,9 +212,14 @@ def own_fixture_note(rows):
     ]
     if not seqs:
         return ""
+    model = (
+        "本批次的进球定价模型"
+        if (batch or {}).get("formal_model") == GOAL_PRICING
+        else "该联赛的球队模型"
+    )
     return (
         f"第 {'、'.join(seqs)} 场：对阵与开球时间取自期次来源本身（第三方）。"
-        "竞彩未售，其他来源也没有这场赛程；两队按库内已有的球队身份对上，概率来自该联赛的球队模型。"
+        f"竞彩未售，其他来源也没有这场赛程；两队按库内已有的球队身份对上，概率来自{model}。"
     )
 
 
@@ -227,6 +257,7 @@ def build_sfc_report(
     _budget(max_lines)
     validate_pick_nine_budget(pick_nine_max_lines)
     _validate_batch(batch)
+    goal_pricing = frozen_formal_model(batch).name == GOAL_PRICING
     if not issue.snapshot or len(issue.snapshot) != 14 or not issue.observed_utc:
         raise ValueError("期次缺少完整来源快照，请重新抓取")
     rows = sorted(
@@ -297,18 +328,24 @@ def build_sfc_report(
         ):
             row["reason"] = "场次已结束、已开赛或状态变化，本次赛前预测已失效"
         elif not predicted:
-            row["reason"] = "该冻结批次没有此比赛的球队模型概率"
+            row["reason"] = (
+                "进球定价未生成：该冻结批次没有此比赛"
+                if goal_pricing
+                else "该冻结批次没有此比赛的球队模型概率"
+            )
         elif predicted["status"] != "predicted":
-            row["reason"] = predicted.get("reason", "原批次排除")
-        elif not _sfc_primary_context(batch) or not _sfc_definition_allowed(
-            predicted, required="model_definition_schema" in batch
+            reason = predicted.get("reason", "原批次排除")
+            row["reason"] = f"进球定价未生成：{reason}" if goal_pricing else reason
+        elif not _sfc_primary_context(batch) or (
+            not goal_pricing
+            and not _sfc_definition_allowed(predicted, required="model_definition_schema" in batch)
         ):
             row["reason"] = "该模型版本不是本赛事的SFC主版，不能用于14场诊断"
         elif any(predicted[k] != identity[k] for k in ("home", "away", "source", "league")) or (
             _timestamp(predicted["kickoff_utc"]) != _timestamp(identity["kickoff_utc"])
         ):
             row["reason"] = "冻结预测与期次身份或开球时间冲突"
-        elif predicted["model_name"] != "dixon-coles":
+        elif not matches_formal_prediction(predicted, batch):
             row["reason"] = "只接受独立球队模型，不能使用市场或混合模型"
         elif (
             as_of > forecast_time
@@ -319,21 +356,7 @@ def build_sfc_report(
         elif batch["mode"] == "prematch" and forecast_time >= _timestamp(row["kickoff_utc"]):
             row["reason"] = "该预测在开赛后生成，不能算赛前实录"
         else:
-            model = next(
-                (
-                    model
-                    for model in reversed(batch["models"])
-                    if model["model_version"] == predicted["model_version"]
-                    and match.league in model_targets(model)
-                    and allows_fixture_source(
-                        model,
-                        match.source,
-                        sfc_only=predicted.get("sfc_only") is True,
-                        for_report=True,
-                    )
-                ),
-                None,
-            )
+            model = _sfc_model(batch, predicted, goal_pricing)
             if (
                 not model
                 or _timestamp(model["model_as_of_utc"]) > as_of
@@ -341,7 +364,18 @@ def build_sfc_report(
             ):
                 row["reason"] = "模型版本或训练可知时间依据缺失/冲突"
                 continue
-            if not _sfc_definition_matches(predicted, model, batch):
+            if goal_pricing:
+                # The goal model is experimental under the promotion protocol. Its
+                # paper_eligible=False is valid for SFC. Legacy source variants aren't.
+                if any(
+                    key in value
+                    for value in (batch, predicted, model)
+                    for key in (*DEFINITION_FIELDS, "model_definition_schema")
+                ):
+                    row["reason"] = "该模型版本不是本赛事的SFC主版，不能用于14场诊断"
+                    continue
+                row["model_name"] = predicted["model_name"]
+            elif not _sfc_definition_matches(predicted, model, batch):
                 row["reason"] = "模型版本定义与冻结预测不一致，不能用于14场诊断"
                 continue
             if "model_definition_schema" in batch or any(
@@ -454,16 +488,17 @@ def build_sfc_report(
 
 def disclosed_rows(report):
     """Read prior evidence from the original forecast without changing frozen SFC rows."""
+    batch = report.get("forecast_batch", {})
+    goal_pricing = frozen_formal_model(batch).name == GOAL_PRICING
     predictions = {
-        (p.get("match_id"), p.get("model_version")): p
-        for p in report.get("forecast_batch", {}).get("predictions", [])
+        (p.get("match_id"), p.get("model_version")): p for p in batch.get("predictions", [])
     }
     rows = []
     for row in report["rows"]:
         original = predictions.get((row.get("match_id"), row.get("model_version")))
         evidence = prior_disclosure(row)
         identity = row.get("matched_identity") or row
-        if (
+        same_prediction = (
             original is not None
             and row.get("probabilities") is not None
             and original.get("model_probabilities") == row["probabilities"]
@@ -474,7 +509,19 @@ def disclosed_rows(report):
             and original.get("kickoff_utc")
             and identity.get("kickoff_utc")
             and _timestamp(original["kickoff_utc"]) == _timestamp(identity["kickoff_utc"])
+        )
+        if (
+            goal_pricing
+            and row.get("probabilities") is not None
+            and not (
+                same_prediction
+                and original["status"] == "predicted"
+                and matches_formal_prediction(original, batch)
+                and matches_formal_prediction(row, batch)
+            )
         ):
+            raise ValueError("14 场诊断与本批次冻结的正式预测不符")
+        if same_prediction:
             source = prior_disclosure(original)
             # A conflicting derived record must not clear affirmative prior use.
             if evidence["used"] is not True or source["used"] is True:
@@ -706,7 +753,11 @@ def hit_line(rows, report, label, all_label):
 
 
 def _model_notice(report):
-    if report.get("forecast_batch", {}).get("model_definition_schema") == 1:
+    batch = report.get("forecast_batch", {})
+    if batch.get("formal_model") == GOAL_PRICING:
+        version = _md(batch["formal_model_version"])
+        return f"**本批次正式预测：进球定价（实验，版本 {version}），BET 禁用。**"
+    if batch.get("model_definition_schema") == 1:
         return "**球队模型，BET 禁用；各版本状态见逐场记录，不构成购买建议。**"
     return "**P2 未验证模型，BET 禁用；不构成购买建议。**"
 
@@ -766,7 +817,7 @@ def _markdown(report):
         lines.append("|" + "|".join(_md(c) for c in columns) + "|")
     if note := prior_footnote(rows):
         lines.extend(["", _md(note)])
-    if note := own_fixture_note(rows):
+    if note := own_fixture_note(rows, batch=batch):
         lines.extend(["", _md(note)])
     eligible_sequences = {
         r["seq"] for r in rows if not uses_unknown_team_prior(r) and not identity_pending(r)
@@ -1025,8 +1076,10 @@ def write_sfc_report(report, output: Path):
 
 def run_sfc_report(args):
     path = Path(args.batch)
+    if path.name != "forecast.json":
+        raise ValueError("批次文件必须为 forecast.json")
     before = path.read_bytes()
-    batch = load_batch(path)
+    batch = load_frozen_batch(path.parent, path.name)
     if path.read_bytes() != before or json.loads(before) != batch:
         raise ValueError("冻结预测在读取期间发生变化，请重试")
     digest = hashlib.sha256(before).hexdigest()

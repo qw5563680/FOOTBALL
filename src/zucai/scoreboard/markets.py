@@ -11,6 +11,7 @@ from statistics import fmean
 
 import numpy as np
 
+from zucai.formal_model import GOAL_PRICING
 from zucai.league_registry import load_registry
 from zucai.predict.derive import crs, ttg
 from zucai.predict.hafu_share import HAFU_SELECTIONS, ht_outcome_from_scores
@@ -164,6 +165,7 @@ def new_market_scores(scored, forecasts, baseline, existing):
                 "record_id": record_id,
                 "league": row["league"],
                 "kickoff_utc": row["kickoff_utc"],
+                **{key: row[key] for key in ("formal_model", "formal_model_version") if key in row},
                 "score": _score_market(row, grid, reference["score"]),
                 "total_goals": _total_goals_market(row, grid, reference["total_goals"]),
                 "half_full_time": _half_full_time_market(row, reference["half_full_time"]),
@@ -370,4 +372,23 @@ def summarize_markets(rows, *, missing_matrix):
         "total": {market: _market_group_summary(pairs, market) for market, pairs in totals.items()},
         "leagues": by_league,
         "bootstrap": dict(_MARKET_BOOTSTRAP),
+    }
+
+
+def summarize_formal_markets(market_rows, visible_scores, periods, *, missing_matrix=None):
+    """Join legacy and current sidecars to exactly the official W/D/L scores in view."""
+    names = {row["record_id"]: row["model_name"] for row in visible_scores}
+    pairs = [row for row in market_rows if row["record_id"] in names]
+    if GOAL_PRICING not in periods:
+        missing = len(names) - len(pairs) if missing_matrix is None else missing_matrix
+        return summarize_markets(pairs, missing_matrix=missing)
+    groups = defaultdict(list)
+    for row in pairs:
+        groups[names[row["record_id"]]].append(row)
+    counts = Counter(names.values())
+    return {
+        "by_formal_model": {
+            name: summarize_markets(groups[name], missing_matrix=counts[name] - len(groups[name]))
+            for name in periods
+        }
     }

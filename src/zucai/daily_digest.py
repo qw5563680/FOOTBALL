@@ -18,6 +18,7 @@ from zucai.digest_context import (
     archived_matches,
     archived_sfc_issues,
     audit_rows,
+    formal_report_context,
     frozen_exclusions,
     frozen_rows,
     jc_digest_batch,
@@ -56,10 +57,21 @@ from zucai.digest_watchdog import header_line as watchdog_line
 from zucai.digest_watchdog import read as read_watchdog
 from zucai.forecast_archive import _path, verify_forecasts
 from zucai.forecast_coverage import latest_coverage
+from zucai.formal_model import (
+    GOAL_PRICING,
+    formal_predictions,
+    formal_row_context,
+    frozen_formal_model,
+)
+from zucai.frozen_models import load_frozen_batch
 from zucai.prediction_disclosure import prior_footnote, prior_label
-from zucai.report.render import load_batch
 from zucai.scoreboard.command import read_state
-from zucai.scoreboard.score import enrich_prior_disclosures
+from zucai.scoreboard.paper import PAPER_PAUSE_NOTICE, paper_orders_paused, settled_on
+from zucai.scoreboard.score import (
+    enrich_prior_disclosures,
+    formal_model_periods,
+    formal_period_label,
+)
 from zucai.sfc_digest import published_reports
 from zucai.sfc_digest import section as sfc_section
 from zucai.sources.base import _atomic_write
@@ -80,8 +92,121 @@ ACCOUNTS = {
 }
 
 
+def _switch_lines(switch, batch, today):
+    if not switch or batch.get("formal_fallback_reason"):
+        return []
+    released, model = switch
+    day = _day(released)
+    if not 0 <= (today - day).days < 7:
+        return []
+    when = f"{day.month} 月 {day.day} 日起"
+    if model.name == GOAL_PRICING:
+        return [
+            f"{when}，日报里的预测来自新模型（进球定价，版本 {model.version}）；"
+            "旧模型在后台运行，每周五对一次成绩。",
+            "",
+        ]
+    return [
+        f"{when}，日报里的预测换回旧模型（Dixon–Coles）；进球定价在后台运行，每周五对一次成绩。",
+        "",
+    ]
+
+
+def _published_score_view(archive, summary, scored, forecast_rows, runs, periods, at):
+    """Revalidate cumulative views against the official receipts visible to this report."""
+    from zucai.scoreboard.score import (
+        published_score_keys,
+        summarize_formal_scores,
+        summarize_scores,
+    )
+
+    if not summary:
+        return summary
+    summary = dict(summary, audit=dict(summary["audit"]))
+    scored_keys = {row["record_id"] for row in scored}
+    previous_scored = set(summary["audit"]["active_keys"]) & scored_keys
+    eligible_keys = published_score_keys(scored, forecast_rows, at)
+    summary["audit"]["active_keys"] = [
+        key
+        for key in summary["audit"]["active_keys"]
+        if key not in scored_keys or key in eligible_keys
+    ]
+    corrected = set(summary["audit"]["active_keys"]) & scored_keys != previous_scored
+    split = GOAL_PRICING in periods
+    was_split = "by_formal_model" in summary.get("probability", {})
+    if split or was_split:
+        if split:
+            summary["formal_model_periods"] = periods
+        else:
+            summary.pop("formal_model_periods", None)
+        future = _instant(summary["as_of_utc"]) > at
+        if future:
+            summary["audit"]["active_keys"] = sorted(eligible_keys)
+        if corrected or split != was_split or future:
+            active = set(summary["audit"]["active_keys"])
+            summary["probability"] = summarize_formal_scores(
+                scored,
+                at,
+                active_keys=active,
+                forecast_rows=forecast_rows,
+                periods=periods,
+                runs=runs,
+            )
+            if "market_scores" in summary:
+                from zucai.scoreboard.command import _read_markets
+                from zucai.scoreboard.markets import summarize_formal_markets
+
+                eligible = [
+                    row
+                    for row in scored
+                    if row["record_id"] in active and _instant(row["available_utc"]) <= at
+                ]
+                summary["market_scores"] = summarize_formal_markets(
+                    _read_markets(archive, summary)[0],
+                    eligible,
+                    periods,
+                )
+    elif corrected:
+        # This archived aggregate uses the original scores, including revoked publications.
+        summary.pop("market_scores", None)
+        probability = summarize_scores(
+            scored,
+            at,
+            active_keys=summary["audit"]["active_keys"],
+            forecast_rows=forecast_rows,
+        )
+        # A publication correction can remove scores, never the tracked league.
+        # Preserve the original zero-sample rows and reset any newly empty one.
+        empty = summarize_scores([], at)["total"]
+        for league, values in summary["probability"]["leagues"].items():
+            probability["leagues"].setdefault(
+                league,
+                values
+                if values["n"] == 0
+                else {
+                    **values,
+                    **empty,
+                    "prospective_verified": False,
+                    "drift": {
+                        "warning": False,
+                        "four_weeks_draw_bias": False,
+                        "last_100_log_loss": False,
+                        "weeks": [],
+                    },
+                },
+            )
+        summary["probability"] = probability
+        summary["gates"] = dict(
+            summary.get("gates", {}),
+            prospective_verified=any(
+                value["prospective_verified"]
+                for value in summary["probability"]["leagues"].values()
+            ),
+        )
+    return summary
+
+
 def _settlement_sections(scored, summary, batches, yesterday, repository, *, forecast_hashes=None):
-    lines = ["## 昨日结算", ""]
     names = {
         (batch["batch_id"], row["match_id"]): {
             **row,
@@ -92,6 +217,48 @@ def _settlement_sections(scored, summary, batches, yesterday, repository, *, for
         for _, path, batch in batches
         for row in batch["predictions"]
     }
+    active = set((summary or {}).get("audit", {}).get("active_keys", []))
+    rows = [
+        row
+        for row in scored
+        if row["record_id"] in active and _day(row["available_utc"]) == yesterday
+    ]
+    lines = ["## 昨日结算", ""]
+    periods = (summary or {}).get("formal_model_periods", {})
+    probability = (summary or {}).get("probability", {})
+    if GOAL_PRICING in periods:
+        for name, period in periods.items():
+            lines.extend([f"### {formal_period_label(name, period)}", ""])
+            group = [row for row in rows if row["model_name"] == name]
+            lines.extend(
+                _settlement_group(
+                    group,
+                    names,
+                    probability.get("by_formal_model", {}).get(name, {}),
+                    yesterday,
+                    repository,
+                )
+            )
+    else:
+        lines.extend(_settlement_group(rows, names, probability, yesterday, repository))
+    accounts = (summary or {}).get("accounts", {}).get("1.05", {})
+    status = (
+        "已达成（原记分板标记）"
+        if (summary or {}).get("gates", {}).get("simulated_profit_evidence")
+        else "证据不足"
+    )
+    lines.extend(
+        [
+            f"- 模拟盈利证据（A / 1.05）：已结 {accounts.get('A', {}).get('settled', '未提供')} "
+            f"/ 500；{status}。样本进度不替代其余门槛，BET 保持禁用。",
+            "",
+        ]
+    )
+    return lines
+
+
+def _settlement_group(rows, names, probability, yesterday, repository):
+    lines = []
     lines.extend(
         [
             f"北京日 {yesterday}；按赛果可知时间 available_utc 归日，"
@@ -103,12 +270,6 @@ def _settlement_sections(scored, summary, batches, yesterday, repository, *, for
             "| --- | --- | --- | --- | --- |",
         ]
     )
-    active = set((summary or {}).get("audit", {}).get("active_keys", []))
-    rows = [
-        row
-        for row in scored
-        if row["record_id"] in active and _day(row["available_utc"]) == yesterday
-    ]
     enriched = enrich_prior_disclosures(rows, names.values())
     for row in enriched:
         match = names.get((row["batch_id"], row["match_id"]), row)
@@ -119,11 +280,11 @@ def _settlement_sections(scored, summary, batches, yesterday, repository, *, for
                 "prior_disclosure": row["prior_disclosure"],
             }
         )
-        probability = _probabilities(row)
+        triple = _probabilities(row)
         if disclosure:
-            probability += "；" + _text(disclosure)
+            triple += "；" + _text(disclosure)
         lines.append(
-            f"| {_match(match)} / {_text(row['record_id'])} | {probability} "
+            f"| {_match(match)} / {_text(row['record_id'])} | {triple} "
             f"| {row['home_goals']}:{row['away_goals']} {actual} "
             f"| {_text(row['model']['log_loss'])} | {_text(row['model']['brier'])} |"
         )
@@ -143,7 +304,6 @@ def _settlement_sections(scored, summary, batches, yesterday, repository, *, for
                 "逐场评分原值照录，日均仅展示舍入至四位小数。",
             ]
         )
-    probability = (summary or {}).get("probability", {})
     total = probability.get("total", {})
     model = total.get("model", {})
     lines.extend(
@@ -156,19 +316,6 @@ def _settlement_sections(scored, summary, batches, yesterday, repository, *, for
     for league, values in sorted(probability.get("leagues", {}).items()):
         status = "已达成（原记分板标记）" if values.get("prospective_verified") else "证据不足"
         lines.append(f"- {_text(league)}：前瞻样本 {values['n']} / 200；{status}。")
-    accounts = (summary or {}).get("accounts", {}).get("1.05", {})
-    status = (
-        "已达成（原记分板标记）"
-        if (summary or {}).get("gates", {}).get("simulated_profit_evidence")
-        else "证据不足"
-    )
-    lines.extend(
-        [
-            f"- 模拟盈利证据（A / 1.05）：已结 {accounts.get('A', {}).get('settled', '未提供')} "
-            f"/ 500；{status}。样本进度不替代其余门槛，BET 保持禁用。",
-            "",
-        ]
-    )
     return lines
 
 
@@ -228,7 +375,28 @@ def _account_sections(ledger, summary, yesterday, repository):
     return lines + [""]
 
 
-def _anomaly_sections(feed, summary, quota, repository, coverage=None):
+def _paper_sections(ledger, summary, pending, previous, at, repository, *, paused):
+    day = _day(at)
+    if not paused:
+        return [
+            *_account_sections(ledger, summary, day - timedelta(days=1), repository),
+            *pending_sections(pending, ledger, previous, at),
+        ]
+    lines = ["## 虚拟账户（1.05 档）", "", PAPER_PAUSE_NOTICE, ""]
+    tickets = [r for r in ledger if r.get("record_type") == "ticket" and r["threshold"] == "1.05"]
+    for ticket in settled_on(tickets, day, as_of=at):
+        settlement = ticket["settlement"]
+        lines.append(
+            f"- 今日结算：账户 {_text(ticket['account'])}，{_text(ticket['record_id'])}；"
+            f"返还 {_number(settlement['return'], 2)}，盈亏 {_number(settlement['profit'], 2)}。"
+        )
+    active = {account: rows for account, rows in pending.items() if rows}
+    if active:
+        lines.extend(pending_sections(active, ledger, previous, at))
+    return lines
+
+
+def _anomaly_sections(feed, summary, quota, repository, coverage=None, *, goal_pricing=False):
     lines = [
         "## 异常与采集记录",
         "",
@@ -300,7 +468,11 @@ def _anomaly_sections(feed, summary, quota, repository, coverage=None):
             lines.extend(
                 [
                     "",
-                    "伤停入库（存储版本数；不进入正式预测）：",
+                    (
+                        "伤停入库（存储版本数；逐场使用情况见赛前缺阵一览）："
+                        if goal_pricing
+                        else "伤停入库（存储版本数；不进入正式预测）："
+                    ),
                     "",
                     "| captured | backfilled | 已关联 / 总行数 | 关联率 |",
                     "| --- | --- | --- | --- |",
@@ -588,15 +760,19 @@ def generate(
     experiment_details, experiment_warnings = experimental_activity(
         archive, manifest, at, publications=publications
     )
-    batches, forecast_rows = [], []
+    batches, forecast_rows, formal_batches = [], [], []
     for run in (manifest or {}).get("runs", {}).values():
         for day, entry in run["forecasts"].items():
             if _instant(entry["generated_utc"]) <= at:
                 path = entry["path"] + "/forecast.json"
-                batch = load_batch(archive / path, allow_unknown_odds_time=True)
+                batch = load_frozen_batch(archive, entry, allow_unknown_odds_time=True)
+                batch["predictions"] = formal_predictions(batch)
+                context = formal_row_context(batch)
+                formal_batches.append((path, batch))
                 forecast_rows.extend(
                     {
                         **row,
+                        **context,
                         **{
                             key: batch[key]
                             for key in ("batch_id", "generated_utc", "as_of_utc", "mode")
@@ -610,9 +786,14 @@ def generate(
                 batch = jc_digest_batch(batch, spillover=day in run.get("jc_extra_dates", []))
                 if batch is not None:
                     batches.append((day, path, batch))
+    formal_batch, switch = formal_report_context(formal_batches, publications, at)
+    selection = frozen_formal_model(formal_batch)
+    goal_pricing = selection.name == GOAL_PRICING
     sfc_reports = published_reports(archive, at, pending_history=pending_history)
-    sfc_frozen = sfc_prematch_rows(sfc_reports, at)
-    result_matches = archived_matches(archive, feed, additional_ids=sfc_frozen)
+    sfc_frozen = sfc_prematch_rows(sfc_reports, at, by_model=True)
+    result_matches = archived_matches(
+        archive, feed, additional_ids={r["match_id"] for r in sfc_frozen.values()}
+    )
     matches = {key: row for key, row in result_matches.items() if row["source"] == "jc"}
     # No rows known at the cutoff means no evidence, not a checked empty scope.
     # Only scoped_catalog below may produce [] after usable evidence was found.
@@ -650,7 +831,16 @@ def generate(
         )
         if not row.get("jc_backup_gap") and kickoff_day(row) is not None
     }
-    exclusions = frozen_exclusions(display_batches, at, kickoffs=kickoffs)
+    current_batches = display_batches
+    if switch or any(batch.get("formal_model") == GOAL_PRICING for _, batch in formal_batches):
+        current_batches = [
+            entry
+            for entry in display_batches
+            if frozen_formal_model(entry[2]) == selection
+            and (stamp := publications.get(entry[1], {}).get("published_utc"))
+            and _instant(stamp) <= at
+        ]
+    exclusions = frozen_exclusions(current_batches, at, kickoffs=kickoffs)
     if catalog is not None:
         from zucai.digest_context import scoped_catalog
 
@@ -667,57 +857,23 @@ def generate(
         publications=publications,
         kickoffs=kickoffs,
     )
+    current_latest = latest
+    if current_batches is not display_batches:
+        current_latest, _ = frozen_rows(
+            current_batches,
+            matches,
+            at,
+            forecast_hashes=manifest["files"],
+            publications=publications,
+            kickoffs=kickoffs,
+        )
     from zucai.digest_context import prediction_window
-    from zucai.scoreboard.score import published_score_keys, summarize_scores
 
-    if summary:
-        summary = dict(summary, audit=dict(summary["audit"]))
-        scored_keys = {row["record_id"] for row in scored}
-        previous_scored = set(summary["audit"]["active_keys"]) & scored_keys
-        eligible_keys = published_score_keys(scored, forecast_rows, at)
-        summary["audit"]["active_keys"] = [
-            key
-            for key in summary["audit"]["active_keys"]
-            if key not in scored_keys or key in eligible_keys
-        ]
-        if set(summary["audit"]["active_keys"]) & scored_keys != previous_scored:
-            # This archived aggregate uses the original scores, including revoked publications.
-            summary.pop("market_scores", None)
-            probability = summarize_scores(
-                scored,
-                at,
-                active_keys=summary["audit"]["active_keys"],
-                forecast_rows=forecast_rows,
-            )
-            # A publication correction can remove scores, never the tracked league.
-            # Preserve the original zero-sample rows and reset any newly empty one.
-            empty = summarize_scores([], at)["total"]
-            for league, values in summary["probability"]["leagues"].items():
-                probability["leagues"].setdefault(
-                    league,
-                    values
-                    if values["n"] == 0
-                    else {
-                        **values,
-                        **empty,
-                        "prospective_verified": False,
-                        "drift": {
-                            "warning": False,
-                            "four_weeks_draw_bias": False,
-                            "last_100_log_loss": False,
-                            "weeks": [],
-                        },
-                    },
-                )
-            summary["probability"] = probability
-            summary["gates"] = dict(
-                summary.get("gates", {}),
-                prospective_verified=any(
-                    value["prospective_verified"]
-                    for value in summary["probability"]["leagues"].values()
-                ),
-            )
-    window = prediction_window(batches, at, catalog)
+    runs = list((manifest or {}).get("runs", {}).values())
+    periods = formal_model_periods(runs, publications, at)
+
+    summary = _published_score_view(archive, summary, scored, forecast_rows, runs, periods, at)
+    window = prediction_window(current_batches, at, catalog)
     from zucai.digest_absences import section as absences_section
     from zucai.publication_history import publication_updates
 
@@ -726,13 +882,15 @@ def generate(
         at,
         manifest=manifest,
         publications=publications,
-        latest=latest,
+        latest=current_latest,
         planned_days=window["planned_dates"],
-        batches=display_batches,
+        batches=current_batches,
         kickoffs=kickoffs,
         spillover=window["spillover"],
     )
-    research_lines, research_hashes = web_research_section(archive, at, kickoffs=kickoffs)
+    research_lines, research_hashes = (
+        ([], {}) if goal_pricing else web_research_section(archive, at, kickoffs=kickoffs)
+    )
     sfc_lines = sfc_section(
         archive,
         feed,
@@ -740,6 +898,7 @@ def generate(
         at,
         lambda path: _link(path, repository),
         reports=sfc_reports,
+        formal_model=selection,
         run_id=run_id if run_id != "local" else None,
     )
     history_updates = publication_updates(archive, pending_history)
@@ -770,6 +929,7 @@ def generate(
     paper_forecasts = [
         {
             **row,
+            **formal_row_context(batch),
             **{key: batch[key] for key in ("batch_id", "generated_utc", "as_of_utc", "mode")},
             "published_utc": publications.get(path, {}).get("published_utc"),
             "forecast_path": path,
@@ -788,8 +948,22 @@ def generate(
     pending = pending_tickets(ledger, at)
     from zucai.digest_parlay import section as parlay_section
 
+    paper_run = max(
+        (run for run in runs if _instant(run["generated_utc"]) <= at),
+        key=lambda run: (_instant(run["generated_utc"]), run["run_id"]),
+        default=formal_batch,
+    )
+    orders_paused = paper_orders_paused(paper_run) or paper_orders_paused(formal_batch)
     parlay_lines, parlay_pending, parlay_versions = parlay_section(
-        archive, manifest, summary, at, repository, matches=matches, previous=previous
+        archive,
+        manifest,
+        summary,
+        at,
+        repository,
+        matches=matches,
+        previous=previous,
+        formal_run=formal_batch,
+        orders_paused=orders_paused,
     )
     quota_path = "state/api_football_quota.json"
     quota = (
@@ -815,15 +989,26 @@ def generate(
     )
     coverage_header, coverage_lines = coverage_sections(
         latest_coverage(
-            archive, manifest, at, feed=feed, publications=publications, forecast_rows=forecast_rows
+            archive,
+            manifest,
+            at,
+            feed=feed,
+            publications=publications,
+            forecast_rows=forecast_rows,
+            formal_model=selection,
         ),
         repository,
+        formal_only=goal_pricing,
     )
-    experiment_lines = render_experiments(
-        (summary or {}).get("experiments"), include_comparison=False
-    ).splitlines()
-    if experiment_details and not experiment_lines:
-        experiment_lines = ["", "## 实验模型"]
+    if goal_pricing:
+        experiment_lines = ["", "## 实验模型", "", "实验线在后台运行，成绩见每周成绩单。", ""]
+        experiment_details = []
+    else:
+        experiment_lines = render_experiments(
+            (summary or {}).get("experiments"), include_comparison=False
+        ).splitlines()
+        if experiment_details and not experiment_lines:
+            experiment_lines = ["", "## 实验模型"]
     displayed_ids = set()
     training_run = (manifest or {}).get("runs", {}).get(run_id)
     lines = [
@@ -832,7 +1017,8 @@ def generate(
         "",
         f"# 每日摘要 {today}（北京时间）",
         "",
-        *formal_fallback_lines(training_run),
+        *formal_fallback_lines(formal_batch if formal_batch else training_run),
+        *_switch_lines(switch, formal_batch, today),
         watchdog_line(watchdog),
         "",
         *_apif_quota_warnings(quota, collection.get("apif"), run_id=run_id, at=at),
@@ -845,7 +1031,7 @@ def generate(
         *training_failure_lines(training_run, at),
         *training_placeholder_lines(training_run, at),
         *stats_warnings,
-        *experiment_warnings,
+        *([] if goal_pricing else experiment_warnings),
         *coverage_header,
         f"本日第 {update} 次更新；本次 run ID：{_text(run_id)}；摘要生成 UTC：{at.isoformat()}。",
         *header_lines(
@@ -869,20 +1055,21 @@ def generate(
         *jc_sales_day_section(
             sales_catalog,
             skipped,
-            latest,
+            current_latest,
             exclusions,
             today,
             window=window,
             backup_replacement_reasons=backup_replacement_reasons,
+            goal_pricing=goal_pricing,
         ),
         *_forecast_sections(
-            display_batches,
+            current_batches,
             today,
             repository,
             now=at,
             matches=matches,
             displayed_ids=displayed_ids,
-            latest=latest,
+            latest=current_latest,
             kickoffs=kickoffs,
             exclusions=exclusions,
             runs=(manifest or {}).get("runs", {}),
@@ -893,7 +1080,7 @@ def generate(
         *market_status_section(
             [
                 row
-                for day, _path, batch in batches
+                for day, _path, batch in current_batches
                 if day == today.isoformat()
                 for row in batch.get("predictions", [])
             ]
@@ -913,6 +1100,7 @@ def generate(
             displayed_ids=displayed_ids,
             window=window,
             exclusions=exclusions,
+            formal_periods=periods,
             sfc_upsets=sfc_known_outcomes(sfc_frozen, result_matches, at),
             upset_matches=result_matches,
             repository=repository,
@@ -925,11 +1113,11 @@ def generate(
             repository,
             forecast_hashes=(manifest or {}).get("files", {}),
         ),
-        *_account_sections(ledger, summary, today - timedelta(days=1), repository),
-        *pending_sections(pending, ledger, previous, at),
+        *_paper_sections(ledger, summary, pending, previous, at, repository, paused=orders_paused),
         *experiment_lines,
         *experiment_details,
-        *_anomaly_sections(feed, summary, quota, repository, coverage),
+        *_anomaly_sections(feed, summary, quota, repository, coverage, goal_pricing=goal_pricing),
+        *(experiment_warnings if goal_pricing else []),
     ]
     text = "\n".join(lines)
     if "建议购买" in text or "推荐" in text:

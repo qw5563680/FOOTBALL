@@ -251,11 +251,11 @@ def test_report_rejects_source_forecast_changed_during_read(tmp_path, monkeypatc
     target.write_bytes(source.read_bytes())
     batch = json.loads(target.read_bytes())
 
-    def changed(path):
+    def changed(archive, name):
         target.write_text("{}", encoding="utf8")
         return batch
 
-    monkeypatch.setattr(sfc, "load_batch", changed)
+    monkeypatch.setattr(sfc, "load_frozen_batch", changed)
     with pytest.raises(ValueError, match="变化"):
         sfc.run_sfc_report(
             Namespace(

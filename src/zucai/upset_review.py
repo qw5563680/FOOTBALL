@@ -4,6 +4,7 @@ from statistics import fmean
 
 from zucai.digest_context import observed_results, week_start
 from zucai.digest_display import _instant, _number
+from zucai.formal_model import GOAL_PRICING, frozen_formal_model
 from zucai.report.sfc import disclosed_rows
 from zucai.scoreboard.score import outcome, publication_reason, result_reason
 from zucai.upset import TIERS, assess
@@ -18,8 +19,8 @@ def _order(row):
     )
 
 
-def sfc_prematch_rows(reports, now):
-    """Latest eligible frozen SFC row per match, including the original report evidence."""
+def sfc_prematch_rows(reports, now, *, by_model=False):
+    """Latest eligible SFC row per match, optionally retaining each formal model's row."""
     start = week_start(now)
     latest = {}
     for path, report in reports:
@@ -35,6 +36,7 @@ def sfc_prematch_rows(reports, now):
             for difference in check.get("differences", ())
         ):
             continue
+        formal = frozen_formal_model(report.get("forecast_batch", {}))
         for row in disclosed_rows(report):
             match_id, identity = row.get("match_id"), row.get("matched_identity")
             if not match_id or not identity:
@@ -48,21 +50,24 @@ def sfc_prematch_rows(reports, now):
                 continue
             frozen = dict(
                 row,
+                **(formal.fields() if formal.name == GOAL_PRICING else {}),
                 generated_utc=report["generated_utc"],
                 published_utc=report["published_utc"],
                 forecast_path=(report.get("publication_evidence") or {}).get(
                     "candidate_path", path
                 ),
             )
-            if match_id not in latest or _order(frozen) > _order(latest[match_id]):
-                latest[match_id] = frozen
+            key = (formal.name, match_id) if by_model else match_id
+            if key not in latest or _order(frozen) > _order(latest[key]):
+                latest[key] = frozen
     return latest
 
 
 def sfc_known_outcomes(frozen, matches, now):
-    results = observed_results({key: matches[key] for key in frozen if key in matches})
-    for key, row in frozen.items():
-        result = results.get(key)
+    match_ids = {row["match_id"] for row in frozen.values()}
+    results = observed_results({key: matches[key] for key in match_ids if key in matches})
+    for row in frozen.values():
+        result = results.get(row["match_id"])
         identity = dict(row["matched_identity"], generated_utc=row["generated_utc"])
         if not result_reason(identity, result, now) and _instant(result["available_utc"]) > max(
             _instant(row["published_utc"]), _instant(identity["kickoff_utc"])

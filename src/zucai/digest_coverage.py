@@ -8,11 +8,11 @@ def _ordered_probabilities(values):
     return " / ".join(_number(values[key], 2, percent=True) for key in "hda") if values else "—"
 
 
-def sections(coverage, repository):
+def sections(coverage, repository, *, formal_only=False):
     if coverage is None:
         return [], []
 
-    header = [f"{_text(coverage_summary(coverage))}。", ""]
+    header = [f"{_text(coverage_summary(coverage, formal_only=formal_only))}。", ""]
     lines = ["## 预测覆盖明细", ""]
     if coverage_cutoff := coverage.get("coverage_as_of_utc"):
         cutoff = _instant(coverage_cutoff).astimezone(BEIJING).strftime("%Y-%m-%d %H:%M:%S")
@@ -24,11 +24,16 @@ def sections(coverage, repository):
 
     lines.extend(
         [
-            "任九、复式、纸面串关和虚拟账户只读取各自流程的球队模型冻结记录。",
+            (
+                "本表按本批正式模型的冻结预测核对。"
+                if formal_only
+                else "任九、复式、纸面串关和虚拟账户只读取各自流程的球队模型冻结记录。"
+            ),
             "",
             "| 清单 | 编号 | 北京开球 / 对阵 | 状态 | 正式主胜 / 平 / 客胜 "
-            "| 基准主胜 / 平 / 客胜 | 正式缺口 / 待办 |",
-            "| --- | --- | --- | --- | --- | --- | --- |",
+            + ("" if formal_only else "| 基准主胜 / 平 / 客胜 ")
+            + "| 正式缺口 / 待办 |",
+            "| --- " * (6 if formal_only else 7) + "|",
         ]
     )
     for scope in ("sfc", "jc"):
@@ -47,7 +52,7 @@ def sections(coverage, repository):
                     status = _text(row.get("p2_label") or status)
                     formal = _ordered_probabilities(row.get("formal_probabilities"))
                 else:
-                    baseline = row.get("baseline")
+                    baseline = None if formal_only else row.get("baseline")
                     status = "基准（无球队信息）" if baseline else "未生成"
                     if baseline:
                         probabilities = _ordered_probabilities(baseline["probabilities"])
@@ -57,12 +62,12 @@ def sections(coverage, repository):
                         "；".join(
                             _text(row[key])
                             for key in ("reason", "baseline_unavailable", "action")
-                            if row.get(key)
+                            if row.get(key) and (not formal_only or key != "baseline_unavailable")
                         )
                         or "未记录"
                     )
                 lines.append(
                     f"| {label} | {number} | {time} / {_match(row)} | {status} "
-                    f"| {formal} | {probabilities} | {gap} |"
+                    f"| {formal} " + ("" if formal_only else f"| {probabilities} ") + f"| {gap} |"
                 )
     return header, [*lines, ""]

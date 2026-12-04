@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, field
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from itertools import combinations, permutations
 
+from zucai.formal_model import GOAL_PRICING, formal_row_context
 from zucai.parlay.evidence import injury_evidence, legacy_filter_diagnostic
 from zucai.prediction_disclosure import prior_disclosure, prior_label, uses_unknown_team_prior
 from zucai.scoreboard.paper import (
@@ -471,6 +472,7 @@ def build(batch, identities, injuries, catalog, frozen_utc, *, experimental=None
         or not instant(batch["as_of_utc"]) <= instant(batch["generated_utc"]) <= at
     ):
         raise ValueError("候选须来自已经冻结的同一赛前批次")
+    formal_context = formal_row_context(batch)
     source_rows = batch["predictions"]
     if len({r["match_id"] for r in source_rows}) != len(source_rows):
         raise ValueError("同批比赛重复或身份冲突")
@@ -532,7 +534,7 @@ def build(batch, identities, injuries, catalog, frozen_utc, *, experimental=None
             and row.get("model_version")
             and version_allowed
         )
-        if valid:
+        if valid and not formal_context:
             prepared = _prepare(
                 row,
                 p,
@@ -558,7 +560,7 @@ def build(batch, identities, injuries, catalog, frozen_utc, *, experimental=None
                         ),
                     )
                 )
-        else:
+        elif not formal_context:
             diagnostics.append(
                 dict(
                     match_id=mid,
@@ -574,7 +576,10 @@ def build(batch, identities, injuries, catalog, frozen_utc, *, experimental=None
             for key, value in row.items()
             if key not in (*PAPER_VERSION_FIELDS, "model_definition_schema")
         }
-        market = _market(row, batch)
+        # An unavailable formal prediction may still have its own frozen JC prices.
+        if formal_context.get("formal_model") == GOAL_PRICING and row.get("market_reference"):
+            reference_row["market"] = row["market_reference"]
+        market = _market(reference_row, batch)
         if market:
             market_row = {
                 **reference_row,
@@ -630,6 +635,7 @@ def build(batch, identities, injuries, catalog, frozen_utc, *, experimental=None
         del board["candidates"]
     return dict(
         schema_version=2,
+        **formal_context,
         **(
             {"model_definition_schema": batch["model_definition_schema"]}
             if "model_definition_schema" in batch

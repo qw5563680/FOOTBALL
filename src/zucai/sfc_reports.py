@@ -17,9 +17,10 @@ from sqlalchemy.orm import Session
 from zucai.cloud_feeds import digest, restore_feeds
 from zucai.db import get_engine
 from zucai.forecast_archive import _path, verify_forecasts
+from zucai.frozen_models import frozen_batch_path, load_frozen_batch
 from zucai.models import SfcIssue
 from zucai.pick_nine import DEFAULT_PICK_NINE_MAX_LINES, validate_pick_nine_budget
-from zucai.report.render import _json_bytes, _timestamp, load_batch
+from zucai.report.render import _json_bytes, _timestamp
 from zucai.report.sfc import build_sfc_report, write_sfc_report
 from zucai.sfc_publication import (
     PUBLICATION_FIELDS,
@@ -54,7 +55,7 @@ def read_report(archive, directory):
             raise ValueError("SFC 预测来源路径无效")
         if digest(_path(archive, entry["path"])) != entry["sha256"]:
             raise ValueError("SFC 预测原件 SHA256 不符")
-        if load_batch(archive / entry["path"]) != entry["batch"]:
+        if load_frozen_batch(archive, entry["path"]) != entry["batch"]:
             raise ValueError("SFC 嵌入预测与原件不符")
     if "publication_schema" in report:
         if report["publication_schema"] != 1 or any(
@@ -126,8 +127,8 @@ def read_reports(archive, *, include_unconfirmed=False):
 def _batch(archive, run):
     sources, models, predictions = [], {}, {}
     for entry in sorted(run["forecasts"].values(), key=lambda f: f["path"]):
-        path = entry["path"] + "/forecast.json"
-        batch = load_batch(archive / path)
+        path = frozen_batch_path(entry)
+        batch = load_frozen_batch(archive, entry)
         if batch["mode"] != "prematch":
             raise ValueError("SFC 自动报告只引用赛前冻件")
         sources.append({"path": path, "sha256": digest(archive / path), "batch": batch})

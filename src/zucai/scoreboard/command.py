@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from zucai.cloud_feeds import digest, restore_feeds
 from zucai.forecast_archive import _path, verify_forecasts
 from zucai.forecast_publication import publication_times
-from zucai.formal_model import DIXON_COLES, frozen_formal_model
+from zucai.formal_model import DIXON_COLES, GOAL_PRICING, frozen_formal_model
 from zucai.market_blend import prepare_blends
 from zucai.parlay import paper as parlay_paper
 from zucai.parlay.archive import load_documents
@@ -27,7 +27,11 @@ from zucai.scoreboard.experimental import (
     score_old_baseline,
     summarize_experiments,
 )
-from zucai.scoreboard.markets import BlindMarketBaseline, new_market_scores, summarize_markets
+from zucai.scoreboard.markets import (
+    BlindMarketBaseline,
+    new_market_scores,
+    summarize_formal_markets,
+)
 from zucai.scoreboard.paper import (
     account_statistics,
     advance_ledger,
@@ -35,13 +39,15 @@ from zucai.scoreboard.paper import (
 )
 from zucai.scoreboard.render import render_scoreboard
 from zucai.scoreboard.score import (
+    formal_model_periods,
     instant,
     load_forecasts,
     prematch_rows,
     read_results,
     record_key,
     score_forecasts,
-    summarize_scores,
+    score_matches_forecast,
+    summarize_formal_scores,
 )
 from zucai.scoreboard.sfc import read_settled, render_diagnostics, settle
 
@@ -167,20 +173,23 @@ def run(archive: Path, *, as_of=None, replay_days=None):
     if previous and instant(previous["as_of_utc"]) > at:
         raise ValueError("不能倒退已有记分板的截点，请用独立归档副本回放")
     forecast_manifest = verify_forecasts(archive)
+    runs = (forecast_manifest or {}).get("runs", {}).values()
     has_baselines = "coverage_baseline" in (previous or {}) or any(
-        run_info.get("coverage_path")
-        for run_info in (forecast_manifest or {}).get("runs", {}).values()
+        run_info.get("coverage_path") for run_info in runs
     )
     pending_history = {}
     publications = publication_times(archive, forecast_manifest, pending=pending_history)
+    periods = formal_model_periods(runs, publications, at)
+    visible_runs = [run for run in runs if instant(run["generated_utc"]) <= at]
+    latest_run = max(
+        visible_runs, key=lambda r: (instant(r["generated_utc"]), r["run_id"]), default={}
+    )
+    orders_paused = paper_accounts.paper_orders_paused(latest_run)
     parlay_documents = load_documents(archive, forecast_manifest, at, publications=publications)
     parlay_ledger = parlay_paper.read_ledger(archive, previous)
     has_parlays = bool(parlay_documents) or "parlay_sd" in (previous or {})
     forecasts = load_forecasts(archive, at, publications=publications)
-    switched_model = any(
-        frozen_formal_model(run_info).name != DIXON_COLES
-        for run_info in (forecast_manifest or {}).get("runs", {}).values()
-    )
+    switched_model = any(frozen_formal_model(run).name == GOAL_PRICING for run in visible_runs)
     previous_blend = (previous or {}).get("team_market_blend")
     current_blend_weight, _ = prepare_blends(at)
     experimental, experiment_file_audit = load_experiments(
@@ -247,7 +256,7 @@ def run(archive: Path, *, as_of=None, replay_days=None):
             experiment_selected, results, experiment_existing, at, experimental=True
         )
         experiment_audit["invalid_files"] = experiment_file_audit
-        ledger = advance_ledger(selected, results, ledger, at)
+        ledger = advance_ledger(selected, results, ledger, at, orders_paused=orders_paused)
         account_ledger, paper_publication_audit = paper_accounts.publication_view(
             forecasts, results, ledger, at
         )
@@ -257,7 +266,9 @@ def run(archive: Path, *, as_of=None, replay_days=None):
             if replay_days is None
             or instant(d["generated_utc"]) >= at - timedelta(days=replay_days)
         ]
-        parlay_ledger = parlay_paper.advance_ledger(parlay_selected, results, parlay_ledger, at)
+        parlay_ledger = parlay_paper.advance_ledger(
+            parlay_selected, results, parlay_ledger, at, orders_paused=orders_paused
+        )
         parlay_view, parlay_publication_audit = parlay_paper.publication_view(
             parlay_documents, results, parlay_ledger, at
         )
@@ -293,21 +304,27 @@ def run(archive: Path, *, as_of=None, replay_days=None):
         if digest(database) != before:
             raise ValueError("记分板计算改变了恢复库")
     latest = {r["match_id"]: r for r in prematch_rows(forecasts, at)}
-    audit["active_keys"] = [record_key(r["match_id"], r["batch_id"]) for r in latest.values()]
-    probability = summarize_scores(
-        scored, at, active_keys=audit["active_keys"], forecast_rows=forecasts
+    saved = {row["record_id"]: row for row in scored}
+    active_keys = []
+    for row in latest.values():
+        key = record_key(row["match_id"], row["batch_id"])
+        if key not in saved or score_matches_forecast(saved[key], row):
+            active_keys.append(key)
+    audit["active_keys"] = active_keys
+    probability = summarize_formal_scores(
+        scored, at, active_keys=active_keys, forecast_rows=forecasts, periods=periods, runs=runs
     )
-    active_keys = set(audit["active_keys"])
-    visible_scores = {
-        row["record_id"]
-        for row in scored
-        if row["record_id"] in active_keys and instant(row["available_utc"]) <= at
-    }
-    market_summary = summarize_markets(
-        (row for row in (*market_existing, *market_added) if row["record_id"] in visible_scores),
+    visible_scores = [
+        saved[key]
+        for key in active_keys
+        if key in saved and instant(saved[key]["available_utc"]) <= at
+    ]
+    market_summary = summarize_formal_markets(
+        (*market_existing, *market_added),
+        visible_scores,
+        periods,
         missing_matrix=missing_matrix,
     )
-    runs = (forecast_manifest or {}).get("runs", {}).values()
     starts = [
         instant(r["training_cutoff_utc"])
         for r in runs
@@ -331,28 +348,10 @@ def run(archive: Path, *, as_of=None, replay_days=None):
         if rating_runs
         else None,
     )
-    # Include zero-sample leagues, including models whose batch had no fixtures.
-    empty = summarize_scores([], at)["total"]
-    for run_info in (forecast_manifest or {}).get("runs", {}).values():
-        if instant(run_info["generated_utc"]) <= at:
-            for league, model in run_info["leagues"].items():
-                probability["leagues"].setdefault(
-                    league,
-                    {
-                        **empty,
-                        "p2_labels": [model.get("p2_label", "P2 实验")],
-                        "prospective_verified": False,
-                        "drift": {
-                            "warning": False,
-                            "four_weeks_draw_bias": False,
-                            "last_100_log_loss": False,
-                            "weeks": [],
-                        },
-                    },
-                )
+    probability_groups = probability.get("by_formal_model", {DIXON_COLES: probability})
     accounts = account_statistics(account_ledger, at)
     audit["paper_publication"] = paper_publication_audit
-    sfc_added, sfc_summary = settle(archive, results, settled, at, feed=feed)
+    sfc_added, sfc_summary = settle(archive, results, settled, at, feed=feed, model_periods=periods)
     sfc_raw = settled_raw + _jsonl(sfc_added)
     sfc_summary["settled_sha256"] = hashlib.sha256(sfc_raw).hexdigest()
     audit["paper_skips"] = dict(Counter(r["reason"] for r in ledger if r["record_type"] == "skip"))
@@ -386,6 +385,7 @@ def run(archive: Path, *, as_of=None, replay_days=None):
         "input_manifests": final_inputs,
         "probability": probability,
         "market_scores": market_summary,
+        **({"formal_model_periods": periods} if GOAL_PRICING in periods else {}),
         "accounts": accounts,
         "sfc": sfc_summary,
         "audit": audit,
@@ -393,7 +393,9 @@ def run(archive: Path, *, as_of=None, replay_days=None):
         "experimental_audit": experiment_audit,
         "gates": {
             "prospective_verified": any(
-                v["prospective_verified"] for v in probability["leagues"].values()
+                v["prospective_verified"]
+                for group in probability_groups.values()
+                for v in group["leagues"].values()
             ),
             "simulated_profit_evidence": profit_evidence(accounts["1.05"]["A"]),
         },
@@ -445,9 +447,16 @@ def run(archive: Path, *, as_of=None, replay_days=None):
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as output:
             output.write("\n".join(markdown.splitlines()[:60]) + "\n")
+    prospective = (
+        "、".join(
+            f"{name} 前瞻 {value['total']['n']} 场" for name, value in probability_groups.items()
+        )
+        if GOAL_PRICING in periods
+        else f"前瞻 {probability['total']['n']} 场"
+    )
     LOG.info(
-        "记分板：前瞻 %d 场，本次新增 %d；默认 A 账户 %d 注、回报率 %s",
-        probability["total"]["n"],
+        "记分板：%s，本次新增 %d；默认 A 账户 %d 注、回报率 %s",
+        prospective,
         audit["newly_scored"],
         accounts["1.05"]["A"]["bets"],
         accounts["1.05"]["A"]["roi"],
