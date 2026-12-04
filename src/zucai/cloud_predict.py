@@ -881,13 +881,15 @@ def _freeze_additions(
             LOG.exception("新来源候选失败状态写入失败；已冻结主运行保持原样")
 
     from zucai.experimental_archive import freeze_parallel
-    from zucai.parlay.archive import capture_injuries
+    from zucai.parlay.archive import capture_injury_views
     from zucai.predict.experiments.parallel import raw_json, sha
 
-    captured_injuries = {}
+    captured_injuries, catalogue_injuries = {}, {}
 
     def on_restored(working):
-        captured_injuries.update(capture_injuries(working, batches))
+        captured, catalogue = capture_injury_views(working, batches, catalogue_scope=True)
+        captured_injuries.update(captured)
+        catalogue_injuries.update(catalogue)
         if state is not None:
             staged = {
                 "run_id": run_id,
@@ -899,6 +901,8 @@ def _freeze_additions(
                     for batch in batches
                 },
             }
+            for batch_id, matches in catalogue_injuries.items():
+                staged["batches"][batch_id]["catalogue_matches"] = matches
             _atomic_write(
                 state / "parlay-injuries.json", raw_json(dict(payload=staged, sha256=sha(staged)))
             )
@@ -918,10 +922,14 @@ def _freeze_additions(
         if state is not None:
             raise  # The workflow discards this worktree and records the failure independently.
         LOG.exception("实验归档失败，已冻结的正式预测不受影响")
-    return _freeze_injury_attachments(archive, database, result, batches, captured_injuries)
+    return _freeze_injury_attachments(
+        archive, database, result, batches, captured_injuries, catalogue_injuries=catalogue_injuries
+    )
 
 
-def _freeze_injury_attachments(archive, database, run, batches, captured_injuries):
+def _freeze_injury_attachments(
+    archive, database, run, batches, captured_injuries, *, catalogue_injuries=None
+):
     from zucai.absences import make_apif_document
     from zucai.forecast_archive import attach_absences
     from zucai.parlay.archive import freeze
@@ -936,10 +944,14 @@ def _freeze_injury_attachments(archive, database, run, batches, captured_injurie
         if "absences_path" in run["forecasts"][day]:
             continue
         try:
+            batch_id = batch["batch_id"]
+            matches = captured_injuries.get(batch_id, {}) | (catalogue_injuries or {}).get(
+                batch_id, {}
+            )
             document = make_apif_document(
                 batch,
                 run_id,
-                captured_injuries.get(batch["batch_id"], {}),
+                matches,
                 generated_utc=_now().isoformat(),
             )
             run = attach_absences(archive, document, run_id, day)
@@ -978,28 +990,33 @@ def _read_staged_injuries(state, run_id, batches):
 
     path = state / "parlay-injuries.json"
     if not path.is_file():
-        return {}
+        return {}, {}
     try:
         record = json.loads(path.read_bytes())
         staged = record["payload"]
         if staged["run_id"] != run_id or sha(staged) != record["sha256"]:
             raise ValueError("赛前缺阵暂存与运行号或哈希不符")
-        captured = {}
+        captured, catalogue = {}, {}
         for batch in batches:
             batch_id = batch["batch_id"]
             evidence = staged["batches"][batch_id]
             matches = evidence["matches"]
+            expanded = evidence.get("catalogue_matches", {})
             if (
                 evidence["as_of_utc"] != batch["as_of_utc"]
                 or not isinstance(matches, dict)
                 or not matches.keys() <= batch_match_ids(batch)
+                or not isinstance(expanded, dict)
+                or not expanded.keys() <= matches.keys()
             ):
                 raise ValueError("赛前缺阵暂存与预测批次不符")
             captured[batch_id] = matches
-        return captured
+            if expanded:
+                catalogue[batch_id] = expanded
+        return captured, catalogue
     except (OSError, KeyError, TypeError, ValueError):
         LOG.exception("赛前缺阵暂存不可用；缺口保持未知")
-        return {}
+        return {}, {}
 
 
 def _read_frozen_run(archive, run_id, *, require_publication=False):
@@ -1016,11 +1033,41 @@ def _read_frozen_run(archive, run_id, *, require_publication=False):
             if _validated_receipt(archive, forecast, name, "", manifest["files"][name]) is None:
                 raise ValueError(f"正式预测缺少有效发布回执：{name}")
         batches.append(load_batch(archive / name))
-    return run, batches
+    return run, batches, manifest["files"]
+
+
+def _read_frozen_absences(archive, run, batches, files):
+    """Return the verified API rosters published for these exact forecast batches."""
+    from zucai.absences import validate_apif_document
+    from zucai.forecast_publication import _validated_receipt
+
+    documents = {}
+    now = _now()
+    for batch in batches:
+        day = batch["input"]["kickoff_date_beijing"]
+        entry = run["forecasts"][day]
+        if not (name := entry.get("absences_path")):
+            continue
+        try:
+            expected = files[name]
+            receipt = _validated_receipt(archive, entry, name, "absences_", expected)
+            if receipt is None:
+                raise ValueError("赛前缺阵文件缺少有效发布回执")
+            if datetime.fromisoformat(receipt["published_utc"]) > now:
+                raise ValueError("赛前缺阵文件回执时间晚于本次后台读取")
+            content = (archive / name).read_bytes()
+            if sha256(content).hexdigest() != expected:
+                raise ValueError("赛前缺阵文件哈希不符")
+            documents[batch["batch_id"]] = validate_apif_document(
+                json.loads(content), batch, run["run_id"]
+            )
+        except (KeyError, OSError, TypeError, ValueError) as exc:
+            LOG.warning("进球定价后台沿用未知名单（%s）：%s", day, exc)
+    return documents
 
 
 def _resume_run(archive, run_id, production_state):
-    run, batches = _read_frozen_run(archive, run_id)
+    run, batches, _ = _read_frozen_run(archive, run_id)
     database = production_state / "zucai.db"
     if not database.is_file() or digest(database) != run["database_sha256"]:
         raise ValueError("实验阶段的训练库与正式冻结记录不符")
@@ -1055,14 +1102,13 @@ def run_dixon_coles(archive, run_id, production_state, *, params=None, reason=No
     from zucai.jc_fixture_backup import visible_at
 
     archive, state = Path(archive).resolve(), Path(production_state).resolve()
-    run, batches = _read_frozen_run(archive, run_id, require_publication=True)
+    run, batches, files = _read_frozen_run(archive, run_id, require_publication=True)
     if run.get("formal_model") != GOAL_PRICING:
         raise ValueError("仅在进球定价是本班正式模型时运行旧模型后台")
     if reason is not None and reason not in GOAL_PRICING_UNAVAILABLE_REASONS:
         raise ValueError("未知旧模型后台未生成原因")
-    manifest = verify_forecasts(archive)
     for entry in run["forecasts"].values():
-        _require_formal_goal_receipts(archive, entry, manifest["files"])
+        _require_formal_goal_receipts(archive, entry, files)
     missing = [
         batch
         for batch in batches
@@ -1192,8 +1238,10 @@ def record_experiment_unavailable(archive, run_id, production_state, *, reason):
             clock=_now,
             **({"unavailable_batches": unavailable} if unavailable else {}),
         )
-    captured_injuries = _read_staged_injuries(state, run_id, batches)
-    return _freeze_injury_attachments(archive, database, run, batches, captured_injuries)
+    captured_injuries, catalogue_injuries = _read_staged_injuries(state, run_id, batches)
+    return _freeze_injury_attachments(
+        archive, database, run, batches, captured_injuries, catalogue_injuries=catalogue_injuries
+    )
 
 
 def _goal_pricing_technical_source(archive, run, directory, *, restore):
@@ -1251,7 +1299,7 @@ def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None
     archive = Path(archive).resolve()
     if reason is not None and reason not in GOAL_PRICING_UNAVAILABLE_REASONS:
         raise ValueError("无效进球定价后台未生成原因")
-    run, batches = _read_frozen_run(archive, run_id, require_publication=True)
+    run, batches, files = _read_frozen_run(archive, run_id, require_publication=True)
     missing = [
         batch
         for batch in batches
@@ -1288,6 +1336,7 @@ def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None
                     formal_seconds=formal_seconds,
                     technical=technical,
                     technical_restore_seconds=technical_restore_seconds,
+                    absences=_read_frozen_absences(archive, run, missing, files),
                 )
         except TechnicalRestoreError as exc:
             if reason is None:
@@ -1310,6 +1359,7 @@ def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None
                 technical_manifest_sha256=manifest_sha,
                 technical_rows=technical_rows,
                 technical_restore_seconds=technical_restore_seconds,
+                with_absences=True,
             )
             for batch in missing
         }

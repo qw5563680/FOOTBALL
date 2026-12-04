@@ -12,16 +12,18 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
-from zucai.absences import batch_match_ids
+from zucai.absences import LISTED, batch_match_ids, validate_apif_document
 from zucai.predict.base import utc
 from zucai.predict.derive import crs
 from zucai.predict.goal_pricing import MODEL_NAME, MODEL_VERSION
 from zucai.predict.goal_pricing.history import load_corpus
 from zucai.predict.goal_pricing.model import (
+    AbsenceFitError,
     Parameters,
     _side_features,
     fit,
     fit_earned_goals,
+    fit_pair,
     prepare,
 )
 from zucai.predict.goal_pricing.technical import (
@@ -34,6 +36,7 @@ from zucai.stats_archive import ROW_TABLES
 LOG = logging.getLogger(__name__)
 DEFAULT_PARAMS = Path(__file__).resolve().parents[4] / "data/model/goal_pricing.json"
 EXPERIMENT_STATUS = "实验未验证"
+ABSENCE_VERSION = "t148-v1"
 _MODEL = {"model_name": MODEL_NAME, "model_version": MODEL_VERSION}
 _FORMAL_EXCLUSION_REASONS = {"fixture_identity_mismatch", "fixture_not_eligible"}
 _ROW_REASONS = {
@@ -91,6 +94,16 @@ _ROW_FIELDS = {
     "half_share_reason_code",
     *_MODEL,
 }
+_VARIANT_FIELDS = {"model_version", "status", "reason_code", "training_absence_rows", "predictions"}
+_ABSENCE_SIDE_FIELDS = {
+    "missing_n",
+    "effective_missing_n",
+    "source",
+    "captured_utc",
+    "expected_goals_delta",
+}
+_FORECAST_VALUES = {"score_matrix", "expected_home_goals", "expected_away_goals", "probabilities"}
+_NO_LIST = "没查到名单，未调整"
 
 
 def _hex(value, size):
@@ -121,7 +134,7 @@ def _load_parameters(path):
     return Parameters(**config["parameters"]), hashlib.sha256(content).hexdigest()
 
 
-def _cutoff_model(corpus, cutoff, parameters, earned, technical):
+def _cutoff_model(corpus, cutoff, parameters, earned, technical, *, with_absences):
     history = corpus.view(cutoff)
     counts = Counter(row[f"{side}_id"] for row in history for side in ("home", "away"))
     monthly = cutoff.normalize().replace(day=1)
@@ -144,7 +157,24 @@ def _cutoff_model(corpus, cutoff, parameters, earned, technical):
             manifest_sha256=technical.manifest_sha256,
         )
     prepared = prepare(history, cutoff, earned=monthly_fit)
-    return history, counts, fit(prepared, cutoff, parameters), technical_matches
+    candidate, absence_reason = None, None
+    if with_absences and prepared.absence_roster_rows:
+        try:
+            model, candidate = fit_pair(prepared, cutoff, parameters)
+        except AbsenceFitError as exc:
+            LOG.warning("进球定价伤缺版未生成（%s）：%s", cutoff, exc.__cause__)
+            model, absence_reason = exc.baseline, "absence_fit_failed"
+    else:
+        model = fit(prepared, cutoff, parameters)
+        if with_absences:
+            absence_reason = "absence_training_empty"
+    return (
+        history,
+        counts,
+        model,
+        technical_matches,
+        (candidate, absence_reason, prepared.absence_roster_rows),
+    )
 
 
 def _reason(fixture, kickoff, cutoff, model):
@@ -157,14 +187,36 @@ def _reason(fixture, kickoff, cutoff, model):
     return None
 
 
-def _prediction_rows(corpus, batch, cutoff, history, counts, model, exclusions=None):
+def _target_absences(target, frozen):
+    page = frozen.get("page") or {}
+    capture = page.get("collected_utc")
+    if capture is None or utc(capture) >= target["kickoff_utc"]:
+        return target
+    return {
+        **target,
+        **{
+            f"{side}_absence": {
+                "listed": True,
+                "missing_n": frozen[side]["missing_n"],
+                "source": "captured",
+                "captured_utc": capture,
+            }
+            for side in ("home", "away")
+            if frozen[side]["status"] == LISTED
+        },
+    }
+
+
+def _prediction_rows(
+    corpus, batch, cutoff, history, counts, model, *, candidate=None, frozen=None, exclusions=None
+):
     predictions, targets = [], []
-    for match_id, frozen in sorted(_matches(batch).items()):
+    for match_id, frozen_match in sorted(_matches(batch).items()):
         fixture = corpus.fixture(match_id)
-        kickoff_value = (fixture or frozen).get("kickoff_utc")
+        kickoff_value = (fixture or frozen_match).get("kickoff_utc")
         kickoff = utc(kickoff_value) if kickoff_value is not None else None
         reason = (exclusions or {}).get(match_id) or _reason(fixture or {}, kickoff, cutoff, model)
-        identity = fixture or frozen
+        identity = fixture or frozen_match
         home_id, away_id = (fixture or {}).get("home_id"), (fixture or {}).get("away_id")
         team_counts = {"home": counts[home_id], "away": counts[away_id]}
         row = {
@@ -196,11 +248,41 @@ def _prediction_rows(corpus, batch, cutoff, history, counts, model, exclusions=N
         if reason is None:
             targets.append((row, fixture))
     prepared = corpus.targets(cutoff, [fixture for _, fixture in targets], history=history)
+    with_absences = {}
     for (row, _), target in zip(targets, prepared, strict=True):
         row.update(model.predict(target))
         if row["half_share"] is None:
             row["half_share_reason_code"] = "no_usable_half_time_training_sample"
-    return predictions
+        if candidate is not None:
+            target = _target_absences(target, (frozen or {}).get(row["match_id"], {}))
+            forecast = candidate.predict(target)
+            with_absences[row["match_id"]] = {
+                **row,
+                **forecast,
+                "model_version": ABSENCE_VERSION,
+                "absences": candidate.absence_impact(target, baseline=row, candidate=forecast),
+            }
+    candidate_rows = (
+        [
+            with_absences.get(
+                row["match_id"], dict(row, model_version=ABSENCE_VERSION, absences=None)
+            )
+            for row in predictions
+        ]
+        if candidate is not None
+        else []
+    )
+    return predictions, candidate_rows
+
+
+def _absence_variant(rows, training_rows, reason):
+    return {
+        "model_version": ABSENCE_VERSION,
+        "status": "complete" if reason is None else "unavailable",
+        "reason_code": reason,
+        "training_absence_rows": training_rows,
+        "predictions": rows,
+    }
 
 
 def _document(
@@ -217,10 +299,11 @@ def _document(
     timings,
     training_matches,
     predictions,
+    absence_variant=None,
     reason=None,
 ):
     document = {
-        "schema_version": 2,
+        "schema_version": 2 if absence_variant is None else 3,
         "batch_id": batch["batch_id"],
         "run_id": run_id,
         "as_of_utc": utc(batch["as_of_utc"]).isoformat(),
@@ -238,6 +321,8 @@ def _document(
         "timings_seconds": timings,
         "predictions": predictions,
     }
+    if absence_variant is not None:
+        document["absence_variant"] = absence_variant
     return validate_attachment(document, batch, run_id)
 
 
@@ -254,6 +339,7 @@ def unavailable_attachment(
     technical_manifest_sha256=None,
     technical_restore_seconds=None,
     technical_rows=None,
+    with_absences=False,
 ):
     """Record an isolated stage failure without leaving partial prediction rows."""
     return _document(
@@ -275,6 +361,7 @@ def unavailable_attachment(
         ),
         training_matches=None,
         predictions=[],
+        absence_variant=_absence_variant([], None, reason) if with_absences else None,
         reason=reason,
     )
 
@@ -291,6 +378,7 @@ def build_attachments(
     measure=True,
     generated_utc=None,
     technical_restore_seconds=None,
+    absences=None,
     on_fitted=None,
     exclusions=None,
 ):
@@ -298,22 +386,59 @@ def build_attachments(
     started = perf_counter()
     database = Path(database).resolve(strict=True)
     parameters, params_sha256 = _load_parameters(params_path)
-    corpus = load_corpus(database)
+    with_absences = absences is not None
+    history_unavailable = False
+    try:
+        corpus = load_corpus(database, with_absences=with_absences)
+    except (OSError, KeyError, ValueError) as exc:
+        if not with_absences:
+            raise
+        LOG.warning("进球定价训练伤缺证据不可用：%s", exc)
+        corpus = load_corpus(database)
+        history_unavailable = True
     read = perf_counter() - started if measure else None
     fitted, earned, documents = {}, {}, {}
     for batch in batches:
         cutoff = utc(batch["as_of_utc"])
         if cutoff not in fitted:
             started = perf_counter()
-            fit_inputs = _cutoff_model(corpus, cutoff, parameters, earned, technical)
+            fit_inputs = _cutoff_model(
+                corpus,
+                cutoff,
+                parameters,
+                earned,
+                technical,
+                with_absences=with_absences and not history_unavailable,
+            )
             if on_fitted is not None:
                 on_fitted(cutoff, fit_inputs[0], fit_inputs[2])
             fitted[cutoff] = (*fit_inputs, perf_counter() - started if measure else None)
-        history, counts, model, technical_training_matches, fit_seconds = fitted[cutoff]
+        history, counts, model, technical_training_matches, variant_fit, fit_seconds = fitted[
+            cutoff
+        ]
+        candidate, absence_reason, absence_training_rows = variant_fit
         started = perf_counter()
-        predictions = _prediction_rows(
-            corpus, batch, cutoff, history, counts, model, (exclusions or {}).get(batch["batch_id"])
+        frozen = (absences or {}).get(batch["batch_id"])
+        if frozen is not None:
+            frozen = validate_apif_document(frozen, batch, run_id)["matches"]
+        predictions, candidate_rows = _prediction_rows(
+            corpus,
+            batch,
+            cutoff,
+            history,
+            counts,
+            model,
+            candidate=candidate,
+            frozen=frozen,
+            exclusions=(exclusions or {}).get(batch["batch_id"]),
         )
+        absence_variant = None
+        if history_unavailable:
+            absence_variant = _absence_variant([], None, "absence_history_unavailable")
+        elif with_absences:
+            absence_variant = _absence_variant(
+                candidate_rows, absence_training_rows, absence_reason
+            )
         timings = dict(
             restore_technical=technical_restore_seconds,
             read=read,
@@ -335,6 +460,7 @@ def build_attachments(
             timings=timings,
             training_matches=len(history),
             predictions=predictions,
+            absence_variant=absence_variant,
         )
         if document["batch_id"] in documents:
             raise ValueError("进球定价批次编号重复")
@@ -390,13 +516,16 @@ def _valid_probabilities(row):
     )
 
 
-def _valid_row(row, cutoff):
+def _valid_row(row, cutoff, *, variant=False):
+    fields = _ROW_FIELDS | {"absences"} if variant else _ROW_FIELDS
+    version = ABSENCE_VERSION if variant else MODEL_VERSION
     if (
-        row.keys() != _ROW_FIELDS
+        row.keys() != fields
         or not isinstance(row["match_id"], str)
         or not row["match_id"]
         or utc(row["as_of_utc"]) != cutoff
-        or any(row[key] != value for key, value in _MODEL.items())
+        or row["model_name"] != MODEL_NAME
+        or row["model_version"] != version
         or row["validation_status"] != EXPERIMENT_STATUS
         or row["bet_allowed"] is not False
         or row["training_matches"].keys() != {"home", "away"}
@@ -421,6 +550,7 @@ def _valid_row(row, cutoff):
     return (
         row["status"] == "unavailable"
         and row["reason_code"] in _ROW_REASONS
+        and (not variant or row["absences"] is None)
         and all(
             row[key] is None
             for key in (
@@ -432,6 +562,82 @@ def _valid_row(row, cutoff):
                 "half_share_reason_code",
             )
         )
+    )
+
+
+def _valid_absence_effect(row, baseline, cutoff):
+    evidence = row["absences"]
+    if evidence.keys() != {"reason", "home", "away"}:
+        return False
+    listed = False
+    for side in ("home", "away"):
+        value = evidence[side]
+        goal = f"expected_{side}_goals"
+        delta = value["expected_goals_delta"]
+        if value.keys() != _ABSENCE_SIDE_FIELDS or (
+            type(delta) not in (int, float)
+            or not math.isfinite(delta)
+            or delta != row[goal] - baseline[goal]
+        ):
+            return False
+        raw = value["missing_n"]
+        if raw is None:
+            if any(
+                value[key] is not None for key in ("effective_missing_n", "source", "captured_utc")
+            ):
+                return False
+        else:
+            listed = True
+            if (
+                not _count(raw)
+                or not _count(value["effective_missing_n"])
+                or value["effective_missing_n"] != min(raw, 10)
+                or value["source"] != "captured"
+                or not isinstance(value["captured_utc"], str)
+                or not utc(value["captured_utc"]) < cutoff
+            ):
+                return False
+    if listed:
+        return evidence["reason"] is None
+    return evidence["reason"] == _NO_LIST and all(
+        row[key] == baseline[key] for key in _FORECAST_VALUES
+    )
+
+
+def _valid_variant(document, cutoff):
+    variant = document["absence_variant"]
+    if variant.keys() != _VARIANT_FIELDS or variant["model_version"] != ABSENCE_VERSION:
+        return False
+    status, reason, n, rows = (
+        variant["status"],
+        variant["reason_code"],
+        variant["training_absence_rows"],
+        variant["predictions"],
+    )
+    if not isinstance(rows, list):
+        return False
+    if document["status"] == "unavailable":
+        return (
+            status == "unavailable" and reason == document["reason_code"] and n is None and not rows
+        )
+    if reason == "absence_history_unavailable":
+        return status == "unavailable" and n is None and not rows
+    if not _count(n) or n > document["technical_rows"]["match_injuries"]:
+        return False
+    if status == "unavailable":
+        return not rows and (
+            (reason == "absence_training_empty" and n == 0)
+            or (reason == "absence_fit_failed" and n > 0)
+        )
+    baseline = document["predictions"]
+    if status != "complete" or reason is not None or not n or len(rows) != len(baseline):
+        return False
+    common = _ROW_FIELDS - _FORECAST_VALUES - {"model_version"}
+    return all(
+        _valid_row(row, cutoff, variant=True)
+        and all(row[key] == base[key] for key in common)
+        and (row["status"] != "predicted" or _valid_absence_effect(row, base, cutoff))
+        for row, base in zip(rows, baseline, strict=True)
     )
 
 
@@ -463,14 +669,17 @@ def _valid_technical_fields(document):
 def _valid_document(document, batch, run_id):
     cutoff, times = utc(batch["as_of_utc"]), document["timings_seconds"]
     version = document["schema_version"]
-    fields = _DOCUMENT_FIELDS | _TECHNICAL_FIELDS if version == 2 else _DOCUMENT_FIELDS
+    has_technical = version in (2, 3)
+    fields = _DOCUMENT_FIELDS | _TECHNICAL_FIELDS if has_technical else _DOCUMENT_FIELDS
+    if version == 3:
+        fields |= {"absence_variant"}
     timing_fields = (
-        _LEGACY_TIMING_FIELDS | {"restore_technical"} if version == 2 else _LEGACY_TIMING_FIELDS
+        _LEGACY_TIMING_FIELDS | {"restore_technical"} if has_technical else _LEGACY_TIMING_FIELDS
     )
     if (
         document.keys() != fields
         or type(version) is not int
-        or version not in (1, 2)
+        or version not in (1, 2, 3)
         or document["batch_id"] != batch["batch_id"]
         or document["run_id"] != run_id
         or utc(document["as_of_utc"]) != cutoff
@@ -481,13 +690,14 @@ def _valid_document(document, batch, run_id):
         or times.keys() != timing_fields
         or not all(time is None or _nonnegative(time) for time in times.values())
         or not isinstance(document["predictions"], list)
-        or (version == 2 and not _valid_technical_fields(document))
+        or (has_technical and not _valid_technical_fields(document))
+        or (version == 3 and not _valid_variant(document, cutoff))
     ):
         return False
     if document["status"] == "unavailable":
         return (
             document["reason_code"]
-            in (_STAGE_REASONS | TECHNICAL_RESTORE_REASONS if version == 2 else _STAGE_REASONS)
+            in (_STAGE_REASONS | TECHNICAL_RESTORE_REASONS if has_technical else _STAGE_REASONS)
             and document["training_matches"] is None
             and not document["predictions"]
             and all(times[key] is None for key in ("read", "fit", "predict"))
@@ -561,6 +771,7 @@ def main(argv=None):
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--code-sha", required=True, help="当前代码的完整 Git 提交号")
     parser.add_argument("--params", type=Path, default=DEFAULT_PARAMS)
+    parser.add_argument("--absences", type=Path, help="同一冻结批次的 absences.json")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument(
         "--reference", type=Path, help="读取同一官方附件的计时和生成时间以逐字节比较"
@@ -582,6 +793,22 @@ def main(argv=None):
         if batch.get("formal_model") == MODEL_NAME
         else None
     )
+    reference = json.loads(args.reference.read_bytes()) if args.reference is not None else None
+    absences_path = args.absences
+    if (
+        absences_path is None
+        and args.batch is not None
+        and (reference is None or reference["schema_version"] == 3)
+    ):
+        directory = args.batch if args.batch.is_dir() else args.batch.parent
+        sibling = directory / "absences.json"
+        if sibling.is_file():
+            absences_path = sibling
+    absences = None
+    if absences_path is not None:
+        absences = {batch["batch_id"]: json.loads(absences_path.read_bytes())}
+    elif reference is not None and reference["schema_version"] == 3:
+        absences = {}
     documents = build_attachments(
         args.database,
         [batch],
@@ -592,10 +819,11 @@ def main(argv=None):
         params_path=args.params,
         measure=False,
         exclusions=exclusions,
+        absences=absences,
     )
     document = documents[batch["batch_id"]]
-    if args.reference is not None:
-        _apply_reference(document, json.loads(args.reference.read_bytes()), batch, args.run_id)
+    if reference is not None:
+        _apply_reference(document, reference, batch, args.run_id)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".goal-pricing-", dir=args.out.parent) as temporary:
         staged = Path(temporary) / "goal_pricing.json"

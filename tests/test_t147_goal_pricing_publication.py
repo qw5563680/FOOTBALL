@@ -229,8 +229,16 @@ def test_goal_pricing_after_existing_experiments(
         assert path == f"forecasts/{day}/{RUN}/goal_pricing.json"
         document = json.loads((final / path).read_bytes())
         goal_commit = entry["goal_pricing_publication_evidence"]["commit"]
+        assert document["schema_version"] == 3
         assert document["status"] == ("complete" if goal_reason is None else "unavailable")
         assert document["reason_code"] == goal_reason
+        assert document["absence_variant"] == {
+            "model_version": "t148-v1",
+            "status": "unavailable",
+            "reason_code": goal_reason or "absence_training_empty",
+            "training_absence_rows": 0 if goal_reason is None else None,
+            "predictions": [],
+        }
         assert (
             document["timings_seconds"]["formal_train_predict"]
             == (formal["formal_train_predict_seconds"])

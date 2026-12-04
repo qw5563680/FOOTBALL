@@ -115,13 +115,22 @@ PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
 
 加 `--reference <已发布的goal_pricing.json>` 可核对技术清单、恢复行数和概率，并带回原用时和生成时刻以比较整份附件。
 
+T148 比较同一场比赛有无缺阵人数时的概率：`PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m zucai.predict.goal_pricing.absence_replay --db <静态库> --out <新目录> --as-of <UTC截点>`。
+静态库旁需有已核验的伤停整页回执、审计和技术归档清单。缺阵正则强度固定为 1。回放默认按开球前名单出预测，
+判定只看至少一侧有真实赛前名单的比赛。加 `--reference` 可另算使用事后名单的参考表，其结果偏乐观。
+
+每班 `goal_pricing.json` 同时保存 `t142-v1` 基准和 `absence_variant` 下的 `t148-v1`。
+每日后台的 T148 只用同批次、已确认发布且采集早于预测截点的接口伤停名单。名单缺失的球队不调整；
+双方均无名单时，两版概率和比分矩阵完全一致。附件记录每侧缺阵人数、采集时间、预期进球变化和训练用伤停行数。
+断网复算带伤停版时，可按批次用 `--absences <已冻结的absences.json>` 提供同批伤停原件，再用 `--reference` 对比已发布结果。
+
 ### 正式模型指针（T149）
 
 `data/model/formal_model.json` 决定当班先算并发布哪个模型。本次配置仍是 `dixon-coles`。运行清单和预测批次头冻结 `formal_model` 与 `formal_model_version`，缺少这两项的历史批次按 Dixon–Coles 读取。
 
 指向 Dixon–Coles 时先发布旧模型，再跑实验和后台进球定价。指向 `goal-pricing` 的指定版本时，先发布进球定价，再生成带发布回执的 `dixon_coles.json`，供融合线和跨联赛评分线读取。进球定价整班失败时，本班明确记为 Dixon–Coles，并保存失败原因。单场未生成保留原原因。
 
-离线演练可运行 `python -m zucai.cloud_predict run --archive <归档副本> --run-id <新运行号> --production-state <离线状态目录> --formal-model dixon-coles`，或将最后一个参数改为 `goal-pricing:t142-v1` 并加 `--technical-cache <本地分片目录>`。正式换上或换回由所有者批准后单独修改指针，旧批次按原记录读取。
+离线演练可运行 `python -m zucai.cloud_predict run --archive <归档副本> --run-id <新运行号> --production-state <离线状态目录> --formal-model dixon-coles`。演练进球定价时，可将最后一个参数改为 `goal-pricing:t142-v1` 或带伤停的 `goal-pricing:t148-v1`，并加 `--technical-cache <本地分片目录>`。正式换上或换回由所有者批准后单独修改指针，旧批次按原记录读取。
 离线推送到本地 Git 副本并确认正式发布回执后，用 `cloud_predict dixon-coles --archive <归档副本> --run-id <同一运行号> --production-state <同一状态目录>` 复算后台旧模型。
 
 射正混合目标（T130）读取已恢复 90 分钟技术行的库副本，逐周对照正式模型与固定五五平均候选。结束日为 UTC 排除边界，默认九个射正联赛。
