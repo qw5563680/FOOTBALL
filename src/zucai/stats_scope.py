@@ -97,6 +97,13 @@ def catalogue_season(league_id, kickoff):
     return matches[0] if len(matches) == 1 else None
 
 
+def catalogue_season_started(league_id, season, as_of):
+    """Check the archived opening date for this exact provider season label."""
+    windows = _catalogue(CATALOGUE_PATH)["season_windows"].get(str(league_id), {})
+    interval = windows.get(str(season))
+    return interval is not None and interval[0] <= as_of.date().isoformat()
+
+
 def catalogue_same_calendar_year(league_id, season):
     interval = _catalogue(CATALOGUE_PATH)["season_windows"].get(str(league_id), {}).get(str(season))
     if interval is None:

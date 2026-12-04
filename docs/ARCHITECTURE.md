@@ -720,7 +720,7 @@ unsupported 不再重试。HTTP 200 + errors、网络失败、权限不足分别
 错过窗口写 missed，赛后阵容不能补造赛前可用性。
 请求前在限速等待之后再次检查阵容窗口；HTTP 状态独立于响应体读取，非 JSON 的 429 也停批，
 401/403 也将该联赛季全部端点记 unsupported。日常 injuries 按各联赛当前供应商季取一页；
-默认历史范围单独包含日职已开始的 2027 季，不扩展其他联赛的未来季。
+默认历史范围按下文 T139 的赛季规则加入已开赛的供应商赛季标签。
 
 T32 引入的 `technical_data.version=2`（T38 扩展为 v3，见上节）仅保留 `state/apif_fixture_index.jsonl` 与
 `state/stats_rows_manifest.json` 描述副本、游标、覆盖率和 `state/audit/stats_*.csv`。
@@ -764,6 +764,8 @@ Actions 保留 raw/state/stats_assets 90 天，整个工作流共用 `write-foot
 
 逐场队列取 `apif_fixture_index` 和库内已完场的接口比赛并集，同一供应商场次编号只取一次。
 索引继续优先。无索引时校验 `apif:<编号>`、比赛来源、登记赛事、赛季及唯一的供应商主客 ID。
+默认赛季在 2022 至当年的基础上，按赛事加入目录中已到开赛日的下一年标签。比如挪威杯从
+2026-08-21 起可排入接口标为 2027 的赛季，仍按该赛季的目录标志选择端点。显式赛季、索引页和 FD 文件按原范围排队。
 仅凭库中完赛状态无法判定全场是否含加时，因此保存 `period_basis=unknown`、`eligible_90=false`、`extra_time_included=false`。
 其解析版本后缀 `+t139-direct:<供应商赛季>` 保存归档分片所需的赛季信息，恢复时重新校验身份。缺失的索引和赛程原件保持缺失。
 

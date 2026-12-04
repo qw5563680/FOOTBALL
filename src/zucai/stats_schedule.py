@@ -28,7 +28,7 @@ from zucai.stats_direct import technical_season as _technical_season
 from zucai.stats_failures import REASON_CODES
 from zucai.stats_link import provider_season
 from zucai.stats_match_identity import matches_provider_fixture, verified_match_groups
-from zucai.stats_scope import TECHNICAL_LEAGUES, unsupported_reason
+from zucai.stats_scope import TECHNICAL_LEAGUES, catalogue_season_started, unsupported_reason
 
 FD_CODES = ("E0", "E1", "SP1", "I1", "D1", "F1", "F2", "N1", "P1")
 ORDER = ("index", "fd", *DETAILS, "injuries")
@@ -135,10 +135,18 @@ def plan(codes, seasons, endpoints, now):
         seasons=sorted(years),
         endpoints=[key for key in ORDER if key in chosen],
     )
-    if not seasons and 98 in league_ids:
-        current = provider_season(instant(now), 98)
-        if current not in years:
-            selection["league_seasons"] = {"98": sorted({*years, current})}
+    if not seasons and league_ids:
+        as_of = instant(now)
+        # The technical client accepts labels through the next calendar year.
+        next_year = years[-1] + 1
+        league_seasons = {
+            str(league_id): [*years, next_year]
+            for league_id in league_ids
+            if catalogue_season_started(league_id, next_year, as_of)
+            or (league_id == 98 and provider_season(as_of, league_id) == next_year)
+        }
+        if league_seasons:
+            selection["league_seasons"] = league_seasons
     return selection
 
 

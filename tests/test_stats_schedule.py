@@ -304,7 +304,7 @@ def test_started_jpn_provider_season_is_scoped_without_future_other_requests(dai
     database, now = daily_database
     default = plan(None, None, "index,fd,statistics", now)
     assert default["seasons"] == [2022, 2023, 2024, 2025, 2026]
-    assert default["league_seasons"] == {"98": [2022, 2023, 2024, 2025, 2026, 2027]}
+    assert default["league_seasons"]["98"] == [2022, 2023, 2024, 2025, 2026, 2027]
     assert len(list(index_units(default))) == 40
     assert len(list(fd_units(default))) == 45
     assert all(row["season"] <= 2026 for row in index_units(default))
@@ -318,6 +318,22 @@ def test_started_jpn_provider_season_is_scoped_without_future_other_requests(dai
     assert not list(match_units(database, explicit, now))
     before_transition = datetime.fromisoformat("2026-07-31T12:00:00Z")
     assert "league_seasons" not in plan(None, None, "statistics", before_transition)
+    transition = datetime.fromisoformat("2026-08-01T00:00:00Z")
+    assert plan("98", None, "statistics", transition)["league_seasons"]["98"][-1] == 2027
+
+
+def test_default_seasons_include_only_started_future_year_labels_for_selected_leagues():
+    start = datetime.fromisoformat("2026-08-21T00:00:00Z")
+    before = plan("7,105", None, "events", start - timedelta(seconds=1))
+    assert "league_seasons" not in before
+    after = plan("7,105", None, "events", start)
+    assert after["seasons"] == list(range(2022, 2027))
+    assert after["league_seasons"] == {"105": list(range(2022, 2028))}
+    assert "league_seasons" not in plan("7", None, "events", start)
+    assert "league_seasons" not in plan("105", "2026", "events", start)
+    # These archived 2026 labels began in 2023, before the client can request them.
+    earlier = datetime.fromisoformat("2024-12-04T00:00:00Z")
+    assert "league_seasons" not in plan("30,34", None, "events", earlier)
 
 
 def test_daily_injuries_use_each_leagues_current_provider_season_only():

@@ -85,6 +85,39 @@ def test_daily_partitions_keep_status_window_and_finish_each_fixture(daily_datab
     )
 
 
+def test_norway_cup_2027_enters_recent_and_tail_queues_in_2026(daily_database):
+    database, now = daily_database
+    engine = get_engine(database)
+    with session_scope(engine) as session:
+        session.add_all([Team(id=3, name="apif:team:1103"), Team(id=4, name="apif:team:1104")])
+        session.flush()
+        for fixture, days in (("105001", 1), ("105002", 14)):
+            session.add(
+                Match(
+                    match_id=f"apif:{fixture}",
+                    source="apif",
+                    league="挪威杯",
+                    home_team_id=3,
+                    away_team_id=4,
+                    kickoff_utc=now - timedelta(days=days),
+                    status="finished",
+                )
+            )
+    engine.dispose()
+
+    selection = plan("105", None, ",".join(DETAILS), now)
+    cursor = empty_cursor()
+    for phase, fixture in (("recent", "105001"), ("tail", "105002")):
+        queued = list(match_units(database, selection, now, daily=True, phase=phase))
+        assert [row["endpoint"] for row, _ in queued] == list(DETAILS)
+        assert all(row["fixture_id"] == fixture and row["season"] == 2027 for row, _ in queued)
+        assert all(ctx["league"]["season"] == 2027 for _, ctx in queued)
+        assert [row["endpoint"] for row, ctx in queued if not unsupported(row, cursor, ctx)] == [
+            "events",
+            "lineups",
+        ]
+
+
 def _unit(fixture, *, endpoint="statistics", season=2026):
     return unit(endpoint, 39, season, fixture, league="英超")
 
