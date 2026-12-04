@@ -7,8 +7,10 @@ import os
 import re
 from collections import Counter
 from datetime import UTC, datetime, time, timedelta
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -61,6 +63,7 @@ EXPERIMENT_UNAVAILABLE_REASONS = (
     "experiment_failed",
     "experiment_publication_failed",
 )
+GOAL_PRICING_UNAVAILABLE_REASONS = ("timeout", "failed", "publication_failed")
 
 
 def _now():
@@ -231,6 +234,7 @@ def run(
         models.mkdir(parents=True)
         outcomes, fitted = {}, {}
         own_shares, reference_shares = {}, {}
+        formal_seconds = 0.0
         for league, entry in config["leagues"].items():
             entry = training_profile(league, entry, params)
             selected = resolve_parameters(league, as_of=cutoff, params_file=params)
@@ -250,15 +254,19 @@ def run(
                 "paper_eligible": False,
             }
             try:
-                training = train(
-                    db=database,
-                    league=league,
-                    source=",".join(entry["sources"]),
-                    since=cutoff - timedelta(days=56),
-                    as_of=cutoff,
-                    output=stage / model_path,
-                    params_file=params,
-                )
+                started = perf_counter()
+                try:
+                    training = train(
+                        db=database,
+                        league=league,
+                        source=",".join(entry["sources"]),
+                        since=cutoff - timedelta(days=56),
+                        as_of=cutoff,
+                        output=stage / model_path,
+                        params_file=params,
+                    )
+                finally:
+                    formal_seconds += perf_counter() - started
                 model = DixonColes.load(stage / model_path)
                 training["model_path"] = model_path
                 training["smoke_backtest_since_utc"] = (cutoff - timedelta(days=56)).isoformat()
@@ -409,6 +417,7 @@ def run(
                         if unavailable_backup:
                             keys = [key for key in keys if key not in unavailable_backup]
                             sfc_only -= unavailable_backup
+                        started = perf_counter()
                         batch = predict_batch(
                             session,
                             model_files=[stage / outcomes[k]["model_path"] for k in fitted],
@@ -432,6 +441,7 @@ def run(
                         batch["input"]["kickoff_date_beijing"] = forecast_day.isoformat()
                         batch["batch_id"] = f"{run_id}-{forecast_day}"
                         freeze_blends(batch, deployment=blend_deployment)
+                        formal_seconds += perf_counter() - started
                         completed = _now()
                         batch["generated_utc"] = completed.isoformat()
                         _deadline(batch, completed)
@@ -493,6 +503,7 @@ def run(
 
         check_snapshot_and_deadlines()
         result["generated_utc"] = _now().isoformat()
+        result["formal_train_predict_seconds"] = round(formal_seconds, 6)
         enabled_at = web_enable_time()
         result["web_facts_enabled_at_utc"] = enabled_at.isoformat() if enabled_at else None
         publish_forecasts(archive, stage, result, before_commit=check_snapshot_and_deadlines)
@@ -674,20 +685,30 @@ def _read_staged_injuries(state, run_id, batches):
         return {}
 
 
-def _resume_run(archive, run_id, production_state):
+def _read_frozen_run(archive, run_id, *, require_publication=False):
     manifest = verify_forecasts(archive)
     if not manifest or run_id not in manifest["runs"]:
         raise ValueError("找不到本次已冻结的正式预测")
     run = manifest["runs"][run_id]
+    batches = []
+    for forecast in sorted(run["forecasts"].values(), key=lambda item: item["path"]):
+        name = f"{forecast['path']}/forecast.json"
+        if require_publication:
+            from zucai.forecast_publication import _validated_receipt
+
+            if _validated_receipt(archive, forecast, name, "", manifest["files"][name]) is None:
+                raise ValueError(f"正式预测缺少有效发布回执：{name}")
+        batches.append(load_batch(archive / name))
+    return run, batches
+
+
+def _resume_run(archive, run_id, production_state):
+    run, batches = _read_frozen_run(archive, run_id)
     database = production_state / "zucai.db"
     if not database.is_file() or digest(database) != run["database_sha256"]:
         raise ValueError("实验阶段的训练库与正式冻结记录不符")
     if digest(archive / "feed_manifest.json") != run["feed_manifest_sha256"]:
         raise ValueError("实验阶段的采集快照与正式冻结记录不符")
-    batches = [
-        load_batch(archive / forecast["path"] / "forecast.json")
-        for forecast in sorted(run["forecasts"].values(), key=lambda item: item["path"])
-    ]
     return run, database, batches
 
 
@@ -724,9 +745,162 @@ def record_experiment_unavailable(archive, run_id, production_state, *, reason):
     return _freeze_injury_attachments(archive, database, run, batches, captured_injuries)
 
 
+def _goal_pricing_technical_source(archive, run, directory, *, restore):
+    from zucai.predict.goal_pricing.technical import TechnicalRestoreError
+    from zucai.publication_history import git_read
+    from zucai.stats_archive import ROWS_MANIFEST
+
+    commit = run.get("feed_snapshot", {}).get("commit")
+    manifest_sha = None
+    try:
+        if not isinstance(commit, str) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", commit):
+            raise ValueError("正式冻结记录缺少采集提交")
+        git_read(archive, "merge-base", "--is-ancestor", commit, "HEAD")
+        feed_raw = git_read(archive, "show", f"{commit}:feed_manifest.json")
+        if sha256(feed_raw).hexdigest() != run["feed_manifest_sha256"]:
+            raise ValueError("正式冻结的采集清单哈希不符")
+        files = json.loads(feed_raw)["files"]
+        manifest_sha = files[ROWS_MANIFEST]
+        if not isinstance(manifest_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", manifest_sha):
+            manifest_sha = None
+            raise ValueError("正式冻结的技术数据清单哈希无效")
+        if restore:
+            for key in (
+                ROWS_MANIFEST,
+                "state/audit/stats_ingest_audit.csv",
+                "state/audit/injuries_ingest_audit.csv",
+            ):
+                if key in files:
+                    raw = git_read(archive, "show", f"{commit}:{key}")
+                    if sha256(raw).hexdigest() != files[key]:
+                        raise ValueError(f"正式冻结的技术数据文件哈希不符：{key}")
+                    destination = directory / key
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_bytes(raw)
+    except (KeyError, TypeError, ValueError, OSError) as exc:
+        raise TechnicalRestoreError(
+            "technical_data_invalid", str(exc), manifest_sha256=manifest_sha
+        ) from exc
+    return directory / ROWS_MANIFEST, manifest_sha
+
+
+def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None, release=None):
+    """Add isolated goal-pricing evidence to a disposable worktree after formal publication."""
+    from zucai.forecast_archive import attach_goal_pricing
+    from zucai.predict.goal_pricing.daily import (
+        DEFAULT_PARAMS,
+        build_attachments,
+        unavailable_attachment,
+    )
+    from zucai.predict.goal_pricing.technical import (
+        TechnicalRestoreError,
+        restore_technical_database,
+    )
+
+    archive = Path(archive).resolve()
+    if reason is not None and reason not in GOAL_PRICING_UNAVAILABLE_REASONS:
+        raise ValueError("无效进球定价后台未生成原因")
+    run, batches = _read_frozen_run(archive, run_id, require_publication=True)
+    missing = [
+        batch
+        for batch in batches
+        if "goal_pricing_path" not in run["forecasts"][batch["input"]["kickoff_date_beijing"]]
+    ]
+    if not missing:
+        return run
+    formal_seconds = run.get("formal_train_predict_seconds")
+    technical_restore_seconds = manifest_sha = technical_rows = None
+    with TemporaryDirectory(prefix="zucai-goal-pricing-") as temporary:
+        started = perf_counter()
+        try:
+            directory = Path(temporary)
+            technical_manifest, manifest_sha = _goal_pricing_technical_source(
+                archive, run, directory, restore=reason is None
+            )
+            if reason is None:
+                database = directory / "restored.db"
+                technical = restore_technical_database(
+                    Path(production_state).resolve() / "zucai.db",
+                    database,
+                    technical_manifest,
+                    expected_database_sha256=run["database_sha256"],
+                    expected_manifest_sha256=manifest_sha,
+                    release=release,
+                )
+                technical_restore_seconds = perf_counter() - started
+                technical_rows = technical.rows
+                documents = build_attachments(
+                    database,
+                    missing,
+                    run_id,
+                    code_sha=code_sha,
+                    formal_seconds=formal_seconds,
+                    technical=technical,
+                    technical_restore_seconds=technical_restore_seconds,
+                )
+        except TechnicalRestoreError as exc:
+            if reason is None:
+                reason = exc.reason_code
+                if technical_restore_seconds is None:
+                    technical_restore_seconds = perf_counter() - started
+                LOG.warning("进球定价后台技术数据不可用（%s）：%s", reason, exc)
+            manifest_sha = manifest_sha or exc.manifest_sha256
+    if reason is not None:
+        params_sha = digest(DEFAULT_PARAMS) if DEFAULT_PARAMS.is_file() else None
+        documents = {
+            batch["batch_id"]: unavailable_attachment(
+                batch,
+                run_id,
+                reason=reason,
+                code_sha=code_sha,
+                database_sha256=run["database_sha256"],
+                formal_seconds=formal_seconds,
+                params_sha256=params_sha,
+                technical_manifest_sha256=manifest_sha,
+                technical_rows=technical_rows,
+                technical_restore_seconds=technical_restore_seconds,
+            )
+            for batch in missing
+        }
+    for batch in missing:
+        run = attach_goal_pricing(
+            archive,
+            documents[batch["batch_id"]],
+            run_id,
+            batch["input"]["kickoff_date_beijing"],
+        )
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        if reason is None:
+            timings = [doc["timings_seconds"] for doc in documents.values()]
+            restore = timings[0]["restore_technical"]
+            read = timings[0]["read"]
+            fit_by_cutoff = {
+                doc["as_of_utc"]: doc["timings_seconds"]["fit"] for doc in documents.values()
+            }
+            fit = sum(fit_by_cutoff.values())
+            predict = sum(batch["predict"] for batch in timings)
+            duration = (
+                f"{restore + read + fit + predict:.3f} 秒"
+                f"（取回技术行 {restore:.3f}、读数 {read:.3f}、"
+                f"拟合 {fit:.3f}、出预测 {predict:.3f} 秒）"
+            )
+        else:
+            duration = f"后台未生成（{reason}），分段用时不可用"
+            if technical_restore_seconds is not None:
+                duration += f"，已耗技术行取回时间 {technical_restore_seconds:.3f} 秒"
+        formal_duration = f"{formal_seconds:.3f} 秒" if formal_seconds is not None else "未记录"
+        with Path(summary).open("a", encoding="utf-8") as output:
+            output.write(
+                f"\n进球定价后台计算：{duration}；正式模型训练 + 出预测：{formal_duration}。\n"
+            )
+    return run
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["run", "experiments", "experiment-unavailable"])
+    parser.add_argument(
+        "command", choices=["run", "experiments", "experiment-unavailable", "goal-pricing"]
+    )
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--params", type=Path, help="默认遵循 ZUCAI_PARAMS / T16 定位规则")
     parser.add_argument("--run-id", required=True)
@@ -736,7 +910,10 @@ def main():
     )
     parser.add_argument("--feed-commit")
     parser.add_argument("--production-state", type=Path)
-    parser.add_argument("--reason", choices=EXPERIMENT_UNAVAILABLE_REASONS)
+    parser.add_argument(
+        "--reason", choices=EXPERIMENT_UNAVAILABLE_REASONS + GOAL_PRICING_UNAVAILABLE_REASONS
+    )
+    parser.add_argument("--code-sha")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     if args.command != "run" and args.production_state is None:
@@ -754,6 +931,17 @@ def main():
             parser.error("实验未生成需要 --reason")
         record_experiment_unavailable(
             args.archive, args.run_id, args.production_state, reason=args.reason
+        )
+        return
+    if args.command == "goal-pricing":
+        if args.code_sha is None:
+            parser.error("进球定价后台需要 --code-sha")
+        run_goal_pricing(
+            args.archive,
+            args.run_id,
+            args.production_state,
+            code_sha=args.code_sha,
+            reason=args.reason,
         )
         return
     run(

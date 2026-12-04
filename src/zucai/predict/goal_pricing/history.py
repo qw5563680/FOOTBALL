@@ -527,6 +527,11 @@ class HistoryCorpus:
             self._add_technical(row, upper, policy)
         return rows
 
+    def fixture(self, match_id):
+        """Return the verified schedule identity without any result or observed statistics."""
+        row = self._fixtures.get(match_id)
+        return {key: row[key] for key in _FIXTURE_FIELDS if key in row} if row else None
+
     def truncated(self, as_of, *, policy=CONSERVATIVE):
         """Drop records outside the policy's visible archive before recomputing a fit.
 

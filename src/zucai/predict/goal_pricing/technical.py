@@ -1,0 +1,236 @@
+"""Prepare an isolated copy of the frozen training database and its technical rows."""
+
+import argparse
+import hashlib
+import json
+import re
+import shutil
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from zucai.stats_archive import (
+    INDEX_FILE,
+    ROW_TABLES,
+    ROWS_MANIFEST,
+    row_snapshot,
+    validate_stats_manifest,
+)
+from zucai.stats_release import ReleaseStore, sha256
+from zucai.stats_rows import restore_rows
+
+TECHNICAL_RESTORE_REASONS = {
+    "technical_data_empty",
+    "technical_restore_failed",
+    "technical_data_invalid",
+    "technical_training_empty",
+}
+_PROOF = "state/goal_pricing_input.json"
+_AUDITS = ("stats_ingest_audit.csv", "injuries_ingest_audit.csv")
+
+
+@dataclass(frozen=True)
+class TechnicalInputs:
+    database_sha256: str
+    manifest_sha256: str
+    rows: dict[str, int]
+
+
+class TechnicalRestoreError(ValueError):
+    def __init__(self, reason_code, message, *, manifest_sha256=None):
+        super().__init__(message)
+        self.reason_code = reason_code
+        self.manifest_sha256 = manifest_sha256
+
+
+def _static_database(path):
+    wal = path.with_name(path.name + "-wal")
+    if wal.exists() and wal.stat().st_size:
+        raise ValueError("后台进球定价须使用完整的静态 SQLite 数据库副本")
+
+
+def _read_manifest(path, expected=None):
+    digest = None
+    try:
+        raw = path.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        block = json.loads(raw)
+        if expected is not None and expected != digest:
+            raise ValueError("技术行清单 SHA256 与冻结清单不符")
+        if block.get("version") not in (2, 3):
+            raise ValueError("需要 version 2/3 技术行分片清单")
+        validate_stats_manifest({"technical_data": block, "files": {INDEX_FILE: ""}})
+    except OSError as exc:
+        raise TechnicalRestoreError("technical_restore_failed", "技术行清单不可读") from exc
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise TechnicalRestoreError(
+            "technical_data_invalid", str(exc), manifest_sha256=digest
+        ) from exc
+    if not block["counts"]["match_stats"]:
+        raise TechnicalRestoreError(
+            "technical_data_empty", "技术行清单没有球队统计", manifest_sha256=digest
+        )
+    return raw, digest, block
+
+
+def _restored_counts(path, block, *, verify_snapshot=False):
+    _static_database(path)
+    uri = path.resolve(strict=True).as_uri() + "?mode=ro&immutable=1"
+    expected = {table: block["counts"].get(table, 0) for table in ROW_TABLES}
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        actual = {
+            table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in expected
+        }
+        if actual != expected:
+            raise ValueError("技术行恢复后各表行数与清单不符")
+        snapshot = block.get("snapshot")
+        if (
+            verify_snapshot
+            and snapshot is not None
+            and row_snapshot(db, snapshot["counts"]) != snapshot
+        ):
+            raise ValueError("技术行恢复库的内容与清单快照不符")
+    return actual
+
+
+class _ReleaseReader:
+    def __init__(self, release, manifest_sha256):
+        self.release = release
+        self.manifest_sha256 = manifest_sha256
+
+    def download(self, tag, name, destination):
+        try:
+            return self.release.download(tag, name, destination)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise TechnicalRestoreError(
+                "technical_restore_failed",
+                f"无法取得清单所列的技术附件 {tag}/{name}",
+                manifest_sha256=self.manifest_sha256,
+            ) from exc
+
+
+def restore_technical_database(
+    source_db,
+    dest_db,
+    manifest_path,
+    *,
+    expected_database_sha256=None,
+    expected_manifest_sha256=None,
+    release=None,
+    shard_cache=None,
+):
+    """Restore pinned shards into a new DB in the caller's private working directory."""
+    source, destination = Path(source_db), Path(dest_db)
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(destination)
+    raw, manifest_sha, block = _read_manifest(Path(manifest_path), expected_manifest_sha256)
+    try:
+        _static_database(source)
+        shutil.copyfile(source, destination)
+        original_sha = sha256(destination)
+        if expected_database_sha256 is not None and original_sha != expected_database_sha256:
+            raise ValueError("进球定价后台训练库与正式冻结记录不符")
+        if release is None:
+            release = ReleaseStore()
+        with TemporaryDirectory(prefix="goal-pricing-manifest-", dir=destination.parent) as temp:
+            pinned = Path(temp) / "stats_rows_manifest.json"
+            pinned.write_bytes(raw)
+            restore_rows(
+                destination,
+                pinned,
+                release=_ReleaseReader(release, manifest_sha),
+                shard_cache=shard_cache,
+            )
+        rows = _restored_counts(destination, block)
+        (destination.parent / ROWS_MANIFEST).write_bytes(raw)
+        (destination.parent / _PROOF).write_bytes(
+            (
+                json.dumps({"database_sha256": original_sha, "manifest_sha256": manifest_sha})
+                + "\n"
+            ).encode()
+        )
+        return TechnicalInputs(original_sha, manifest_sha, rows)
+    except TechnicalRestoreError:
+        destination.unlink(missing_ok=True)
+        raise
+    except OSError as exc:
+        destination.unlink(missing_ok=True)
+        raise TechnicalRestoreError(
+            "technical_restore_failed", "技术行副本无法读取或写入", manifest_sha256=manifest_sha
+        ) from exc
+    except (AttributeError, KeyError, TypeError, ValueError, sqlite3.DatabaseError) as exc:
+        destination.unlink(missing_ok=True)
+        raise TechnicalRestoreError(
+            "technical_data_invalid", str(exc), manifest_sha256=manifest_sha
+        ) from exc
+
+
+def read_technical_inputs(database):
+    """Verify the restored database against the manifest and provenance of its original copy."""
+    database = Path(database)
+    try:
+        proof = json.loads((database.parent / _PROOF).read_bytes())
+        if proof.keys() != {"database_sha256", "manifest_sha256"} or not all(
+            isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)
+            for digest in proof.values()
+        ):
+            raise ValueError("技术行复算依据格式无效")
+        _, manifest_sha, block = _read_manifest(
+            database.parent / ROWS_MANIFEST, proof["manifest_sha256"]
+        )
+        counts = _restored_counts(database, block, verify_snapshot=True)
+        return TechnicalInputs(proof["database_sha256"], manifest_sha, counts)
+    except TechnicalRestoreError:
+        raise
+    except (AttributeError, KeyError, OSError, TypeError, ValueError, sqlite3.DatabaseError) as exc:
+        raise ValueError(f"复算技术库与清单或恢复依据不符：{exc}") from exc
+
+
+class _LocalRelease:
+    def __init__(self, directory):
+        self.directory = directory
+
+    def download(self, tag, name, destination):
+        return shutil.copyfile(self.directory / tag / name, destination)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--database", required=True, type=Path, help="正式阶段冻结的原始静态库")
+    parser.add_argument("--manifest", required=True, type=Path, help="同一数据提交的技术行清单")
+    parser.add_argument("--database-sha256", help="正式冻结库的预期 SHA256")
+    parser.add_argument("--manifest-sha256", help="技术行清单的预期 SHA256")
+    parser.add_argument("--shard-cache", required=True, type=Path, help="仅使用已下载的本地附件")
+    parser.add_argument("--out", required=True, type=Path, help="新的输出目录")
+    args = parser.parse_args(argv)
+    if args.out.exists() or args.out.is_symlink():
+        raise FileExistsError(args.out)
+    if not args.shard_cache.is_dir():
+        raise FileNotFoundError(args.shard_cache)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".goal-pricing-", dir=args.out.parent) as temp:
+        stage = Path(temp) / "complete"
+        stage.mkdir()
+        for name in _AUDITS:
+            source = args.manifest.parent / "audit" / name
+            if source.is_file():
+                audit = stage / "state/audit" / name
+                audit.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, audit)
+        restore_technical_database(
+            args.database,
+            stage / "zucai.db",
+            args.manifest,
+            expected_database_sha256=args.database_sha256,
+            expected_manifest_sha256=args.manifest_sha256,
+            release=_LocalRelease(args.shard_cache),
+            shard_cache=args.shard_cache,
+        )
+        stage.rename(args.out)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
