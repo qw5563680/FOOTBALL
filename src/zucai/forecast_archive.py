@@ -104,6 +104,10 @@ def _run_files(run_id: str, run: dict) -> set[str]:
             if forecast["web_facts_path"] != f"{directory}/web_facts.json":
                 raise ValueError("联网记录清单路径与北京日 / run ID 不符")
             files.add(forecast["web_facts_path"])
+        if "goal_pricing_path" in forecast:
+            if forecast["goal_pricing_path"] != f"{directory}/goal_pricing.json":
+                raise ValueError("进球定价后台附件路径与北京日 / run ID 不符")
+            files.add(forecast["goal_pricing_path"])
         if "parlay_path" in forecast:
             if forecast["parlay_path"] != f"{directory}/parlay_sd.json":
                 raise ValueError("复式预测路径与北京日 / run ID 不符")
@@ -129,6 +133,7 @@ def verify_forecasts(
     *,
     allow_unknown_odds_time: bool = False,
     require_web_facts_receipts: bool = False,
+    require_goal_pricing_receipts: bool = False,
 ) -> dict | None:
     """Verify frozen evidence. Published-archive audits can additionally require receipts."""
     manifest_path = _path(archive, MANIFEST)
@@ -181,6 +186,17 @@ def verify_forecasts(
                         is None
                     ):
                         raise ValueError(f"联网记录清单缺少有效发布回执：{path}")
+                if require_goal_pricing_receipts and "goal_pricing_path" in forecast:
+                    from zucai.forecast_publication import _validated_receipt
+
+                    path = forecast["goal_pricing_path"]
+                    if (
+                        _validated_receipt(
+                            archive, forecast, path, "goal_pricing_", manifest["files"][path]
+                        )
+                        is None
+                    ):
+                        raise ValueError(f"进球定价后台附件缺少有效发布回执：{path}")
             if "coverage_path" in run:
                 from zucai.forecast_coverage import read_coverage
 
@@ -252,6 +268,15 @@ def attach_web_facts(archive: Path, document: dict, run_id: str, day: str) -> di
 
     return _attach_forecast_file(
         archive, document, run_id, day, "web_facts", validate_web_facts_attachment
+    )
+
+
+def attach_goal_pricing(archive: Path, document: dict, run_id: str, day: str) -> dict:
+    """Freeze the independent goal-pricing output alongside the original batch."""
+    from zucai.predict.goal_pricing.daily import validate_attachment
+
+    return _attach_forecast_file(
+        archive, document, run_id, day, "goal_pricing", validate_attachment
     )
 
 

@@ -98,6 +98,10 @@ T146 随新竞彩批次冻结 `web_facts.json`，保存截点前可见的联网�
 
 T142 进球定价离线回放使用 `python -m zucai.predict.goal_pricing.replay --db <静态库> --out <新目录> --as-of <UTC截点>`。
 
+T147 每班正式预测及现有实验落盘后，后台从同一份冻结库计算进球定价实验附件 `goal_pricing.json`。记录读数、拟合、出预测用时和正式模型训练加出预测用时，供三天并行验收。日报和记分表继续读取各自原有的文件。
+
+断网复算一班：`PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m zucai.predict.goal_pricing.daily --database <静态库> --batch <冻结目录或forecast.json> --run-id <运行号> --code-sha <完整提交号> --out <新文件>`。加 `--reference <已发布的goal_pricing.json>` 可带回原用时和生成时刻，核对整份附件。
+
 射正混合目标（T130）读取已恢复 90 分钟技术行的库副本，逐周对照正式模型与固定五五平均候选。结束日为 UTC 排除边界，默认九个射正联赛。
 
 ```bash
