@@ -24,6 +24,7 @@ ATTACHMENT_LABELS = {
     "absences_": "赛前缺阵",
     "web_facts_": "联网记录清单",
     "goal_pricing_": "进球定价后台附件",
+    "dixon_coles_": "旧模型后台附件",
 }
 
 
@@ -169,6 +170,20 @@ def _validated_receipt(archive, entry, path, prefix, sha):
     return receipt if valid else None
 
 
+def _require_formal_goal_receipts(archive, entry, files):
+    main_path = f"{entry['path']}/forecast.json"
+    goal_path = entry["goal_pricing_path"]
+    primary = _validated_receipt(archive, entry, main_path, "", files[main_path])
+    goal = _validated_receipt(archive, entry, goal_path, "goal_pricing_", files[goal_path])
+    if (
+        primary is None
+        or goal is None
+        or primary["commit"] != goal["commit"]
+        or primary["ref"] != goal["ref"]
+    ):
+        raise ValueError(f"进球定价正式预测及附件缺少同一发布提交的有效回执：{goal_path}")
+
+
 def publication_times(
     archive,
     manifest,
@@ -181,8 +196,9 @@ def publication_times(
     """New batches require receipts; old batches alone may use commit timestamps."""
     resolved, legacy = {}, {}
     for entry, path, prefix in candidates(manifest):
-        # The daily report and settlement consume this index; goal pricing stays in its own lane.
-        if prefix == "goal_pricing_":
+        # Report and settlement read the frozen forecast; these separate model attachments
+        # have their own receipts for independent review.
+        if prefix in {"goal_pricing_", "dixon_coles_"}:
             continue
         if entry.get(prefix + "publication_evidence"):
             receipt = _validated_receipt(archive, entry, path, prefix, manifest["files"].get(path))
@@ -209,7 +225,9 @@ def publication_times(
     return resolved
 
 
-def confirm_publication(archive, *, published_ref=PUBLISHED_REF, clock=None, goal_pricing_run=None):
+def confirm_publication(
+    archive, *, published_ref=PUBLISHED_REF, clock=None, goal_pricing_run=None, dixon_coles_run=None
+):
     """Called only after successful push and refresh of the remote-tracking ref.
 
     Commit time is never used as the new receipt time. The timestamp is sampled
@@ -217,20 +235,36 @@ def confirm_publication(archive, *, published_ref=PUBLISHED_REF, clock=None, goa
     """
     archive = Path(archive).resolve()
     manifest = verify_forecasts(archive)
-    if goal_pricing_run is None:
+    runs = (manifest or {}).get("runs", {})
+    formal_goals = []
+    if goal_pricing_run is not None and dixon_coles_run is not None:
+        raise ValueError("只能单独确认一种后台模型附件")
+    run_id = goal_pricing_run or dixon_coles_run
+    if run_id is None:
+        formal_goals = [
+            forecast
+            for run in runs.values()
+            if run.get("formal_model") == "goal-pricing"
+            for forecast in run["forecasts"].values()
+        ]
+        formal_goal_paths = {entry["goal_pricing_path"] for entry in formal_goals}
         candidates_to_confirm = [
-            candidate for candidate in candidates(manifest) if candidate[2] != "goal_pricing_"
+            (entry, path, prefix)
+            for entry, path, prefix in candidates(manifest)
+            if prefix not in {"goal_pricing_", "dixon_coles_"} or path in formal_goal_paths
         ]
     else:
-        run = (manifest or {}).get("runs", {}).get(goal_pricing_run)
+        prefix = "goal_pricing_" if goal_pricing_run is not None else "dixon_coles_"
+        label = ATTACHMENT_LABELS[prefix]
+        run = runs.get(run_id)
         if run is None:
-            raise ValueError(f"进球定价后台附件的预测运行不存在：{goal_pricing_run}")
+            raise ValueError(f"{label}的预测运行不存在：{run_id}")
+        if goal_pricing_run is not None and run.get("formal_model") == "goal-pricing":
+            raise ValueError("正式进球定价附件须与正式预测一同确认")
         forecasts = run["forecasts"].values()
-        if any("goal_pricing_path" not in entry for entry in forecasts):
-            raise ValueError(f"预测运行缺少进球定价后台附件：{goal_pricing_run}")
-        candidates_to_confirm = [
-            (entry, entry["goal_pricing_path"], "goal_pricing_") for entry in forecasts
-        ]
+        if any(prefix + "path" not in entry for entry in forecasts):
+            raise ValueError(f"预测运行缺少{label}：{run_id}")
+        candidates_to_confirm = [(entry, entry[prefix + "path"], prefix) for entry in forecasts]
     pending = [
         (entry, path, prefix)
         for entry, path, prefix in candidates_to_confirm
@@ -257,10 +291,12 @@ def confirm_publication(archive, *, published_ref=PUBLISHED_REF, clock=None, goa
         entry[prefix + "published_utc"] = receipt["published_utc"]
         entry[prefix + "publication_evidence"] = receipt
         changed.append(path)
-    if goal_pricing_run is not None:
+    for entry in formal_goals:
+        _require_formal_goal_receipts(archive, entry, manifest["files"])
+    if run_id is not None:
         for entry, path, prefix in candidates_to_confirm:
             if _validated_receipt(archive, entry, path, prefix, manifest["files"][path]) is None:
-                raise ValueError(f"进球定价后台附件缺少有效发布回执：{path}")
+                raise ValueError(f"{ATTACHMENT_LABELS[prefix]}缺少有效发布回执：{path}")
     if changed:
         from tempfile import TemporaryDirectory
 
@@ -276,9 +312,13 @@ def main(argv=None):
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--published-ref", default=PUBLISHED_REF)
     parser.add_argument("--goal-pricing-run")
+    parser.add_argument("--dixon-coles-run")
     args = parser.parse_args(argv)
     confirm_publication(
-        args.archive, published_ref=args.published_ref, goal_pricing_run=args.goal_pricing_run
+        args.archive,
+        published_ref=args.published_ref,
+        goal_pricing_run=args.goal_pricing_run,
+        dixon_coles_run=args.dixon_coles_run,
     )
 
 

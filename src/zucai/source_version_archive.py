@@ -69,6 +69,11 @@ def _frozen_status(outcomes):
     }
 
 
+def _candidate_leagues(run):
+    """The same old-policy leagues apply to the legacy shadow on goal-pricing days."""
+    return set(run.get("dixon_coles_training_leagues", run["leagues"])) & LEGACY_LEAGUES
+
+
 def _validate_status(run):
     status = run.get("source_version_status")
     if status is None:  # Older archives predate the explicit attempt status.
@@ -100,7 +105,7 @@ def _validate_status(run):
             status="failed",
             stage=stage,
             reason=f"candidate_{stage}_failed",
-            failed_leagues=sorted(set(run["leagues"]) & LEGACY_LEAGUES),
+            failed_leagues=sorted(_candidate_leagues(run)),
             artifacts_frozen=False,
             error_type=status["error_type"],
         )
@@ -136,7 +141,7 @@ def record_source_version_failure(archive, run_id, stage, error, *, clock=None):
         "status": "failed",
         "stage": stage,
         "reason": f"candidate_{stage}_failed",
-        "failed_leagues": sorted(set(run["leagues"]) & LEGACY_LEAGUES),
+        "failed_leagues": sorted(_candidate_leagues(run)),
         "artifacts_frozen": False,
         "error_type": error_type,
         "recorded_utc": instant.isoformat(),
@@ -171,7 +176,7 @@ def source_version_files(run_id, run):
         not isinstance(outcomes, dict)
         or not outcomes
         or not set(outcomes) <= LEGACY_LEAGUES
-        or set(outcomes) != set(run["leagues"]) & LEGACY_LEAGUES
+        or set(outcomes) != _candidate_leagues(run)
     ):
         raise ValueError("来源候选必须完整覆盖本次已配置的旧规七联赛")
     params_path = f"models/{run_id}/source-expanded.params.json"
@@ -339,6 +344,19 @@ def verify_source_versions(archive, manifest, run, *, allow_unknown_odds_time=Fa
             _path(archive, forecast["path"] + "/forecast.json"),
             allow_unknown_odds_time=allow_unknown_odds_time,
         )
+        if run.get("formal_model") == "goal-pricing":
+            from zucai.frozen_models import load_old_batch
+
+            primary, reason = load_old_batch(
+                archive,
+                forecast,
+                run_id=run["run_id"],
+                formal_batch=primary,
+                manifest=manifest,
+                require_publication=True,
+            )
+            if primary is None:
+                raise ValueError(f"来源候选缺少已发布的旧模型后台输入：{reason}")
         document = _read(_path(archive, forecast["source_versions_path"]))
         _validate_document(
             document,

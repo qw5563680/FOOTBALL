@@ -35,7 +35,13 @@ LOG = logging.getLogger(__name__)
 DEFAULT_PARAMS = Path(__file__).resolve().parents[4] / "data/model/goal_pricing.json"
 EXPERIMENT_STATUS = "实验未验证"
 _MODEL = {"model_name": MODEL_NAME, "model_version": MODEL_VERSION}
-_ROW_REASONS = {"missing_identity", "not_before_kickoff", "competition_not_in_training"}
+_FORMAL_EXCLUSION_REASONS = {"fixture_identity_mismatch", "fixture_not_eligible"}
+_ROW_REASONS = {
+    "missing_identity",
+    "not_before_kickoff",
+    "competition_not_in_training",
+    *_FORMAL_EXCLUSION_REASONS,
+}
 _STAGE_REASONS = {"timeout", "failed", "publication_failed"}
 _LEGACY_TIMING_FIELDS = {"read", "fit", "predict", "formal_train_predict"}
 _TECHNICAL_FIELDS = {"technical_manifest_sha256", "technical_rows", "technical_training_matches"}
@@ -151,13 +157,13 @@ def _reason(fixture, kickoff, cutoff, model):
     return None
 
 
-def _prediction_rows(corpus, batch, cutoff, history, counts, model):
+def _prediction_rows(corpus, batch, cutoff, history, counts, model, exclusions=None):
     predictions, targets = [], []
     for match_id, frozen in sorted(_matches(batch).items()):
         fixture = corpus.fixture(match_id)
         kickoff_value = (fixture or frozen).get("kickoff_utc")
         kickoff = utc(kickoff_value) if kickoff_value is not None else None
-        reason = _reason(fixture or {}, kickoff, cutoff, model)
+        reason = (exclusions or {}).get(match_id) or _reason(fixture or {}, kickoff, cutoff, model)
         identity = fixture or frozen
         home_id, away_id = (fixture or {}).get("home_id"), (fixture or {}).get("away_id")
         team_counts = {"home": counts[home_id], "away": counts[away_id]}
@@ -285,6 +291,8 @@ def build_attachments(
     measure=True,
     generated_utc=None,
     technical_restore_seconds=None,
+    on_fitted=None,
+    exclusions=None,
 ):
     """Use one restored corpus and reuse the model for every batch sharing its cutoff."""
     started = perf_counter()
@@ -298,10 +306,14 @@ def build_attachments(
         if cutoff not in fitted:
             started = perf_counter()
             fit_inputs = _cutoff_model(corpus, cutoff, parameters, earned, technical)
+            if on_fitted is not None:
+                on_fitted(cutoff, fit_inputs[0], fit_inputs[2])
             fitted[cutoff] = (*fit_inputs, perf_counter() - started if measure else None)
         history, counts, model, technical_training_matches, fit_seconds = fitted[cutoff]
         started = perf_counter()
-        predictions = _prediction_rows(corpus, batch, cutoff, history, counts, model)
+        predictions = _prediction_rows(
+            corpus, batch, cutoff, history, counts, model, (exclusions or {}).get(batch["batch_id"])
+        )
         timings = dict(
             restore_technical=technical_restore_seconds,
             read=read,
@@ -559,6 +571,17 @@ def main(argv=None):
     if args.batch is not None and (args.as_of is not None or args.batch_id is not None):
         parser.error("--batch 从冻结文件读取截点及批次编号")
     batch = _read_batch(args)
+    exclusions = (
+        {
+            batch["batch_id"]: {
+                row["match_id"]: row["reason_code"]
+                for row in batch["predictions"]
+                if row.get("reason_code") in _FORMAL_EXCLUSION_REASONS
+            }
+        }
+        if batch.get("formal_model") == MODEL_NAME
+        else None
+    )
     documents = build_attachments(
         args.database,
         [batch],
@@ -568,6 +591,7 @@ def main(argv=None):
         technical=read_technical_inputs(args.database),
         params_path=args.params,
         measure=False,
+        exclusions=exclusions,
     )
     document = documents[batch["batch_id"]]
     if args.reference is not None:

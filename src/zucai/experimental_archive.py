@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from zucai.db import get_engine
 from zucai.forecast_archive import attach_experiments
+from zucai.frozen_models import OLD_MODEL_REASONS
 from zucai.injuries_storage import AUDIT_NAME
 from zucai.predict.experiments.global_rating_contract import (
     RATING_RUN_KEY,
@@ -99,13 +100,42 @@ def _documents(batches, rows, cutoff, generated):
     return documents
 
 
-def freeze_unavailable(archive, batches, run, *, reason, clock):
+def _missing_documents(unavailable_batches, run, generated):
+    """Retain identity coverage without inventing legacy eligibility or fit evidence."""
+    documents = {}
+    for batch, reason in unavailable_batches:
+        if reason not in OLD_MODEL_REASONS:
+            raise ValueError("旧模型缺失原因无效")
+        targets = _targets([batch])
+        # The old fit/eligibility is unknown. Rating rows describe that absence,
+        # carrying no new-model training version, cutoff or probabilities.
+        rows = unavailable(
+            targets,
+            run["training_cutoff_utc"],
+            reason,
+            rating_targets=targets if run.get(RATING_RUN_KEY) == RATING_VERSION else (),
+        )
+        documents.update(_documents([batch], rows, run["training_cutoff_utc"], generated))
+    return documents
+
+
+def _with_missing_documents(documents, unavailable_batches, run, generated):
+    missing = _missing_documents(unavailable_batches, run, generated)
+    if documents.keys() & missing.keys():
+        raise ValueError("同一天不能同时提供旧模型批次和旧模型缺失批次")
+    return {**documents, **missing}
+
+
+def freeze_unavailable(archive, batches, run, *, reason, clock, unavailable_batches=()):
     """Attach the normal experiment rows with an explicit absence and no probabilities."""
     cutoff = run["training_cutoff_utc"]
     rows = unavailable(
         _targets(batches), cutoff, reason, rating_targets=_rating_targets(batches, run)
     )
-    docs = _documents(batches, rows, cutoff, clock().isoformat())
+    generated = clock().isoformat()
+    docs = _with_missing_documents(
+        _documents(batches, rows, cutoff, generated), unavailable_batches, run, generated
+    )
     return attach_experiments(Path(archive), docs, run["run_id"], clock=clock)
 
 
@@ -119,9 +149,19 @@ def freeze_parallel(
     clock=None,
     release_factory=ReleaseStore,
     on_restored=None,
+    unavailable_batches=(),
 ):
     """Restore and fit in isolation after the production forecast has been frozen."""
     clock = clock or (lambda: datetime.now(UTC))
+    if not batches and unavailable_batches:
+        return freeze_unavailable(
+            archive,
+            batches,
+            run,
+            reason="dixon_coles_missing",
+            clock=clock,
+            unavailable_batches=unavailable_batches,
+        )
     cutoff = run["training_cutoff_utc"]
     targets = _targets(batches)
     rating_targets = _rating_targets(batches, run)
@@ -171,7 +211,9 @@ def freeze_parallel(
                     top_score=None,
                     fallback_reason="already_started",
                 )
-        docs = _documents(batches, rows, cutoff, generated)
+        docs = _with_missing_documents(
+            _documents(batches, rows, cutoff, generated), unavailable_batches, run, generated
+        )
         try:
             if error is None:
                 release = release or release_factory()
@@ -197,6 +239,8 @@ def freeze_parallel(
             error = "experiment_archive_failed:" + type(exc).__name__
             for doc in docs.values():
                 for row in doc["predictions"]:
+                    if row.get("fallback_reason") in OLD_MODEL_REASONS:
+                        continue
                     row.update(
                         status="missing",
                         model_probabilities=None,

@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 from zucai.cloud_feeds import digest, restore_feeds
 from zucai.forecast_archive import _path, verify_forecasts
 from zucai.forecast_publication import publication_times
+from zucai.formal_model import DIXON_COLES, frozen_formal_model
 from zucai.market_blend import prepare_blends
 from zucai.parlay import paper as parlay_paper
 from zucai.parlay.archive import load_documents
@@ -23,6 +24,7 @@ from zucai.scoreboard import paper as paper_accounts
 from zucai.scoreboard.experimental import (
     load_experiments,
     render_experiments,
+    score_old_baseline,
     summarize_experiments,
 )
 from zucai.scoreboard.markets import BlindMarketBaseline, new_market_scores, summarize_markets
@@ -175,6 +177,10 @@ def run(archive: Path, *, as_of=None, replay_days=None):
     parlay_ledger = parlay_paper.read_ledger(archive, previous)
     has_parlays = bool(parlay_documents) or "parlay_sd" in (previous or {})
     forecasts = load_forecasts(archive, at, publications=publications)
+    switched_model = any(
+        frozen_formal_model(run_info).name != DIXON_COLES
+        for run_info in (forecast_manifest or {}).get("runs", {}).values()
+    )
     previous_blend = (previous or {}).get("team_market_blend")
     current_blend_weight, _ = prepare_blends(at)
     experimental, experiment_file_audit = load_experiments(
@@ -217,6 +223,16 @@ def run(archive: Path, *, as_of=None, replay_days=None):
             baseline_raw += _jsonl(baseline_added)
             baseline_summary["scored_sha256"] = hashlib.sha256(baseline_raw).hexdigest()
         scored, audit = score_forecasts(selected, results, production_existing, at)
+        old_forecasts, old_scored, old_audit = forecasts, scored, audit
+        if switched_model:
+            old_forecasts, old_scored, old_audit = score_old_baseline(
+                archive,
+                results,
+                at,
+                publications=publications,
+                replay_days=replay_days,
+                existing=production_existing,
+            )
         market_added, missing_matrix = new_market_scores(
             scored, forecasts, BlindMarketBaseline(database), market_existing
         )
@@ -250,12 +266,12 @@ def run(archive: Path, *, as_of=None, replay_days=None):
             current_blend_weight is not None
             or previous_blend is not None
             or (archive / team_market_blend.SCORES).exists()
-            or any(team_market_blend.marker(row) for row in forecasts)
+            or any(team_market_blend.marker(row) for row in old_forecasts)
         ):
             try:
                 blend_existing, before_blend = team_market_blend.read_scored(archive, previous)
                 added, score_summary = team_market_blend.score(
-                    forecasts,
+                    old_forecasts,
                     results,
                     database,
                     previous_blend,
@@ -305,8 +321,8 @@ def run(archive: Path, *, as_of=None, replay_days=None):
     experiments = summarize_experiments(
         experimental,
         experiment_scored,
-        scored,
-        audit["active_keys"],
+        old_scored,
+        old_audit["active_keys"],
         at,
         activated=min(starts) if starts else None,
         rating_batches={

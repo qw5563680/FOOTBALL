@@ -115,6 +115,15 @@ PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
 
 加 `--reference <已发布的goal_pricing.json>` 可核对技术清单、恢复行数和概率，并带回原用时和生成时刻以比较整份附件。
 
+### 正式模型指针（T149）
+
+`data/model/formal_model.json` 决定当班先算并发布哪个模型。本次配置仍是 `dixon-coles`。运行清单和预测批次头冻结 `formal_model` 与 `formal_model_version`，缺少这两项的历史批次按 Dixon–Coles 读取。
+
+指向 Dixon–Coles 时先发布旧模型，再跑实验和后台进球定价。指向 `goal-pricing` 的指定版本时，先发布进球定价，再生成带发布回执的 `dixon_coles.json`，供融合线和跨联赛评分线读取。进球定价整班失败时，本班明确记为 Dixon–Coles，并保存失败原因。单场未生成保留原原因。
+
+离线演练可运行 `python -m zucai.cloud_predict run --archive <归档副本> --run-id <新运行号> --production-state <离线状态目录> --formal-model dixon-coles`，或将最后一个参数改为 `goal-pricing:t142-v1` 并加 `--technical-cache <本地分片目录>`。正式换上或换回由所有者批准后单独修改指针，旧批次按原记录读取。
+离线推送到本地 Git 副本并确认正式发布回执后，用 `cloud_predict dixon-coles --archive <归档副本> --run-id <同一运行号> --production-state <同一状态目录>` 复算后台旧模型。
+
 射正混合目标（T130）读取已恢复 90 分钟技术行的库副本，逐周对照正式模型与固定五五平均候选。结束日为 UTC 排除边界，默认九个射正联赛。
 
 ```bash

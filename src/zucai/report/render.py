@@ -13,6 +13,7 @@ from pathlib import Path
 from zucai.market_blend import MODEL_NAME as BLEND_MODEL_NAME
 from zucai.market_blend import validate_frozen_blend
 from zucai.predict.base import allows_fixture_source, model_sources, report_fixture_sources
+from zucai.predict.goal_pricing import MODEL_NAME as GOAL_PRICING_MODEL
 from zucai.predict.hafu_share import HAFU_LABELS, HAFU_SELECTIONS, HAFU_TIER_LABELS
 from zucai.predict.model_definitions import (
     FROZEN_DEFINITION_FIELDS,
@@ -173,6 +174,51 @@ def _validate_prediction_definition(prediction, models, *, definition_schema=Non
         raise ValueError("逐场定义、来源版本及纸面资格须与冻结模型一致")
 
 
+def _validate_goal_model(model, batch):
+    leagues = model.get("prediction_leagues")
+    if (
+        model["model_name"] != GOAL_PRICING_MODEL
+        or model["model_version"] != batch.get("formal_model_version")
+        or model.get("p2_ready") is not False
+        or model.get("p2_label") != "实验"
+        or model.get("paper_eligible") is not False
+        or not isinstance(leagues, list)
+        or not leagues
+        or any(not isinstance(item, str) or not item.strip() for item in leagues)
+        or sorted(set(leagues)) != leagues
+        or _timestamp(model["model_as_of_utc"]) != _timestamp(batch["as_of_utc"])
+        or _timestamp(model["last_available_utc"]) >= _timestamp(model["model_as_of_utc"])
+        or type(model.get("technical_training_matches")) is not int
+        or not 0 < model["technical_training_matches"] <= model["training_games"]
+        or any(
+            re.fullmatch(r"[a-f0-9]{64}", str(model.get(key))) is None
+            for key in ("params_sha256", "training_database_sha256", "technical_manifest_sha256")
+        )
+    ):
+        raise ValueError("进球定价正式模型的版本、训练依据或纸面资格无效")
+
+
+def _validate_goal_row(row, model):
+    counts = row.get("model_training_matches")
+    if (
+        row.get("model_name") != model["model_name"]
+        or row.get("model_version") != model["model_version"]
+        or row.get("p2_ready") is not False
+        or row.get("p2_label") != "实验"
+        or row.get("paper_eligible") is not False
+        or not isinstance(counts, dict)
+        or set(counts) != {"home", "away"}
+        or any(type(n) is not int or not 0 <= n <= model["training_games"] for n in counts.values())
+    ):
+        raise ValueError("进球定价逐场归属、训练场数或纸面资格无效")
+    if row.get("status") == "predicted" and (
+        row.get("league") not in model["prediction_leagues"]
+        or not isinstance(row.get("team_strengths"), dict)
+        or row.get("reason_code") is not None
+    ):
+        raise ValueError("进球定价预测的赛事、球队强度或状态无效")
+
+
 def _validate_batch(batch: object, *, allow_unknown_odds_time: bool = False) -> None:
     """Check the interchange contract without loading a model or consulting a DB."""
     if not isinstance(batch, dict) or type(batch.get("schema_version")) is not int:
@@ -194,6 +240,9 @@ def _validate_batch(batch: object, *, allow_unknown_odds_time: bool = False) -> 
         raise ValueError("input 必须为对象")
     if not isinstance(batch.get("models"), list) or not isinstance(batch.get("predictions"), list):
         raise ValueError("models 和 predictions 必须为列表")
+    goal_formal = batch.get("formal_model") == GOAL_PRICING_MODEL
+    if goal_formal and (len(batch["models"]) != 1 or batch["input"].get("market_weight", 0)):
+        raise ValueError("进球定价正式批次须仅含一个球队模型且不使用市场权重")
     definition_schema = batch.get("model_definition_schema")
     if "model_definition_schema" in batch and (
         type(definition_schema) is not int or definition_schema != 1
@@ -221,7 +270,8 @@ def _validate_batch(batch: object, *, allow_unknown_odds_time: bool = False) -> 
             raise ValueError("models 项必须为对象")
         for key in ("model_name", "model_version", "league", "availability_basis"):
             _text(model.get(key), key)
-        model_targets(model)
+        if not goal_formal:
+            model_targets(model)
         if batch["schema_version"] == 1:
             _text(model.get("source"), "source")
         else:
@@ -235,7 +285,9 @@ def _validate_batch(batch: object, *, allow_unknown_odds_time: bool = False) -> 
         share = model.get("assumed_training_share")
         if share is not None and (not _number(share) or not 0 <= share <= 1):
             raise ValueError("assumed_training_share 必须在 [0,1] 或为 null")
-        if definition_schema == 1 or _has_definition(model):
+        if goal_formal:
+            _validate_goal_model(model, batch)
+        elif definition_schema == 1 or _has_definition(model):
             _validate_frozen_definition(model)
             definition = model["model_definition"]
             if (
@@ -255,9 +307,12 @@ def _validate_batch(batch: object, *, allow_unknown_odds_time: bool = False) -> 
         if "sfc_only" in prediction and type(prediction["sfc_only"]) is not bool:
             raise ValueError("14 场补充范围标记必须为布尔值")
         _validate_backup_fixture(prediction, batch["as_of_utc"])
-        _validate_prediction_definition(
-            prediction, batch["models"], definition_schema=definition_schema
-        )
+        if goal_formal:
+            _validate_goal_row(prediction, batch["models"][0])
+        else:
+            _validate_prediction_definition(
+                prediction, batch["models"], definition_schema=definition_schema
+            )
         blend = prediction.get("experimental_blend")
         t72 = isinstance(blend, dict) and blend.get("model_name") == BLEND_MODEL_NAME
         if t72:
@@ -275,7 +330,7 @@ def _validate_batch(batch: object, *, allow_unknown_odds_time: bool = False) -> 
             raise ValueError("比赛状态必须是 predicted 或 excluded")
         for key in ("home", "away", "source", "league", "model_name", "model_version"):
             _text(prediction.get(key), key)
-        if batch["validation_status"] == "league_gated":
+        if batch["validation_status"] == "league_gated" and not goal_formal:
             matched = [
                 m
                 for m in batch["models"]
@@ -407,6 +462,7 @@ def _percent(value: float | None, *, highlight: bool = False) -> str:
 
 def _markdown(batch: dict) -> str:
     gated = batch["validation_status"] == "league_gated"
+    goal_formal = batch.get("formal_model") == GOAL_PRICING_MODEL
     dual_databases = any("evaluation_database_sha256" in model for model in batch["models"])
     lines = [
         "# P2 预测报告" if gated else "# P2 实验预测报告",
@@ -415,8 +471,12 @@ def _markdown(batch: dict) -> str:
         if gated
         else "> **非购买建议 · BET 禁用 · experimental_unadopted（未采用、未验证的实验）**",
         "",
-        "常规 90 分钟含补时。纯模型仅使用球队历史比分；市场 SP 和去水概率单独对照。",
-        "EV 为模型概率 × SP − 1 的点估计，EV > 0.05 仅加粗显示，不构成 BET 或购买建议。",
+        "常规 90 分钟含补时。进球定价由球队历史比分和技术统计拟合；市场 SP 和去水概率单独对照。"
+        if goal_formal
+        else "常规 90 分钟含补时。纯模型仅使用球队历史比分；市场 SP 和去水概率单独对照。",
+        "进球定价预测标为实验，纸面账户资格未开启。"
+        if goal_formal
+        else "EV 为模型概率 × SP − 1 的点估计，EV > 0.05 仅加粗显示，不构成 BET 或购买建议。",
         "",
     ]
     if batch["mode"] == "historical_replay":
@@ -434,11 +494,16 @@ def _markdown(batch: dict) -> str:
             "",
             "## 模型与训练范围",
             "",
-            "版本为模型文件 SHA256；所有展示时间均为北京时间。assumed 占比表示"
+            ("版本为进球定价模型标识。" if goal_formal else "版本为模型文件 SHA256；")
+            + "所有展示时间均为北京时间。assumed 占比表示"
             "使用假定赛果可知时间的训练场次占比，不代表已核实发布时间。",
             "",
-            "| 模型 | 版本 SHA256 | 来源 | 联赛 | 模型截点 | 训练场数 | "
-            "最近赛果可知时间 | 可知依据 | assumed 占比 |"
+            (
+                "| 模型 | 版本 | 来源 | 联赛 | 模型截点 | 训练场数 | "
+                if goal_formal
+                else "| 模型 | 版本 SHA256 | 来源 | 联赛 | 模型截点 | 训练场数 | "
+            )
+            + "最近赛果可知时间 | 可知依据 | assumed 占比 |"
             + (" 训练库 SHA256 | 评估库 SHA256 | 数据库说明 |" if dual_databases else ""),
             "|" + " --- |" * (12 if dual_databases else 9),
         ]

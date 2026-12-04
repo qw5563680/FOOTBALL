@@ -278,6 +278,23 @@ def strength_lines(rows):
     ]
 
 
+def formal_fallback_lines(run):
+    if not run or not (reason := run.get("formal_fallback_reason")):
+        return []
+    messages = {
+        "technical_data_empty": "技术统计归档没有可用记录",
+        "technical_data_invalid": "技术统计归档校验失败",
+        "technical_restore_failed": "技术统计未取回",
+        "technical_training_empty": "没有可用于训练的技术统计",
+        "goal_pricing_version_unavailable": "指定的新模型版本未生成",
+        "goal_pricing_timeout": "计算超时",
+        "goal_pricing_deadline": "计算期间比赛已开球",
+        "goal_pricing_failed": "计算失败",
+    }
+    label = f"{messages[reason]}，`{reason}`" if reason in messages else "计算失败"
+    return [f"本班新模型没算出来（{label}），正式预测由旧模型出。", ""]
+
+
 def prediction_source_lines(run):
     snapshot = run.get("feed_snapshot")
     lines = []
