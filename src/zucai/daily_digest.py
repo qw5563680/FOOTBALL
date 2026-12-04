@@ -27,6 +27,7 @@ from zucai.digest_context import (
 )
 from zucai.digest_coverage import sections as coverage_sections
 from zucai.digest_display import (
+    BEIJING,
     _day,
     _instant,
     _link,
@@ -427,20 +428,104 @@ def _apif_subscription_warning(quota, at):
     return None
 
 
+def _visible_apif_quota_drop(quota, at):
+    recheck = quota.get("quota_drop_recheck")
+    if not isinstance(recheck, dict) or recheck.get("date_utc") != at.date().isoformat():
+        return None
+    incident = recheck.get("incident")
+    if not isinstance(incident, dict):
+        return None
+    stamp = incident.get("detected_utc")
+    try:
+        detected = utc_stamp(stamp)
+    except ValueError:
+        return None
+    if detected > at or detected.date() != at.date():
+        return None
+    previous, header, used = (
+        incident.get("previous_limit_day"),
+        incident.get("header_limit_day"),
+        incident.get("local_used"),
+    )
+    if type(header) is not int or header <= 0 or type(used) is not int or used < header:
+        return None
+    if previous is not None and (type(previous) is not int or previous <= header):
+        return None
+
+    latest = {}
+    checked = detected
+    events = recheck.get("events")
+    if isinstance(events, list):
+        for event in events:
+            if not isinstance(event, dict) or event.get("detected_utc") != stamp:
+                continue
+            try:
+                observed = utc_stamp(event.get("at_utc"))
+            except ValueError:
+                continue
+            if checked <= observed <= at:
+                latest, checked = event, observed
+    return incident, latest, checked
+
+
+def _apif_quota_drop_warning(incident, latest, checked):
+    outcome = latest.get("outcome")
+    limit = latest.get("limit_day")
+    time = checked.astimezone(BEIJING).strftime("%H:%M")
+    if outcome == "restored" and type(limit) is int and limit > 0:
+        return f"接口额度 {time} 已恢复（复核结果 {limit:,} 次）。"
+
+    header = incident["header_limit_day"]
+    previous = incident.get("previous_limit_day")
+    usual = f"（平时 {previous:,} 次）" if previous is not None else ""
+    message = (
+        f"接口额度：接口报每天只有 {header:,} 次{usual}，今天已用 {incident['local_used']:,} 次，"
+    )
+    if outcome == "confirmed_drop" and type(limit) is int and limit > 0:
+        result = "仍是" if limit == header else "是"
+        return f"{message}接口采集已停；上次复核 {time}，结果{result} {limit:,} 次。"
+    if outcome == "status_failed":
+        return f"{message}接口采集已停；上次复核 {time}，未能核实额度。"
+    return f"{message}接口采集暂停，等待复核结果。"
+
+
 def _apif_quota_warnings(quota, report, *, run_id, at):
     lines = []
     if subscription := _apif_subscription_warning(quota, at):
         lines.extend([subscription, ""])
     report = _current_collection_record(report, run_id, at)
+    covered_limits = ()
+    covered_previous = None
+    if recheck := _visible_apif_quota_drop(quota, at):
+        incident, latest, checked = recheck
+        lines.extend([_apif_quota_drop_warning(incident, latest, checked), ""])
+        if (
+            latest.get("outcome") != "restored"
+            and report
+            and _instant(report["observed_utc"]) >= utc_stamp(incident["detected_utc"])
+        ):
+            covered_limits = (incident["header_limit_day"], latest.get("limit_day"))
+            covered_previous = incident.get("previous_limit_day")
     drop = report.get("quota_limit_drop")
     if isinstance(drop, dict):
         previous, current = drop.get("previous"), drop.get("current")
-        if type(previous) is int and type(current) is int and 0 < current < previous:
+        if (
+            type(previous) is int
+            and type(current) is int
+            and 0 < current < previous
+            and (previous != covered_previous or current not in covered_limits)
+        ):
             lines.extend([f"接口每日额度由 {previous:,} 变为 {current:,}", ""])
     blocked = report.get("quota_blocked")
     if isinstance(blocked, dict):
         used, limit = blocked.get("used"), blocked.get("limit_day")
-        if type(used) is int and used >= 0 and type(limit) is int and limit > 0:
+        if (
+            type(used) is int
+            and used >= 0
+            and type(limit) is int
+            and limit > 0
+            and limit not in covered_limits
+        ):
             requests = report.get("requests")
             partial = blocked.get("partial") is True or (type(requests) is int and requests > 0)
             capture = "未采集完整" if partial else "没有采集"

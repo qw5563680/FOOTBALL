@@ -3,6 +3,7 @@
 from datetime import UTC, date, datetime
 
 FALLBACK_LIMIT = 100
+MAX_DROP_RECHECKS = 8
 
 
 def utc_stamp(value):
@@ -12,6 +13,34 @@ def utc_stamp(value):
     if parsed.tzinfo is None or parsed.utcoffset() != UTC.utcoffset(parsed):
         raise ValueError
     return parsed
+
+
+def _valid_drop_recheck(value, day):
+    if (
+        not isinstance(value, dict)
+        or value.get("date_utc") != day
+        or type(value.get("active")) is not bool
+        or not isinstance(value.get("incident"), dict)
+        or not isinstance(value.get("events"), list)
+        or len(value["events"]) > MAX_DROP_RECHECKS
+    ):
+        return False
+    if utc_stamp(value["incident"].get("detected_utc")).date().isoformat() != day:
+        return False
+    run_ids = set()
+    for event in value["events"]:
+        if (
+            not isinstance(event, dict)
+            or not isinstance(run_id := event.get("run_id"), str)
+            or not run_id
+            or run_id in run_ids
+            or utc_stamp(event.get("at_utc")).date().isoformat() != day
+            or event.get("outcome")
+            not in ("checking", "restored", "confirmed_drop", "status_failed")
+        ):
+            return False
+        run_ids.add(run_id)
+    return True
 
 
 def normalize_quota(value):
@@ -68,6 +97,10 @@ def normalize_quota(value):
         if "subscription_expires_utc" in q or "subscription_observed_utc" in q:
             utc_stamp(q["subscription_expires_utc"])
             utc_stamp(q["subscription_observed_utc"])
+        if "quota_drop_recheck" in q and not _valid_drop_recheck(
+            q["quota_drop_recheck"], q["date_utc"]
+        ):
+            raise ValueError
         return q
     except (ValueError, TypeError, KeyError, OverflowError):
         raise ValueError("配额文件损坏，拒绝重新假定完整预算") from None

@@ -51,6 +51,7 @@ def fetch_apif(
     audit_dir="data",
     quota_path="data/api_football_quota.json",
     on_quota_block=None,
+    quota_run_id=None,
 ):
     if bool(seasons) == (date is not None):
         raise LocalValidationError("须选择 --season 或 --date")
@@ -86,6 +87,7 @@ def fetch_apif(
         quota_path=quota_path,
         reserve=reserve,
         on_quota_block=on_quota_block,
+        quota_run_id=quota_run_id,
     )
     totals = dict.fromkeys(COUNT_KEYS, 0)
     names = set()
@@ -207,18 +209,20 @@ def fetch_apif(
         source.session.close()
         engine.dispose()
         totals.update(
-            requests=source.request_count,
+            requests=source.request_count - source.drop_status_requests,
             remaining_quota=source.remaining_quota,
             unmatched_teams=len(names),
             skipped_identity_guard=len(guard_rows),
         )
+        if source.drop_status_requests:
+            totals["status_requests"] = source.drop_status_requests
         LOG.info(
             "APIF 请求=%s 剩余配额=%s 入库=%s linked_existing=%s linked_fd=%s "
             "linked_fdorg=%s 拒绝=%s 可疑=%s 未对齐球队=%s assumed=%s 身份防线跳过=%s",
+            source.request_count,
             *(
                 totals[k]
                 for k in (
-                    "requests",
                     "remaining_quota",
                     "inserted",
                     "linked_existing",

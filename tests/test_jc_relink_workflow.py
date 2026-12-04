@@ -180,7 +180,8 @@ def test_collection_and_backfill_summaries_count_real_late_jc_links(db, tmp_path
     archive = tmp_path / "archive"
     export_feeds(Path(db.url.database), archive, WHEN.date(), "before")
 
-    def replay_fixture(database, now, days, slot):
+    def replay_fixture(database, now, days, slot, *, run_id):
+        assert run_id == "offline"
         engine = get_engine(database)
         try:
             with session_scope(engine) as session:

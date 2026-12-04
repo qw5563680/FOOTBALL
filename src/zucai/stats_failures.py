@@ -8,7 +8,7 @@ import requests
 from zucai.github_api import GitHubRateLimited
 from zucai.request_budget import DeferredRequestBudget
 from zucai.sources.api_common import CredentialError
-from zucai.sources.apif_quota import QuotaExceeded
+from zucai.sources.apif_quota import QuotaExceeded, QuotaRecheckFailed
 from zucai.stats_client import StatsStopped
 from zucai.stats_release import ReleaseHttpError
 
@@ -25,6 +25,7 @@ REASON_CODES = frozenset(
         "COLLECTION_FAILED",
         "REQUEST_LIMIT_REACHED",
         "QUOTA_UNAVAILABLE",
+        "QUOTA_RECHECK_FAILED",
         "RATE_LIMITED",
         "AUTHORIZATION_DENIED",
         "NETWORK_FAILED",
@@ -95,6 +96,10 @@ def reason_code(exc, stage="collection"):
         if _message(exc).startswith(("CSV列头缺少", "原件缺列")):
             return "FD_RAW_MISSING_COLUMNS"
         return "FD_RAW_INVALID"
+    if isinstance(exc, QuotaRecheckFailed) or (
+        isinstance(exc, StatsStopped) and isinstance(exc.__cause__, QuotaRecheckFailed)
+    ):
+        return "QUOTA_RECHECK_FAILED"
     if isinstance(exc, QuotaExceeded):
         return "QUOTA_UNAVAILABLE"
     if isinstance(exc, DeferredRequestBudget):
@@ -107,7 +112,7 @@ def reason_code(exc, stage="collection"):
         message = _message(exc)
         if message.startswith(("已达 max_requests", "已达本批请求上限")):
             return "REQUEST_LIMIT_REACHED"
-        if message.startswith(("剩余配额", "技术数据分钟配额头无效")):
+        if message.startswith(("剩余配额", "技术数据分钟配额头无效", "API-Football 接口额度下降")):
             return "QUOTA_UNAVAILABLE"
         status = re.match(r"HTTP\s+(401|403|429)\b", message)
         return _http_code(int(status[1])) if status else "COLLECTION_FAILED"
