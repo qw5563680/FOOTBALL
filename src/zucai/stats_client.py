@@ -72,6 +72,7 @@ class StatsClient(ApiFootball):
         self.max_requests = max_requests
         self.daily_reserve = daily_reserve
         self.batch_preflight = None
+        self._quota_recheck_in_progress = False
         self.stopped = None
         self.last_http = None
         self.session.hooks.setdefault("response", []).append(self._observe_response)
@@ -79,15 +80,14 @@ class StatsClient(ApiFootball):
     def _observe_response(self, response, *args, **kwargs):
         # Observe transport status even when HTML/unsafe JSON cannot be archived.
         # The inherited adapter still owns safe raw persistence and daily quota headers.
-        is_status = response.url == API + "/status"
-        if not is_status:
+        if not self._quota_recheck_in_progress:
             self.last_http = response.status_code
         try:
             self.limiter.observe({k.lower(): v for k, v in response.headers.items()})
         except ValueError:
-            if not is_status:
+            if not self._quota_recheck_in_progress:
                 self.stopped = "技术数据分钟配额头无效，本批停止"
-        if not is_status and response.status_code == 429:
+        if not self._quota_recheck_in_progress and response.status_code == 429:
             self.stopped = "HTTP 429，立即停止本批"
 
     def _can_recheck_quota_drop(self):
@@ -101,9 +101,11 @@ class StatsClient(ApiFootball):
         # The status endpoint has no lineup window; the following data request still does.
         preflight = self.limiter.preflight
         self.limiter.preflight = None
+        self._quota_recheck_in_progress = True
         try:
             return super().recheck_quota_drop()
         finally:
+            self._quota_recheck_in_progress = False
             self.limiter.preflight = preflight
 
     def fetch(self, endpoint, *, league_id, season, fixture_id=None, kickoff_utc=None):

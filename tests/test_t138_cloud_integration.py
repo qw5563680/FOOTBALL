@@ -17,6 +17,7 @@ from test_t128_apif_quota import apif_calls
 from test_t138_quota_recheck import AT, INCIDENT, LIMIT, REMAINING, _status_bytes
 from zucai import cloud_apis
 from zucai.cloud_feeds import archive_info, digest
+from zucai.sources.api_common import LocalValidationError
 from zucai.sources.api_football import API
 from zucai.stats_client import LineupWindowMissed
 
@@ -152,3 +153,16 @@ def test_quota_status_paces_independently_of_the_lineup_deadline(tmp_path, monke
         assert apif_calls(api) == ["/status"]
     assert clock.sleeps == [50, 1]
     assert source.request_count == source.drop_status_requests == 1
+
+
+def test_explicit_status_keeps_transport_observation(tmp_path, monkeypatch):
+    source, _, _ = stats_client(tmp_path, monkeypatch)
+    with responses.RequestsMock() as http:
+        http.get(API + "/status", status=429, body="<html>rate limited</html>")
+        with pytest.raises(LocalValidationError, match="未能安全归档"):
+            source.status()
+        assert apif_calls(http) == ["/status"]
+    assert source.last_http == 429
+    assert source.stopped == "HTTP 429，立即停止本批"
+    assert source.pages == []
+    assert source.request_count == 1 and source.drop_status_requests == 0
