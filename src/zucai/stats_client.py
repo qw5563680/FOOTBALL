@@ -7,34 +7,17 @@ from urllib.parse import urlencode
 from zucai.sources.api_football import API, ApiFootball
 from zucai.sources.apif_quota import QuotaExceeded
 from zucai.sources.apif_stats import instant
-
-# T61 approves fixtures/results independently. Technical statistics retain their
-# previously reviewed 19-league permission boundary; a registry PR cannot expand it.
-ALLOWED_LEAGUES = frozenset(
-    {
-        2,
-        3,
-        848,
-        98,
-        292,
-        188,
-        113,
-        103,
-        244,
-        119,
-        253,
-        169,
-        39,
-        140,
-        135,
-        78,
-        61,
-        88,
-        94,
-    }
+from zucai.stats_scope import (
+    DETAILS,
+    LEGACY_DETAIL_LEAGUES,
+    LEGACY_INJURY_LEAGUES,
+    TECHNICAL_LEAGUES,
+    unsupported_reason,
 )
-INJURY_LEAGUES = {39, 140, 135, 78, 61, 88, 119, 113, 103, 253, 188}
-DETAILS = ("statistics", "events", "lineups", "players")
+
+# Existing experimental/prematch readers retain their old scopes.
+ALLOWED_LEAGUES = LEGACY_DETAIL_LEAGUES
+INJURY_LEAGUES = LEGACY_INJURY_LEAGUES
 
 
 class StatsStopped(ValueError):
@@ -88,6 +71,7 @@ class StatsClient(ApiFootball):
         self.limiter = MinutePacer(self.now, sleep or time.sleep)
         self.max_requests = max_requests
         self.daily_reserve = daily_reserve
+        self.batch_preflight = None
         self.stopped = None
         self.last_http = None
         self.session.hooks.setdefault("response", []).append(self._observe_response)
@@ -106,7 +90,7 @@ class StatsClient(ApiFootball):
     def fetch(self, endpoint, *, league_id, season, fixture_id=None, kickoff_utc=None):
         if (
             type(league_id) is not int
-            or league_id not in ALLOWED_LEAGUES
+            or league_id not in TECHNICAL_LEAGUES
             or type(season) is not int
             or not 2022 <= season <= self.now().year + 1
         ):
@@ -114,7 +98,9 @@ class StatsClient(ApiFootball):
         if endpoint == "fixtures":
             params = self.index_scope(league_id=league_id, season=season)
             resource = endpoint
-        elif endpoint == "injuries" and league_id in INJURY_LEAGUES:
+        elif endpoint == "injuries":
+            if reason := unsupported_reason(league_id, season, endpoint):
+                raise ValueError(reason)
             params, resource = {"league": str(league_id), "season": str(season)}, endpoint
         elif (
             endpoint in DETAILS
@@ -122,6 +108,11 @@ class StatsClient(ApiFootball):
             and str(fixture_id).isdecimal()
             and int(fixture_id) > 0
         ):
+            # The scheduler already applies established T30 exclusions to the old detail routes.
+            if league_id not in ALLOWED_LEAGUES and (
+                reason := unsupported_reason(league_id, season, endpoint)
+            ):
+                raise ValueError(reason)
             params, resource = {"fixture": str(fixture_id)}, "fixtures/" + endpoint
         else:
             raise ValueError("技术请求端点或 fixture ID 超出允许范围")
@@ -130,16 +121,21 @@ class StatsClient(ApiFootball):
         if self.request_count >= self.max_requests:
             raise StatsStopped("已达 max_requests，本批停止")
         self.last_http = None
-        if kickoff_utc is not None:
-            if endpoint != "lineups":
-                raise ValueError("赛前窗口仅用于 lineups")
-            kickoff = instant(kickoff_utc)
+        inherited_preflight = self.limiter.preflight
+        batch_preflight = self.batch_preflight if endpoint in DETAILS else None
+        if kickoff_utc is not None and endpoint != "lineups":
+            raise ValueError("赛前窗口仅用于 lineups")
+        kickoff = instant(kickoff_utc) if kickoff_utc is not None else None
 
-            def preflight(now):
-                if not 30 <= (kickoff - now).total_seconds() / 60 <= 60:
-                    raise LineupWindowMissed("请求前已不在开球前 60–30 分钟窗口")
+        def preflight(now):
+            if inherited_preflight is not None:
+                inherited_preflight(now)
+            if batch_preflight is not None:
+                batch_preflight(now)
+            if kickoff is not None and not 30 <= (kickoff - now).total_seconds() / 60 <= 60:
+                raise LineupWindowMissed("请求前已不在开球前 60–30 分钟窗口")
 
-            self.limiter.preflight = preflight
+        self.limiter.preflight = preflight
         try:
             with self.quota.locked():
                 remaining = self.quota.describe()["remaining_quota"]
@@ -151,6 +147,6 @@ class StatsClient(ApiFootball):
         except QuotaExceeded as exc:
             raise StatsStopped(str(exc)) from exc
         finally:
-            self.limiter.preflight = None
+            self.limiter.preflight = inherited_preflight
             if self.stopped:
                 raise StatsStopped(self.stopped)
