@@ -78,7 +78,7 @@ def scheduled_archive(tmp_path):
 def test_run_restores_trains_and_freezes_two_days_without_mutating_inputs(
     scheduled_archive, tmp_path, monkeypatch, event, operation
 ):
-    from zucai import cloud_predict
+    from zucai import absences, cloud_predict
     from zucai.forecast_archive import verify_forecasts
 
     archive, params = scheduled_archive
@@ -89,6 +89,7 @@ def test_run_restores_trains_and_freezes_two_days_without_mutating_inputs(
     monkeypatch.setenv("GITHUB_EVENT_NAME", event)
     monkeypatch.setenv("ZUCAI_OPERATION", operation)
     monkeypatch.setattr(cloud_predict, "_now", lambda: NOW)
+    monkeypatch.setattr(absences, "web_enable_time", lambda: None)
     result = cloud_predict.run(archive, params, "offline-1", sporttery_status="skipped")
     assert result["event_name"] == event
     assert result["operation"] == (operation or None)
@@ -121,6 +122,9 @@ def test_run_restores_trains_and_freezes_two_days_without_mutating_inputs(
     assert (tomorrow["predicted"], tomorrow["excluded"]) == (1, 0)
     for forecast in result["forecasts"].values():
         batch = load_batch(archive / forecast["path"] / "forecast.json")
+        web_facts = json.loads((archive / forecast["web_facts_path"]).read_bytes())
+        assert web_facts["batch_id"] == batch["batch_id"]
+        assert web_facts["enabled_at_utc"] is None
         assert batch["input"]["market_weight"] == 0
         assert all(row["source"] == "jc" for row in batch["predictions"])
         for row in batch["predictions"]:

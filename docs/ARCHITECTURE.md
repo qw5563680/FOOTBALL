@@ -2450,6 +2450,21 @@ T109 联网文件按比赛分别冻结，目录编号 `jc-<数字>` 对应文件
 联网记录须在配置的每日启用时刻之后、该批截点之前。同一场同一侧优先显示接口名单。每队最多展示八名确定缺阵球员，
 另外标记总数和存疑人数，显示北京时间及距截点的时长。没有可读冻结件时省略整节和该回执键。
 
+### T146 随竞彩预测冻结联网记录出处
+
+新运行在冻结正式预测时把每日联网开关的启用时刻记录到预测清单的 `web_facts_enabled_at_utc`。
+`null` 代表关闭，旧运行没有该字段。实验阶段完成 `absences.json` 后，为每个竞彩批次在同目录独立写入
+`forecasts/<开球北京日>/<run>/web_facts.json`。附件失败记日志，已有附件原字节保留，旧运行继续按原格式校验。
+
+`web_facts.json` 的文件头含 `schema_version`、`batch_id`、`run_id`、`as_of_utc`、`generated_utc`、
+`enabled_at_utc`、`matches`。逐场只保存 `path`、`sha256`、来源 `run_id`、`collected_utc` 和整场 `status`，
+或者保存 `reason`，说明开关关闭、没有记录或截点前没有可用版本。选取函数与日报共用，按同一开球时刻取启用后、
+截点前最新且通过校验的记录。`absences.json` 仍保存接口缺阵名单，联网附件只保存出处，供历史核对。
+
+预测清单登记 `web_facts_path` 和该文件的 SHA256，发布后写 `web_facts_published_utc` 与
+`web_facts_publication_evidence`。`verify_forecasts(..., require_web_facts_receipts=True)` 可在已发布归档上核对
+新附件的回执，暂存归档沿用现有的推送后确认流程。
+
 ## T38 伤停特征与独立离线比较
 
 `features/injuries.py` 是只读构建器，目标截点 min(as_of,kickoff)。strict 继承 T34a 的真实捕获时间规则：

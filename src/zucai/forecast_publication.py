@@ -28,7 +28,13 @@ def candidates(manifest):
             yield run, run["coverage_path"], "coverage_"
         for entry in run["forecasts"].values():
             yield entry, entry["path"] + "/forecast.json", ""
-            for prefix in ("experimental_", "parlay_", "source_versions_", "absences_"):
+            for prefix in (
+                "experimental_",
+                "parlay_",
+                "source_versions_",
+                "absences_",
+                "web_facts_",
+            ):
                 if entry.get(prefix + "path"):
                     yield entry, entry[prefix + "path"], prefix
 
@@ -38,17 +44,19 @@ def _requires_receipt(entry, prefix):
         "source_versions_",
         "coverage_",
         "absences_",
+        "web_facts_",
     }
 
 
 def _candidate_generation(archive, entry, path, prefix):
     """Later evidence cannot inherit the primary batch's earlier clock."""
-    if prefix == "absences_":
-        if path != entry["path"] + "/absences.json":
-            raise ValueError("赛前缺阵发布时间路径与主批次不符")
+    if prefix in {"absences_", "web_facts_"}:
+        label = "赛前缺阵" if prefix == "absences_" else "联网记录清单"
+        if path != f"{entry['path']}/{prefix[:-1]}.json":
+            raise ValueError(f"{label}发布时间路径与主批次不符")
         document = _read(_path(Path(archive), path))
         if document.get("batch_id") != entry["batch_id"]:
-            raise ValueError("赛前缺阵发布时间批次不符")
+            raise ValueError(f"{label}发布时间批次不符")
         return max(_timestamp(document.get("generated_utc")), _timestamp(entry["generated_utc"]))
     if prefix != "source_versions_":
         return _timestamp(entry["generated_utc"])
@@ -136,6 +144,28 @@ def git_evidence(archive, paths, *, published_ref=PUBLISHED_REF, repository=None
         ) from exc
 
 
+def _validated_receipt(archive, entry, path, prefix, sha):
+    receipt = entry.get(prefix + "publication_evidence")
+    published = entry.get(prefix + "published_utc")
+    if not receipt:
+        return None
+    try:
+        valid = (
+            receipt["method"] == "post_push_confirmation"
+            and re.fullmatch(r"[0-9a-f]{40,64}", receipt["commit"])
+            and re.fullmatch(r"refs/remotes/[^/]+/data/football-feeds", receipt["ref"])
+            and receipt["candidate_path"] == path
+            and receipt["candidate_sha256"] == sha
+            and hashlib.sha256((Path(archive) / path).read_bytes()).hexdigest() == sha
+            and receipt["published_utc"] == published
+            and _timestamp(published).astimezone(UTC)
+            >= _candidate_generation(archive, entry, path, prefix).astimezone(UTC)
+        )
+    except (KeyError, ValueError, TypeError, OverflowError, OSError):
+        valid = False
+    return receipt if valid else None
+
+
 def publication_times(
     archive,
     manifest,
@@ -149,25 +179,9 @@ def publication_times(
     resolved, legacy = {}, {}
     entries = list(candidates(manifest))
     for entry, path, prefix in entries:
-        receipt = entry.get(prefix + "publication_evidence")
-        published = entry.get(prefix + "published_utc")
-        if receipt:
-            try:
-                valid = (
-                    receipt["method"] == "post_push_confirmation"
-                    and re.fullmatch(r"[0-9a-f]{40,64}", receipt["commit"])
-                    and re.fullmatch(r"refs/remotes/[^/]+/data/football-feeds", receipt["ref"])
-                    and receipt["candidate_path"] == path
-                    and receipt["candidate_sha256"] == manifest["files"][path]
-                    and hashlib.sha256((Path(archive) / path).read_bytes()).hexdigest()
-                    == manifest["files"][path]
-                    and receipt["published_utc"] == published
-                    and _timestamp(published).astimezone(UTC)
-                    >= _candidate_generation(archive, entry, path, prefix).astimezone(UTC)
-                )
-            except (KeyError, ValueError, TypeError, OverflowError, OSError):
-                valid = False
-            if valid:
+        if entry.get(prefix + "publication_evidence"):
+            receipt = _validated_receipt(archive, entry, path, prefix, manifest["files"].get(path))
+            if receipt is not None:
                 resolved[path] = receipt
         elif not _requires_receipt(entry, prefix):
             legacy[path] = (manifest["files"][path], entry["generated_utc"])

@@ -1,12 +1,18 @@
 """Versioned absence documents for a single frozen forecast or web observation."""
 
+import hashlib
 import html
+import json
+import logging
 import re
 import unicodedata
 from datetime import UTC, date, datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import urlsplit
 
+LOG = logging.getLogger(__name__)
 _BEIJING = timezone(timedelta(hours=8))
+WEB_FACTS_CONFIG = Path(__file__).resolve().parents[2] / "data" / "web_facts.json"
 SIDES = "home", "away"
 LISTED = "已列出"
 OTHER_SIDE_LISTED = "页内有本场但未列出该队"
@@ -52,6 +58,13 @@ WEB_FIELDS = {
 LINEUP_FIELDS = {"side", "status", "evidence", "source_date"} | WEB_ONLY
 APIF_FIELDS = {"schema_version", "batch_id", "run_id", "as_of_utc", "generated_utc", "matches"}
 APIF_MATCH = {"match_id", "status", "home", "away", "identity_path", "model_used", "page"}
+_WEB_ATTACHMENT_FIELDS = APIF_FIELDS | {"enabled_at_utc"}
+_WEB_POINTER_FIELDS = {"path", "sha256", "run_id", "collected_utc", "status"}
+_WEB_DISABLED = "每日开关没开"
+_WEB_MISSING = "这场没有任何联网记录"
+_WEB_UNUSABLE = "有联网记录但截点前无可用版本"
+_JC_ID = re.compile(r"jc:[0-9]+")
+_WEB_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _MARKET_TERMS = re.compile(
     r"赔率|賠率|盘口|盤口|水位|胜率|勝率|概率|機率|几率|賠付|赔付|投注|下注|串关|串關"
     r"|让球|讓球|大小球|欧赔|歐賠|亚盘|亞盤|足彩推荐|竞彩推荐|競彩推薦|\d\s*[%٪]"
@@ -228,6 +241,156 @@ def validate_web_document(document):
         return document
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
         return None
+
+
+def web_enable_time():
+    """Read the daily display switch and its recorded UTC start together."""
+    try:
+        config = json.loads(WEB_FACTS_CONFIG.read_bytes())
+        if config["enabled"] is True:
+            return _instant(config["enabled_at_utc"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return None
+
+
+def _web_directory(match_id, day):
+    return f"web_research/facts/{day}/{match_id.replace(':', '-', 1)}"
+
+
+def select_web_document(
+    archive, match_id, kickoff_utc, as_of_utc, enabled_at, *, fallback_day=None
+):
+    """Return the latest validated record with its source hash, or the reason it is absent."""
+    from zucai.forecast_archive import _path
+
+    if enabled_at is None:
+        return None, _WEB_DISABLED
+    if not _JC_ID.fullmatch(match_id):
+        return None, _WEB_MISSING
+    kickoff = _instant(kickoff_utc) if kickoff_utc is not None else None
+    day = kickoff.astimezone(_BEIJING).date() if kickoff is not None else fallback_day
+    if day is None:
+        return None, _WEB_MISSING
+    directory = _web_directory(match_id, day)
+    enabled_at, cutoff = _instant(enabled_at), _instant(as_of_utc)
+    try:
+        paths = sorted(_path(archive, directory).iterdir())
+    except FileNotFoundError:
+        return None, _WEB_MISSING
+    records = [p for p in paths if p.suffix == ".json" and not p.name.endswith(".raw.json")]
+    choices = []
+    for path in records:
+        try:
+            relative = f"{directory}/{path.name}"
+            content = _path(archive, relative).read_bytes()
+            document = validate_web_document(json.loads(content))
+            if document is None or document["match_id"] != match_id:
+                continue
+            stamp = _instant(document["collected_utc"])
+            run_id = document["run_id"]
+            if (
+                not enabled_at < stamp < cutoff
+                or _instant(document["kickoff_utc"]) != kickoff
+                or path.stem != run_id
+            ):
+                continue
+            choices.append((stamp, run_id, document, relative, hashlib.sha256(content).hexdigest()))
+        except (OSError, TypeError, ValueError, KeyError, AttributeError, OverflowError):
+            LOG.warning("联网缺阵冻结件无法读取")
+    if choices:
+        return max(choices, key=lambda item: item[:2])[2:], None
+    return None, _WEB_UNUSABLE if records else _WEB_MISSING
+
+
+def _web_matches(batch):
+    return {
+        row["match_id"]: row.get("kickoff_utc")
+        for row in batch.get("predictions", ())
+        if not row.get("sfc_only") and _JC_ID.fullmatch(row["match_id"])
+    }
+
+
+def make_web_facts_attachment(archive, batch, run_id, *, generated_utc, enabled_at):
+    output = {}
+    for match_id, kickoff in sorted(_web_matches(batch).items()):
+        selected, reason = select_web_document(
+            archive,
+            match_id,
+            kickoff,
+            batch["as_of_utc"],
+            enabled_at,
+            fallback_day=batch.get("input", {}).get("kickoff_date_beijing"),
+        )
+        if selected is None:
+            output[match_id] = {"reason": reason}
+            continue
+        document, path, sha = selected
+        output[match_id] = {
+            "path": path,
+            "sha256": sha,
+            **{name: document[name] for name in ("run_id", "collected_utc", "status")},
+        }
+    return {
+        "schema_version": 1,
+        "batch_id": batch["batch_id"],
+        "run_id": run_id,
+        "as_of_utc": _instant(batch["as_of_utc"]).isoformat(),
+        "generated_utc": _instant(generated_utc).isoformat(),
+        "enabled_at_utc": _instant(enabled_at).isoformat() if enabled_at is not None else None,
+        "matches": output,
+    }
+
+
+def _valid_web_pointer(match_id, kickoff_utc, pointer, enabled, cutoff):
+    if _record_keys(pointer, {"reason"}):
+        reasons = {_WEB_DISABLED} if enabled is None else {_WEB_MISSING, _WEB_UNUSABLE}
+        return pointer["reason"] in reasons
+    if not _record_keys(pointer, _WEB_POINTER_FIELDS) or enabled is None or kickoff_utc is None:
+        return False
+    kickoff = _instant(kickoff_utc)
+    collected = _instant(pointer["collected_utc"])
+    directory = _web_directory(match_id, kickoff.astimezone(_BEIJING).date())
+    run_id = pointer["run_id"]
+    return (
+        enabled < collected < min(cutoff, kickoff)
+        and _WEB_RUN_ID.fullmatch(run_id) is not None
+        and not run_id.endswith(".raw")
+        and pointer["path"] == f"{directory}/{run_id}.json"
+        and _sha(pointer["sha256"])
+        and _WEB_STATUS.fullmatch(pointer["status"]) is not None
+    )
+
+
+def validate_web_facts_attachment(document, batch, run_id):
+    """Check the frozen pointers against the batch and its recorded enable time."""
+    try:
+        cutoff = _instant(batch["as_of_utc"])
+        enabled_at = document["enabled_at_utc"]
+        enabled = _instant(enabled_at) if enabled_at is not None else None
+        matches = _web_matches(batch)
+        valid = (
+            _record_keys(document, _WEB_ATTACHMENT_FIELDS)
+            and type(document["schema_version"]) is int
+            and document["schema_version"] == 1
+            and document["batch_id"] == batch["batch_id"]
+            and document["run_id"] == run_id
+            and _instant(document["as_of_utc"]) == cutoff
+            and _instant(document["generated_utc"]) >= cutoff
+            and isinstance(document["matches"], dict)
+            and document["matches"].keys() == matches.keys()
+            and all(
+                _valid_web_pointer(
+                    match_id, kickoff, document["matches"][match_id], enabled, cutoff
+                )
+                for match_id, kickoff in matches.items()
+            )
+        )
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        valid = False
+    if not valid:
+        raise ValueError("联网记录清单格式或归属批次不符")
+    return document
 
 
 def _apif_side(match_id, side, features, page, run_id, default_reason):

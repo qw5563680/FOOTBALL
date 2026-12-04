@@ -185,6 +185,7 @@ def run(
     production_state: Path | None = None,
 ) -> dict:
     """Freeze production, optionally retaining its exact database for later experiments."""
+    from zucai.absences import web_enable_time
     from zucai.jc_fixture_backup import officially_excluded, visible_at
     from zucai.jc_fixture_backup import read_state as read_backup_state
 
@@ -492,6 +493,8 @@ def run(
 
         check_snapshot_and_deadlines()
         result["generated_utc"] = _now().isoformat()
+        enabled_at = web_enable_time()
+        result["web_facts_enabled_at_utc"] = enabled_at.isoformat() if enabled_at else None
         publish_forecasts(archive, stage, result, before_commit=check_snapshot_and_deadlines)
         if production_state is None:
             result = _freeze_additions(archive, stage, database, feed, batches, result, config)
@@ -614,6 +617,30 @@ def _freeze_injury_attachments(archive, database, run, batches, captured_injurie
             run = attach_absences(archive, document, run_id, day)
         except Exception:
             LOG.exception("赛前缺阵归档失败（%s），其他预测归档已保留", day)
+    return _freeze_web_facts_attachments(archive, run, batches)
+
+
+def _freeze_web_facts_attachments(archive, run, batches):
+    from zucai.absences import make_web_facts_attachment
+    from zucai.forecast_archive import attach_web_facts
+
+    if "web_facts_enabled_at_utc" not in run:
+        return run
+    run_id = run["run_id"]
+    enabled_at = run["web_facts_enabled_at_utc"]
+    for batch in batches:
+        if batch["input"].get("scope") == "sfc_only":
+            continue
+        day = batch["input"]["kickoff_date_beijing"]
+        if "web_facts_path" in run["forecasts"][day]:
+            continue
+        try:
+            document = make_web_facts_attachment(
+                archive, batch, run_id, generated_utc=_now(), enabled_at=enabled_at
+            )
+            run = attach_web_facts(archive, document, run_id, day)
+        except Exception:
+            LOG.exception("联网记录清单归档失败（%s），其他预测归档已保留", day)
     return run
 
 
