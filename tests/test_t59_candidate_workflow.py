@@ -52,6 +52,8 @@ def test_prior_dispatch_routes_are_preserved(operation, ref):
         expected.add("sporttery")
     if ref == "football-ingest-verify-t59" and operation in {"sync", "predict"}:
         expected.add("apis")
+    if ref == "main" and operation == "daily":
+        expected.add("web-facts")
     assert enabled_jobs(**{"github.ref_name": ref, "inputs.operation": operation}) == expected
 
 
@@ -62,19 +64,19 @@ def test_prior_dispatch_routes_are_preserved(operation, ref):
             "schedule",
             "40 2 * * *",
             "main",
-            {"apis", "sporttery", "predict", "scoreboard", "digest"},
+            {"apis", "sporttery", "web-facts", "predict", "scoreboard", "digest"},
         ),
         (
             "schedule",
             "40 7 * * *",
             "main",
-            {"schedule-gate", "sporttery", "predict", "scoreboard", "digest"},
+            {"schedule-gate", "sporttery", "web-facts", "predict", "scoreboard", "digest"},
         ),
         (
             "schedule",
             "40 9 * * *",
             "main",
-            {"apis", "sporttery", "predict", "scoreboard", "digest"},
+            {"apis", "sporttery", "web-facts", "predict", "scoreboard", "digest"},
         ),
         ("push", "", "main", set()),
         ("push", "", "football-ingest-run-t59", {"sporttery"}),
