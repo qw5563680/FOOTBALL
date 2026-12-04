@@ -1,0 +1,29 @@
+{
+  "status": {
+    "get": "status", "parameters": [], "errors": [], "results": 0,
+    "paging": {"current": 1, "total": 1},
+    "response": {"subscription": {"plan": "Synthetic"}, "requests": {"current": 10, "limit_day": 7500}}
+  },
+  "coachs": {
+    "get": "coachs", "parameters": {"team": "101"}, "errors": [], "results": 2,
+    "paging": {"current": 1, "total": 3},
+    "response": [
+      {"id": 1201, "career": [{"team": {"id": 101}, "start": "2026-02-01", "end": null}, {"team": {"id": 998}, "start": "2025-02-01", "end": "2025-03-11"}]},
+      {"id": 1202, "career": [{"team": {"id": 101}, "start": "2025-10-01", "end": "2026-01-28"}]}
+    ]
+  },
+  "transfers": {
+    "get": "transfers", "parameters": {"team": "101"}, "errors": [], "results": 1,
+    "paging": {"current": 1, "total": 2},
+    "response": [{"player": {"id": 2201}, "transfers": [
+      {"date": "2024-02-01", "type": "Loan", "teams": {"in": {"id": 101}, "out": {"id": 998}}},
+      {"date": "2026-10-01", "type": "Free", "teams": {"in": {"id": null}, "out": {"id": 101}}},
+      {"date": null, "type": "Loan", "teams": {"in": {"id": 101}, "out": {"id": null}}}
+    ]}]
+  },
+  "players/squads": {
+    "get": "players/squads", "parameters": {"team": "101"}, "errors": [], "results": 1,
+    "paging": {"current": 1, "total": 2},
+    "response": [{"team": {"id": 101}, "players": [{"id": 2202, "number": 9, "position": "Attacker"}, {"id": null, "number": null, "position": null}]}]
+  }
+}

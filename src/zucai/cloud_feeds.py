@@ -661,6 +661,8 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             "state/audit/stats_ingest_audit.csv",
             "state/audit/injuries_ingest_audit.csv",
             "state/audit/stats_link_audit.csv",
+            "state/audit/apif_people_probes.csv",
+            "state/audit/apif_people_probe_assets.csv",
             "state/stats_backfill_cursor.json",
             "state/stats_coverage.json",
             "state/nations_league.json",
@@ -851,6 +853,7 @@ def main():
             "jc-kickoffs",
             "jc-supplement",
             "team-countries",
+            "people",
         ),
         help="仅 probe：赛季权限、桥接元数据、球队资料或技术数据",
     )
@@ -988,17 +991,22 @@ def main():
                 or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
             ):
                 raise ValueError("API catalogue 仅允许 github-hosted Actions workflow_dispatch")
-    elif args.command == "probe" and args.probe_kind == "team-countries":
+    elif args.command == "probe" and args.probe_kind in {"team-countries", "people"}:
         from zucai.cloud_probe import require_probe_actions
 
         require_probe_actions()
-        if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        if (
+            args.probe_kind == "team-countries"
+            and os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+        ):
             raise ValueError("球队国家探测仅支持 GitHub 托管运行器")
         if (
             args.source not in (None, "apif")
             or args.leagues is not None
             or args.seasons is not None
         ):
+            if args.probe_kind == "people":
+                parser.error("people probe 仅支持 APIF 的固定十二类球队，无需指定范围")
             parser.error("球队国家探测仅支持 APIF 的欧罗巴、欧协联当前赛季，无需指定范围")
     elif args.command in {"probe", "identity"}:
         from zucai.cloud_probe import probe_scopes, require_probe_actions
@@ -1057,6 +1065,13 @@ def main():
     logging.basicConfig(level=logging.INFO)
     target = args.db.resolve()
     archive = args.archive.resolve()
+    if args.command == "probe" and args.probe_kind == "people":
+        from zucai.cloud_people_probe import archive_people_probe
+
+        if target.exists() or target.parent != Path("data").resolve():
+            parser.error("people probe 须在全新隔离目录中运行")
+        archive_people_probe(archive, target, args.run_id)
+        return
     if args.command == "probe" and args.probe_kind == "team-countries":
         if target.exists() or target.parent != Path("data").resolve():
             parser.error("球队国家探测须在全新隔离目录中运行")
