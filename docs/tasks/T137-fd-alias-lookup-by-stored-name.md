@@ -33,6 +33,8 @@
    - 原名查得到时，行为与现在完全相同。
    - 归一名那一条是 `proposed` → 不生效，和现在对 `proposed` 的处理一样。
    - 所有按 fd 表格原名查批准表的地方用同一个查法（比赛导入、技术统计导入等，实现者查全，PR 里列出改了哪几处）。
+     排查起点（DeepSeek 审查 #327 时列出，不保证全）：`fd_ingest._canonical` 的两处调用；`cloud_identity.py`、`cups_history_proposals.py`、
+     `identity_binding_archive.py`、`aliases_snapshot.py`；`fd_stats_links.canonical_fd_sides`（`stats_storage.py` 在用）。
 2. **合并时认名单自带赛程的同一场。** `_plan` 里，规范身份在同联赛三小时内已有的比赛，如果是名单自带赛程（`c500:`）记的同一场，不算冲突，合并照做。
    「同一场」的判断沿用库里已有的那一套（`src/zucai/sources/apif_reconcile.py` 的 `_sfc_projection`）：来源是 `c500`、还是未开赛状态、自己没有赛果、没有任何来源连接、
    期次行和名单快照都证明它是名单自带赛程；合并之后主客两队相同、开球是同一时刻。
