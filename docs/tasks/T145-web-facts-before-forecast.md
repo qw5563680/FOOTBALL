@@ -27,6 +27,8 @@ Claude 当天把方案用大白话发给所有者，所有者在 Claude 窗口�
    事实采集成功、失败、超时、被跳过，预测都照常跑。事实采集在每日链路里保持 `continue-on-error`，它失败不把整班标成失败。
 3. **什么时候跑。** 每日链路里：只在 `main`、定时班或 `operation=daily`、并且这一班会出预测时跑（`schedule-gate` 的提前班判断与 `predict` 相同）。
    不再要求「预测成功、发布确认」。竞彩同步失败时照样跑：选场只用归档里已核实的在售快照，和现在一样。
+   实现约定：GitHub 默认在 `needs` 里的作业失败时跳过下游作业，条件里带状态函数才会照常判断。事实采集作业的条件照 `predict` 现在的写法以 `!cancelled()` 开头，
+   不引用 `needs.sporttery.result`；`needs.apis.result != 'failure'` 这一条与 `predict` 保持一致。
 4. **手动试跑不变。** `operation=web-research` 且 `options` 里 `mode: facts` 时仍只跑事实采集，仍受 `max_matches`（不超过 10）和 `facts_max_cost` 限制；
    不带 `mode` 时仍只跑 T70 那一步。手动试跑落在哪个作业由实现者定，对外的触发方法和产物位置不变。
 5. **时间上限。** 采集一步的 9 分钟上限不变；事实采集作业总上限不超过 14 分钟。原 `web-research` 作业的上限按它剩下的步骤相应调小。
@@ -49,7 +51,7 @@ Claude 当天把方案用大白话发给所有者，所有者在 Claude 窗口�
 
 1. 离线（工作流结构）：每日链路里事实采集作业的 `needs` 含 `sporttery`，`predict` 的 `needs` 含事实采集作业；`predict` 的条件表达式里不出现事实采集作业的结果。
    把事实采集的结果分别设成成功、失败、跳过，其余条件满足时 `predict` 的条件都为真。
-2. 离线：每日链路下事实采集的条件不再引用 `needs.predict`；非 `main`、`operation` 不是 `daily` 的手动操作（`apis`、`predict`、`scoreboard`、`digest` 等）不触发事实采集。
+2. 离线：每日链路下事实采集的条件不再引用 `needs.predict`，也不引用 `needs.sporttery.result`；把 `sporttery` 的结果设成失败，其余条件满足时事实采集的条件为真；非 `main`、`operation` 不是 `daily` 的手动操作（`apis`、`predict`、`scoreboard`、`digest` 等）不触发事实采集。
 3. 离线：手动 `operation=web-research`：`mode: facts` 只跑事实采集一步并带上 `--manual --max-matches --max-cost`；不带 `mode` 只跑 T70 一步。
 4. 离线：事实采集一步的命令行参数与改动前相同（每日：`--archive`、`--config app/data/web_facts.json`、`--run-id`）；没有新记录时不发布。
 5. 离线：`data/web_facts.json` 的开关设为关闭时，事实采集一步不发请求、不写文件（沿用 T109 的测试）。
