@@ -5,6 +5,8 @@ import json
 import logging
 import os
 import re
+import subprocess
+import sys
 from collections import Counter
 from datetime import UTC, datetime, time, timedelta
 from hashlib import sha256
@@ -29,6 +31,7 @@ from zucai.forecast_coverage import (
     with_backup_catalog,
 )
 from zucai.forecast_publication import publication_times
+from zucai.formal_model import DIXON_COLES, GOAL_PRICING, FormalModel, load_formal_model
 from zucai.market_blend import freeze_blends, prepare_blends
 from zucai.models import Match, SfcIssue
 from zucai.nations import LEAGUE as NATIONS_LEAGUE
@@ -64,6 +67,18 @@ EXPERIMENT_UNAVAILABLE_REASONS = (
     "experiment_publication_failed",
 )
 GOAL_PRICING_UNAVAILABLE_REASONS = ("timeout", "failed", "publication_failed")
+# The workflow gives the formal stage 90 minutes in total. Leave time for the
+# full Dixon-Coles fallback before the external timer can terminate the job.
+FORMAL_TIMEOUT_SECONDS = 90 * 60
+DIXON_FALLBACK_RESERVE_SECONDS = 30 * 60
+
+
+class _FormalGoalFailed(RuntimeError):
+    def __init__(self, reason_code, *, database_sha=None, feed_sha=None):
+        self.reason_code = reason_code
+        self.database_sha = database_sha
+        self.feed_sha = feed_sha
+        super().__init__(reason_code)
 
 
 def _now():
@@ -86,9 +101,24 @@ def _summary(archive, run):
             "按现有快照预测。",
             "",
         ]
-    from zucai.digest_views import prediction_source_lines
+    from zucai.digest_views import formal_fallback_lines, prediction_source_lines
 
+    lines += formal_fallback_lines(run)
+    if (attempt := run.get("formal_primary_attempt_seconds")) is not None:
+        lines += [
+            f"新模型尝试 {attempt:.3f} 秒；"
+            f"回退后旧模型训练加出预测 {run['formal_train_predict_seconds']:.3f} 秒。",
+            "",
+        ]
+    if error := run.get("formal_configuration_error"):
+        lines += [f"正式模型指针无效（{error}），本班依旧由旧模型出正式预测。", ""]
     lines += prediction_source_lines(run)
+    if run.get("formal_model") == GOAL_PRICING:
+        lines += [
+            f"进球定价正式版：{run['formal_model_version']}，包含技术行取回共 "
+            f"{run['formal_train_predict_seconds']:.3f} 秒。",
+            "",
+        ]
     lines += [
         "56 天回测仅作冒烟检查，不是 P2 证据；P2 标签由已发布策略和模型共同判定。",
         "",
@@ -177,7 +207,291 @@ def open_national_fixtures(session, now, schedule=None):
     return by_day
 
 
+def _train_dixon_coles(database, stage, run_id, config, params, cutoff):
+    database_sha = digest(database)
+    models = stage / "models" / run_id
+    models.mkdir(parents=True)
+    outcomes, fitted = {}, {}
+    own_shares, reference_shares = {}, {}
+    training_seconds = 0.0
+    for league, entry in config["leagues"].items():
+        entry = training_profile(league, entry, params)
+        selected = resolve_parameters(league, as_of=cutoff, params_file=params)
+        model_path = f"models/{run_id}/{league}.pkl"
+        train_path = f"models/{run_id}/{league}.train.json"
+        result = {
+            **entry_definition_metadata(league, entry),
+            "training_json_path": train_path,
+            "training_cutoff_utc": cutoff.isoformat(),
+            "training_database_sha256": database_sha,
+            "sources": sorted(entry["sources"]),
+            "half_life_days": selected["half_life_days"],
+            "parameter_source": selected["source"],
+            "predicted": 0,
+            "p2_ready": False,
+            "p2_label": "实验" if league in T63_LEAGUES else "P2 实验",
+            "paper_eligible": False,
+        }
+        try:
+            started = perf_counter()
+            try:
+                training = train(
+                    db=database,
+                    league=league,
+                    source=",".join(entry["sources"]),
+                    since=cutoff - timedelta(days=56),
+                    as_of=cutoff,
+                    output=stage / model_path,
+                    params_file=params,
+                )
+            finally:
+                training_seconds += perf_counter() - started
+            model = DixonColes.load(stage / model_path)
+            training["model_path"] = model_path
+            training["smoke_backtest_since_utc"] = (cutoff - timedelta(days=56)).isoformat()
+            training["smoke_backtest_is_p2_evidence"] = False
+            _json(stage / train_path, training)
+            fitted[league] = model
+            own_shares[league] = training.get("half_share_training")
+            if "half_share_training_reference" in training:
+                reference_shares[league] = training["half_share_training_reference"]
+            result.update(
+                status="trained",
+                model_path=model_path,
+                sha256=digest(stage / model_path),
+                training_rows=training["training_rows"],
+            )
+            if exclusions := training.get("placeholder_overlap_exclusions"):
+                result["placeholder_overlap_exclusions"] = exclusions
+            if cup_selection := training.get("cup_training_selection"):
+                result["cup_training_selection"] = cup_selection
+            if getattr(model, "pooled", False):
+                result["training_leagues"] = model.training_leagues
+            LOG.info("%s 训练成功：%s 场", league, training["training_rows"])
+        except Exception as exc:
+            # One league must not prevent independently fitted leagues from being published.
+            LOG.exception("%s 训练失败，继续其他联赛", league)
+            (stage / model_path).unlink(missing_ok=True)
+            result.update(status="failed", reason=f"{type(exc).__name__}: {exc}")
+            _json(stage / train_path, result)
+        outcomes[league] = result
+    return outcomes, fitted, own_shares, reference_shares, training_seconds
+
+
+def _dixon_half_shares(fitted, outcomes, own_shares, reference_shares):
+    from zucai.predict.hafu_share import combine_shares, tiered_share
+
+    combined = combine_shares(list((own_shares | reference_shares).values()))
+    national_combined = combine_shares(list(own_shares.values())) if reference_shares else combined
+    half_share_hints = {}
+    for league, model in fitted.items():
+        hints = tiered_share(
+            own_shares.get(league),
+            national_combined if league in reference_shares else combined,
+            pooled=getattr(model, "pooled", False),
+        )
+        # T131: keyed by the model's own name, which is what the freeze
+        # reads for every competition that model forecasts.
+        half_share_hints[model.league] = hints
+        outcomes[league]["half_share"] = hints
+        if hints is None:
+            LOG.warning("%s 半场进球占比不可估计，其比赛不带半全场", league)
+    return half_share_hints
+
+
+def _write_formal_batch(batch, stage, result, outcomes, outcome_keys):
+    completed = _now()
+    batch["generated_utc"] = completed.isoformat()
+    try:
+        _deadline(batch, completed)
+    except ValueError as exc:
+        if batch["formal_model"] == GOAL_PRICING:
+            raise _FormalGoalFailed("goal_pricing_deadline") from exc
+        raise
+    day = batch["input"]["kickoff_date_beijing"]
+    directory = f"forecasts/{day}/{result['run_id']}"
+    write_report(batch, stage / directory)
+    reasons = Counter(row["reason"] for row in batch["predictions"] if row["status"] == "excluded")
+    predicted = 0
+    for row in batch["predictions"]:
+        if row["status"] == "predicted":
+            if row["league"] in outcome_keys:
+                outcomes[outcome_keys[row["league"]]]["predicted"] += 1
+            predicted += 1
+    result["forecasts"][day] = {
+        "path": directory,
+        "batch_id": batch["batch_id"],
+        "generated_utc": batch["generated_utc"],
+        "predicted": predicted,
+        "excluded": sum(reasons.values()),
+        "reasons": dict(reasons),
+    }
+
+
+def _goal_worker(directory, request, timeout):
+    request_path, output_path = directory / "request.json", directory / "result.json"
+    _json(request_path, request)
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "zucai.predict.goal_pricing.formal",
+            "--request",
+            str(request_path),
+            "--out",
+            str(output_path),
+        ],
+        check=True,
+        timeout=timeout,
+        env={
+            **os.environ,
+            "PYTHONHASHSEED": "0",
+            "OPENBLAS_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+        },
+    )
+    return json.loads(output_path.read_bytes())
+
+
+def _stage_formal_goal_pricing(
+    session, archive, stage, database, batches, result, version, *, deadline, cache
+):
+    from zucai.predict.goal_pricing.formal import attach_formal_market
+    from zucai.predict.goal_pricing.technical import TechnicalRestoreError
+    from zucai.publication_history import git_read
+
+    directory = stage / "goal-pricing"
+    directory.mkdir()
+    database_sha, feed_sha = result["database_sha256"], result["feed_manifest_sha256"]
+    try:
+        manifest, manifest_hash = _goal_pricing_technical_source(
+            archive, result, directory, restore=True
+        )
+        code_sha = os.environ.get("GITHUB_SHA")
+        if not code_sha:
+            code_sha = (
+                git_read(Path(__file__).resolve().parents[2], "rev-parse", "HEAD").decode().strip()
+            )
+        request = {
+            "database": str(database),
+            "technical_manifest": str(manifest),
+            "restored_database": str(directory / "restored.db"),
+            "database_sha256": result["database_sha256"],
+            "technical_manifest_sha256": manifest_hash,
+            "batches": batches,
+            "run_id": result["run_id"],
+            "code_sha": code_sha,
+            "requested_version": version,
+        }
+        if cache is not None:
+            request["shard_cache"] = str(cache)
+        remaining = deadline - perf_counter()
+        if remaining <= 0:
+            raise _FormalGoalFailed("goal_pricing_timeout")
+        computed = _goal_worker(directory, request, remaining)
+        if reason := computed.get("reason_code"):
+            from zucai.predict.goal_pricing.technical import TECHNICAL_RESTORE_REASONS
+
+            if reason not in (TECHNICAL_RESTORE_REASONS | {"goal_pricing_version_unavailable"}):
+                reason = "goal_pricing_failed"
+            raise _FormalGoalFailed(reason)
+        adapted = []
+        for shell in batches:
+            batch_id = shell["batch_id"]
+            batch = computed["formal_batches"][batch_id]
+            attach_formal_market(session, batch)
+            # Worker completion and publication are separate clocks.
+            _write_formal_batch(batch, stage, result, {}, {})
+            day = batch["input"]["kickoff_date_beijing"]
+            entry = result["forecasts"][day]
+            relative = f"{entry['path']}/goal_pricing.json"
+            _json(stage / relative, computed["goal_pricing_documents"][batch_id])
+            entry["goal_pricing_path"] = relative
+            if absences := computed.get("absences_documents", {}).get(batch_id):
+                relative = f"{entry['path']}/absences.json"
+                _json(stage / relative, absences)
+                entry["absences_path"] = relative
+            adapted.append(batch)
+        return adapted
+    except TechnicalRestoreError as exc:
+        raise _FormalGoalFailed(
+            exc.reason_code, database_sha=database_sha, feed_sha=feed_sha
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise _FormalGoalFailed(
+            "goal_pricing_timeout", database_sha=database_sha, feed_sha=feed_sha
+        ) from exc
+    except _FormalGoalFailed as exc:
+        exc.database_sha, exc.feed_sha = database_sha, feed_sha
+        raise
+    except Exception as exc:
+        raise _FormalGoalFailed(
+            "goal_pricing_failed", database_sha=database_sha, feed_sha=feed_sha
+        ) from exc
+
+
 def run(
+    archive,
+    params,
+    run_id,
+    *,
+    sporttery_status="unknown",
+    sporttery_publish_status=None,
+    feed_commit=None,
+    production_state=None,
+    formal_model=None,
+    technical_cache=None,
+    formal_timeout=None,
+):
+    """Read the pointer once and freeze only the effective formal stream."""
+    from zucai.publication_history import PublicationHistoryError, git_read
+
+    selected = load_formal_model(override=formal_model)
+    cutoff = _now()
+    if os.environ.get("GITHUB_ACTIONS") == "true" and (
+        technical_cache is not None or formal_timeout is not None
+    ):
+        raise ValueError("技术缓存及正式计算超时覆盖仅用于离线演练")
+    if formal_timeout is None:
+        formal_timeout = FORMAL_TIMEOUT_SECONDS - DIXON_FALLBACK_RESERVE_SECONDS
+    if not 0 < formal_timeout <= FORMAL_TIMEOUT_SECONDS - DIXON_FALLBACK_RESERVE_SECONDS:
+        raise ValueError("新模型正式计算超时须在允许的范围内")
+    archive = Path(archive).resolve()
+    if selected.name == GOAL_PRICING and feed_commit is None:
+        try:
+            feed_commit = git_read(archive, "rev-parse", "HEAD").decode().strip()
+        except PublicationHistoryError:
+            LOG.warning("缺少可核实的采集提交，仍可尝试旧模型")
+    started = perf_counter()
+    arguments = {
+        "sporttery_status": sporttery_status,
+        "sporttery_publish_status": sporttery_publish_status,
+        "feed_commit": feed_commit,
+        "production_state": production_state,
+        "technical_cache": Path(technical_cache).resolve() if technical_cache is not None else None,
+        "formal_deadline": started + formal_timeout,
+        "cutoff": cutoff,
+    }
+    try:
+        return _run_formal(archive, params, run_id, formal=selected, **arguments)
+    except _FormalGoalFailed as exc:
+        if selected.name != GOAL_PRICING:
+            raise
+        LOG.warning("新模型本班未生成（%s），正式预测改用旧模型", exc.reason_code, exc_info=True)
+        return _run_formal(
+            archive,
+            params,
+            run_id,
+            formal=FormalModel(DIXON_COLES, None),
+            fallback_reason=exc.reason_code,
+            frozen_database_sha=exc.database_sha,
+            expected_feed_sha=exc.feed_sha,
+            failed_goal_seconds=round(perf_counter() - started, 6),
+            **arguments,
+        )
+
+
+def _run_formal(
     archive: Path,
     params: Path | None,
     run_id: str,
@@ -186,6 +500,14 @@ def run(
     sporttery_publish_status=None,
     feed_commit=None,
     production_state: Path | None = None,
+    formal,
+    fallback_reason=None,
+    technical_cache=None,
+    formal_deadline,
+    cutoff,
+    expected_feed_sha=None,
+    frozen_database_sha=None,
+    failed_goal_seconds=None,
 ) -> dict:
     """Freeze production, optionally retaining its exact database for later experiments."""
     from zucai.absences import web_enable_time
@@ -220,82 +542,31 @@ def run(
             raise ValueError("七个旧规联赛的主模型须保留 fd,jc；新来源走独立候选冻结")
     if production_state is not None:
         production_state = Path(production_state).resolve()
-        production_state.mkdir(parents=True)
-    cutoff = _now()
+        if frozen_database_sha is None:
+            production_state.mkdir(parents=True)
+    feed_sha = digest(archive / "feed_manifest.json")
+    if expected_feed_sha is not None and feed_sha != expected_feed_sha:
+        raise ValueError("正式阶段的采集快照已变化，拒绝重算")
     with TemporaryDirectory(prefix="zucai-forecast-") as temporary:
         stage = Path(temporary)
         database = (production_state or stage / "work/data") / "zucai.db"
-        feed = restore_feeds(archive, database)
+        feed = (
+            archive_info(archive)
+            if production_state is not None and frozen_database_sha is not None
+            else restore_feeds(archive, database)
+        )
         write_originals_summary(scan_originals(archive), os.environ.get("GITHUB_STEP_SUMMARY"))
         backup_state = read_backup_state(database.parent)
         jc_backup = backup_state["active"]
         database_sha = digest(database)
-        models = stage / "models" / run_id
-        models.mkdir(parents=True)
-        outcomes, fitted = {}, {}
-        own_shares, reference_shares = {}, {}
-        formal_seconds = 0.0
-        for league, entry in config["leagues"].items():
-            entry = training_profile(league, entry, params)
-            selected = resolve_parameters(league, as_of=cutoff, params_file=params)
-            model_path = f"models/{run_id}/{league}.pkl"
-            train_path = f"models/{run_id}/{league}.train.json"
-            result = {
-                **entry_definition_metadata(league, entry),
-                "training_json_path": train_path,
-                "training_cutoff_utc": cutoff.isoformat(),
-                "training_database_sha256": database_sha,
-                "sources": sorted(entry["sources"]),
-                "half_life_days": selected["half_life_days"],
-                "parameter_source": selected["source"],
-                "predicted": 0,
-                "p2_ready": False,
-                "p2_label": "实验" if league in T63_LEAGUES else "P2 实验",
-                "paper_eligible": False,
-            }
-            try:
-                started = perf_counter()
-                try:
-                    training = train(
-                        db=database,
-                        league=league,
-                        source=",".join(entry["sources"]),
-                        since=cutoff - timedelta(days=56),
-                        as_of=cutoff,
-                        output=stage / model_path,
-                        params_file=params,
-                    )
-                finally:
-                    formal_seconds += perf_counter() - started
-                model = DixonColes.load(stage / model_path)
-                training["model_path"] = model_path
-                training["smoke_backtest_since_utc"] = (cutoff - timedelta(days=56)).isoformat()
-                training["smoke_backtest_is_p2_evidence"] = False
-                _json(stage / train_path, training)
-                fitted[league] = model
-                own_shares[league] = training.get("half_share_training")
-                if "half_share_training_reference" in training:
-                    reference_shares[league] = training["half_share_training_reference"]
-                result.update(
-                    status="trained",
-                    model_path=model_path,
-                    sha256=digest(stage / model_path),
-                    training_rows=training["training_rows"],
-                )
-                if exclusions := training.get("placeholder_overlap_exclusions"):
-                    result["placeholder_overlap_exclusions"] = exclusions
-                if cup_selection := training.get("cup_training_selection"):
-                    result["cup_training_selection"] = cup_selection
-                if getattr(model, "pooled", False):
-                    result["training_leagues"] = model.training_leagues
-                LOG.info("%s 训练成功：%s 场", league, training["training_rows"])
-            except Exception as exc:
-                # One league must not prevent independently fitted leagues from being published.
-                LOG.exception("%s 训练失败，继续其他联赛", league)
-                (stage / model_path).unlink(missing_ok=True)
-                result.update(status="failed", reason=f"{type(exc).__name__}: {exc}")
-                _json(stage / train_path, result)
-            outcomes[league] = result
+        if frozen_database_sha is not None and database_sha != frozen_database_sha:
+            raise ValueError("回退时的训练库与原正式阶段冻结记录不符")
+        if formal.name == "goal-pricing":
+            outcomes, fitted, own_shares, reference_shares, formal_seconds = {}, {}, {}, {}, 0.0
+        else:
+            outcomes, fitted, own_shares, reference_shares, formal_seconds = _train_dixon_coles(
+                database, stage, run_id, config, params, cutoff
+            )
         prediction_time = _now()
         active_backup = {
             key: evidence
@@ -318,9 +589,12 @@ def run(
             load_forecasts(archive, prediction_time, publications=publications) if old else ()
         )
         previous_baselines = published_baselines(archive, old, publications, prediction_time)
-        blend_deployment = prepare_blends(prediction_time, archive=archive)
+        blend_deployment = (
+            prepare_blends(prediction_time, archive=archive) if formal.name == DIXON_COLES else None
+        )
         result = {
             "run_id": run_id,
+            **formal.fields(),
             "event_name": os.environ.get("GITHUB_EVENT_NAME") or "local",
             "operation": os.environ.get("ZUCAI_OPERATION") or None,
             "experimental_protocol": "t34a-strict-v1",
@@ -328,7 +602,7 @@ def run(
             "training_cutoff_utc": cutoff.isoformat(),
             "database_sha256": database_sha,
             "params_sha256": params_sha,
-            "feed_manifest_sha256": digest(archive / "feed_manifest.json"),
+            "feed_manifest_sha256": feed_sha,
             "sporttery_publish_status": sporttery_publish_status,
             "feed_snapshot": {
                 "commit": feed_commit,
@@ -350,6 +624,13 @@ def run(
             "leagues": outcomes,
             "forecasts": {},
         }
+        if formal.name == GOAL_PRICING:
+            result["dixon_coles_training_leagues"] = sorted(config["leagues"])
+        if fallback_reason:
+            result["formal_fallback_reason"] = fallback_reason
+            result["formal_primary_attempt_seconds"] = failed_goal_seconds
+        if formal.configuration_error:
+            result["formal_configuration_error"] = formal.configuration_error
         batches = []
         engine = get_engine(database)
         try:
@@ -357,25 +638,9 @@ def run(
                 connection.exec_driver_sql("PRAGMA query_only=ON")
                 connection.exec_driver_sql("BEGIN")
                 with Session(bind=connection) as session:
-                    from zucai.predict.hafu_share import combine_shares, tiered_share
-
-                    combined = combine_shares(list((own_shares | reference_shares).values()))
-                    national_combined = (
-                        combine_shares(list(own_shares.values())) if reference_shares else combined
+                    half_share_hints = _dixon_half_shares(
+                        fitted, outcomes, own_shares, reference_shares
                     )
-                    half_share_hints = {}
-                    for league, model in fitted.items():
-                        hints = tiered_share(
-                            own_shares.get(league),
-                            national_combined if league in reference_shares else combined,
-                            pooled=getattr(model, "pooled", False),
-                        )
-                        # T131: keyed by the model's own name, which is what the freeze
-                        # reads for every competition that model forecasts.
-                        half_share_hints[model.league] = hints
-                        outcomes[league]["half_share"] = hints
-                        if hints is None:
-                            LOG.warning("%s 半场进球占比不可估计，其比赛不带半全场", league)
                     catalog = audit_rows(
                         archive, feed, "jc_catalog", prediction_time, all_shards=True
                     )
@@ -429,6 +694,7 @@ def run(
                             market_weight=0,
                             persist=False,
                             allow_empty=True,
+                            **({"include_market": False} if formal.name == "goal-pricing" else {}),
                             prospective_evidence=prospective_evidence,
                             half_share_hints=half_share_hints,
                             **({"jc_backup": active_backup} if active_backup else {}),
@@ -440,32 +706,29 @@ def run(
                             batch["input"]["jc_scope_match_ids"] = sorted(coverage[forecast_day])
                         batch["input"]["kickoff_date_beijing"] = forecast_day.isoformat()
                         batch["batch_id"] = f"{run_id}-{forecast_day}"
-                        freeze_blends(batch, deployment=blend_deployment)
+                        batch.update(formal.fields())
+                        if fallback_reason:
+                            batch["formal_fallback_reason"] = fallback_reason
+                        if formal.name != "goal-pricing":
+                            freeze_blends(batch, deployment=blend_deployment)
                         formal_seconds += perf_counter() - started
-                        completed = _now()
-                        batch["generated_utc"] = completed.isoformat()
-                        _deadline(batch, completed)
-                        directory = f"forecasts/{forecast_day}/{run_id}"
-                        write_report(batch, stage / directory)
                         batches.append(batch)
-                        reasons = Counter(
-                            row["reason"]
-                            for row in batch["predictions"]
-                            if row["status"] == "excluded"
+                        if formal.name != "goal-pricing":
+                            _write_formal_batch(batch, stage, result, outcomes, outcome_keys)
+                    if formal.name == "goal-pricing":
+                        started = perf_counter()
+                        batches = _stage_formal_goal_pricing(
+                            session,
+                            archive,
+                            stage,
+                            database,
+                            batches,
+                            result,
+                            formal.version,
+                            deadline=formal_deadline,
+                            cache=technical_cache,
                         )
-                        predicted = 0
-                        for row in batch["predictions"]:
-                            if row["status"] == "predicted":
-                                outcomes[outcome_keys[row["league"]]]["predicted"] += 1
-                                predicted += 1
-                        result["forecasts"][forecast_day.isoformat()] = {
-                            "path": directory,
-                            "batch_id": batch["batch_id"],
-                            "generated_utc": batch["generated_utc"],
-                            "predicted": predicted,
-                            "excluded": sum(reasons.values()),
-                            "reasons": dict(reasons),
-                        }
+                        formal_seconds += perf_counter() - started
                     backup_info = feed.get("collection", {}).get("jc_backup", {})
                     backup_gaps = [
                         {
@@ -496,18 +759,48 @@ def run(
             engine.dispose()
 
         def check_snapshot_and_deadlines():
-            if digest(database) != database_sha or digest(params) != params_sha:
+            if (
+                digest(database) != database_sha
+                or digest(params) != params_sha
+                or digest(archive / "feed_manifest.json") != feed_sha
+            ):
                 raise ValueError("训练库或参数文件在运行期间发生变化，拒绝发布")
             for batch in batches:
-                _deadline(batch, _now())
+                try:
+                    _deadline(batch, _now())
+                except ValueError as exc:
+                    if formal.name == "goal-pricing":
+                        raise _FormalGoalFailed(
+                            "goal_pricing_deadline", database_sha=database_sha, feed_sha=feed_sha
+                        ) from exc
+                    raise
 
         check_snapshot_and_deadlines()
         result["generated_utc"] = _now().isoformat()
         result["formal_train_predict_seconds"] = round(formal_seconds, 6)
         enabled_at = web_enable_time()
         result["web_facts_enabled_at_utc"] = enabled_at.isoformat() if enabled_at else None
+        if formal.name == GOAL_PRICING:
+            # Validate the fresh projection before writing any files to the archive.
+            from zucai.forecast_archive import _validate_formal_goal
+
+            try:
+                for batch in batches:
+                    entry = result["forecasts"][batch["input"]["kickoff_date_beijing"]]
+                    document = json.loads((stage / entry["goal_pricing_path"]).read_bytes())
+                    _validate_formal_goal(document, batch, result)
+                    if absence_path := entry.get("absences_path"):
+                        from zucai.absences import validate_apif_document
+
+                        validate_apif_document(
+                            json.loads((stage / absence_path).read_bytes()), batch, run_id
+                        )
+            except (KeyError, OSError, TypeError, ValueError) as exc:
+                raise _FormalGoalFailed(
+                    "goal_pricing_failed", database_sha=database_sha, feed_sha=feed_sha
+                ) from exc
         publish_forecasts(archive, stage, result, before_commit=check_snapshot_and_deadlines)
-        if production_state is None:
+        if production_state is None and formal.name == DIXON_COLES:
             result = _freeze_additions(archive, stage, database, feed, batches, result, config)
     _summary(archive, result)
     LOG.info(
@@ -520,7 +813,20 @@ def run(
     return result
 
 
-def _freeze_additions(archive, stage, database, feed, batches, result, config, *, state=None):
+def _freeze_additions(
+    archive,
+    stage,
+    database,
+    feed,
+    batches,
+    result,
+    config,
+    *,
+    state=None,
+    old_batches=None,
+    unavailable_batches=(),
+):
+    old_batches = batches if old_batches is None else old_batches
     run_id = result["run_id"]
     cutoff = datetime.fromisoformat(result["training_cutoff_utc"])
     # The approved legacy stream is already immutable. Source candidates use
@@ -533,9 +839,11 @@ def _freeze_additions(archive, stage, database, feed, batches, result, config, *
         )
         from zucai.source_version_training import predict_candidates, train_candidates
 
-        candidates, candidate_models, candidate_params = train_candidates(
-            database, stage, run_id, cutoff, config, trainer=train
-        )
+        candidates = {}
+        if not unavailable_batches:
+            candidates, candidate_models, candidate_params = train_candidates(
+                database, stage, run_id, cutoff, config, trainer=train
+            )
         if candidates:
             candidate_stage = "prediction"
             candidate_engine = get_engine(database)
@@ -553,11 +861,13 @@ def _freeze_additions(archive, stage, database, feed, batches, result, config, *
                                 params_path=candidate_params,
                                 clock=_now,
                             )
-                            for batch in batches
+                            for batch in old_batches
                         }
             finally:
                 candidate_engine.dispose()
             candidate_stage = "freeze"
+            if result.get("formal_model") == GOAL_PRICING:
+                (archive / "models" / run_id).mkdir(parents=True, exist_ok=True)
             result = attach_source_versions(
                 archive, stage, run_id, candidates, documents, clock=_now
             )
@@ -599,7 +909,14 @@ def _freeze_additions(archive, stage, database, feed, batches, result, config, *
 
     try:
         result = freeze_parallel(
-            archive, database, feed, batches, result, clock=_now, on_restored=on_restored
+            archive,
+            database,
+            feed,
+            old_batches,
+            result,
+            clock=_now,
+            on_restored=on_restored,
+            **({"unavailable_batches": unavailable_batches} if unavailable_batches else {}),
         )
     except Exception:
         if state is not None:
@@ -759,6 +1076,121 @@ def _resume_run(archive, run_id, production_state):
     return run, database, batches
 
 
+def _legacy_experiment_inputs(archive, run, batches):
+    from zucai.frozen_models import load_old_batch
+
+    if run.get("formal_model") != GOAL_PRICING:
+        return batches, []
+    available, unavailable = [], []
+    for batch in batches:
+        entry = run["forecasts"][batch["input"]["kickoff_date_beijing"]]
+        old, reason = load_old_batch(
+            archive, entry, run_id=run["run_id"], formal_batch=batch, require_publication=True
+        )
+        if old is None:
+            unavailable.append((batch, reason))
+        else:
+            available.append(old)
+    return available, unavailable
+
+
+def run_dixon_coles(archive, run_id, production_state, *, params=None, reason=None):
+    """Use the original cutoff and fixture IDs only after the new formal output is published."""
+    from zucai.forecast_archive import attach_dixon_coles
+    from zucai.forecast_publication import _require_formal_goal_receipts
+    from zucai.jc_fixture_backup import read_state as read_backup_state
+    from zucai.jc_fixture_backup import visible_at
+
+    archive, state = Path(archive).resolve(), Path(production_state).resolve()
+    run, batches, files = _read_frozen_run(archive, run_id, require_publication=True)
+    if run.get("formal_model") != GOAL_PRICING:
+        raise ValueError("仅在进球定价是本班正式模型时运行旧模型后台")
+    if reason is not None and reason not in GOAL_PRICING_UNAVAILABLE_REASONS:
+        raise ValueError("未知旧模型后台未生成原因")
+    for entry in run["forecasts"].values():
+        _require_formal_goal_receipts(archive, entry, files)
+    missing = [
+        batch
+        for batch in batches
+        if "dixon_coles_path" not in run["forecasts"][batch["input"]["kickoff_date_beijing"]]
+    ]
+    if not missing:
+        return run
+    calculated = {}
+    elapsed = None
+    if reason is None:
+        run, database, _ = _resume_run(archive, run_id, state)
+        params = parameters_path(params)
+        config, params_sha = read_parameters(params)
+        if params_sha != run["params_sha256"]:
+            raise ValueError("旧模型后台的参数与正式冻结记录不符")
+        cutoff = datetime.fromisoformat(run["training_cutoff_utc"])
+        jc_backup = read_backup_state(database.parent)["active"]
+        started = perf_counter()
+        with TemporaryDirectory(prefix="zucai-dixon-coles-") as temporary:
+            stage = Path(temporary)
+            outcomes, fitted, own_shares, reference_shares, _ = _train_dixon_coles(
+                database, stage, run_id, config, params, cutoff
+            )
+            if not fitted:
+                raise ValueError("旧模型后台没有训练成功的联赛")
+            hints = _dixon_half_shares(fitted, outcomes, own_shares, reference_shares)
+            engine = get_engine(database)
+            try:
+                with engine.connect() as connection:
+                    connection.exec_driver_sql("PRAGMA query_only=ON")
+                    connection.exec_driver_sql("BEGIN")
+                    with Session(bind=connection) as session:
+                        for formal in missing:
+                            as_of = datetime.fromisoformat(formal["as_of_utc"])
+                            backup = {k: v for k, v in jc_backup.items() if visible_at(v, as_of)}
+                            legacy = predict_batch(
+                                session,
+                                model_files=[stage / outcomes[k]["model_path"] for k in fitted],
+                                as_of=as_of,
+                                generated=as_of,
+                                match_ids=formal["input"]["match_ids"],
+                                sfc_only_ids=[
+                                    r["match_id"]
+                                    for r in formal["predictions"]
+                                    if r.get("sfc_only")
+                                ],
+                                params_file=params,
+                                market_weight=0,
+                                persist=False,
+                                allow_empty=True,
+                                prospective_evidence=read_evidence(archive, as_of),
+                                half_share_hints=hints,
+                                **({"jc_backup": backup} if backup else {}),
+                            )
+                            freeze_blends(legacy, deployment=prepare_blends(as_of, archive=archive))
+                            calculated[formal["batch_id"]] = legacy
+            finally:
+                engine.dispose()
+        if digest(database) != run["database_sha256"] or digest(params) != params_sha:
+            raise ValueError("旧模型后台运行期间输入变化")
+        elapsed = round(perf_counter() - started, 6)
+    for batch in missing:
+        legacy = calculated.get(batch["batch_id"], {})
+        document = {
+            "schema_version": 1,
+            "run_id": run_id,
+            "batch_id": batch["batch_id"],
+            "as_of_utc": batch["as_of_utc"],
+            "generated_utc": _now().isoformat(),
+            "status": "complete" if reason is None else "unavailable",
+            "reason_code": f"dixon_coles_{reason}" if reason else None,
+            "models": legacy.get("models", []),
+            "predictions": legacy.get("predictions", []),
+            "train_predict_seconds": elapsed,
+        }
+        run = attach_dixon_coles(archive, document, run_id, batch["input"]["kickoff_date_beijing"])
+    if elapsed is not None and (summary := os.environ.get("GITHUB_STEP_SUMMARY")):
+        with Path(summary).open("a", encoding="utf-8") as output:
+            output.write(f"\n旧模型后台训练 + 出预测：{elapsed:.3f} 秒。\n")
+    return run
+
+
 def run_experiments(archive, params, run_id, production_state):
     """Continue the same frozen run in the separately publishable experiment worktree."""
     archive, state = Path(archive).resolve(), Path(production_state).resolve()
@@ -767,9 +1199,19 @@ def run_experiments(archive, params, run_id, production_state):
     if params_sha != run["params_sha256"]:
         raise ValueError("实验阶段的参数与正式冻结记录不符")
     feed = archive_info(archive)
+    old_batches, unavailable = _legacy_experiment_inputs(archive, run, batches)
     with TemporaryDirectory(prefix="zucai-forecast-extras-") as temporary:
         return _freeze_additions(
-            archive, Path(temporary), database, feed, batches, run, config, state=state
+            archive,
+            Path(temporary),
+            database,
+            feed,
+            batches,
+            run,
+            config,
+            state=state,
+            old_batches=old_batches,
+            unavailable_batches=unavailable,
         )
 
 
@@ -787,7 +1229,15 @@ def record_experiment_unavailable(archive, run_id, production_state, *, reason):
         if "experimental_path" not in run["forecasts"][batch["input"]["kickoff_date_beijing"]]
     ]
     if missing:
-        run = freeze_unavailable(archive, missing, run, reason=reason, clock=_now)
+        old_batches, unavailable = _legacy_experiment_inputs(archive, run, missing)
+        run = freeze_unavailable(
+            archive,
+            old_batches,
+            run,
+            reason=reason,
+            clock=_now,
+            **({"unavailable_batches": unavailable} if unavailable else {}),
+        )
     captured_injuries, catalogue_injuries = _read_staged_injuries(state, run_id, batches)
     return _freeze_injury_attachments(
         archive, database, run, batches, captured_injuries, catalogue_injuries=catalogue_injuries
@@ -950,7 +1400,8 @@ def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "command", choices=["run", "experiments", "experiment-unavailable", "goal-pricing"]
+        "command",
+        choices=["run", "experiments", "experiment-unavailable", "goal-pricing", "dixon-coles"],
     )
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--params", type=Path, help="默认遵循 ZUCAI_PARAMS / T16 定位规则")
@@ -965,6 +1416,9 @@ def main():
         "--reason", choices=EXPERIMENT_UNAVAILABLE_REASONS + GOAL_PRICING_UNAVAILABLE_REASONS
     )
     parser.add_argument("--code-sha")
+    parser.add_argument("--formal-model", help="仅离线：dixon-coles 或 goal-pricing:<版本>")
+    parser.add_argument("--technical-cache", type=Path, help="离线演练使用的技术统计附件目录")
+    parser.add_argument("--formal-timeout", type=float, help="仅离线：新模型尝试的秒数")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     if args.command != "run" and args.production_state is None:
@@ -982,6 +1436,11 @@ def main():
             parser.error("实验未生成需要 --reason")
         record_experiment_unavailable(
             args.archive, args.run_id, args.production_state, reason=args.reason
+        )
+        return
+    if args.command == "dixon-coles":
+        run_dixon_coles(
+            args.archive, args.run_id, args.production_state, params=args.params, reason=args.reason
         )
         return
     if args.command == "goal-pricing":
@@ -1003,6 +1462,9 @@ def main():
         sporttery_publish_status=args.sporttery_publish_status,
         feed_commit=args.feed_commit,
         production_state=args.production_state,
+        formal_model=args.formal_model,
+        technical_cache=args.technical_cache,
+        formal_timeout=args.formal_timeout,
     )
 
 

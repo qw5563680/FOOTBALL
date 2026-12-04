@@ -211,6 +211,7 @@ def predict_batch(
     prospective_evidence: dict | None = None,
     half_share_hints: dict | None = None,
     jc_backup: dict | None = None,
+    include_market: bool = True,
 ) -> dict:
     """Freeze probabilities; scheduled jobs may opt into read-only or empty batches."""
     cutoff, created = utc(as_of), utc(generated)
@@ -302,8 +303,10 @@ def predict_batch(
             market, market_missing_reason = None, BACKUP_NO_MARKET
         elif key in sfc_only:
             market, market_missing_reason = None, "14 场补充预测不读取市场报价"
-        else:
+        elif include_market:
             market, market_missing_reason = _market(session, match, cutoff)
+        else:
+            market, market_missing_reason = None, None
         item["market_reference"] = market
         item["market_missing_reason"] = market_missing_reason
         selected_registry = registry if key in sfc_only else ordinary_registry

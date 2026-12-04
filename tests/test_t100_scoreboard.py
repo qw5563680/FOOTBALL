@@ -2,6 +2,7 @@
 
 import json
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
@@ -14,6 +15,7 @@ from zucai.predict.experiments.global_rating_contract import (
     RATING_RUN_KEY,
     RATING_VERSION,
 )
+from zucai.report.render import write_report
 from zucai.scoreboard import team_market_blend
 from zucai.scoreboard.command import run
 from zucai.scoreboard.experimental import (
@@ -96,21 +98,14 @@ def test_invalid_rating_row_does_not_erase_valid_technical_attachment(tmp_path, 
     original = rows[0]
     cutoff = original["as_of_utc"]
     directory = tmp_path / "batch"
-    directory.mkdir()
-    (directory / "forecast.json").write_text(
-        json.dumps(
-            dict(
-                predictions=[original],
-                models=[
-                    dict(
-                        model_name="dixon-coles",
-                        model_version=original["model_version"],
-                        model_as_of_utc=cutoff,
-                    )
-                ],
-            )
-        )
+    # The experimental reader now shares the real frozen/hash-checked batch path.
+    fixture = json.loads(
+        (Path(__file__).parents[1] / "data/fixtures/t19/forecasts.json").read_bytes()
     )
+    batch = next(batch for batch in fixture if batch["batch_id"] == "late")
+    batch["predictions"] = [original]
+    batch["models"][0].update(league=original["league"], model_as_of_utc=cutoff)
+    write_report(batch, directory)
     rating = dict(
         technical[0],
         model_name=RATING_NAME,

@@ -42,6 +42,7 @@ from zucai.digest_views import (
     forecast_sections as _forecast_sections,
 )
 from zucai.digest_views import (
+    formal_fallback_lines,
     header_lines,
     jc_sales_day_section,
     market_status_section,
@@ -831,6 +832,7 @@ def generate(
         "",
         f"# 每日摘要 {today}（北京时间）",
         "",
+        *formal_fallback_lines(training_run),
         watchdog_line(watchdog),
         "",
         *_apif_quota_warnings(quota, collection.get("apif"), run_id=run_id, at=at),

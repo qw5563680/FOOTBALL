@@ -459,6 +459,10 @@ def test_optional_shell_keeps_production_and_confirms_only_published_evidence(
             if [[ "$1" == -I && "$4" == */archive_originals.py ]]; then
                 exec {quote(sys.executable)} "$@"
             fi
+        if [[ "$2" == zucai.formal_model ]]; then
+            printf 'dixon-coles\\n'
+            exit 0
+        fi
         if [[ "$2" == zucai.forecast_publication ]]; then
             candidate=$4
             git -C "$candidate" cat-file -e "$6:{path}"

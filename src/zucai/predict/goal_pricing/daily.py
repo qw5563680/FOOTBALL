@@ -38,7 +38,13 @@ DEFAULT_PARAMS = Path(__file__).resolve().parents[4] / "data/model/goal_pricing.
 EXPERIMENT_STATUS = "实验未验证"
 ABSENCE_VERSION = "t148-v1"
 _MODEL = {"model_name": MODEL_NAME, "model_version": MODEL_VERSION}
-_ROW_REASONS = {"missing_identity", "not_before_kickoff", "competition_not_in_training"}
+_FORMAL_EXCLUSION_REASONS = {"fixture_identity_mismatch", "fixture_not_eligible"}
+_ROW_REASONS = {
+    "missing_identity",
+    "not_before_kickoff",
+    "competition_not_in_training",
+    *_FORMAL_EXCLUSION_REASONS,
+}
 _STAGE_REASONS = {"timeout", "failed", "publication_failed"}
 _LEGACY_TIMING_FIELDS = {"read", "fit", "predict", "formal_train_predict"}
 _TECHNICAL_FIELDS = {"technical_manifest_sha256", "technical_rows", "technical_training_matches"}
@@ -201,13 +207,15 @@ def _target_absences(target, frozen):
     }
 
 
-def _prediction_rows(corpus, batch, cutoff, history, counts, model, *, candidate=None, frozen=None):
+def _prediction_rows(
+    corpus, batch, cutoff, history, counts, model, *, candidate=None, frozen=None, exclusions=None
+):
     predictions, targets = [], []
     for match_id, frozen_match in sorted(_matches(batch).items()):
         fixture = corpus.fixture(match_id)
         kickoff_value = (fixture or frozen_match).get("kickoff_utc")
         kickoff = utc(kickoff_value) if kickoff_value is not None else None
-        reason = _reason(fixture or {}, kickoff, cutoff, model)
+        reason = (exclusions or {}).get(match_id) or _reason(fixture or {}, kickoff, cutoff, model)
         identity = fixture or frozen_match
         home_id, away_id = (fixture or {}).get("home_id"), (fixture or {}).get("away_id")
         team_counts = {"home": counts[home_id], "away": counts[away_id]}
@@ -371,6 +379,8 @@ def build_attachments(
     generated_utc=None,
     technical_restore_seconds=None,
     absences=None,
+    on_fitted=None,
+    exclusions=None,
 ):
     """Use one restored corpus and reuse the model for every batch sharing its cutoff."""
     started = perf_counter()
@@ -400,6 +410,8 @@ def build_attachments(
                 technical,
                 with_absences=with_absences and not history_unavailable,
             )
+            if on_fitted is not None:
+                on_fitted(cutoff, fit_inputs[0], fit_inputs[2])
             fitted[cutoff] = (*fit_inputs, perf_counter() - started if measure else None)
         history, counts, model, technical_training_matches, variant_fit, fit_seconds = fitted[
             cutoff
@@ -410,7 +422,15 @@ def build_attachments(
         if frozen is not None:
             frozen = validate_apif_document(frozen, batch, run_id)["matches"]
         predictions, candidate_rows = _prediction_rows(
-            corpus, batch, cutoff, history, counts, model, candidate=candidate, frozen=frozen
+            corpus,
+            batch,
+            cutoff,
+            history,
+            counts,
+            model,
+            candidate=candidate,
+            frozen=frozen,
+            exclusions=(exclusions or {}).get(batch["batch_id"]),
         )
         absence_variant = None
         if history_unavailable:
@@ -762,6 +782,17 @@ def main(argv=None):
     if args.batch is not None and (args.as_of is not None or args.batch_id is not None):
         parser.error("--batch 从冻结文件读取截点及批次编号")
     batch = _read_batch(args)
+    exclusions = (
+        {
+            batch["batch_id"]: {
+                row["match_id"]: row["reason_code"]
+                for row in batch["predictions"]
+                if row.get("reason_code") in _FORMAL_EXCLUSION_REASONS
+            }
+        }
+        if batch.get("formal_model") == MODEL_NAME
+        else None
+    )
     reference = json.loads(args.reference.read_bytes()) if args.reference is not None else None
     absences_path = args.absences
     if (
@@ -787,6 +818,7 @@ def main(argv=None):
         technical=read_technical_inputs(args.database),
         params_path=args.params,
         measure=False,
+        exclusions=exclusions,
         absences=absences,
     )
     document = documents[batch["batch_id"]]

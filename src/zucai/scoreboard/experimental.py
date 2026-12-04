@@ -3,8 +3,16 @@
 import json
 import math
 from collections import Counter
+from datetime import timedelta
 
 from zucai.forecast_publication import publication_times
+from zucai.formal_model import GOAL_PRICING, frozen_formal_model
+from zucai.frozen_models import (
+    OLD_MODEL_REASONS,
+    load_frozen_batch,
+    load_old_batch,
+    load_old_forecasts,
+)
 from zucai.predict.experiments.global_rating_contract import (
     RATING_NAME,
     RATING_RUN_KEY,
@@ -13,7 +21,7 @@ from zucai.predict.experiments.global_rating_contract import (
 from zucai.predict.experiments.metrics import paired, summarize
 from zucai.predict.experiments.parallel import NAMES, specifications
 from zucai.prediction_disclosure import uses_unknown_team_prior
-from zucai.scoreboard.score import instant, prematch_rows, record_key
+from zucai.scoreboard.score import instant, prematch_rows, record_key, score_forecasts
 from zucai.sources.sporttery import BEIJING
 
 RULES = dict(
@@ -41,7 +49,7 @@ def _invalid_json_constant(value):
     raise ValueError(f"实验 JSON 含非法数值：{value}")
 
 
-def _verify_rating_row(row, counterpart, cutoff, run, training_cutoffs):
+def _verify_rating_row(row, counterpart, cutoff, run, training_cutoffs, *, old_missing=None):
     if (
         run.get(RATING_RUN_KEY) != RATING_VERSION
         or row.get("model_version") != RATING_VERSION
@@ -51,8 +59,13 @@ def _verify_rating_row(row, counterpart, cutoff, run, training_cutoffs):
         or row.get("paper_eligible") is not False
         or row.get("training_availability_mode") != "backfill_replay"
         or row.get("target_availability_mode") != "strict_capture_time"
-        or counterpart.get("status") != "predicted"
-        or counterpart.get("model_name") != "dixon-coles"
+        or (
+            old_missing is None
+            and (
+                counterpart.get("status") != "predicted"
+                or counterpart.get("model_name") != "dixon-coles"
+            )
+        )
         or any(
             instant(value) != cutoff
             for value in (
@@ -63,6 +76,10 @@ def _verify_rating_row(row, counterpart, cutoff, run, training_cutoffs):
         )
     ):
         raise ValueError("跨联赛评分须与同批正式预测使用同一训练截点和实验状态")
+    if old_missing is not None:
+        if row["status"] != "missing" or row.get("fallback_reason") != old_missing:
+            raise ValueError("旧模型缺失时跨联赛评分只能保留同原因空缺")
+        return
     if instant(training_cutoffs.get(counterpart.get("model_version"))) != cutoff and not (
         row["status"] == "missing" and row.get("fallback_reason") == "primary_cutoff_mismatch"
     ):
@@ -135,6 +152,19 @@ def _load_experiment_file(archive, manifest, forecast, at, publications, run, au
     if stamp > instant(at):
         return []
     original = json.loads((archive / forecast["path"] / "forecast.json").read_bytes())
+    old_missing = None
+    if frozen_formal_model(original).name == GOAL_PRICING:
+        formal = load_frozen_batch(archive, forecast)
+        old, old_missing = load_old_batch(
+            archive,
+            forecast,
+            run_id=run["run_id"],
+            formal_batch=formal,
+            manifest=manifest,
+            require_publication=True,
+        )
+        # Without the old fit, formal rows establish identity only.
+        original = formal if old is None else old
     identities = {r["match_id"]: r for r in original["predictions"]}
     training_cutoffs = {
         model["model_version"]: model.get("model_as_of_utc")
@@ -153,10 +183,16 @@ def _load_experiment_file(archive, manifest, forecast, at, publications, run, au
         is_rating = isinstance(row, dict) and row.get("model_name") == RATING_NAME
         try:
             key, counterpart = _validate_experiment_row(row, identities, seen)
+            if old_missing is not None and (
+                row["status"] != "missing" or row.get("fallback_reason") != old_missing
+            ):
+                raise ValueError("旧模型缺失时实验只能保留同原因空缺")
             if is_rating:
                 if rating_counts[row["match_id"]] > 1:
                     raise ValueError("同一比赛含重复跨联赛评分预测")
-                _verify_rating_row(row, counterpart, cutoff, run, training_cutoffs)
+                _verify_rating_row(
+                    row, counterpart, cutoff, run, training_cutoffs, old_missing=old_missing
+                )
         except (ValueError, KeyError, TypeError, OverflowError) as exc:
             if not is_rating:
                 raise
@@ -171,7 +207,9 @@ def _load_experiment_file(archive, manifest, forecast, at, publications, run, au
             )
             continue
         seen.add(key)
-        if published is None or published >= instant(row["kickoff_utc"]):
+        if row.get("fallback_reason") not in OLD_MODEL_REASONS and (
+            published is None or published >= instant(row["kickoff_utc"])
+        ):
             row = dict(
                 row,
                 status="missing",
@@ -197,17 +235,39 @@ def _load_experiment_file(archive, manifest, forecast, at, publications, run, au
     return rows
 
 
+def score_old_baseline(archive, results, at, *, publications=None, replay_days=None, existing=()):
+    """Calculate independent old-model comparisons in memory, never paper state."""
+    at = instant(at)
+    missing = []
+    forecasts = load_old_forecasts(archive, at, publications=publications, audit=missing)
+    selected = forecasts
+    if replay_days is not None:
+        selected = [
+            row
+            for row in forecasts
+            if instant(row["generated_utc"]) >= at - timedelta(days=replay_days)
+        ]
+    scored, audit = score_forecasts(
+        selected,
+        results,
+        [row for row in existing if row.get("model_name") == "dixon-coles"],
+        at,
+    )
+    audit["unavailable_batches"] = missing
+    return forecasts, scored, audit
+
+
 def load_experiments(archive, manifest, at, *, publications=None):
     publications = publication_times(archive, manifest) if publications is None else publications
     rows, audit = [], []
-    for run in (manifest or {}).get("runs", {}).values():
+    for run_id, run in (manifest or {}).get("runs", {}).items():
         for forecast in run["forecasts"].values():
             path = forecast.get("experimental_path")
             if not path:
                 continue
             try:
                 loaded = _load_experiment_file(
-                    archive, manifest, forecast, at, publications, run, audit
+                    archive, manifest, forecast, at, publications, dict(run, run_id=run_id), audit
                 )
             except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
                 audit.append(
@@ -294,7 +354,9 @@ def summarize_experiments(
     originals = [
         r
         for r in production
-        if r["record_id"] in set(active_production) and instant(r["available_utc"]) <= instant(at)
+        if r.get("model_name") == "dixon-coles"
+        and r["record_id"] in set(active_production)
+        and instant(r["available_utc"]) <= instant(at)
     ]
     if activated is None:
         activated = min(

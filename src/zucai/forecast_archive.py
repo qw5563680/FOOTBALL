@@ -1,6 +1,7 @@
 """Append-only model/report archives, separate from the portable feed manifest."""
 
 import json
+import math
 import re
 import shutil
 from datetime import date
@@ -8,12 +9,18 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from zucai.cloud_feeds import digest
-from zucai.report.render import load_batch
+from zucai.formal_model import DIXON_COLES, GOAL_PRICING, frozen_formal_model
+from zucai.report.render import _timestamp, _validate_batch, load_batch
 from zucai.sources.base import _atomic_write
 
 MANIFEST = "forecast_manifest.json"
 LATEST = "models/latest.json"
 REPORT_FILES = ("forecast.json", "report.md", "report.csv", "manifest.json")
+DIXON_COLES_REASONS = {
+    "dixon_coles_failed",
+    "dixon_coles_timeout",
+    "dixon_coles_publication_failed",
+}
 
 
 def _component(value: str) -> str:
@@ -59,8 +66,10 @@ def _run_files(run_id: str, run: dict) -> set[str]:
     extra = run.get("sfc_extra_dates", [])
     jc_extra = run.get("jc_extra_dates", [])
     dates = sorted(run["forecasts"])
+    formal = frozen_formal_model(run).name
     if (
-        not run["leagues"]
+        (formal == DIXON_COLES and not run["leagues"])
+        or (formal == GOAL_PRICING and run["leagues"])
         or not isinstance(extra, list)
         or len(dates) < 2
         or not isinstance(jc_extra, list)
@@ -108,6 +117,14 @@ def _run_files(run_id: str, run: dict) -> set[str]:
             if forecast["goal_pricing_path"] != f"{directory}/goal_pricing.json":
                 raise ValueError("进球定价后台附件路径与北京日 / run ID 不符")
             files.add(forecast["goal_pricing_path"])
+        elif formal == GOAL_PRICING:
+            raise ValueError("进球定价正式预测缺少同批附件")
+        if "dixon_coles_path" in forecast:
+            if formal != GOAL_PRICING or forecast["dixon_coles_path"] != (
+                f"{directory}/dixon_coles.json"
+            ):
+                raise ValueError("旧模型后台附件路径或正式模型不符")
+            files.add(forecast["dixon_coles_path"])
         if "parlay_path" in forecast:
             if forecast["parlay_path"] != f"{directory}/parlay_sd.json":
                 raise ValueError("复式预测路径与北京日 / run ID 不符")
@@ -128,12 +145,137 @@ def _run_files(run_id: str, run: dict) -> set[str]:
     return files
 
 
+def _validate_formal_goal(document, batch, run):
+    from zucai.predict.goal_pricing.daily import validate_attachment
+
+    validate_attachment(document, batch, run["run_id"])
+    version = run.get("formal_model_version")
+    selected = document.get("absence_variant") if version == "t148-v1" else document
+    models = batch["models"]
+    if (
+        document["status"] != "complete"
+        or not isinstance(selected, dict)
+        or selected.get("status") != "complete"
+        or selected.get("model_version") != version
+        or document["database_sha256"] != run["database_sha256"]
+        or len(models) != 1
+        or models[0].get("model_name") != GOAL_PRICING
+        or models[0].get("model_version") != version
+        or models[0].get("training_games") != document["training_matches"]
+        or models[0].get("training_database_sha256") != document["database_sha256"]
+        or models[0].get("params_sha256") != document["params_sha256"]
+        or models[0].get("technical_manifest_sha256") != document.get("technical_manifest_sha256")
+        or models[0].get("technical_training_matches") != document.get("technical_training_matches")
+    ):
+        raise ValueError("进球定价正式模型版本、状态或数据快照与附件不符")
+    evidence = {row["match_id"]: row for row in selected["predictions"]}
+    for prediction in batch["predictions"]:
+        source = evidence[prediction["match_id"]]
+        if (
+            source["status"]
+            != ("predicted" if prediction["status"] == "predicted" else "unavailable")
+            or prediction.get("reason_code") != source["reason_code"]
+            or prediction.get("model_training_matches") != source["training_matches"]
+        ):
+            raise ValueError("进球定价正式预测状态与附件不符")
+        if prediction["status"] == "predicted" and (
+            prediction.get("model_name") != GOAL_PRICING
+            or prediction.get("model_version") != version
+            or prediction["team_strengths"].get("home_expected_goals")
+            != source["expected_home_goals"]
+            or prediction["team_strengths"].get("away_expected_goals")
+            != source["expected_away_goals"]
+            or prediction["model_probabilities"] != source["probabilities"]["had"]
+            or prediction["score_matrix"] != source["score_matrix"]
+            or (prediction.get("half_full_time") or {}).get("probabilities")
+            != source["probabilities"]["hafu"]
+            or (version == "t148-v1" and prediction.get("absences") != source.get("absences"))
+        ):
+            raise ValueError("进球定价正式预测概率与附件不符")
+
+
+def validate_dixon_coles(document, batch, run_id, *, allow_unknown_odds_time=False):
+    """Check the frozen old model envelope and its normal forecast row contract."""
+    from zucai.absences import batch_match_ids
+
+    fields = {
+        "schema_version",
+        "run_id",
+        "batch_id",
+        "as_of_utc",
+        "generated_utc",
+        "status",
+        "reason_code",
+        "models",
+        "predictions",
+    }
+    if not isinstance(document, dict) or document.keys() - {"train_predict_seconds"} != fields:
+        raise ValueError("旧模型后台附件结构无效")
+    timing = document.get("train_predict_seconds")
+    if (
+        type(document["schema_version"]) is not int
+        or document["schema_version"] != 1
+        or document["run_id"] != run_id
+        or document["batch_id"] != batch["batch_id"]
+        or _timestamp(document["as_of_utc"]) != _timestamp(batch["as_of_utc"])
+        or _timestamp(document["generated_utc"]) < _timestamp(batch["generated_utc"])
+        or (
+            timing is not None
+            and (type(timing) not in (int, float) or not math.isfinite(timing) or timing < 0)
+        )
+        or not isinstance(document["models"], list)
+        or not isinstance(document["predictions"], list)
+    ):
+        raise ValueError("旧模型后台附件时间、批次或模型字段无效")
+    if document["status"] == "unavailable":
+        if (
+            document["reason_code"] not in DIXON_COLES_REASONS
+            or document["models"]
+            or document["predictions"]
+        ):
+            raise ValueError("旧模型后台未生成时只允许原因，无模型或预测行")
+        return document
+    if document["status"] != "complete" or document["reason_code"] is not None:
+        raise ValueError("旧模型后台附件状态或原因无效")
+    legacy = {
+        "schema_version": 2,
+        "batch_id": document["batch_id"],
+        "as_of_utc": document["as_of_utc"],
+        "generated_utc": document["generated_utc"],
+        "mode": batch["mode"],
+        "probability_type": "P2",
+        "validation_status": "league_gated",
+        "bet_allowed": False,
+        "input": batch["input"],
+        "models": document["models"],
+        "predictions": document["predictions"],
+    }
+    _validate_batch(legacy, allow_unknown_odds_time=allow_unknown_odds_time)
+    ids = [row["match_id"] for row in legacy["predictions"]]
+    if (
+        len(ids) != len(set(ids))
+        or set(ids) != batch_match_ids(batch)
+        or any(model["model_name"] != DIXON_COLES for model in legacy["models"])
+        or any(row.get("model_name") not in (None, DIXON_COLES) for row in legacy["predictions"])
+    ):
+        raise ValueError("旧模型后台附件的模型或比赛范围与批次不符")
+    return document
+
+
+def _check_dixon_publication_order(document, entry):
+    if not entry.get("published_utc") or _timestamp(document["generated_utc"]) < _timestamp(
+        entry["published_utc"]
+    ):
+        raise ValueError("旧模型后台附件不得早于正式预测发布回执")
+
+
 def verify_forecasts(
     archive: Path,
     *,
     allow_unknown_odds_time: bool = False,
     require_web_facts_receipts: bool = False,
     require_goal_pricing_receipts: bool = False,
+    require_dixon_coles_receipts: bool = False,
 ) -> dict | None:
     """Verify frozen evidence. Published-archive audits can additionally require receipts."""
     manifest_path = _path(archive, MANIFEST)
@@ -156,6 +298,7 @@ def verify_forecasts(
                 raise ValueError(f"预测归档 SHA256 不符：{name}")
         known_models = {}
         for run in manifest["runs"].values():
+            formal = frozen_formal_model(run)
             successes = {}
             for league, result in run["leagues"].items():
                 if result["status"] == "trained":
@@ -173,7 +316,16 @@ def verify_forecasts(
                     forecast["generated_utc"],
                 ):
                     raise ValueError("预测批次与清单不符")
-                if {m["league"]: m["model_version"] for m in batch["models"]} != successes:
+                if frozen_formal_model(batch) != formal:
+                    raise ValueError("预测批次正式模型与运行清单不符")
+                if formal.name == GOAL_PRICING:
+                    path = forecast["goal_pricing_path"]
+                    _validate_formal_goal(_read(_path(archive, path)), batch, run)
+                    if require_goal_pricing_receipts:
+                        from zucai.forecast_publication import _require_formal_goal_receipts
+
+                        _require_formal_goal_receipts(archive, forecast, manifest["files"])
+                elif {m["league"]: m["model_version"] for m in batch["models"]} != successes:
                     raise ValueError("预测模型与本次训练结果不符")
                 if require_web_facts_receipts and "web_facts_path" in forecast:
                     from zucai.forecast_publication import _validated_receipt
@@ -186,7 +338,11 @@ def verify_forecasts(
                         is None
                     ):
                         raise ValueError(f"联网记录清单缺少有效发布回执：{path}")
-                if require_goal_pricing_receipts and "goal_pricing_path" in forecast:
+                if (
+                    require_goal_pricing_receipts
+                    and formal.name != GOAL_PRICING
+                    and "goal_pricing_path" in forecast
+                ):
                     from zucai.forecast_publication import _validated_receipt
 
                     path = forecast["goal_pricing_path"]
@@ -197,6 +353,26 @@ def verify_forecasts(
                         is None
                     ):
                         raise ValueError(f"进球定价后台附件缺少有效发布回执：{path}")
+                if "dixon_coles_path" in forecast:
+                    path = forecast["dixon_coles_path"]
+                    document = _read(_path(archive, path))
+                    validate_dixon_coles(
+                        document,
+                        batch,
+                        run["run_id"],
+                        allow_unknown_odds_time=allow_unknown_odds_time,
+                    )
+                    _check_dixon_publication_order(document, forecast)
+                    if require_dixon_coles_receipts:
+                        from zucai.forecast_publication import _validated_receipt
+
+                        if (
+                            _validated_receipt(
+                                archive, forecast, path, "dixon_coles_", manifest["files"][path]
+                            )
+                            is None
+                        ):
+                            raise ValueError(f"旧模型后台附件缺少有效发布回执：{path}")
             if "coverage_path" in run:
                 from zucai.forecast_coverage import read_coverage
 
@@ -280,6 +456,13 @@ def attach_goal_pricing(archive: Path, document: dict, run_id: str, day: str) ->
     )
 
 
+def attach_dixon_coles(archive: Path, document: dict, run_id: str, day: str) -> dict:
+    """Record an independent legacy-model result after official goal pricing was published."""
+    return _attach_forecast_file(
+        archive, document, run_id, day, "dixon_coles", validate_dixon_coles
+    )
+
+
 def _attach_forecast_file(archive, document, run_id, day, stem, validate):
     manifest = verify_forecasts(archive)
     run = manifest["runs"][run_id]
@@ -287,8 +470,16 @@ def _attach_forecast_file(archive, document, run_id, day, stem, validate):
     path_field = f"{stem}_path"
     if path_field in entry:
         return run
+    if stem == "dixon_coles":
+        from zucai.forecast_publication import _require_formal_goal_receipts
+
+        if frozen_formal_model(run).name != GOAL_PRICING:
+            raise ValueError("旧模型已是正式模型，本批不应另存旧模型后台附件")
+        _require_formal_goal_receipts(archive, entry, manifest["files"])
     batch = load_batch(_path(archive, f"{entry['path']}/forecast.json"))
     validate(document, batch, run_id)
+    if stem == "dixon_coles":
+        _check_dixon_publication_order(document, entry)
     name = f"{entry['path']}/{stem}.json"
     path = _path(archive, name)
     index = archive / MANIFEST
@@ -316,11 +507,15 @@ def publish_forecasts(archive: Path, stage: Path, run: dict, *, before_commit=No
     old = verify_forecasts(archive)
     run_id = run["run_id"]
     for forecast in run["forecasts"].values():
+        if "dixon_coles_path" in forecast:
+            raise ValueError("旧模型后台附件只能在正式预测发布确认后生成")
         forecast["publication_required"] = True
     files = _run_files(run_id, run)
     if old and run_id in old["runs"]:
         raise ValueError(f"run ID 已存在：{run_id}")
-    directories = [f"models/{run_id}", *(f["path"] for f in run["forecasts"].values())]
+    directories = [f["path"] for f in run["forecasts"].values()]
+    if run["leagues"]:
+        directories.insert(0, f"models/{run_id}")
     for name in directories:
         if _path(archive, name).exists():
             raise ValueError(f"归档目录已存在：{name}")
@@ -328,6 +523,7 @@ def publish_forecasts(archive: Path, stage: Path, run: dict, *, before_commit=No
         if not _path(stage, name).is_file():
             raise ValueError(f"待归档文件缺失：{name}")
     archive.mkdir(parents=True, exist_ok=True)
+    (archive / "models").mkdir(exist_ok=True)
     latest = _read(archive / LATEST) if old else {"models": {}}
     latest["generated_utc"] = run["generated_utc"]
     latest["models"].update(
