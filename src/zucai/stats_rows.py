@@ -23,6 +23,7 @@ from zucai.stats_archive import (
     validate_stats_manifest,
     write_rows_manifest,
 )
+from zucai.stats_direct import direct_row_season
 from zucai.stats_identity import approved_fd_merges
 from zucai.stats_release import (
     sha256,
@@ -82,13 +83,19 @@ def _scope(db, table, row, fd_seasons, cache):
         if match is None:
             raise ValueError("技术数据分片比赛身份不存在")
         if values["provider"] == "apif":
-            index = db.execute(
-                "SELECT season FROM apif_fixture_index WHERE provider_fixture_id=? AND match_id=?",
-                (values["provider_fixture_id"], values["match_id"]),
-            ).fetchone()
-            if index is None:
-                raise ValueError("技术数据分片索引身份不存在")
-            season = str(index[0])
+            direct_season = direct_row_season(values)
+            if direct_season is not None:
+                # check_stats verifies the retained match and provider-side IDs.
+                season = str(direct_season)
+            else:
+                index = db.execute(
+                    "SELECT season FROM apif_fixture_index "
+                    "WHERE provider_fixture_id=? AND match_id=?",
+                    (values["provider_fixture_id"], values["match_id"]),
+                ).fetchone()
+                if index is None:
+                    raise ValueError("技术数据分片索引身份不存在")
+                season = str(index[0])
         elif values["provider"] == "fd":
             season = fd_seasons.get(values["raw_sha256"])
             if season is None:

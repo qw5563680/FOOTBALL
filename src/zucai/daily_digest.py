@@ -63,6 +63,7 @@ from zucai.sfc_digest import published_reports
 from zucai.sfc_digest import section as sfc_section
 from zucai.sources.base import _atomic_write
 from zucai.stats_failures import REASON_CODES
+from zucai.stats_progress import progress_line
 from zucai.stats_schedule import daily_summary_lines
 from zucai.upset_review import sfc_known_outcomes, sfc_prematch_rows
 from zucai.web_research_digest import section as web_research_section
@@ -379,13 +380,15 @@ def _current_collection_record(record, run_id, at):
     return record if observed <= at else {}
 
 
-def _stats_collection_warnings(collection, report, *, run_id, at):
+def _stats_collection_warnings(collection, report, *, run_id, at, tail=None):
     report = report if isinstance(report, dict) else {}
     injuries = _current_collection_record(report.get("daily_injuries"), run_id, at)
     statistics = _current_collection_record(report.get("daily_statistics"), run_id, at)
     injury_lines = daily_summary_lines(injuries, None)
     statistic_lines = daily_summary_lines(None, statistics)
     lines = [*injury_lines, *statistic_lines]
+    if line := progress_line(report.get("stats_progress"), tail, at):
+        lines.append(line)
     reported = {
         code
         for record, notes in ((injuries, injury_lines), (statistics, statistic_lines))
@@ -573,8 +576,13 @@ def generate(
 
     pending_history = {}
     publications = publication_times(archive, manifest, pending=pending_history)
+    collection = feed.get("collection", {})
     stats_warnings = _stats_collection_warnings(
-        stats_collection, feed.get("collection", {}).get("stats"), run_id=run_id, at=at
+        stats_collection,
+        collection.get("stats"),
+        run_id=run_id,
+        at=at,
+        tail=collection.get("stats_tail"),
     )
     experiment_details, experiment_warnings = experimental_activity(
         archive, manifest, at, publications=publications

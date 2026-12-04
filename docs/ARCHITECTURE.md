@@ -385,8 +385,8 @@ provider route 分别记录核准状态、A/B/C组、import/identity_only/index_
 默认适配器和命令改读该配置；显式离线配置注入仍保留。原有 APIF 11导入＋7身份＋1索引及特殊欧国联5、
 FDORG 10赛事、FD 15核实DIV行为不扩张；FD D2继续拒绝。特殊欧国联日程沿原逻辑，目录普通回填不混入。
 新增核准路线不用再修改硬编码集合；FDORG新数字ID可由 `config.api_id` 提供，冲突拒绝。
-比赛赛程/赛果授权与技术统计授权分开：`stats_client.ALLOWED_LEAGUES` 保留旧19项技术范围，
-新增映射不自动开放射门、阵容、伤停等接口，也不扩大技术回填计划。
+比赛赛程、赛果授权与技术统计授权分开。T61 接入时保留当时的 19 项技术范围。
+T139 在后文单列已导入赛事的技术端点覆盖与调度。新的候选映射仍不能凭目录自行开启采集。
 
 `cloud_catalogue` 只读获取两个API总目录并写原件、元数据、规范化解析和独立服务状态；
 `cloud_jc_catalogue` 只读枚举过去12完整北京时间月的逐日分页，保留来源赛事ID、名称、场数及精确交叉表。
@@ -612,6 +612,10 @@ FT 标 `90/false/true`；AET/PEN 标 `incl_extra_time/true/false`；其余状态
 `stats ingest-fd` 挂到已有且联赛/开球一致的 fd 主键，或经 T48 证据核验的既有竞彩主键；不创建球队或比赛。
 解析异常按来源行拒绝并写 `state/audit/stats_ingest_audit.csv`，同批其他有效行可继续。
 空 statistics 对两支已知球队写缺失指标；空 events/lineups/players 只记审计，不虚构事件或球员。
+T139 的阵容与球员统计先验证整份响应的主客、球队和球员唯一性、名单字段及球员统计结构。
+单个球员缺少正整数编号时跳过该人，已识别人员继续入库。首发球队行的规范化 `value` 在受影响侧记录
+`skipped_start` 与 `skipped_bench` 两个计数。`raw_value` 保留本次原文，计数随观察版本变化，完整名单的原有字段口径保持。
+审计沿用同一 CSV，`outcome=skipped`、`reason=球员没有供应商编号`，`detail` 记录比赛 ID、主客侧、姓名、号码、首发或替补（未知时保留未知）。主客编号冲突、重复人员和无效结构整页拒收。
 
 `stats link` 只以正式 auto_verified/approved 的同源 ID 解析规范球队，再核对同联赛季、主客 ID、
 开球 ±3 小时和两侧唯一性；可沿用其他联赛的正式 same_provider_id，但不能凭英文名或相似度猜测。
@@ -716,7 +720,7 @@ unsupported 不再重试。HTTP 200 + errors、网络失败、权限不足分别
 错过窗口写 missed，赛后阵容不能补造赛前可用性。
 请求前在限速等待之后再次检查阵容窗口；HTTP 状态独立于响应体读取，非 JSON 的 429 也停批，
 401/403 也将该联赛季全部端点记 unsupported。日常 injuries 按各联赛当前供应商季取一页；
-默认历史范围单独包含日职已开始的 2027 季，不扩展其他联赛的未来季。
+默认历史范围按下文 T139 的赛季规则加入已开赛的供应商赛季标签。
 
 T32 引入的 `technical_data.version=2`（T38 扩展为 v3，见上节）仅保留 `state/apif_fixture_index.jsonl` 与
 `state/stats_rows_manifest.json` 描述副本、游标、覆盖率和 `state/audit/stats_*.csv`。
@@ -749,6 +753,39 @@ manifest 记录 release tag、文件名、SHA256、大小和行数，数据分�
 Actions 保留 raw/state/stats_assets 90 天，整个工作流共用 `write-football-feed-data` 写锁；
 独立手动 stats-backfill job 超时 300 分钟，不触发其他 job。API key 和 Release token 仅注入技术采集步骤，
 沿用 contents:write；没有新增 cron 或权限。
+
+### T139 近期采集和每日链结束后续采
+
+`stats_scope.py` 以 `league_map.json` 的已核实导入赛事和旧范围判断是否允许请求。
+`data/api_football/season_coverage.json` 从已归档 `/leagues` 裁出五个覆盖标志和赛季区间，原件与产物哈希见该目录 README。
+旧 `stats_coverage.json` 的实测拒采条件优先，逐场原 19 个赛事沿用旧口径，伤停保留原 11 个赛事。
+新增范围目录明确不提供时记入游标。按赛事、供应商赛季和端点累计连续空响应，满 10 场冻结为「实测为空」并记审计。
+同一范围中间有非空响应则重新计数。
+
+逐场队列取 `apif_fixture_index` 和库内已完场的接口比赛并集，同一供应商场次编号只取一次。
+索引继续优先。无索引时校验 `apif:<编号>`、比赛来源、登记赛事、赛季及唯一的供应商主客 ID。
+默认赛季在 2022 至当年的基础上，按赛事加入目录中已到开赛日的下一年标签。比如挪威杯从
+2026-08-21 起可排入接口标为 2027 的赛季，仍按该赛季的目录标志选择端点。显式赛季、索引页和 FD 文件按原范围排队。
+仅凭库中完赛状态无法判定全场是否含加时，因此保存 `period_basis=unknown`、`eligible_90=false`、`extra_time_included=false`。
+其解析版本后缀 `+t139-direct:<供应商赛季>` 保存归档分片所需的赛季信息，恢复时重新校验身份。缺失的索引和赛程原件保持缺失。
+
+`daily --phase recent` 在原 300 次上限内优先在售赛前首发，再逐场处理最近三日窗口的完赛请求。
+最近窗口按已完赛比赛的开球时刻切分，最近和较早的比赛分别按开球时间从新到旧排列。
+同场处理球队统计、比赛事件、首发、球员四个端点，再处理下一场。伤停继续按当前供应商赛季采集。
+手动 `stats-backfill` 保留原端点顺序。日报顶部按归档截点显示去重场次及四项进度，自然年赛事以 1 月 1 日为当季起点，
+其余以赛季对应的 7 月 1 日为起点。可请求项采完后展示历史进度，已有的昨日补采量及上次停批原因一起呈现。
+
+`.github/workflows/football-stats-tail.yml` 以每日工作流 `main` 的完成事件触发，核对定时班或看门狗所识别的手动整条链、
+实际执行的日报任务和排队状态，单独进入 `write-football-feed-data`。`queue: max` 保留其他已在等待的写入。
+补采只处理较早场次。触及任一停止条件时，收尾并发布可复用的原件、游标和审计。
+
+1. 距下一定时班 20 分钟（UTC 02:20、07:20、09:20）。
+2. 已运行 240 分钟，工作流任务上限 270 分钟。
+3. 当天剩余 API-Football 配额不足 1,000 次。
+4. 开始前和每 50 次请求后检查排队。检测到其他数据写入等待或无法核实队列时停止。
+5. HTTP 429、现有请求限额或配额等原有停止条件。
+
+续采复用 `stats-backfill` 的恢复、Release 校验与分支发布。补采状态属于独立运行，已结束的每日链的结果和发布时间持续可追溯。
 
 `state/stats_coverage.json` version 1 的 `observed_utc` 与 rows 按 league/season/endpoint/phase
 保存 expected/fetched/valid/null/failed/unsupported，以及 requests/null_fields/missed/rejected_rows。
@@ -1155,6 +1192,7 @@ T128 为日常采集增加恢复检查。已用次数达到记录的服务端每
 T138 在每日响应头上限比原记录更低且已用次数达到新上限时登记事件，允许一次 `/status` 越过该服务端额度阻断。
 有效回执的 `limit_day` 高于本地已用次数才解除骤降阻断，按回执更新 `limit_day` 和 `current` 后重新检查原配额规则。
 上限仍过低或复核失败时维持阻断。每班最多尝试一次，每个 UTC 日最多 8 次，成功和失败均占尝试次数。
+日常赛果与当天技术数据共用复核机会。T139 日报后补采按自己的额度停止条件执行，等后续日常采集复核。
 复核保留头部的上限、剩余额度、本地已用次数和可用的原件 SHA256，以及复核时刻、运行号、套餐、日上限、
 服务端已用次数和结果。复核失败使用 `QUOTA_RECHECK_FAILED` 并留存失败类别。
 旧配额文件如已处于上限骤降后的阻断状态，缺失的原上限和原件哈希记为空值。

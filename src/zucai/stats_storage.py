@@ -32,6 +32,7 @@ from zucai.models import (
     MatchStat,
 )
 from zucai.sources.apif_stats import (
+    LINEUP_SKIP_COUNTS,
     envelope,
     fixture_identity,
     instant,
@@ -48,6 +49,12 @@ from zucai.sources.football_data import (
     read_json,
 )
 from zucai.sources.teams import normalize_team
+from zucai.stats_direct import (
+    direct_parser_version,
+    direct_row_season,
+    validate_direct_context,
+    validate_direct_row,
+)
 from zucai.stats_schema import migrate_stats
 
 AUDIT_FIELDS = (
@@ -215,6 +222,7 @@ def store_rows(session, rows, metadata, *, clocks=None, daily=False):
     """Append corrections per logical record; never mutate an earlier observation."""
     inserted = 0
     validated_links = {}
+    fixtures = {}
     keys = [(r["provider"], r["provider_fixture_id"], r["endpoint"], r["record_key"]) for r in rows]
     if len(set(keys)) != len(keys):
         raise ValueError("技术数据逻辑行键重复")
@@ -236,8 +244,15 @@ def store_rows(session, rows, metadata, *, clocks=None, daily=False):
         ):
             fields.update(availability_basis="captured", available_utc=metadata["captured_utc"])
         if row["provider"] == "apif":
-            index = session.get(ApifFixtureIndex, row["provider_fixture_id"])
-            if (
+            fixture_id = row["provider_fixture_id"]
+            if fixture_id not in fixtures:
+                fixtures[fixture_id] = session.get(ApifFixtureIndex, fixture_id)
+            index = fixtures[fixture_id]
+            if direct_row_season(row) is not None:
+                if index is not None:
+                    raise ValueError("已有核验索引的场次须按索引导入技术数据")
+                validate_direct_row(session, row, match=match)
+            elif (
                 not index
                 or index.match_id != match.match_id
                 or row["provider_team_id"] != getattr(index, row["side"] + "_provider_id")
@@ -278,7 +293,13 @@ def store_rows(session, rows, metadata, *, clocks=None, daily=False):
                     row.get(key) == getattr(old, key)
                     for key in ("event_type", "elapsed", "extra", "player_id")
                 )
-            value = _preserve(row["value"], old.value) if same_entity else row["value"]
+            previous_value = old.value
+            if model is MatchLineup and row["role"] == "team" and isinstance(old.value, dict):
+                # Counts describe the current response; never carry an older missing-ID count.
+                previous_value = {
+                    k: v for k, v in old.value.items() if k not in LINEUP_SKIP_COUNTS.values()
+                }
+            value = _preserve(row["value"], previous_value) if same_entity else row["value"]
             if value == old.value and all(
                 row.get(k) == getattr(old, k) for k in ("period_basis", "team_id")
             ):
@@ -340,6 +361,8 @@ def _record_duplicate(audit, provider_fixture_id, endpoint, metadata, *, records
         and row["endpoint"] == endpoint
         and row["raw_sha256"] == metadata["raw_sha256"]
         and row["outcome"] == "ingested"
+        # Older roster receipts could accept the other side and reject this side's player ID.
+        and not (endpoint in {"lineups", "players"} and json.loads(row["detail"]).get("rejected"))
     ]
     if not previous:
         return False
@@ -353,10 +376,21 @@ def _record_duplicate(audit, provider_fixture_id, endpoint, metadata, *, records
     return True
 
 
-def ingest_apif(database, raw_file, *, fixture_file=None, endpoint, raw_location=None, daily=False):
+def ingest_apif(
+    database,
+    raw_file,
+    *,
+    fixture_file=None,
+    direct_context=None,
+    endpoint,
+    raw_location=None,
+    daily=False,
+):
     if endpoint not in {"statistics", "statistics_half", "events", "lineups", "players"}:
         raise ValueError("不支持的技术端点")
     half = endpoint == "statistics_half"
+    if direct_context is not None and (fixture_file is not None or half):
+        raise ValueError("直连技术数据须为独立的单场完整端点")
     # Read the sidecar's requested ID, then independently verify URL, envelope and index.
     sidecar = json.loads(
         Path(raw_file).with_suffix(Path(raw_file).suffix + ".meta.json").read_bytes()
@@ -372,7 +406,10 @@ def ingest_apif(database, raw_file, *, fixture_file=None, endpoint, raw_location
         parameters={"fixture": fixture_id, "half": "true"} if half else {"fixture": fixture_id},
         location=raw_location,
     )
-    if fixture_file is None:
+    if direct_context is not None:
+        # This context names the retained match, not a fabricated fixture observation.
+        found, scope = [direct_context], None
+    elif fixture_file is None:
         # T32 retains the original fixture/league/teams observation in the verified
         # index; no synthetic fixture response or additional API request is needed.
         engine = get_engine(database)
@@ -402,25 +439,40 @@ def ingest_apif(database, raw_file, *, fixture_file=None, endpoint, raw_location
     if len(found) != 1:
         raise ValueError("fixture 原件未唯一包含指定比赛")
     identity = fixture_identity(found[0])
-    if identity["provider_league_id"] != int(scope["league"]) or identity["season"] != int(
-        scope["season"]
+    if scope is not None and (
+        identity["provider_league_id"] != int(scope["league"])
+        or identity["season"] != int(scope["season"])
     ):
         raise ValueError("fixture 的联赛季不一致")
     audit_row = dict(
         provider_fixture_id=fixture_id, endpoint=endpoint, season=identity["season"], **meta
     )
     with transaction(database, "stats_ingest_audit.csv") as (session, audit):
-        if _record_duplicate(audit, fixture_id, endpoint, meta):
+        if direct_context is None and _record_duplicate(audit, fixture_id, endpoint, meta):
             return dict(inserted=0, rejected=0, duplicate=True)
-        index = session.get(ApifFixtureIndex, fixture_id)
-        if (
-            not index
-            or any(
-                getattr(index, key) != identity[key]
-                for key in ("provider_league_id", "season", "home_provider_id", "away_provider_id")
-            )
-            or abs(instant(index.kickoff_utc) - identity["kickoff_utc"]) > timedelta(hours=3)
-        ):
+        binding = session.get(ApifFixtureIndex, fixture_id)
+        try:
+            if direct_context is not None:
+                if binding is not None:
+                    raise ValueError("已有核验索引的场次须按索引导入技术数据")
+                binding = validate_direct_context(session, fixture_id, direct_context)
+                if _record_duplicate(audit, fixture_id, endpoint, meta):
+                    return dict(inserted=0, rejected=0, duplicate=True)
+            elif (
+                not binding
+                or any(
+                    getattr(binding, key) != identity[key]
+                    for key in (
+                        "provider_league_id",
+                        "season",
+                        "home_provider_id",
+                        "away_provider_id",
+                    )
+                )
+                or abs(instant(binding.kickoff_utc) - identity["kickoff_utc"]) > timedelta(hours=3)
+            ):
+                raise ValueError("缺少一致的关联索引")
+        except ValueError as exc:
             write_audit(
                 audit,
                 [
@@ -428,13 +480,13 @@ def ingest_apif(database, raw_file, *, fixture_file=None, endpoint, raw_location
                         audit_row,
                         outcome="rejected",
                         reason="候选不全",
-                        detail="缺少一致的关联索引",
+                        detail=str(exc),
                     )
                 ],
             )
             return dict(inserted=0, rejected=1)
-        audit_row["league"] = index.league
-        rejected = []
+        audit_row["league"] = binding.league
+        rejected, skipped = [], []
         try:
             if half:
                 # All or nothing: one inconsistent side refuses both halves of the match.
@@ -448,6 +500,7 @@ def ingest_apif(database, raw_file, *, fixture_file=None, endpoint, raw_location
                     fixture=found[0],
                     captured_utc=meta["captured_utc"],
                     rejected=rejected,
+                    skipped=skipped,
                 )
         except ValueError as exc:
             write_audit(
@@ -455,7 +508,11 @@ def ingest_apif(database, raw_file, *, fixture_file=None, endpoint, raw_location
             )
             return dict(inserted=0, rejected=1)
         for row in rows:
-            row.update(match_id=index.match_id, team_id=getattr(index, row["side"] + "_team_id"))
+            row.update(
+                match_id=binding.match_id, team_id=getattr(binding, row["side"] + "_team_id")
+            )
+            if direct_context is not None:
+                row["parser_version"] = direct_parser_version(direct_context, row["parser_version"])
         inserted = store_rows(session, rows, meta, clocks=observation_clocks(audit), daily=daily)
         receipts = [
             dict(
@@ -467,12 +524,24 @@ def ingest_apif(database, raw_file, *, fixture_file=None, endpoint, raw_location
             )
             for r in rejected
         ]
+        for player in skipped:
+            detail = {k: v for k, v in player.items() if k != "record_key"}
+            receipts.append(
+                dict(
+                    audit_row,
+                    outcome="skipped",
+                    reason="球员没有供应商编号",
+                    record_key=player["record_key"],
+                    detail=dict(detail, match_id=binding.match_id),
+                )
+            )
         receipts.append(
             dict(
                 audit_row,
                 outcome="ingested",
                 reason="无半场数据" if half and not rows else "",
                 detail=_receipt_detail(rows, inserted, len(rejected)),
+                **({"record_key": "partial:missing-player-id"} if skipped else {}),
             )
         )
         write_audit(audit, receipts)

@@ -4,6 +4,7 @@ import json
 import logging
 import os
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, date, timedelta
 from itertools import groupby, zip_longest
 from pathlib import Path
@@ -14,15 +15,26 @@ from zucai.db import get_engine, session_scope
 from zucai.models import ApifFixtureIndex, Match, Odds
 from zucai.sources.api_football import APIF_INDEX_LEAGUE_IDS, LEAGUES
 from zucai.sources.apif_stats import instant
-from zucai.sources.football_data import CONFIG_ROOT, LEAGUES_PATH, read_json
+from zucai.sources.football_data import LEAGUES_PATH, read_json
 from zucai.sources.sporttery import BEIJING
-from zucai.stats_client import ALLOWED_LEAGUES, DETAILS, INJURY_LEAGUES
+from zucai.stats_client import DETAILS
+from zucai.stats_direct import (
+    direct_context,
+    direct_league_id,
+    direct_teams,
+    technical_competitions,
+)
+from zucai.stats_direct import technical_season as _technical_season
 from zucai.stats_failures import REASON_CODES
 from zucai.stats_link import provider_season
 from zucai.stats_match_identity import matches_provider_fixture, verified_match_groups
+from zucai.stats_scope import TECHNICAL_LEAGUES, catalogue_season_started, unsupported_reason
 
 FD_CODES = ("E0", "E1", "SP1", "I1", "D1", "F1", "F2", "N1", "P1")
 ORDER = ("index", "fd", *DETAILS, "injuries")
+RECENT_WINDOW = timedelta(days=3)
+EMPTY_CIRCUIT_REASON = "实测为空"
+_EMPTY_CIRCUIT_LIMIT = 10
 LOG = logging.getLogger(__name__)
 
 
@@ -87,24 +99,24 @@ def plan(codes, seasons, endpoints, now):
     requested = codes.split(",") if codes else []
     if len(set(requested)) != len(requested):
         raise ValueError("leagues 不得重复")
-    api = read_json(LEAGUES)
+    api = technical_competitions()
     fd = read_json(LEAGUES_PATH)
     if any(
-        code not in FD_CODES and (not code.isdecimal() or int(code) not in ALLOWED_LEAGUES)
+        code not in FD_CODES and (not code.isdecimal() or int(code) not in TECHNICAL_LEAGUES)
         for code in requested
     ):
         raise ValueError("技术数据 leagues 超出允许范围")
     league_ids = (
         sorted({int(code) for code in requested if code.isdecimal()})
         if requested
-        else sorted(ALLOWED_LEAGUES)
+        else sorted(TECHNICAL_LEAGUES)
     )
     fd_codes = [
         code
         for code in FD_CODES
         if not requested
         or code in requested
-        or any(fd[code]["league"] == api[str(lid)]["league"] for lid in league_ids)
+        or any(fd[code]["league"] == api[lid]["league"] for lid in league_ids)
     ]
     years = []
     for part in (seasons or f"2022-{now.year}").split(","):
@@ -123,10 +135,18 @@ def plan(codes, seasons, endpoints, now):
         seasons=sorted(years),
         endpoints=[key for key in ORDER if key in chosen],
     )
-    if not seasons and 98 in league_ids:
-        current = provider_season(instant(now), 98)
-        if current not in years:
-            selection["league_seasons"] = {"98": sorted({*years, current})}
+    if not seasons and league_ids:
+        as_of = instant(now)
+        # The technical client accepts labels through the next calendar year.
+        next_year = years[-1] + 1
+        league_seasons = {
+            str(league_id): [*years, next_year]
+            for league_id in league_ids
+            if catalogue_season_started(league_id, next_year, as_of)
+            or (league_id == 98 and provider_season(as_of, league_id) == next_year)
+        }
+        if league_seasons:
+            selection["league_seasons"] = league_seasons
     return selection
 
 
@@ -157,8 +177,11 @@ def empty_cursor():
     return dict(version=1, records={}, unsupported={})
 
 
-def resume_units(items, cursor, enabled, *, daily=False):
+def resume_units(items, cursor, enabled, *, daily=False, fixture_ordered=False):
     """Continue unfinished observations first without changing endpoint priority."""
+    if fixture_ordered:
+        yield from items
+        return
     for _, group in groupby(items, key=lambda pair: pair[0]["endpoint"]):
         pairs = list(group)
         if enabled and daily:
@@ -194,6 +217,7 @@ def load_cursor(path):
         cursor.get("version") != 1
         or not isinstance(cursor.get("records"), dict)
         or not isinstance(cursor.get("unsupported"), dict)
+        or not isinstance(cursor.get("empty_circuits", {}), dict)
     ):
         raise ValueError("技术数据游标格式无效")
     for key, record in cursor["records"].items():
@@ -207,6 +231,21 @@ def load_cursor(path):
             raise ValueError("技术数据游标记录无效")
         if record.get("last_attempt_utc"):
             instant(record["last_attempt_utc"])
+    for circuit in cursor.get("empty_circuits", {}).values():
+        if not isinstance(circuit, dict):
+            raise ValueError("技术数据熔断记录无效")
+        ids = circuit.get("fixture_ids")
+        tripped = circuit.get("tripped_utc")
+        if (
+            not isinstance(ids, list)
+            or any(not isinstance(value, str) or not value for value in ids)
+            or len(set(ids)) != len(ids)
+            or len(ids) > _EMPTY_CIRCUIT_LIMIT
+            or (len(ids) == _EMPTY_CIRCUIT_LIMIT) != bool(tripped)
+        ):
+            raise ValueError("技术数据熔断比赛清单无效")
+        if tripped:
+            instant(tripped)
     return cursor
 
 
@@ -226,7 +265,38 @@ def due(row, cursor, now, *, daily=False):
     return True
 
 
-def record(cursor, row, outcome, now, *, requested=False, received=False, reason="", **extra):
+def _observe_empty_scope(cursor, row, now, response_empty):
+    if row["endpoint"] not in DETAILS or row["phase"] != "history" or not row["fixture_id"]:
+        return False
+    circuits = cursor.setdefault("empty_circuits", {})
+    key = scope_key(row)
+    if circuits.get(key, {}).get("tripped_utc"):
+        return False
+    if not response_empty:
+        circuits.pop(key, None)
+        return False
+    streak = circuits.setdefault(key, {"fixture_ids": []})
+    if row["fixture_id"] in streak["fixture_ids"]:
+        return False
+    streak["fixture_ids"].append(row["fixture_id"])
+    if len(streak["fixture_ids"]) == _EMPTY_CIRCUIT_LIMIT:
+        streak["tripped_utc"] = now.isoformat()
+        return True
+    return False
+
+
+def record(
+    cursor,
+    row,
+    outcome,
+    now,
+    *,
+    requested=False,
+    received=False,
+    reason="",
+    response_empty=None,
+    **extra,
+):
     old = cursor["records"].get(row["key"], {})
     entry = {
         **old,
@@ -244,6 +314,14 @@ def record(cursor, row, outcome, now, *, requested=False, received=False, reason
         entry.update(
             empty_attempts=old.get("empty_attempts", 0) + 1, last_empty_utc=now.isoformat()
         )
+    entry.pop("circuit_opened", None)
+    if (
+        requested
+        and received
+        and response_empty is not None
+        and _observe_empty_scope(cursor, row, now, response_empty)
+    ):
+        entry["circuit_opened"] = True
     cursor["records"][row["key"]] = entry
     return entry
 
@@ -254,25 +332,17 @@ def unsupported(row, cursor, context=None):
     wildcard = f"{row['league_id']}:{row['season']}:*"
     if wildcard in cursor["unsupported"]:
         return cursor["unsupported"][wildcard]
-    if row["endpoint"] == "injuries" and row["league_id"] not in INJURY_LEAGUES:
-        return "injuries 不在已确认的 11 联赛范围"
-    rules = read_json(CONFIG_ROOT / "api_football/stats_coverage.json")["unsupported"]
-    for rule in rules:
-        if (
-            rule["endpoint"].split("/")[-1] != row["endpoint"]
-            or row["league_id"] not in rule["leagues"]
-        ):
-            continue
-        if rule["seasons"] != "all" and row["season"] not in rule["seasons"]:
-            continue
-        if rule["stage"] == "qualification":
-            round_name = ((context or {}).get("league", {}).get("round") or "").lower()
-            if not any(
-                word in round_name for word in ("qualifying", "qualification", "preliminary")
-            ):
-                continue
-        return "T30 实测 unsupported；待人工复核"
-    return None
+    reason = unsupported_reason(
+        row["league_id"],
+        row["season"],
+        row["endpoint"],
+        round_name=(context or {}).get("league", {}).get("round"),
+    )
+    if reason == "T30 实测 unsupported；待人工复核":
+        return reason
+    if cursor.get("empty_circuits", {}).get(scope_key(row), {}).get("tripped_utc"):
+        return EMPTY_CIRCUIT_REASON
+    return reason
 
 
 def index_units(selection):
@@ -299,103 +369,169 @@ def fd_units(selection):
                 )
 
 
-def match_units(database, selection, now, *, daily=False):
+@dataclass(frozen=True)
+class _DetailFixture:
+    fixture_id: str
+    league_id: int
+    season: int
+    league: str
+    match: Match
+    context: dict | None
+    direct: bool = False
+
+    @property
+    def kickoff(self):
+        return instant(self.match.kickoff_utc)
+
+    def observation(self, endpoint, *, phase="history", **extra):
+        return (
+            unit(
+                endpoint,
+                self.league_id,
+                self.season,
+                self.fixture_id,
+                league=self.league,
+                phase=phase,
+                match_id=self.match.match_id,
+                kickoff_utc=self.match.kickoff_utc,
+                **extra,
+            ),
+            self.context,
+        )
+
+
+def _detail_fixtures(session, games, selection):
+    allowed = set(selection["leagues"])
+    indexed = set()
+    for row in session.scalars(select(ApifFixtureIndex)):
+        indexed.add(row.provider_fixture_id)
+        if row.provider_league_id in allowed and row.season in _seasons(
+            selection, row.provider_league_id
+        ):
+            yield _DetailFixture(
+                row.provider_fixture_id,
+                row.provider_league_id,
+                row.season,
+                row.league,
+                games[row.match_id],
+                row.evidence.get("fixture"),
+            )
+    teams = None
+    ambiguous_season = 0
+    for game in games.values():
+        if game.source != "apif" or game.status != "finished":
+            continue
+        key = game.match_id.removeprefix("apif:")
+        if (
+            key in indexed
+            or not key.isascii()
+            or not key.isdecimal()
+            or key.startswith("0")
+            or game.match_id != f"apif:{key}"
+        ):
+            continue
+        league_id = direct_league_id(game.league)
+        if league_id not in allowed:
+            continue
+        season = _technical_season(instant(game.kickoff_utc), league_id)
+        if season is None:
+            ambiguous_season += 1
+            continue
+        if season not in _seasons(selection, league_id):
+            continue
+        if teams is None:
+            teams = direct_teams(session)
+        yield _DetailFixture(
+            key,
+            league_id,
+            season,
+            game.league,
+            game,
+            direct_context(session, game, teams=teams),
+            direct=True,
+        )
+    if ambiguous_season:
+        LOG.info("直连技术赛程有 %s 场未能从已存证据唯一确定供应商赛季", ambiguous_season)
+
+
+def _pregame_matches(session, games, fixtures, now):
+    sales = set(session.scalars(select(Odds.match_id).where(Odds.pool == "had", Odds.line == 0)))
+    sale_jc_ids = {match_id for match_id in sales if games[match_id].source == "jc"}
+    sale_targets = sale_jc_ids | {
+        games[key].counterpart_id for key in sale_jc_ids if games[key].counterpart_id
+    }
+    groups = verified_match_groups(session, as_of=now)
+    claims = defaultdict(set)
+    # Count all indexed claims, including other scopes, before granting a sale link.
+    for index in session.scalars(select(ApifFixtureIndex)):
+        members = groups.get(index.match_id, frozenset({index.match_id}))
+        claims[members].add(index.provider_fixture_id)
+    yesterday = now.astimezone(BEIJING).date() - timedelta(days=1)
+    for fixture in fixtures:
+        if fixture.direct:
+            continue
+        game = fixture.match
+        members = groups.get(game.match_id, frozenset())
+        verified = (
+            members & sale_jc_ids
+            and claims[members] == {fixture.fixture_id}
+            and matches_provider_fixture(members, fixture.fixture_id)
+        )
+        if not (game.match_id in sale_targets or game.counterpart_id in sale_jc_ids or verified):
+            continue
+        minutes = (fixture.kickoff - now).total_seconds() / 60
+        if 30 <= minutes <= 60 and game.status == "scheduled":
+            yield fixture.observation("lineups", phase="pregame")
+        elif minutes < 30 and fixture.kickoff.astimezone(BEIJING).date() >= yesterday:
+            yield fixture.observation("lineups", phase="pregame", missed=True)
+
+
+def match_units(database, selection, now, *, daily=False, phase=None):
+    """Yield detail requests in fixture-first daily order or legacy manual order."""
+    if phase not in (None, "recent", "tail") or (phase is not None and not daily):
+        raise ValueError("技术数据采集阶段无效")
+    endpoints = [endpoint for endpoint in DETAILS if endpoint in selection["endpoints"]]
+    if not endpoints:
+        return
     engine = get_engine(database)
     try:
         with session_scope(engine) as session:
-            indexed = list(
-                session.scalars(
-                    select(ApifFixtureIndex).order_by(
-                        ApifFixtureIndex.provider_league_id,
-                        ApifFixtureIndex.season,
-                        ApifFixtureIndex.kickoff_utc,
-                        ApifFixtureIndex.provider_fixture_id,
-                    )
-                )
-            )
-            games = {m.match_id: m for m in session.scalars(select(Match))}
+            games = {match.match_id: match for match in session.scalars(select(Match))}
+            fixtures = list(_detail_fixtures(session, games, selection))
             if daily:
-                indexed.sort(key=lambda row: instant(games[row.match_id].kickoff_utc), reverse=True)
-            sale_ids = set(
-                session.scalars(select(Odds.match_id).where(Odds.pool == "had", Odds.line == 0))
-            )
-            # Keep the legacy sale links and add only currently verified proof
-            # components. Retained rows need no mutable JC counterpart pointer.
-            sale_jc_ids = {
-                m.match_id for m in games.values() if m.source == "jc" and m.match_id in sale_ids
-            }
-            sale_targets = sale_jc_ids | {
-                m.counterpart_id
-                for m in games.values()
-                if m.match_id in sale_jc_ids and m.counterpart_id
-            }
-            if daily and "lineups" in selection["endpoints"]:
-                groups = verified_match_groups(session, as_of=now)
-                claims = defaultdict(set)
-                for index in indexed:
-                    members = groups.get(index.match_id, frozenset({index.match_id}))
-                    claims[members].add(index.provider_fixture_id)
-                sale_targets.update(
-                    index.match_id
-                    for index in indexed
-                    if (members := groups.get(index.match_id, frozenset())) & sale_jc_ids
-                    and claims[members] == {index.provider_fixture_id}
-                    and matches_provider_fixture(members, index.provider_fixture_id)
-                )
-            yesterday = now.astimezone(BEIJING).date() - timedelta(days=1)
-            for endpoint in DETAILS:
-                if endpoint not in selection["endpoints"]:
-                    continue
-                for index in indexed:
-                    if index.provider_league_id not in selection[
-                        "leagues"
-                    ] or index.season not in _seasons(selection, index.provider_league_id):
+                fixtures.sort(key=lambda item: (-item.kickoff.timestamp(), item.fixture_id))
+                if "lineups" in endpoints and phase != "tail":
+                    yield from _pregame_matches(session, games, fixtures, now)
+                for fixture in fixtures:
+                    if fixture.match.status != "finished" or fixture.kickoff >= now:
                         continue
-                    game = games[index.match_id]
-                    context = index.evidence.get("fixture")
-                    item = unit(
-                        endpoint,
-                        index.provider_league_id,
-                        index.season,
-                        index.provider_fixture_id,
-                        league=index.league,
-                        match_id=index.match_id,
-                        kickoff_utc=game.kickoff_utc,
-                    )
-                    kickoff = instant(game.kickoff_utc)
-                    if game.status == "finished" and (not daily or kickoff < now):
-                        yield item, context
-                    if daily and endpoint == "lineups":
-                        if (
-                            game.match_id not in sale_targets
-                            and game.counterpart_id not in sale_jc_ids
-                        ):
-                            continue
-                        minutes = (kickoff - now).total_seconds() / 60
-                        item = {
-                            **item,
-                            "key": item["key"].rsplit(":", 1)[0] + ":pregame",
-                            "phase": "pregame",
-                        }
-                        if 30 <= minutes <= 60 and game.status == "scheduled":
-                            yield item, context
-                        elif minutes < 30 and kickoff.astimezone(BEIJING).date() >= yesterday:
-                            yield {**item, "missed": True}, context
+                    recent = fixture.kickoff >= now - RECENT_WINDOW
+                    if (phase == "recent" and not recent) or (phase == "tail" and recent):
+                        continue
+                    yield from (fixture.observation(endpoint) for endpoint in endpoints)
+            else:
+                fixtures.sort(
+                    key=lambda item: (item.league_id, item.season, item.kickoff, item.fixture_id)
+                )
+                for endpoint in endpoints:
+                    for fixture in fixtures:
+                        if fixture.match.status == "finished":
+                            yield fixture.observation(endpoint)
     finally:
         engine.dispose()
 
 
 def injury_units(selection, now=None):
-    leagues = read_json(LEAGUES)
+    leagues = technical_competitions()
     if "injuries" in selection["endpoints"]:
         for lid in selection["leagues"]:
-            seasons = (
-                [provider_season(instant(now), lid)]
-                if now is not None
-                else _seasons(selection, lid)
-            )
+            if now is None:
+                seasons = _seasons(selection, lid)
+            else:
+                current = _technical_season(instant(now), lid) or leagues[lid].get("current_season")
+                seasons = [current] if current is not None else []
             for season in seasons:
-                yield unit("injuries", lid, season, league=leagues[str(lid)]["league"])
+                yield unit("injuries", lid, season, league=leagues[lid]["league"])
 
 
 def coverage(cursor, now):

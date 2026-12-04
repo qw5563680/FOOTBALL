@@ -12,6 +12,7 @@ from zucai.stats_batch import collect_batch
 from zucai.stats_failures import REASON_CODES, reason_code
 from zucai.stats_release import ReleaseStore, validate_name
 from zucai.stats_schedule import plan
+from zucai.stats_tail import TailBudget, actions_client, queue_waiting
 
 LOG = logging.getLogger(__name__)
 
@@ -38,9 +39,12 @@ def write_outputs(report):
 
 def require_actions(mode):
     event = os.environ.get("GITHUB_EVENT_NAME")
-    if os.environ.get("GITHUB_ACTIONS") != "true" or event not in (
-        {"workflow_dispatch"} if mode == "backfill" else {"workflow_dispatch", "schedule"}
-    ):
+    allowed = {
+        "daily": {"workflow_dispatch", "schedule"},
+        "backfill": {"workflow_dispatch"},
+        "tail": {"workflow_run"},
+    }
+    if os.environ.get("GITHUB_ACTIONS") != "true" or event not in allowed[mode]:
         raise ValueError("技术采集仅允许 Actions；历史回填只允许 workflow_dispatch")
 
 
@@ -113,7 +117,7 @@ def write_summary(report):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("backfill", "daily"))
+    parser.add_argument("command", choices=("backfill", "daily", "tail"))
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--db", type=Path, default=Path("data/zucai.db"))
     parser.add_argument("--run-id", required=True)
@@ -121,12 +125,15 @@ def main(argv=None):
     parser.add_argument("--seasons")
     parser.add_argument("--endpoints")
     parser.add_argument("--max-requests", type=int)
+    parser.add_argument("--phase", choices=("recent",))
     parser.add_argument("--resume", action=argparse.BooleanOptionalAction, default=True)
     args = parser.parse_args(argv)
     release = None
     try:
         require_actions(args.command)
         validate_name(args.run_id)
+        if args.phase and args.command != "daily":
+            raise ValueError("--phase recent 仅用于 daily")
         maximum = (
             args.max_requests
             if args.max_requests is not None
@@ -135,14 +142,26 @@ def main(argv=None):
         if not 1 <= maximum <= 7000:
             raise ValueError("max_requests 必须为 1–7000")
         now = datetime.now(UTC)
-        endpoints = args.endpoints or (
-            "statistics,events,lineups,players,injuries" if args.command == "daily" else None
-        )
+        defaults = {
+            "daily": "statistics,events,lineups,players,injuries",
+            "tail": "statistics,events,lineups,players",
+        }
+        endpoints = args.endpoints or defaults.get(args.command)
         selection = plan(args.leagues, args.seasons, endpoints, now)
         if args.command == "daily" and "index" in selection["endpoints"]:
             raise ValueError("daily 不额外请求索引页；fd 只复用本次已下载文件")
         if not args.db.exists():
             restore_feeds(args.archive, args.db)
+        budget = None
+        if args.command == "tail":
+            if not set(selection["endpoints"]) <= set(defaults["tail"].split(",")):
+                raise ValueError("tail 仅采历史单场技术端点")
+            client = actions_client()
+            run_id = int(os.environ.get("GITHUB_RUN_ID", "0"))
+            started = int(os.environ.get("ZUCAI_STATS_TAIL_STARTED", int(now.timestamp())))
+            budget = TailBudget(
+                datetime.fromtimestamp(started, UTC), lambda: queue_waiting(client, run_id)
+            )
         release = ReleaseStore()
         report = collect_batch(
             args.db,
@@ -151,7 +170,9 @@ def main(argv=None):
             release=release,
             run_id=args.run_id,
             now=now,
-            daily=args.command == "daily",
+            daily=args.command in {"daily", "tail"},
+            phase="tail" if args.command == "tail" else args.phase,
+            tail_budget=budget,
             resume=args.resume,
             max_requests=maximum,
         )
