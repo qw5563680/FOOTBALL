@@ -435,5 +435,7 @@ def test_daily_shell_reuses_existing_workdir_and_passes_fixed_budget(tmp_path):
         "daily-offline-3",
         "--max-requests",
         "300",
+        "--phase",
+        "recent",
     ]
     assert (work / "data/zucai.db").read_bytes() == b"already restored"

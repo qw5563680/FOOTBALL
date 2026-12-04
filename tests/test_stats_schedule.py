@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from zucai.stats_client import INJURY_LEAGUES
 from zucai.stats_schedule import (
     coverage,
     due,
@@ -44,7 +45,7 @@ def test_scope_order_and_three_entry_paths():
 @pytest.mark.parametrize(
     "kwargs",
     [
-        dict(codes="1"),
+        dict(codes="999999"),
         dict(seasons="2021"),
         dict(seasons="2024,2024"),
         dict(endpoints="odds"),
@@ -81,7 +82,8 @@ def test_unsupported_scope_and_qualification_only():
     cursor["unsupported"][scope_key(item)] = "权限错误待人工复核"
     assert unsupported(item, cursor) == "权限错误待人工复核"
     items = list(injury_units(plan(None, "2024", "injuries", NOW)))
-    assert sum(unsupported(r, empty_cursor()) is None for r in items) == 11
+    enabled = {row["league_id"] for row in items if unsupported(row, empty_cursor()) is None}
+    assert enabled == INJURY_LEAGUES | {2, 3, 32, 235}
 
 
 def test_coverage_preserves_missing_and_zero_and_failed_not_valid():
@@ -327,8 +329,11 @@ def test_daily_injuries_use_each_leagues_current_provider_season_only():
     ]
     assert len(list(injury_units(selection))) == 10
     all_daily = list(injury_units(plan(None, None, "injuries", now), now=now))
-    assert sum(unsupported(row, empty_cursor()) is None for row in all_daily) == 11
+    enabled = {row["league_id"] for row in all_daily if unsupported(row, empty_cursor()) is None}
+    assert enabled == INJURY_LEAGUES | {2, 3, 235}
+    calendar = {103, 113, 253}
     assert all(
-        row["season"] == (2027 if row["league_id"] == 113 else 2026)
-        for row in injury_units(selection, now=now)
+        row["season"] == (2027 if row["league_id"] in calendar else 2026)
+        for row in all_daily
+        if row["league_id"] in INJURY_LEAGUES
     )

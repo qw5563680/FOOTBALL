@@ -13,6 +13,7 @@ from sqlalchemy import JSON
 from zucai.fd_stats_links import fd_link_authorizes, validate_fd_links
 from zucai.injuries_archive import check_published
 from zucai.sources.base import _atomic_write
+from zucai.stats_direct import DirectArchiveIdentity, direct_row_season
 from zucai.stats_release import validate_name, validate_tag
 from zucai.stats_schema import STATS_COLUMNS, STATS_MODELS
 
@@ -115,15 +116,34 @@ def check_stats(db, *, rows=True):
                 and not math.isfinite(row["value"])
             ):
                 raise ValueError("技术数据数值非有限值")
+    direct_identity = None
     for table in LEGACY_ROW_TABLES if rows else ():
-        if db.execute(f"""SELECT 1 FROM {table} t JOIN matches m USING(match_id)
+        direct_columns = (
+            "provider",
+            "provider_fixture_id",
+            "match_id",
+            "team_id",
+            "provider_team_id",
+            "side",
+            "period_basis",
+            "eligible_90",
+            "extra_time_included",
+            "parser_version",
+        )
+        for values in db.execute(f"""SELECT {",".join("t." + field for field in direct_columns)}
+            FROM {table} t JOIN matches m USING(match_id)
             WHERE t.team_id <> CASE t.side WHEN 'home' THEN m.home_team_id ELSE m.away_team_id END
-            OR (t.provider='apif' AND NOT EXISTS (
+            OR (t.provider='apif' AND (t.parser_version LIKE '%+t139-direct:%' OR NOT EXISTS (
                 SELECT 1 FROM apif_fixture_index i WHERE i.provider_fixture_id=t.provider_fixture_id
                 AND i.match_id=t.match_id AND t.provider_team_id=CASE t.side
-                    WHEN 'home' THEN i.home_provider_id ELSE i.away_provider_id END))
-            LIMIT 1""").fetchone():
-            raise ValueError(f"技术数据 {table} 身份或主客校验失败")
+                    WHEN 'home' THEN i.home_provider_id ELSE i.away_provider_id END)))
+            """):
+            row = dict(zip(direct_columns, values, strict=True))
+            if direct_row_season(row) is None:
+                raise ValueError(f"技术数据 {table} 身份或主客校验失败")
+            if direct_identity is None:
+                direct_identity = DirectArchiveIdentity(db)
+            direct_identity.validate(row)
         for fixture_id, match_id, sha, location, captured, source, counterpart in db.execute(f"""
             SELECT t.provider_fixture_id,t.match_id,t.raw_sha256,t.raw_location,t.captured_utc,
                 m.source,m.counterpart_id FROM {table} t JOIN matches m USING(match_id)
