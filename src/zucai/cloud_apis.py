@@ -5,6 +5,7 @@ import logging
 import os
 import re
 from datetime import UTC, date, timedelta
+from functools import partial
 from pathlib import Path
 
 import requests
@@ -16,7 +17,7 @@ from zucai.nations import collect_editions
 from zucai.sources.api_common import CredentialError, LocalValidationError
 from zucai.sources.api_football import ApiFootball, ApifResponseError
 from zucai.sources.apif_command import fetch_apif
-from zucai.sources.apif_quota import DailyQuota
+from zucai.sources.apif_quota import DailyQuota, QuotaExceeded
 from zucai.sources.base import RawStore, _atomic_write
 from zucai.sources.cup_identity import CUP_LEAGUES, league_counts
 from zucai.sources.fd_ingest import fetch_fd
@@ -282,29 +283,50 @@ def collect_apis(database: Path, now, days=3, slot="auto"):
             )
 
     budget = DailyQuota(quota)
-    reports["apif"]["remaining_quota"] = None
-    reports["apif"]["status_requests"] = 0
+    apif_report = reports["apif"]
+    apif_report.update(remaining_quota=None, status_requests=0)
+
+    def collect_status(*, recovery=False):
+        status_client = ApiFootball(store=RawStore(raw), quota_path=quota)
+        try:
+            status_client.status(recovery=recovery)
+        finally:
+            apif_report["status_requests"] += status_client.request_count
+            status_client.session.close()
+
+    def recover_status():
+        if not budget.recovery_status_due(budget._read()):
+            return False
+        try:
+            collect_status(recovery=True)
+        except QuotaExceeded:
+            return False  # Another collector consumed the recovery attempt under the quota lock.
+        except Exception as exc:
+            _failed(apif_report, "status", exc)
+            return False
+        return True
+
+    fetch_daily_apif = partial(fetch_apif, on_quota_block=recover_status)
+    initial = None
+    quota_blocked = None
     try:
-        if budget._read()["status_free"] is True:
-            status_client = ApiFootball(store=RawStore(raw), quota_path=quota)
-            try:
-                status_client.status()
-            finally:
-                reports["apif"]["status_requests"] = status_client.request_count
-                status_client.session.close()
+        initial = budget._read()
+        if initial["status_free"] is True and not budget.provider_limit_reached(initial):
+            collect_status()
     except Exception as exc:
-        _failed(reports["apif"], "status", exc)
+        _failed(apif_report, "status", exc)
     for offset in range(days):
         day = (today - timedelta(days=offset)).isoformat()
+        previous_status_requests = apif_report["status_requests"]
         try:
             before = budget._read()
         except Exception as exc:
-            _failed(reports["apif"], "quota", exc)
+            _failed(apif_report, "quota", exc)
             break
         try:
-            result = fetch_apif(date=day, quota_path=quota, **common)
-            _record(reports["apif"], result)
-            if _record_identity_conflicts(reports["apif"], "apif", result):
+            result = fetch_daily_apif(date=day, quota_path=quota, **common)
+            _record(apif_report, result)
+            if _record_identity_conflicts(apif_report, "apif", result):
                 attempted_dates["apif"].add(day)
                 failed_dates["apif"].add(day)
             elif not _row_warnings(result):
@@ -313,22 +335,44 @@ def collect_apis(database: Path, now, days=3, slot="auto"):
         except Exception as exc:
             attempted_dates["apif"].add(day)
             failed_dates["apif"].add(day)
-            _failed(reports["apif"], day, exc)
+            _failed(apif_report, day, exc)
             saved = budget._read()
-            reports["apif"]["requests"] += saved["used"] - (
-                before["used"] if saved["date_utc"] == before["date_utc"] else 0
-            )
-        reports["apif"]["remaining_quota"] = budget._read()["remaining"]
+            if isinstance(exc, QuotaExceeded) and budget.provider_limit_reached(saved):
+                quota_blocked = saved
+            previous_used = before["used"] if saved["date_utc"] == before["date_utc"] else 0
+            status_requests = apif_report["status_requests"] - previous_status_requests
+            apif_report["requests"] += max(0, saved["used"] - previous_used - status_requests)
+        apif_report["remaining_quota"] = budget._read()["remaining"]
 
     if os.environ.get("ZUCAI_NATIONS_LEAGUE") == "1":
         try:
-            for edition in collect_editions(now, state, common, fetch=fetch_apif):
-                _record(reports["apif"], edition)
+            for edition in collect_editions(now, state, common, fetch=fetch_daily_apif):
+                _record(apif_report, edition)
         except Exception as exc:
-            _failed(reports["apif"], "欧国联历史与赛程", exc)
+            _failed(apif_report, "欧国联历史与赛程", exc)
+            if isinstance(exc, QuotaExceeded):
+                saved = budget._read()
+                if budget.provider_limit_reached(saved):
+                    quota_blocked = saved
 
     try:
-        reports["apif"].update(budget.describe())
+        apif_report.update(budget.describe())
+        saved = budget._read()
+        if initial is not None:
+            if initial["limit_source"] != "fallback" and saved["limit_day"] < initial["limit_day"]:
+                apif_report["quota_limit_drop"] = {
+                    "previous": initial["limit_day"],
+                    "current": saved["limit_day"],
+                }
+            if quota_blocked is not None:
+                blocked = {key: quota_blocked[key] for key in ("used", "limit_day")}
+                initial_used = initial["used"] if saved["date_utc"] == initial["date_utc"] else 0
+                if (
+                    apif_report["requests"] > 0
+                    or saved["used"] - initial_used > apif_report["status_requests"]
+                ):
+                    blocked["partial"] = True
+                apif_report["quota_blocked"] = blocked
     except ValueError:
         pass  # The collection already records a quota failure; never invent a fresh budget.
 

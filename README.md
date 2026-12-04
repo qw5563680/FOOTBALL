@@ -437,6 +437,9 @@ fd 主联赛赛季按七月换季推导（如 2627），
 两者尚未提供时回退 100，摘要明确标注「回退」。默认保留 10 次，每次请求间隔仍为 6.1 秒；
 本地日上限默认等于套餐上限，可用仓库 Actions Variable `ZUCAI_APIF_DAILY_CAP` 下调（空值表示默认）。
 该值取与套餐上限的较小值，不能扩大服务器额度；损坏配额文件拒绝重新假定完整预算。
+T128 增加当日额度恢复检查。每日采集因已用次数达到记录的服务端上限而受阻时，每个 UTC 日可查询一次套餐状态。
+该次尝试计入本地已用次数。收到有效额度、通过原有保留量和本地上限检查后，当班继续采集。
+套餐到期前不足 7 天、已到期、当班额度下降或采集被挡时，日报顶部显示对应提醒。
 正式 key 只供 Actions 使用，任何开发环境均不得拿正式 key 联网。
 各源拒绝、疑似重复、未对齐 CSV 保存为 `state/audit/<source>_*.csv`，保留已有历史。
 竞彩旧 `state/rejected_results.csv` / `state/unmatched_teams.csv` 继续兼容。
@@ -556,7 +559,8 @@ T22 权限探测由 Claude 在 **Actions → Football cloud feeds → Run workfl
 probe 先连续查询两次 `/status`，将套餐、日计数和每日响应头的变化记录到
 `state/audit/apif_status_probes.csv`。相同 UTC 日、套餐及上限一致，且两次正文/响应头
 一致显示计数不变时才记为不计费；计数增加一次记为计费，其他情况保留「未知」。
-仅已记录不计费时，后续 `apis` 和 apif `backfill` 开头自动刷新一次 `/status`，另列请求数，三次日期采集不变。
+普通的开班自动刷新沿用不计费证据。后续 `apis` 和 apif `backfill` 开头的 `/status` 另列请求数，日期采集仍按原安排。
+每日采集触及记录的服务端上限后，适用上面的 T128 当日恢复检查。
 本地硬上限仍保守计入所有实际请求，包括 `/status`。Claude 已在 Actions 验证 Pro / 7500 次，
 连续两次 status 计数保持 9→9（后一次 probe 为 21→21），记录为不计费；详情见 [DATA_SOURCES §6](docs/DATA_SOURCES.md)。
 `apif_status_probes.csv` 同时记录成功和失败尝试；失败列出 HTTP、安全原件 SHA256 或失败原因。

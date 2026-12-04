@@ -142,6 +142,35 @@ def test_watchdog_and_coverage_survive_when_sections_cannot_fit(tmp_path, mailbo
     assert ARCHIVE_URL in sent and "完整内容" not in sent
 
 
+@pytest.mark.parametrize(
+    "cup_notice", ["", "杯赛模型池有球队暂未纳入：英足总杯 1 支（与入选球队没有交手记录）\n"]
+)
+def test_apif_quota_notices_survive_when_sections_cannot_fit(tmp_path, mailbox, cup_notice):
+    quota_lines = [
+        "接口订阅还有 6 天到期（到期日 2026-11-09）",
+        "接口每日额度由 7,500 变为 100",
+        "接口数据本班没有采集：额度不足（已用 610，上限 100）",
+    ]
+    first_section = FIRST + "长" * LIMIT + "\n"
+    coverage = "覆盖情况｜14 场 26171 期：正式预测 13/14，基准 1/14。"
+    notices = "\n\n".join([*quota_lines, cup_notice + coverage])
+    header = "\n\n".join(
+        [
+            "\n".join(BODY.splitlines()[:2]),
+            f"# 每日摘要 {TODAY}（北京时间）",
+            "本档自动保险检查没有运行。",
+            notices,
+        ]
+    )
+    root = tmp_path / "daily"
+    _, full = render_version(root, "first", body=f"{header}\n\n{first_section}")
+    issue, writes = mailbox
+    assert digest_notify.publish(full, REPO, now=NOW, history_root=root) == (101, 201)
+    ((_, sent),) = writes
+    assert notices in sent and notices in issue["body"]
+    assert "完整内容" not in sent
+
+
 @pytest.mark.parametrize("receipt_failed", [False, True])
 def test_redelivery_recovers_short_reply_then_full_shift_edits_it(
     tmp_path, mailbox, monkeypatch, receipt_failed

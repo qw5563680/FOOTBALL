@@ -20,6 +20,10 @@ def normalize_quota(value):
         q = dict(value)
         if date.fromisoformat(q["date_utc"]).isoformat() != q["date_utc"]:
             raise ValueError
+        if "recovery_status_date_utc" in q:
+            attempted = q["recovery_status_date_utc"]
+            if date.fromisoformat(attempted).isoformat() != attempted or attempted > q["date_utc"]:
+                raise ValueError
         q.setdefault("limit_day", FALLBACK_LIMIT)
         q.setdefault("plan", None)
         q.setdefault("observed_utc", None)
@@ -61,6 +65,9 @@ def normalize_quota(value):
             raise ValueError
         if q["status_free"] is not None and (len(evidence) != 2 or q["status_checked_utc"] is None):
             raise ValueError
+        if "subscription_expires_utc" in q or "subscription_observed_utc" in q:
+            utc_stamp(q["subscription_expires_utc"])
+            utc_stamp(q["subscription_observed_utc"])
         return q
     except (ValueError, TypeError, KeyError, OverflowError):
         raise ValueError("配额文件损坏，拒绝重新假定完整预算") from None

@@ -15,7 +15,7 @@ from requests.adapters import HTTPAdapter
 
 from zucai.league_registry import provider_config, provider_entries, provider_ids
 from zucai.sources.api_common import ApiGame, LocalValidationError
-from zucai.sources.apif_quota import DailyQuota
+from zucai.sources.apif_quota import DailyQuota, QuotaExceeded
 from zucai.sources.base import RateLimiter, RawStore, Source, _atomic_write
 from zucai.sources.football_data import CONFIG_ROOT
 from zucai.sources.football_data_org import _goals, _id, _team, safe_json_for_archive
@@ -88,6 +88,7 @@ class ApiFootball(Source[ApiGame]):
         reserve=10,
         min_interval=None,
         identity_only=False,
+        on_quota_block=None,
     ):
         self.store = store if store is not None else RawStore()
         self.session = session if session is not None else requests.Session()
@@ -113,6 +114,7 @@ class ApiFootball(Source[ApiGame]):
             )
         }
         self.quota = DailyQuota(quota_path, reserve)
+        self.on_quota_block = on_quota_block
         self.limiter = self.limiter if min_interval is None else RateLimiter(min_interval)
         self.request_count = 0
         self.rejected = []
@@ -170,13 +172,22 @@ class ApiFootball(Source[ApiGame]):
         scope = self.index_scope(league_id=league_id, season=season)
         return self._request(API + "/fixtures?" + urlencode(scope))
 
-    def _request(self, url, *, name="fixtures"):
+    def _request(self, url, *, name="fixtures", recovery_status=False):
+        try:
+            return self._send(url, name=name, recovery_status=recovery_status)
+        except QuotaExceeded:
+            # The quota lock is released before a separate status client uses it.
+            if name == "status" or self.on_quota_block is None or not self.on_quota_block():
+                raise
+        return self._send(url, name=name, recovery_status=False)
+
+    def _send(self, url, *, name, recovery_status):
         token = os.environ.get("API_FOOTBALL_KEY", "").strip()
         if not token or not re.fullmatch(r"[!-~]+", token):
             raise LocalValidationError("请设置有效的 API_FOOTBALL_KEY")
         self.limiter.wait()
         with self.quota.locked():
-            self.quota.before_request()
+            self.quota.before_request(recovery_status=recovery_status)
             self.request_count += 1
             try:
                 response = self.session.get(
@@ -185,10 +196,13 @@ class ApiFootball(Source[ApiGame]):
             except (requests.RequestException, OSError):
                 raise LocalValidationError("API-Football 网络请求失败，已计入本地配额") from None
             seen = datetime.now(UTC)
-            # Numeric quota headers remain authoritative even when the body cannot be archived.
+            # Recovery headers can increase the budget only after the status body is validated.
             quota_error = None
             try:
-                self.quota.observe(response.headers)
+                if recovery_status:
+                    self.quota.validate_recovery_headers(response.headers)
+                else:
+                    self.quota.observe(response.headers)
             except ValueError as exc:
                 quota_error = exc
             # Check the body before creating a raw file or sidecar.
@@ -221,6 +235,11 @@ class ApiFootball(Source[ApiGame]):
         self.pages.append(path)
         if quota_error is not None:
             raise quota_error
+        if recovery_status and any(
+            header in response.headers and header not in meta["quota_headers"]
+            for header in ("x-ratelimit-requests-limit", "x-ratelimit-requests-remaining")
+        ):
+            raise LocalValidationError("API-Football 配额响应头未能安全归档")
         if response.status_code != 200:
             doc = json.loads(path.read_bytes())
             errors = doc.get("errors") if isinstance(doc, dict) else None
@@ -231,17 +250,20 @@ class ApiFootball(Source[ApiGame]):
             raise LocalValidationError(f"API-Football HTTP {response.status_code}，已保留安全归档")
         return path
 
-    def status(self):
+    def status(self, *, recovery=False):
         # Keep the body observation in the same lock as reservation and header processing.
         with self.quota.locked():
-            path = self._request(API + "/status", name="status")
+            path = self._request(API + "/status", name="status", recovery_status=recovery)
             raw = path.read_bytes()
             doc = json.loads(raw)
             check_api_errors(doc, raw)
             if doc.get("get") != "status":
                 raise LocalValidationError("API-Football status 响应端点不符")
             meta = self.store.load_metadata(path)
-            self.quota.observe_status(doc, meta["quota_headers"])
+            if recovery:
+                self.quota.observe_status(doc, meta["quota_headers"], recovery=True)
+            else:
+                self.quota.observe_status(doc, meta["quota_headers"])
             return dict(
                 plan=doc["response"]["subscription"]["plan"],
                 limit_day=doc["response"]["requests"]["limit_day"],

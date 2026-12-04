@@ -97,61 +97,91 @@ class DailyQuota:
             local_daily_cap=min(self.daily_cap or q["limit_day"], q["limit_day"]),
         )
 
-    def before_request(self):
+    @staticmethod
+    def provider_limit_reached(q):
+        return q["limit_source"] != "fallback" and q["used"] >= q["limit_day"]
+
+    def recovery_status_due(self, q):
+        return (
+            self.provider_limit_reached(q)
+            and q.get("recovery_status_date_utc") != q["date_utc"]
+            and (self.daily_cap is None or q["used"] < self.daily_cap)
+        )
+
+    def before_request(self, *, recovery_status=False):
         with self.locked():
             q = self._read()
-            if self.reserve >= q["limit_day"]:
-                raise ValueError("--reserve 须小于 limit_day")
             remaining = self._remaining(q)
-            cap = min(self.daily_cap or q["limit_day"], q["limit_day"])
-            if remaining <= self.reserve or q["used"] >= cap:
-                self.remaining = remaining
-                raise QuotaExceeded(
-                    f"API-Football 剩余配额 {remaining} <= reserve {self.reserve}，"
-                    f"或本地日请求已达 {cap}；已停止，已完成部分保留"
-                )
+            if recovery_status:
+                if not self.recovery_status_due(q):
+                    raise QuotaExceeded("API-Football 本次不可查询恢复配额")
+                q["recovery_status_date_utc"] = q["date_utc"]
+            else:
+                if self.reserve >= q["limit_day"] and not self.provider_limit_reached(q):
+                    raise ValueError("--reserve 须小于 limit_day")
+                cap = min(self.daily_cap or q["limit_day"], q["limit_day"])
+                if remaining <= self.reserve or q["used"] >= cap:
+                    self.remaining = remaining
+                    raise QuotaExceeded(
+                        f"API-Football 剩余配额 {remaining} <= reserve {self.reserve}，"
+                        f"或本地日请求已达 {cap}；已停止，已完成部分保留"
+                    )
             q["used"] += 1
-            q["remaining"] = remaining - 1
+            q["remaining"] = max(0, remaining - 1)
             self._write(q)
+
+    def _observe_headers(self, q, headers):
+        seen = {k.lower(): v for k, v in headers.items()}
+        for field, header in (("limit_day", "limit"), ("remaining", "remaining")):
+            value = self._daily_header(seen, header)
+            if value is not None:
+                if field == "limit_day":
+                    if value != q["limit_day"]:
+                        q.update(
+                            current=None,
+                            plan=None,
+                            status_free=None,
+                            status_checked_utc=None,
+                            status_evidence=[],
+                        )
+                    q["limit_source"] = "header"
+                q[field] = value
+        if "x-ratelimit-requests-limit" in seen and "x-ratelimit-requests-remaining" not in seen:
+            q["remaining"] = min(self._remaining(q), max(0, q["limit_day"] - q["used"]))
+        if any(k in seen for k in ("x-ratelimit-requests-limit", "x-ratelimit-requests-remaining")):
+            q["observed_utc"] = self.now().astimezone(UTC).isoformat()
+
+    @staticmethod
+    def _daily_header(headers, name):
+        value = headers.get("x-ratelimit-requests-" + name)
+        if value is not None:
+            if not isinstance(value, str) or not value.isascii() or not value.isdecimal():
+                raise ValueError("API-Football 每日配额响应头无效")
+            return int(value)
+
+    def validate_recovery_headers(self, headers):
+        seen = {k.lower(): v for k, v in headers.items()}
+        limit = self._daily_header(seen, "limit")
+        remaining = self._daily_header(seen, "remaining")
+        if limit is not None and (limit == 0 or remaining is not None and remaining > limit):
+            raise ValueError("API-Football 每日配额响应头无效")
 
     def observe(self, headers):
         with self.locked():
             q = self._read()
-            seen = {k.lower(): v for k, v in headers.items()}
-            for field, header in (("limit_day", "limit"), ("remaining", "remaining")):
-                value = seen.get("x-ratelimit-requests-" + header)
-                if value is not None:
-                    if not isinstance(value, str) or not value.isascii() or not value.isdecimal():
-                        raise ValueError("API-Football 每日配额响应头无效")
-                    if field == "limit_day":
-                        if int(value) != q["limit_day"]:
-                            q.update(
-                                current=None,
-                                plan=None,
-                                status_free=None,
-                                status_checked_utc=None,
-                                status_evidence=[],
-                            )
-                        q["limit_source"] = "header"
-                    q[field] = int(value)
-            if (
-                "x-ratelimit-requests-limit" in seen
-                and "x-ratelimit-requests-remaining" not in seen
-            ):
-                q["remaining"] = min(self._remaining(q), max(0, q["limit_day"] - q["used"]))
-            if any(
-                k in seen for k in ("x-ratelimit-requests-limit", "x-ratelimit-requests-remaining")
-            ):
-                q["observed_utc"] = self.now().astimezone(UTC).isoformat()
+            self._observe_headers(q, headers)
             self._write(q)
 
-    def observe_status(self, doc, headers):
+    def observe_status(self, doc, headers, *, recovery=False):
         """Headers win; /status fills plan/current and a missing daily-limit header."""
         with self.locked():
             q = self._read()
             try:
+                if recovery:
+                    self._observe_headers(q, headers)
                 response = doc["response"]
-                plan = response["subscription"]["plan"]
+                subscription = response["subscription"]
+                plan = subscription["plan"]
                 current = response["requests"]["current"]
                 limit = response["requests"]["limit_day"]
                 if (
@@ -159,10 +189,18 @@ class DailyQuota:
                     or limit < 1
                     or type(current) is not int
                     or not 0 <= current <= limit
+                    or recovery
+                    and plan is None
                 ):
                     raise ValueError
                 # A current counter belongs to its own limit; never combine different plans.
                 if "x-ratelimit-requests-limit" in headers and limit != q["limit_day"]:
+                    raise ValueError
+                if (
+                    recovery
+                    and "x-ratelimit-requests-remaining" in headers
+                    and q["remaining"] > limit
+                ):
                     raise ValueError
                 if plan != q["plan"] or limit != q["limit_day"]:
                     q.update(status_free=None, status_checked_utc=None, status_evidence=[])
@@ -171,6 +209,15 @@ class DailyQuota:
                 q.update(
                     plan=plan, current=current, observed_utc=self.now().astimezone(UTC).isoformat()
                 )
+                try:
+                    expiry = datetime.fromisoformat(subscription.get("end"))
+                    if expiry.utcoffset() is not None:
+                        q.update(
+                            subscription_expires_utc=expiry.astimezone(UTC).isoformat(),
+                            subscription_observed_utc=q["observed_utc"],
+                        )
+                except (TypeError, ValueError, OverflowError):
+                    pass  # A missing optional expiry does not invalidate the quota observation.
                 status_remaining = max(0, q["limit_day"] - current)
                 # The body supplies remaining when there is no daily remaining header.
                 q["remaining"] = (

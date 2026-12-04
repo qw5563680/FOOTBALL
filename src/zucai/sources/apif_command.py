@@ -50,6 +50,7 @@ def fetch_apif(
     raw_root="data/raw",
     audit_dir="data",
     quota_path="data/api_football_quota.json",
+    on_quota_block=None,
 ):
     if bool(seasons) == (date is not None):
         raise LocalValidationError("须选择 --season 或 --date")
@@ -80,7 +81,11 @@ def fetch_apif(
     validate_approvals(aliases, require_metadata=aliases_path is None)
     exclusions, guard_rows = load_exclusions(), {}
     source = ApiFootball(
-        store=RawStore(raw_root), leagues=leagues, quota_path=quota_path, reserve=reserve
+        store=RawStore(raw_root),
+        leagues=leagues,
+        quota_path=quota_path,
+        reserve=reserve,
+        on_quota_block=on_quota_block,
     )
     totals = dict.fromkeys(COUNT_KEYS, 0)
     names = set()
