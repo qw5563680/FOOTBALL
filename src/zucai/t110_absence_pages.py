@@ -5,7 +5,7 @@ import sqlite3
 from collections import defaultdict
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import cached_property
 from pathlib import Path
 
@@ -20,6 +20,7 @@ from zucai.sources.apif_stats import instant
 from zucai.stats_storage import read_audit
 
 UNKNOWN_COUNTS = (None, None)
+KICKOFF_TOLERANCE = timedelta(hours=3)
 
 
 @dataclass(frozen=True)
@@ -54,7 +55,8 @@ class Page:
         return payload["fixtures"]
 
 
-def _pages(root, league_names):
+def read_pages(root, league_names):
+    """Index receipt metadata by league, provider league, season and daily capture."""
     root = Path(root).resolve()
     assets = {}
     document = json.loads((root / "state/stats_rows_manifest.json").read_bytes())
@@ -129,7 +131,8 @@ def _read_database(path, league_names):
     return matches, indices, injuries
 
 
-def _latest(candidates):
+def latest_page(candidates):
+    """Choose the latest archived page; equal clocks with different receipts conflict."""
     ranked = [(page, rows) for page, rows in candidates]
     if not ranked:
         return None, None
@@ -140,25 +143,52 @@ def _latest(candidates):
     return same_time[-1]
 
 
-def _count_fixture(page, injuries, fixture, *, basis):
+def count_fixture(page, injuries, fixture, *, basis, verify_identity=False):
+    """Count distinct missing players only on the sides shown in the selected receipt."""
+    counts, reason, _ = _fixture_roster(page, injuries, fixture, basis, verify_identity)
+    return counts, reason
+
+
+def verified_fixture_roster(page, injuries, fixture):
+    """Return model counts and the number of verified player rows behind those counts."""
+    return _fixture_roster(page, injuries, fixture, None, True)
+
+
+def _fixture_roster(page, injuries, fixture, basis, verify_identity):
+    unavailable = UNKNOWN_COUNTS, "unusable", 0
     if page is None or (fixtures := page.fixtures) is None:
-        return UNKNOWN_COUNTS, "unusable"
+        return unavailable
     snapshot = fixtures.get(fixture["provider_fixture_id"])
     if snapshot is None:
-        return UNKNOWN_COUNTS, "fixture_absent"
+        return UNKNOWN_COUNTS, "fixture_absent", 0
     if snapshot["rejected"] or snapshot["conflicts"]:
-        return UNKNOWN_COUNTS, "unusable"
+        return unavailable
+    if verify_identity and any(
+        not isinstance(item, dict) or item.get("reasons") != ["fixture_index_missing"]
+        for item in snapshot["unresolved"]
+    ):
+        return unavailable
+    indexed_kickoff = instant(fixture["kickoff_utc"]) if verify_identity else None
     side_by_id = {fixture[f"{side}_provider_id"]: side for side in ("home", "away")}
     listed = set()
+    verified_rows = set()
     missing = {"home": set(), "away": set()}
     for entry in snapshot["entries"]:
-        row = injuries.get(entry.get("row_id"))
+        if not isinstance(entry, dict) or type(entry.get("row_id")) is not int:
+            return unavailable
+        row = injuries.get(entry["row_id"])
         if (
             row is None
             or any(row[key] != entry.get(key) for key in ("raw_sha256", "record_key", "version"))
             or not instant(row["captured_utc"]) <= page.stamp <= instant(row["last_captured_utc"])
         ):
-            return UNKNOWN_COUNTS, "unusable"
+            return unavailable
+        if indexed_kickoff is not None:
+            kickoff = instant(row["fixture_kickoff_utc"])
+            if abs(kickoff - indexed_kickoff) > KICKOFF_TOLERANCE or (
+                page.detail["daily"] and page.stamp >= kickoff
+            ):
+                return unavailable
         if basis is not None and row["availability_basis"] != basis:
             continue
         side = side_by_id.get(row["provider_team_id"])
@@ -172,25 +202,29 @@ def _count_fixture(page, injuries, fixture, *, basis):
             or player < 1
             or row["injury_type"] not in INJURY_TYPES
         ):
-            return UNKNOWN_COUNTS, "unusable"
+            return unavailable
         current = (row["match_id"], row["team_id"], row["side"])
         expected = (fixture["match_id"], fixture[f"{side}_team_id"], side)
-        if current != expected and not (basis == "captured" and current == (None, None, None)):
-            return UNKNOWN_COUNTS, "unusable"
+        if current != expected and not (
+            (basis == "captured" or (verify_identity and page.detail["daily"]))
+            and current == (None, None, None)
+        ):
+            return unavailable
         listed.add(side)
+        verified_rows.add(entry["row_id"])
         if row["injury_type"] == "Missing Fixture":
             missing[side].add(player)
     if not listed:
-        return UNKNOWN_COUNTS, "unusable"
+        return unavailable
     counts = tuple(len(missing[side]) if side in listed else None for side in ("home", "away"))
-    return counts, "both_listed" if len(listed) == 2 else "one_side"
+    return counts, "both_listed" if len(listed) == 2 else "one_side", len(verified_rows)
 
 
 def _attach(annotation, name, page, rows, fixture):
     # The final diagnostic uses the actual post-kickoff page membership. An unchanged
     # row may retain its original captured basis while appearing in that later page.
     basis = {"main": "backfilled", "strict": "captured", "final": None}[name]
-    counts, status = _count_fixture(page, rows, fixture, basis=basis)
+    counts, status = count_fixture(page, rows, fixture, basis=basis)
     annotation[name] = counts
     annotation[f"{name}_status"] = status
     annotation[f"{name}_capture_utc"] = page.stamp.isoformat() if page else None
@@ -213,11 +247,11 @@ def build_samples(
     if not league_names:
         return []
     matches, indices, injuries = _read_database(db_path, league_names)
-    pages = _pages(bundle_root, league_names)
+    pages = read_pages(bundle_root, league_names)
     extra_pages, extra_indices, extra_injuries = {}, {}, {}
     if supplemental_root is not None:
         _, extra_indices, extra_injuries = _read_database(supplemental_db_path, league_names)
-        extra_pages = _pages(supplemental_root, league_names)
+        extra_pages = read_pages(supplemental_root, league_names)
     result = []
     for prediction in predictions:
         match_id = prediction["match_id"]
@@ -246,9 +280,9 @@ def build_samples(
         scope = (league, fixture["provider_league_id"], fixture["season"])
         backfills = pages.get((*scope, False), ())
         captures = pages.get((*scope, True), ())
-        page, rows = _latest((page, injuries) for page in backfills)
+        page, rows = latest_page((page, injuries) for page in backfills)
         _attach(row, "main", page, rows, fixture)
-        page, rows = _latest((page, injuries) for page in captures if page.stamp < kickoff)
+        page, rows = latest_page((page, injuries) for page in captures if page.stamp < kickoff)
         _attach(row, "strict", page, rows, fixture)
         finals = [(page, injuries) for page in backfills if page.stamp > kickoff]
         extra = extra_indices.get(match_id)
@@ -262,7 +296,7 @@ def build_samples(
                     or (fixture["season"] == 2026 and page.stamp > supplemental_after)
                 )
             )
-        page, rows = _latest(finals)
+        page, rows = latest_page(finals)
         _attach(row, "final", page, rows, fixture)
         row["final_from_supplement"] = rows is extra_injuries and page is not None
     return result

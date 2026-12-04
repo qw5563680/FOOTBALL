@@ -4,6 +4,7 @@ import json
 from collections import defaultdict
 from copy import copy
 from datetime import timedelta
+from functools import cache
 from pathlib import Path
 
 from sqlalchemy import inspect, select
@@ -14,6 +15,7 @@ from zucai.injuries_storage import (
     read_capture_receipt,
     verify_capture_row,
 )
+from zucai.league_registry import provider_config
 from zucai.models import ApifFixtureIndex, Match, MatchInjury, MatchLineup
 from zucai.result_source_groups import merge_known_result_groups
 from zucai.result_source_links import load_result_links
@@ -23,6 +25,7 @@ from zucai.sources.apif_stats import instant
 from zucai.sources.football_data import read_json
 from zucai.stats_client import INJURY_LEAGUES
 from zucai.stats_link import provider_season
+from zucai.stats_scope import TECHNICAL_LEAGUES, catalogue_season, unsupported_reason
 from zucai.stats_storage import read_audit
 
 VERSION = "t38-injury-features-v1"
@@ -30,6 +33,15 @@ REPLAY_ASSUMPTION = "latest_archived_fixture_list_assumed_known_immediately_befo
 METRICS = ("missing_n", "questionable_n", "missing_last_starters_n")
 SOURCE_ORDER = {"jc": 0, "fd": 1, "fdorg": 2, "apif": 3}
 KICKOFF_TOLERANCE = timedelta(hours=3)
+
+
+@cache
+def _catalogue_injury_routes():
+    routes = defaultdict(set)
+    for code, entry in provider_config("apif").items():
+        if int(code) in TECHNICAL_LEAGUES:
+            routes[entry["league"]].add(int(code))
+    return {league: next(iter(codes)) for league, codes in routes.items() if len(codes) == 1}
 
 
 def _read_rows(session, model, tables):
@@ -478,11 +490,22 @@ class InjuryFeatures:
             rows.append(dict(row, match_id=game["match_id"], team_id=team_id, side=side))
         return rows, None if rows else "incomplete_capture"
 
-    def _strict_snapshot(self, game, cutoff, kickoff):
-        league_id = self.injury_leagues.get(game["league"])
-        if league_id is None:
+    def _strict_scope(self, game, *, catalogue_scope):
+        league = game["league"]
+        kickoff = instant(game["kickoff_utc"])
+        if league in self.injury_leagues:
+            code = self.injury_leagues[league]
+            return code, provider_season(kickoff, code)
+        if catalogue_scope and (code := _catalogue_injury_routes().get(league)) is not None:
+            season = catalogue_season(code, kickoff)
+            if season is not None and unsupported_reason(code, season, "injuries") is None:
+                return code, season
+        return None
+
+    def _strict_snapshot(self, game, cutoff, kickoff, *, catalogue_scope=False):
+        scope = self._strict_scope(game, catalogue_scope=catalogue_scope)
+        if scope is None:
             return [], {}, "no_injury_source_for_league", None
-        scope = (league_id, provider_season(instant(game["kickoff_utc"]), league_id))
         index, index_reason = self._index(game, cutoff)
         if index_reason and index_reason != "fixture_identity_missing":
             return [], {}, index_reason, None
@@ -632,15 +655,17 @@ class InjuryFeatures:
             )
         }
 
-    def build(self, target, *, as_of, mode="strict"):
+    def build(self, target, *, as_of, mode="strict", catalogue_scope=False):
         game = dict(self.matches.get(target["match_id"], {}), **target)
         cutoff = min(instant(as_of), instant(game["kickoff_utc"]))
         view = self._proof_view(cutoff)
         earliest = view.group_clocks.get(view._group(game["match_id"]), (cutoff, cutoff))[0]
         cutoff = min(cutoff, earliest, instant(game.get("earliest_kickoff_utc", cutoff)))
-        return self._proof_view(cutoff)._build(target, as_of=cutoff, mode=mode)
+        return self._proof_view(cutoff)._build(
+            target, as_of=cutoff, mode=mode, catalogue_scope=catalogue_scope
+        )
 
-    def _build(self, target, *, as_of, mode="strict"):
+    def _build(self, target, *, as_of, mode="strict", catalogue_scope=False):
         if mode not in {"strict", "backfill_replay"}:
             raise ValueError("伤停可知口径须为 strict/backfill_replay")
         game = dict(self.matches.get(target["match_id"], {}), **target)
@@ -651,7 +676,9 @@ class InjuryFeatures:
         kickoff = min(kickoff, earliest, instant(game.get("earliest_kickoff_utc", kickoff)))
         cutoff = min(instant(as_of), kickoff)
         if mode == "strict":
-            rows, provenance, reason, identity_path = self._strict_snapshot(game, cutoff, kickoff)
+            rows, provenance, reason, identity_path = self._strict_snapshot(
+                game, cutoff, kickoff, catalogue_scope=catalogue_scope
+            )
         else:
             index, reason = self._index(game)
             rows, provenance = [], {}
