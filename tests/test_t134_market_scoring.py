@@ -1,6 +1,9 @@
 import math
 
 import pytest
+
+from zucai.predict.derive import crs, had, ttg
+from zucai.predict.hafu_share import HAFU_SELECTIONS
 from zucai.scoreboard.markets import (
     SCORE_BUCKETS,
     TOTAL_GOALS_BUCKETS,
@@ -8,9 +11,6 @@ from zucai.scoreboard.markets import (
     score_bucket,
     total_goals_bucket,
 )
-
-from zucai.predict.derive import crs, had, ttg
-from zucai.predict.hafu_share import HAFU_SELECTIONS
 from zucai.scoreboard.score import record_key
 
 
