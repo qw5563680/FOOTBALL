@@ -5,8 +5,8 @@ import logging
 import os
 import re
 from datetime import UTC, date, timedelta
-from functools import partial
 from pathlib import Path
+from uuid import uuid4
 
 import requests
 
@@ -17,7 +17,7 @@ from zucai.nations import collect_editions
 from zucai.sources.api_common import CredentialError, LocalValidationError
 from zucai.sources.api_football import ApiFootball, ApifResponseError
 from zucai.sources.apif_command import fetch_apif
-from zucai.sources.apif_quota import DailyQuota, QuotaExceeded
+from zucai.sources.apif_quota import DailyQuota, QuotaExceeded, QuotaRecheckFailed
 from zucai.sources.base import RawStore, _atomic_write
 from zucai.sources.cup_identity import CUP_LEAGUES, league_counts
 from zucai.sources.fd_ingest import fetch_fd
@@ -79,6 +79,8 @@ def failure_reason(exc):
 
     if isinstance(exc, DeferredRequestBudget):
         return "请求中途达到本批上限，分页/范围未完成"
+    if isinstance(exc, QuotaRecheckFailed):
+        return "API-Football 配额复核失败，已停止本班"
     if isinstance(exc, ReleaseHttpError):
         return exc.summary
     if isinstance(exc, GitHubRateLimited):
@@ -97,7 +99,7 @@ def failure_reason(exc):
         return "HTTP " + status[1]
     if "网络" in message or isinstance(exc, (ConnectionError, TimeoutError)):
         return "网络请求失败"
-    if "配额" in message or "reserve" in message:
+    if isinstance(exc, QuotaExceeded) or "配额" in message or "reserve" in message:
         return "配额不足或配额状态无效"
     if "请设置有效" in message:
         return "缺少有效的环境凭据"
@@ -156,6 +158,10 @@ def _record_identity_conflicts(report, provider, result):
 
 
 def _failed(report, scope, exc):
+    if isinstance(exc, QuotaRecheckFailed):
+        codes = report.setdefault("reason_codes", [])
+        if "QUOTA_RECHECK_FAILED" not in codes:
+            codes.append("QUOTA_RECHECK_FAILED")
     reason = failure_reason(exc)
     if reason.startswith("响应、配置或导入校验失败 (") or (
         isinstance(exc, LocalValidationError)
@@ -171,12 +177,13 @@ def _failed(report, scope, exc):
     LOG.warning("%s: %s", scope, reason)
 
 
-def collect_apis(database: Path, now, days=3, slot="auto"):
+def collect_apis(database: Path, now, days=3, slot="auto", *, run_id=None):
     from zucai.cloud_aliases import write_candidates
 
     if type(days) is not int or not 0 <= days <= 14:
         raise LocalValidationError("apis --days 必须在 0–14 之间")
     now = now.astimezone(UTC)
+    run_id = run_id if run_id is not None else uuid4().hex
     today = now.date()
     if slot == "auto":
         slot = "early" if now.hour < 9 else "late"
@@ -286,10 +293,13 @@ def collect_apis(database: Path, now, days=3, slot="auto"):
     apif_report = reports["apif"]
     apif_report.update(remaining_quota=None, status_requests=0)
 
-    def collect_status(*, recovery=False):
-        status_client = ApiFootball(store=RawStore(raw), quota_path=quota)
+    def collect_status(*, recovery=False, recheck=False):
+        status_client = ApiFootball(store=RawStore(raw), quota_path=quota, quota_run_id=run_id)
         try:
-            status_client.status(recovery=recovery)
+            if recheck:
+                status_client.recheck_quota_drop()
+            else:
+                status_client.status(recovery=recovery)
         finally:
             apif_report["status_requests"] += status_client.request_count
             status_client.session.close()
@@ -306,12 +316,26 @@ def collect_apis(database: Path, now, days=3, slot="auto"):
             return False
         return True
 
-    fetch_daily_apif = partial(fetch_apif, on_quota_block=recover_status)
+    def fetch_daily_apif(**scope):
+        previous_rechecks = budget.recheck_count(run_id)
+        try:
+            result = fetch_apif(**scope, on_quota_block=recover_status, quota_run_id=run_id)
+        except Exception:
+            # A failed fixture scope cannot return its separately charged status request.
+            apif_report["status_requests"] += max(
+                0, budget.recheck_count(run_id) - previous_rechecks
+            )
+            raise
+        apif_report["status_requests"] += result.pop("status_requests", 0)
+        return result
+
     initial = None
     quota_blocked = None
     try:
         initial = budget._read()
-        if initial["status_free"] is True and not budget.provider_limit_reached(initial):
+        if budget.drop_blocked(initial):
+            collect_status(recheck=True)
+        elif initial["status_free"] is True and not budget.provider_limit_reached(initial):
             collect_status()
     except Exception as exc:
         _failed(apif_report, "status", exc)
@@ -358,6 +382,15 @@ def collect_apis(database: Path, now, days=3, slot="auto"):
     try:
         apif_report.update(budget.describe())
         saved = budget._read()
+        if budget.drop_blocked(saved):
+            quota_blocked = saved
+            try:
+                budget.check_drop_block()
+            except QuotaRecheckFailed as exc:
+                if "QUOTA_RECHECK_FAILED" not in apif_report.get("reason_codes", ()):
+                    _failed(apif_report, "status", exc)
+            except QuotaExceeded:
+                pass
         if initial is not None:
             if initial["limit_source"] != "fallback" and saved["limit_day"] < initial["limit_day"]:
                 apif_report["quota_limit_drop"] = {

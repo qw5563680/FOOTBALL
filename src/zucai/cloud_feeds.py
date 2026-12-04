@@ -1109,7 +1109,9 @@ def main():
         # Keep Unix-only API quota dependencies out of the Windows sporttery path.
         from zucai.cloud_apis import collect_apis
 
-        collection = collect_apis(target, datetime.now(UTC), args.days, args.slot)
+        collection = collect_apis(
+            target, datetime.now(UTC), args.days, args.slot, run_id=args.run_id
+        )
         # API collection must not advance the official results reconciliation watermark.
         day = date.fromisoformat(meta["through_beijing"])
     if args.command == "reconcile":

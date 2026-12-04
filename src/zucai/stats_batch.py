@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 
 from zucai.cloud_apis import failure_reason
 from zucai.cloud_feeds import MANIFEST, archive_info, daily_collection, export_feeds
+from zucai.sources.apif_quota import QuotaExceeded
 from zucai.sources.apif_stats import instant, parse_endpoint
 from zucai.sources.base import RawStore, _atomic_write
 from zucai.sources.football_data import CONFIG_ROOT, FootballDataCoUk
@@ -215,7 +216,11 @@ def collect_batch(
         cursor_path = state / "stats_backfill_cursor.json"
         cursor = load_cursor(cursor_path)
         source = client_factory(
-            store=RawStore(raw_root), quota_path=quota_path, max_requests=max_requests
+            store=RawStore(raw_root),
+            quota_path=quota_path,
+            max_requests=max_requests,
+            # Post-digest tail follows its own quota stops. Daily collection can recheck.
+            quota_run_id=None if tail else run_id,
         )
         tail_requests = Counter()
         if tail:
@@ -244,6 +249,14 @@ def collect_batch(
         def location(path):
             relative = Path(path).relative_to(raw_root).as_posix()
             return f"release:{tag}/stats-raw-{run_id}.zip#{relative}"
+
+        def stop(item, exc):
+            nonlocal stopped
+            stopped = reason_code(exc)
+            if tail:
+                report["tail_stop"] = "rate_limited" if stopped == "RATE_LIMITED" else "quota"
+            report["errors"].append(str(exc))
+            add_issue(report, item["provider"], item["endpoint"], stopped)
 
         def handle(item, context=None):
             nonlocal stopped
@@ -294,6 +307,7 @@ def collect_batch(
                 add_issue(report, item["provider"], endpoint, "FIXTURE_NOT_FINISHED")
                 return
             count, page_count = source.request_count, len(source.pages)
+            drop_count = source.drop_status_requests
             path, metadata = None, {}
             try:
                 if tail:
@@ -465,13 +479,8 @@ def collect_batch(
             except TailPaused as exc:
                 stopped = report["tail_stop"] = str(exc)
             except StatsStopped as exc:
-                stopped = reason_code(exc)
-                if tail:
-                    report["tail_stop"] = "rate_limited" if stopped == "RATE_LIMITED" else "quota"
-                report["status"] = "partial"
-                report["errors"].append(str(exc))
-                add_issue(report, item["provider"], endpoint, stopped)
-                if source.request_count > count:
+                stop(item, exc)
+                if source.request_count - count > source.drop_status_requests - drop_count:
                     record(
                         cursor,
                         item,
@@ -503,7 +512,10 @@ def collect_batch(
                     item,
                     outcome,
                     captured,
-                    requested=source.request_count > count or endpoint == "fd",
+                    requested=(
+                        source.request_count - count > source.drop_status_requests - drop_count
+                        or endpoint == "fd"
+                    ),
                     received=bool(metadata),
                     reason=failure_reason(exc),
                     http=http,
@@ -520,6 +532,12 @@ def collect_batch(
                     endpoint,
                     reason_code(exc, "fd_raw" if endpoint == "fd" else "collection"),
                 )
+            else:
+                if source.drop_status_requests > drop_count:
+                    try:
+                        source.quota.check_drop_block()
+                    except QuotaExceeded as exc:
+                        stop(item, exc)
             finally:
                 if tail and source.request_count > count:
                     day = source.now().astimezone(BEIJING).date().isoformat()

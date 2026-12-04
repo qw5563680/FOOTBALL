@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
 
-from zucai.apif_budget import normalize_quota
+from zucai.apif_budget import MAX_DROP_RECHECKS, normalize_quota, utc_stamp
 from zucai.sources.base import _atomic_write
 
 try:  # POSIX only. The Windows collection machine imports this module but never spends quota.
@@ -18,6 +18,10 @@ except ImportError:  # pragma: no cover - exercised by blocking the module in te
 
 class QuotaExceeded(ValueError):
     pass
+
+
+class QuotaRecheckFailed(QuotaExceeded):
+    """The lowered daily limit could not be verified for this batch."""
 
 
 class DailyQuota:
@@ -60,8 +64,8 @@ class DailyQuota:
                     self._locked = False
                     fcntl.flock(lock, fcntl.LOCK_UN)
 
-    def _read(self):
-        today = self.now().astimezone(UTC).date().isoformat()
+    def _read(self, at=None):
+        today = (at or self.now()).astimezone(UTC).date().isoformat()
         try:
             saved = (
                 json.loads(self.path.read_bytes())
@@ -75,6 +79,18 @@ class DailyQuota:
             raise ValueError("配额日期晚于当前 UTC 日期")
         if q["date_utc"] != today:
             q.update(date_utc=today, used=0, remaining=None, current=None)
+            q.pop("quota_drop_recheck", None)
+        elif (
+            "quota_drop_recheck" not in q
+            and q["limit_source"] == "header"
+            and q["used"] > q["limit_day"]
+            and (q["remaining"] or 0) > 0
+            and q.get("recovery_status_date_utc") != today
+            and q["observed_utc"] is not None
+            and utc_stamp(q["observed_utc"]).date().isoformat() == today
+        ):
+            # An older header reports quota left while local usage already exceeds its limit.
+            self._note_drop(q, None, q["limit_day"], q["remaining"], q["observed_utc"], None)
         return q
 
     @staticmethod
@@ -103,20 +119,83 @@ class DailyQuota:
 
     def recovery_status_due(self, q):
         return (
-            self.provider_limit_reached(q)
+            not self.drop_blocked(q)
+            and self.provider_limit_reached(q)
             and q.get("recovery_status_date_utc") != q["date_utc"]
             and (self.daily_cap is None or q["used"] < self.daily_cap)
         )
 
-    def before_request(self, *, recovery_status=False):
+    @staticmethod
+    def drop_blocked(q):
+        return q.get("quota_drop_recheck", {}).get("active", False)
+
+    @staticmethod
+    def _raise_drop_block(q):
+        if not DailyQuota.drop_blocked(q):
+            return
+        events = q["quota_drop_recheck"]["events"]
+        if events and events[-1]["outcome"] == "status_failed":
+            raise QuotaRecheckFailed("API-Football 配额复核失败，已停止本班")
+        raise QuotaExceeded("API-Football 接口额度下降，已停止采集")
+
+    def check_drop_block(self):
+        self._raise_drop_block(self._read())
+
+    def drop_recheck_due(self, q, run_id):
+        state = q.get("quota_drop_recheck")
+        return bool(
+            state
+            and state["active"]
+            and len(state["events"]) < MAX_DROP_RECHECKS
+            and all(event["run_id"] != run_id for event in state["events"])
+            and (self.daily_cap is None or q["used"] < self.daily_cap)
+        )
+
+    def recheck_count(self, run_id):
+        events = self._read().get("quota_drop_recheck", {}).get("events", [])
+        return sum(event["run_id"] == run_id for event in events)
+
+    @staticmethod
+    def _note_drop(q, previous, new, remaining, detected, raw_sha256):
+        state = q.setdefault("quota_drop_recheck", {"date_utc": q["date_utc"], "events": []})
+        state["active"] = True
+        state["incident"] = {
+            "detected_utc": detected,
+            "previous_limit_day": previous,
+            "header_limit_day": new,
+            "header_remaining": remaining,
+            "local_used": q["used"],
+            "header_sha256": raw_sha256,
+        }
+
+    def before_request(self, *, recovery_status=False, recheck_run_id=None):
         with self.locked():
-            q = self._read()
+            at = self.now().astimezone(UTC)
+            q = self._read(at)
             remaining = self._remaining(q)
-            if recovery_status:
+            if recheck_run_id is not None:
+                if not self.drop_recheck_due(q, recheck_run_id):
+                    raise QuotaExceeded("API-Football 本班不可再次复核配额")
+                state = q["quota_drop_recheck"]
+                state["events"].append(
+                    {
+                        **state["incident"],
+                        "run_id": recheck_run_id,
+                        "at_utc": at.isoformat(),
+                        "outcome": "checking",
+                        "plan": None,
+                        "limit_day": None,
+                        "current": None,
+                        "status_sha256": None,
+                        "failure_reason": None,
+                    }
+                )
+            elif recovery_status:
                 if not self.recovery_status_due(q):
                     raise QuotaExceeded("API-Football 本次不可查询恢复配额")
                 q["recovery_status_date_utc"] = q["date_utc"]
             else:
+                self._raise_drop_block(q)
                 if self.reserve >= q["limit_day"] and not self.provider_limit_reached(q):
                     raise ValueError("--reserve 须小于 limit_day")
                 cap = min(self.daily_cap or q["limit_day"], q["limit_day"])
@@ -130,7 +209,7 @@ class DailyQuota:
             q["remaining"] = max(0, remaining - 1)
             self._write(q)
 
-    def _observe_headers(self, q, headers):
+    def _observe_headers(self, q, headers, at):
         seen = {k.lower(): v for k, v in headers.items()}
         for field, header in (("limit_day", "limit"), ("remaining", "remaining")):
             value = self._daily_header(seen, header)
@@ -149,7 +228,7 @@ class DailyQuota:
         if "x-ratelimit-requests-limit" in seen and "x-ratelimit-requests-remaining" not in seen:
             q["remaining"] = min(self._remaining(q), max(0, q["limit_day"] - q["used"]))
         if any(k in seen for k in ("x-ratelimit-requests-limit", "x-ratelimit-requests-remaining")):
-            q["observed_utc"] = self.now().astimezone(UTC).isoformat()
+            q["observed_utc"] = at.isoformat()
 
     @staticmethod
     def _daily_header(headers, name):
@@ -166,19 +245,41 @@ class DailyQuota:
         if limit is not None and (limit == 0 or remaining is not None and remaining > limit):
             raise ValueError("API-Football 每日配额响应头无效")
 
-    def observe(self, headers):
+    def observe(self, headers, *, raw_sha256=None, drop_only=False):
         with self.locked():
-            q = self._read()
-            self._observe_headers(q, headers)
+            at = self.now().astimezone(UTC)
+            q = self._read(at)
+            previous = q["limit_day"]
+            seen = {key.lower(): value for key, value in headers.items()}
+            limit = self._daily_header(seen, "limit")
+            dropped = limit is not None and limit < previous and q["used"] >= limit
+            if drop_only and not dropped:
+                return False
+            self._observe_headers(q, headers, at)
+            if dropped and not self.drop_blocked(q):
+                self._note_drop(
+                    q,
+                    previous,
+                    limit,
+                    self._daily_header(seen, "remaining"),
+                    q["observed_utc"],
+                    raw_sha256,
+                )
             self._write(q)
+            return dropped
 
-    def observe_status(self, doc, headers, *, recovery=False):
+    def observe_status(
+        self, doc, headers, *, recovery=False, recheck_run_id=None, status_sha256=None
+    ):
         """Headers win; /status fills plan/current and a missing daily-limit header."""
         with self.locked():
-            q = self._read()
+            at = self.now().astimezone(UTC)
+            q = self._read(at)
             try:
+                if recheck_run_id is not None and not self._pending_recheck(q, recheck_run_id):
+                    return False  # UTC rolled over while the provider response was in flight.
                 if recovery:
-                    self._observe_headers(q, headers)
+                    self._observe_headers(q, headers, at)
                 response = doc["response"]
                 subscription = response["subscription"]
                 plan = subscription["plan"]
@@ -206,9 +307,7 @@ class DailyQuota:
                     q.update(status_free=None, status_checked_utc=None, status_evidence=[])
                 if "x-ratelimit-requests-limit" not in headers:
                     q.update(limit_day=limit, limit_source="status")
-                q.update(
-                    plan=plan, current=current, observed_utc=self.now().astimezone(UTC).isoformat()
-                )
+                q.update(plan=plan, current=current, observed_utc=at.isoformat())
                 try:
                     expiry = datetime.fromisoformat(subscription.get("end"))
                     if expiry.utcoffset() is not None:
@@ -225,9 +324,42 @@ class DailyQuota:
                     if "x-ratelimit-requests-remaining" in headers
                     else status_remaining
                 )
+                if recheck_run_id is not None:
+                    restored = limit > q["used"]
+                    q["quota_drop_recheck"]["active"] = not restored
+                    self._pending_recheck(q, recheck_run_id).update(
+                        at_utc=at.isoformat(),
+                        outcome="restored" if restored else "confirmed_drop",
+                        plan=plan,
+                        limit_day=limit,
+                        current=current,
+                        status_sha256=status_sha256,
+                    )
                 self._write(q)
+                if recheck_run_id is not None:
+                    return restored
             except (ValueError, TypeError, KeyError):
                 raise ValueError("API-Football status 配额结构无效") from None
+
+    @staticmethod
+    def _pending_recheck(q, run_id):
+        events = q.get("quota_drop_recheck", {}).get("events", [])
+        if events and events[-1]["run_id"] == run_id and events[-1]["outcome"] == "checking":
+            return events[-1]
+        return None
+
+    def fail_drop_recheck(self, run_id, reason, status_sha256):
+        with self.locked():
+            at = self.now().astimezone(UTC)
+            q = self._read(at)
+            if event := self._pending_recheck(q, run_id):
+                event.update(
+                    at_utc=at.isoformat(),
+                    outcome="status_failed",
+                    failure_reason=reason,
+                    status_sha256=status_sha256,
+                )
+                self._write(q)
 
     def record_status_billing(self, free, evidence):
         with self.locked():

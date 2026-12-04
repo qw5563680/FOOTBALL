@@ -89,6 +89,7 @@ class ApiFootball(Source[ApiGame]):
         min_interval=None,
         identity_only=False,
         on_quota_block=None,
+        quota_run_id=None,
     ):
         self.store = store if store is not None else RawStore()
         self.session = session if session is not None else requests.Session()
@@ -115,6 +116,10 @@ class ApiFootball(Source[ApiGame]):
         }
         self.quota = DailyQuota(quota_path, reserve)
         self.on_quota_block = on_quota_block
+        # Only batch entry points can add a request to a collection plan.
+        self.quota_run_id = quota_run_id
+        self.drop_status_requests = 0
+        self._drop_status_sha256 = None
         self.limiter = self.limiter if min_interval is None else RateLimiter(min_interval)
         self.request_count = 0
         self.rejected = []
@@ -176,19 +181,28 @@ class ApiFootball(Source[ApiGame]):
         try:
             return self._send(url, name=name, recovery_status=recovery_status)
         except QuotaExceeded:
+            if name == "status":
+                raise
+            if self.recheck_quota_drop():
+                return self._send(url, name=name, recovery_status=False)
+            self.quota.check_drop_block()
             # The quota lock is released before a separate status client uses it.
-            if name == "status" or self.on_quota_block is None or not self.on_quota_block():
+            if self.on_quota_block is None or not self.on_quota_block():
                 raise
         return self._send(url, name=name, recovery_status=False)
 
-    def _send(self, url, *, name, recovery_status):
+    def _send(self, url, *, name, recovery_status, recheck_run_id=None):
         token = os.environ.get("API_FOOTBALL_KEY", "").strip()
         if not token or not re.fullmatch(r"[!-~]+", token):
             raise LocalValidationError("请设置有效的 API_FOOTBALL_KEY")
         self.limiter.wait()
         with self.quota.locked():
-            self.quota.before_request(recovery_status=recovery_status)
+            self.quota.before_request(
+                recovery_status=recovery_status, recheck_run_id=recheck_run_id
+            )
             self.request_count += 1
+            if recheck_run_id is not None:
+                self.drop_status_requests += 1
             try:
                 response = self.session.get(
                     url, headers={"x-apisports-key": token}, allow_redirects=False, timeout=30
@@ -196,43 +210,59 @@ class ApiFootball(Source[ApiGame]):
             except (requests.RequestException, OSError):
                 raise LocalValidationError("API-Football 网络请求失败，已计入本地配额") from None
             seen = datetime.now(UTC)
+            safe = (
+                response.url == url
+                and token not in url
+                and safe_json_for_archive(response.content, token)
+            )
             # Recovery headers can increase the budget only after the status body is validated.
             quota_error = None
+            dropped = False
             try:
                 if recovery_status:
                     self.quota.validate_recovery_headers(response.headers)
-                else:
-                    self.quota.observe(response.headers)
+                if not recovery_status or (
+                    recheck_run_id is None and self.quota_run_id is not None
+                ):
+                    raw_sha = hashlib.sha256(response.content).hexdigest() if safe else None
+                    dropped = self.quota.observe(
+                        response.headers, raw_sha256=raw_sha, drop_only=recovery_status
+                    )
             except ValueError as exc:
                 quota_error = exc
-            # Check the body before creating a raw file or sidecar.
-            if (
-                response.url != url
-                or token in url
-                or not safe_json_for_archive(response.content, token)
-            ):
-                raise LocalValidationError("API-Football 响应未能安全归档")
-            path = self.store.save_response(self.name, name, response, "json", captured_at=seen)
-            meta = self.store.load_metadata(path)
-            # Only decimal quota headers are retained; never archive authentication headers.
-            meta["quota_headers"] = {
-                k.lower(): v
-                for k, v in response.headers.items()
-                if k.lower()
-                in (
-                    "x-ratelimit-requests-limit",
-                    "x-ratelimit-requests-remaining",
-                    "x-ratelimit-limit",
-                    "x-ratelimit-remaining",
+            try:
+                # Check the body before creating a raw file or sidecar.
+                if not safe:
+                    raise LocalValidationError("API-Football 响应未能安全归档")
+                path = self.store.save_response(self.name, name, response, "json", captured_at=seen)
+                meta = self.store.load_metadata(path)
+                # Only decimal quota headers are retained; never archive authentication headers.
+                meta["quota_headers"] = {
+                    k.lower(): v
+                    for k, v in response.headers.items()
+                    if k.lower()
+                    in (
+                        "x-ratelimit-requests-limit",
+                        "x-ratelimit-requests-remaining",
+                        "x-ratelimit-limit",
+                        "x-ratelimit-remaining",
+                    )
+                    and isinstance(v, str)
+                    and v.isascii()
+                    and v.isdecimal()
+                    and token not in v
+                }
+                meta["quota_headers_valid"] = quota_error is None
+                _atomic_write(
+                    path.with_suffix(path.suffix + ".meta.json"), json.dumps(meta).encode()
                 )
-                and isinstance(v, str)
-                and v.isascii()
-                and v.isdecimal()
-                and token not in v
-            }
-            meta["quota_headers_valid"] = quota_error is None
-            _atomic_write(path.with_suffix(path.suffix + ".meta.json"), json.dumps(meta).encode())
-        self.pages.append(path)
+                if recheck_run_id is not None:
+                    self._drop_status_sha256 = meta["sha256"]
+                else:
+                    self.pages.append(path)
+            finally:
+                if dropped and name != "status":
+                    self.recheck_quota_drop()
         if quota_error is not None:
             raise quota_error
         if recovery_status and any(
@@ -250,28 +280,70 @@ class ApiFootball(Source[ApiGame]):
             raise LocalValidationError(f"API-Football HTTP {response.status_code}，已保留安全归档")
         return path
 
+    def _can_recheck_quota_drop(self):
+        return True
+
+    def recheck_quota_drop(self):
+        """Attempt one bounded status verification for this run, before further data requests."""
+        run_id = self.quota_run_id
+        if run_id is None or not self._can_recheck_quota_drop():
+            return False
+        with self.quota.locked():
+            if not self.quota.drop_recheck_due(self.quota._read(), run_id):
+                return False
+            self._drop_status_sha256 = None
+            try:
+                path = self._send(
+                    API + "/status", name="status", recovery_status=True, recheck_run_id=run_id
+                )
+            except QuotaExceeded:
+                return False
+            except (LocalValidationError, OSError, ValueError):
+                self.quota.fail_drop_recheck(
+                    run_id, "STATUS_REQUEST_FAILED", self._drop_status_sha256
+                )
+                return False
+            try:
+                doc, meta = self._status_document(path)
+                return self.quota.observe_status(
+                    doc,
+                    meta["quota_headers"],
+                    recovery=True,
+                    recheck_run_id=run_id,
+                    status_sha256=meta["sha256"],
+                )
+            except (LocalValidationError, OSError, ValueError, TypeError, KeyError):
+                self.quota.fail_drop_recheck(run_id, "STATUS_INVALID", self._drop_status_sha256)
+                return False
+
+    def _status_document(self, path):
+        raw = path.read_bytes()
+        doc = json.loads(raw)
+        check_api_errors(doc, raw)
+        if doc.get("get") != "status":
+            raise LocalValidationError("API-Football status 响应端点不符")
+        return doc, self.store.load_metadata(path)
+
     def status(self, *, recovery=False):
         # Keep the body observation in the same lock as reservation and header processing.
         with self.quota.locked():
-            path = self._request(API + "/status", name="status", recovery_status=recovery)
-            raw = path.read_bytes()
-            doc = json.loads(raw)
-            check_api_errors(doc, raw)
-            if doc.get("get") != "status":
-                raise LocalValidationError("API-Football status 响应端点不符")
-            meta = self.store.load_metadata(path)
-            if recovery:
-                self.quota.observe_status(doc, meta["quota_headers"], recovery=True)
-            else:
-                self.quota.observe_status(doc, meta["quota_headers"])
-            return dict(
-                plan=doc["response"]["subscription"]["plan"],
-                limit_day=doc["response"]["requests"]["limit_day"],
-                current=doc["response"]["requests"]["current"],
-                observed_utc=meta["fetched_at_utc"],
-                sha256=meta["sha256"],
-                headers=meta["quota_headers"],
-            )
+            try:
+                path = self._request(API + "/status", name="status", recovery_status=recovery)
+                doc, meta = self._status_document(path)
+                if recovery:
+                    self.quota.observe_status(doc, meta["quota_headers"], recovery=True)
+                else:
+                    self.quota.observe_status(doc, meta["quota_headers"])
+                return dict(
+                    plan=doc["response"]["subscription"]["plan"],
+                    limit_day=doc["response"]["requests"]["limit_day"],
+                    current=doc["response"]["requests"]["current"],
+                    observed_utc=meta["fetched_at_utc"],
+                    sha256=meta["sha256"],
+                    headers=meta["quota_headers"],
+                )
+            finally:
+                self.recheck_quota_drop()
 
     def _document(self, raw, scope=None):
         try:

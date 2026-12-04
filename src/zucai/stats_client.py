@@ -72,6 +72,7 @@ class StatsClient(ApiFootball):
         self.max_requests = max_requests
         self.daily_reserve = daily_reserve
         self.batch_preflight = None
+        self._quota_recheck_in_progress = False
         self.stopped = None
         self.last_http = None
         self.session.hooks.setdefault("response", []).append(self._observe_response)
@@ -79,13 +80,33 @@ class StatsClient(ApiFootball):
     def _observe_response(self, response, *args, **kwargs):
         # Observe transport status even when HTML/unsafe JSON cannot be archived.
         # The inherited adapter still owns safe raw persistence and daily quota headers.
-        self.last_http = response.status_code
+        if not self._quota_recheck_in_progress:
+            self.last_http = response.status_code
         try:
             self.limiter.observe({k.lower(): v for k, v in response.headers.items()})
         except ValueError:
-            self.stopped = "技术数据分钟配额头无效，本批停止"
-        if response.status_code == 429:
+            if not self._quota_recheck_in_progress:
+                self.stopped = "技术数据分钟配额头无效，本批停止"
+        if not self._quota_recheck_in_progress and response.status_code == 429:
             self.stopped = "HTTP 429，立即停止本批"
+
+    def _can_recheck_quota_drop(self):
+        return (
+            super()._can_recheck_quota_drop()
+            and self.stopped is None
+            and self.request_count < self.max_requests
+        )
+
+    def recheck_quota_drop(self):
+        # The status endpoint has no lineup window; the following data request still does.
+        preflight = self.limiter.preflight
+        self.limiter.preflight = None
+        self._quota_recheck_in_progress = True
+        try:
+            return super().recheck_quota_drop()
+        finally:
+            self._quota_recheck_in_progress = False
+            self.limiter.preflight = preflight
 
     def fetch(self, endpoint, *, league_id, season, fixture_id=None, kickoff_utc=None):
         if (
@@ -138,6 +159,10 @@ class StatsClient(ApiFootball):
         self.limiter.preflight = preflight
         try:
             with self.quota.locked():
+                self.recheck_quota_drop()
+                self.quota.check_drop_block()
+                if self.request_count >= self.max_requests:
+                    raise StatsStopped("已达 max_requests，本批停止")
                 remaining = self.quota.describe()["remaining_quota"]
                 if remaining <= self.quota.reserve + self.daily_reserve:
                     raise StatsStopped("剩余配额不足 reserve + 日常预留 300，本批停止")

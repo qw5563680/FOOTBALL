@@ -74,6 +74,33 @@ def test_tail_stops_before_request_and_resumes_next_time(batch, expected):
     assert resumed_meta["technical_data"]["counts"]["match_stats"] == 72
 
 
+def test_tail_leaves_quota_drop_rechecks_to_daily_collection(batch):
+    quota = batch[0].parent / "state/api_football_quota.json"
+    state = json.loads(quota.read_bytes())
+    state.update(used=6100, limit_day=5000, remaining=1500, limit_source="header")
+    state["quota_drop_recheck"] = {
+        "date_utc": NOW.date().isoformat(),
+        "active": True,
+        "incident": {
+            "detected_utc": NOW.isoformat(),
+            "previous_limit_day": 7500,
+            "header_limit_day": 5000,
+            "header_remaining": 1500,
+            "local_used": 6100,
+            "header_sha256": None,
+        },
+        "events": [],
+    }
+    quota.write_text(json.dumps(state))
+    with responses.RequestsMock() as http:
+        report = _tail(batch, "dropped-quota", NOW, TailBudget(NOW, lambda: False))
+        assert report["tail_stop"] == "quota"
+        assert report["requests"] == len(http.calls) == 0
+    saved = json.loads(quota.read_bytes())
+    assert saved["used"] == 6100
+    assert saved["quota_drop_recheck"]["events"] == []
+
+
 def _many_indexed_fixtures(batch):
     database, archive, _, _ = batch
     engine = get_engine(database)
