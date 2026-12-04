@@ -16,11 +16,10 @@ RUN = "149-1"
 PUBLISHED_REF = "refs/heads/data/football-feeds"
 
 
-def test_config_stays_with_dixon_coles_and_freezes_its_selection(tmp_path):
-    assert load_formal_model().fields() == {
-        "formal_model": DIXON_COLES,
-        "formal_model_version": None,
-    }
+def test_committed_pointer_is_valid_and_selection_is_frozen(tmp_path):
+    committed = load_formal_model(path=ROOT / "data/model/formal_model.json")
+    assert committed.configuration_error is None
+    assert frozen_formal_model(committed.fields()) == committed
     path = tmp_path / "formal_model.json"
     document = {
         "formal": GOAL_PRICING,
