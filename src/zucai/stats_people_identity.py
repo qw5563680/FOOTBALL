@@ -342,7 +342,10 @@ class PeopleIdentity:
                 or (row is scoped and "binding_scope" not in archived)
             ):
                 continue
-            validate_approvals({origin: {"1": archived}}, require_metadata=True)
+            # A scoped receipt archives the target league's own approval. An
+            # ordinary receipt stores a separate approval for each source league.
+            approval_league = row["league"] if row is scoped else origin
+            validate_approvals({approval_league: {row["team_id"]: archived}}, require_metadata=True)
             if _scope(archived, league, kickoff, low, high):
                 return True
         return False

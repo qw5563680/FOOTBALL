@@ -382,6 +382,46 @@ def _pin(database, keys):
     )
 
 
+def test_scoped_merge_uses_archived_league_with_two_approved_origins(request):
+    seed = request.getfixturevalue("scoped_db")
+    database, aliases = seed
+    with closing(sqlite3.connect(database)) as db, db:
+        kickoff = instant(
+            db.execute("SELECT kickoff_utc FROM matches WHERE match_id='apif:10'").fetchone()[0]
+        )
+        db.execute("DELETE FROM results WHERE match_id='apif:11'")
+        db.execute("DELETE FROM matches WHERE match_id='apif:11'")
+    first = json.loads(aliases.read_bytes())
+    archived_scope = first["沙职"]["100"]["binding_scope"]
+    archived_scope.update(
+        start_utc=(kickoff - timedelta(days=1)).isoformat(),
+        end_utc=(kickoff + timedelta(days=1)).isoformat(),
+    )
+    _save(aliases, first)
+    assert invoke(seed)["rekeyed_matches"] == 1
+
+    other = "另一赛事"
+    updated = json.loads(aliases.read_bytes())
+    entry = updated["沙职"]["100"]
+    entry["binding_scope"] = dict(leagues=["沙职"], category=archived_scope["category"])
+    another = dict(entry, binding_scope=dict(entry["binding_scope"], leagues=[other, "沙职"]))
+    _save(aliases, {other: {"100": another}, **updated})
+    engine = get_engine(database)
+    try:
+        with session_scope(engine) as session:
+            identity = PeopleIdentity(session, aliases_path=aliases)
+            assert identity.project(
+                "apif", 100, 3, low=kickoff.isoformat(), high=kickoff.isoformat()
+            ) == (1, None)
+            outside = (kickoff + timedelta(days=2)).isoformat()
+            assert identity.project("apif", 100, 3, low=outside, high=outside) == (
+                None,
+                "missing_merge_evidence",
+            )
+    finally:
+        engine.dispose()
+
+
 @pytest.mark.parametrize(
     "condition", ["pinned", "approval_not_listed", "tampered", "audit_not_listed"]
 )
