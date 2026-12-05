@@ -474,7 +474,7 @@ def run(archive: Path, *, as_of=None, replay_days=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["run"])
+    parser.add_argument("command", choices=["run", "weekly"])
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument(
         "--as-of", type=instant, help="可选历史截点；只能在独立副本回看，不能倒退已发布记分板"
@@ -482,6 +482,46 @@ def main():
     parser.add_argument(
         "--replay-days", type=int, help="只对最近 N 天已冻结批次补记；不生成或伪造旧预测"
     )
+    weekly_date = parser.add_mutually_exclusive_group()
+    weekly_date.add_argument("--period-end", help="每周成绩单的北京时间周五日期")
+    weekly_date.add_argument("--scheduled", action="store_true", help="周五早班出每周成绩单")
+    parser.add_argument("--reissue", action="store_true", help="保留旧版，另存带序号的成绩单")
+    parser.add_argument("--dispatch-options", help=argparse.SUPPRESS)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
-    run(args.archive, as_of=args.as_of, replay_days=args.replay_days)
+    from zucai.scoreboard import weekly
+
+    day, reissue = None, False
+    if args.command == "run":
+        if args.period_end or args.scheduled or args.reissue:
+            parser.error("--period-end / --scheduled / --reissue 仅用于 weekly")
+        if args.dispatch_options is not None:
+            try:
+                day, reissue = weekly.dispatch_options(args.dispatch_options)
+            except (ValueError, TypeError) as exc:
+                parser.error(str(exc))
+        if day is None:
+            run(args.archive, as_of=args.as_of, replay_days=args.replay_days)
+            return
+    else:
+        if args.dispatch_options is not None or not (args.period_end or args.scheduled):
+            parser.error("weekly 须指定 --period-end 或 --scheduled")
+        if args.scheduled:
+            if args.reissue:
+                parser.error("--reissue 须指定 --period-end")
+            day = datetime.now(UTC).astimezone(weekly.BEIJING).date()
+            if day.weekday() != 4:
+                return
+        else:
+            try:
+                day = weekly.parse_day(args.period_end)
+            except (ValueError, TypeError) as exc:
+                parser.error(str(exc))
+        reissue = args.reissue
+    if args.as_of is not None or args.replay_days is not None:
+        parser.error("weekly 使用现有记分截点，不接受 --as-of / --replay-days")
+    path = weekly.run(args.archive, day, reissue=reissue)
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        relative = path.relative_to(args.archive.resolve()).as_posix()
+        with Path(output).open("a", encoding="utf-8") as stream:
+            stream.write(f"weekly_scorecard={relative}\n")

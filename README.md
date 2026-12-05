@@ -332,6 +332,7 @@ zucai aliases proposals --scope cups-history --archive ../cloud-data --out docs/
 zucai aliases propagate --archive ../cloud-data  # 将已生效同源 ID 写入正式别名；提交审查后再 reconcile
 zucai aliases evaluate --provider apif --leagues 3,848 --archive ../cloud-data --out work/identity-evaluation.json
 python -m zucai.scoreboard run --archive ../cloud-data  # 只读已有预测和赛果，更新记分板与虚拟账户
+python -m zucai.scoreboard weekly --archive ../cloud-data --period-end YYYY-MM-DD  # 周五日期。补出已记分的成绩单，--reissue 另存新版
 python -m zucai.daily_digest --archive ../cloud-data --out ../cloud-data/daily  # 只读冻结数字，生成每日摘要
 python -m zucai.digest_notify --date YYYY-MM-DD --version VERSION --history-root cloud-data/daily  # 仅在 Actions 补发指定的冻结日报
 python -m zucai.schedule_gate --archive ../cloud-data  # 只读期次，判断是否需要15:40提前班
@@ -740,6 +741,8 @@ T30 的 `probe_kind=stats` 只在手动 Actions 中探测逐场技术统计、�
   即使任务成功且赛果更新到了今天，赛程失败也不能把旧赛程与旧赔率当作今日数据；旧归档无分阶段状态时沿用原判断。
 - `operation=scoreboard`：只用现有冻结预测和归档赛果计算记分板，不采集、不训练；`days` / `slot` 不影响此操作。
   早晚定时运行及手动 predict 后也会运行记分板；预测失败仍可结算旧批次，整个工作流取消时不运行。
+  北京时间周五 10:40 班次在记分后另出一次每周成绩单。`options={"weekly_end":"YYYY-MM-DD"}`
+  只补出指定周五的成绩单，另加 `"weekly_reissue":true` 时把新版另存，原版保留。
 - `operation=digest`：只读取现有冻结预测和记分板，重新生成并推送北京当日摘要；采集、训练和记分板计算均跳过。
   `days` / `slot` 不影响此操作；早晚定时以及手动 predict / scoreboard 后自动推送。
 - `operation=sync`：`apis` job 跳过，`sporttery` 在配置的自托管机采集；无变量时跳过。
