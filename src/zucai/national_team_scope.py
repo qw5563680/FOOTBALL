@@ -8,6 +8,7 @@ from pathlib import Path
 from zucai.league_registry import load_registry
 
 NATIONS = "欧国联"
+RENAMED_NATIONAL_PREFIX = "apif:renamed-national:team:"
 SCOPE_VERSION = "senior_men_apif_v1"
 SCOPE_PATH = Path(__file__).resolve().parents[2] / "data/model/national_team_training.json"
 

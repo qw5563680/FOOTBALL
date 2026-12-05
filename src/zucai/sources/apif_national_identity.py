@@ -7,6 +7,7 @@ from sqlalchemy import or_, select
 from zucai.alias_propagation import propagated_entry
 from zucai.models import ApifFixtureIndex, Match, Team
 from zucai.national_team_scope import (
+    RENAMED_NATIONAL_PREFIX,
     classified_senior_competitions,
     jc_national_competitions,
     senior_competitions,
@@ -18,6 +19,7 @@ from zucai.nations import (
     senior_approval,
     senior_approval_records,
 )
+from zucai.sources.teams import normalize_team
 
 TARGET_CODES = (1, 4, 10, 32, 960, 1222)
 CATEGORY = SENIOR_CATEGORY
@@ -131,7 +133,7 @@ def conflicting_national_ids(session, bindings):
         ids = {
             label.removeprefix(binding)
             for label in (owners[home] | owners[away])
-            for binding in (prefix, "apif:team:")
+            for binding in (prefix, "apif:team:", RENAMED_NATIONAL_PREFIX)
             if label.startswith(binding)
         }
         for key in ids & keys:
@@ -155,7 +157,7 @@ def conflicting_national_ids(session, bindings):
     return conflicts
 
 
-def validate_national_binding(teams, key, entry, conflicts, *, session=None):
+def validate_national_binding(teams, key, entry, conflicts, *, session=None, allow_rename=False):
     new = senior_approval(entry)
     if new:
         approved, _ = senior_approval_records()
@@ -166,14 +168,29 @@ def validate_national_binding(teams, key, entry, conflicts, *, session=None):
     if leagues := conflicts.get(key):
         raise ValueError(f"同一来源编号在非成年男子国家队赛事出现：{'、'.join(sorted(leagues))}")
     if new:
+        if normalize_team(entry["canonical"]) != entry["canonical"]:
+            raise ValueError("获批规范队名须符合竞彩精确队名口径")
         target = teams.one(entry["canonical"])
-        if target is None or target.name != entry["canonical"]:
+        renaming = target is None and allow_rename
+        if renaming:
+            target = teams.one(f"apif:team:{key}")
+        elif target is not None and target.name != entry["canonical"]:
+            raise ValueError("获批规范队名已有别名归属，须核对现存球队")
+        if target is None:
             raise ValueError("库内没有获批规范队名的唯一既有行")
+        if any(
+            label.startswith(RENAMED_NATIONAL_PREFIX) and label != f"{RENAMED_NATIONAL_PREFIX}{key}"
+            for label in target.aliases
+        ):
+            raise ValueError("获批规范球队已由另一个国家队接口编号定名")
         allowed = jc_national_competitions() | frozenset(classified_senior_competitions().values())
+        incompatible = Match.league.not_in(allowed)
+        if renaming:
+            incompatible = or_(incompatible, Match.source != "apif")
         if session.scalar(
             select(Match.match_id)
             .where(
-                Match.league.not_in(allowed),
+                incompatible,
                 or_(Match.home_team_id == target.id, Match.away_team_id == target.id),
             )
             .limit(1)

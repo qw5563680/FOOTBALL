@@ -16,7 +16,7 @@ from zucai.db import get_engine, session_scope
 from zucai.league_registry import load_registry
 from zucai.models import ApifFixtureIndex, Base, Match
 from zucai.national_match_links import national_jc_candidate
-from zucai.national_team_scope import NATIONS
+from zucai.national_team_scope import NATIONS, RENAMED_NATIONAL_PREFIX
 from zucai.nations import SENIOR_CATEGORY, senior_approval
 from zucai.sources import jc_counterpart
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
@@ -35,6 +35,12 @@ from zucai.sources.apif_national_identity import (
 )
 from zucai.sources.apif_reconcile import _formal_entry, _references, write_audit
 from zucai.sources.base import _atomic_write
+
+_APPLIED = {
+    "scoped_identity_merged",
+    "scoped_national_renamed",
+    "scoped_national_binding_added",
+}
 
 
 def _audit_row(run_id, league, key, temporary, entry, aliases_sha):
@@ -198,7 +204,9 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
                 ):
                     if (league, key) in national_bindings:
                         continue
-                    temporary = teams.one(f"apif:team:{key}")
+                    temporary = teams.one(f"apif:team:{key}") or teams.one(
+                        f"{RENAMED_NATIONAL_PREFIX}{key}"
+                    )
                     if temporary is None or not _references(session, temporary.id, league):
                         continue
                     entry = national_review["approved"].get(key, {})
@@ -212,23 +220,37 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
                         continue  # This entry cannot authorize any legacy migration.
                     if code == "5" and not senior_approval(entry):
                         continue  # Keep the original European scope from authorizing new moves.
-                    temporary = teams.one(f"apif:team:{key}")
+                    new_national = (league, key) in national_bindings and senior_approval(entry)
+                    provisional = f"apif:team:{key}"
+                    marker = f"{RENAMED_NATIONAL_PREFIX}{key}"
+                    temporary = teams.one(provisional)
+                    named = teams.one(marker) if new_national else None
+                    temporary = temporary or named
                     if temporary is None:
                         continue
                     row = _audit_row(run_id, league, key, temporary, entry, aliases_sha)
-                    new_national = (league, key) in national_bindings and senior_approval(entry)
                     try:
                         if senior_approval(entry) and not new_national:
                             raise ValueError("国家队新增证据须在已批准的国家队编号表内")
                         if (league, key) in national_bindings:
                             validate_national_binding(
-                                teams, key, entry, national_conflicts, session=session
+                                teams,
+                                key,
+                                entry,
+                                national_conflicts,
+                                session=session,
+                                allow_rename=new_national,
                             )
                         _formal_entry(session, aliases, league, key)
-                        if temporary.name != f"apif:team:{key}" or temporary.aliases:
-                            raise ValueError("临时身份名称或 aliases 冲突")
                         target = teams.one(entry["canonical"])
-                        if target is None or target.name.startswith(("apif:", "fdorg:")):
+                        rename = new_national and target is None
+                        if named is not None and (named is not temporary or named is not target):
+                            raise ValueError("已定名国家队的接口编号或规范行冲突")
+                        if named is None and (temporary.name != provisional or temporary.aliases):
+                            raise ValueError("临时身份名称或 aliases 冲突")
+                        if rename:
+                            target = temporary
+                        elif target is None or target.name.startswith(("apif:", "fdorg:")):
                             raise ValueError("规范身份缺失或仍为临时身份")
                         if (league, key) in teams.collisions:
                             raise ValueError("同联赛规范身份对应多个来源编号")
@@ -239,7 +261,10 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
                         prefix = f"apif:{league}:team:"
                         if any(a.startswith(prefix) and a != binding for a in target.aliases):
                             raise ValueError("规范身份已有另一个同联赛来源编号")
-                        for table in Base.metadata.sorted_tables:
+                        same_row = target is temporary and new_national
+                        if same_row and binding in target.aliases:
+                            continue
+                        for table in () if same_row else Base.metadata.sorted_tables:
                             if table.name == "matches" or (
                                 new_national and table is ApifFixtureIndex.__table__
                             ):
@@ -283,9 +308,24 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
                             )
                             source = json.loads(row["alias_source"])
                             source["canonical_team_row_id"] = target.id
+                            if rename:
+                                source["previous_name"] = provisional
                             row["alias_source"] = json.dumps(
                                 source, ensure_ascii=False, sort_keys=True
                             )
+                        if same_row:
+                            if rename:
+                                target.name = entry["canonical"]
+                                target.aliases.append(marker)
+                            target.aliases.append(binding)
+                            teams.remember(target)
+                            row["reason"] = (
+                                "scoped_national_renamed"
+                                if rename
+                                else "scoped_national_binding_added"
+                            )
+                            audit.append(row)
+                            continue
                         plans.append((temporary, target, binding, games, row, indexes))
                     except ValueError as exc:
                         row["reason"] = str(exc)
@@ -393,7 +433,7 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
         changed_match_ids=sorted(moved),
         decisions=audit,
         status="partial"
-        if report["pending_links"] or any(r["reason"] != "scoped_identity_merged" for r in audit)
+        if report["pending_links"] or any(r["reason"] not in _APPLIED for r in audit)
         else "complete",
     )
     return report

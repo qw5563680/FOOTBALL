@@ -1584,6 +1584,7 @@ docs/               架构、数据源说明、任务单
 ### 国家队同场见证和正式预测（T156）
 
 用归档库的副本列出竞彩与 API-Football 中开球时间、比分一致且两侧各只有一场的成年男子国家队比赛。输出供备核球队编号使用。
+已有同场编号的竞彩比赛和已被占用的接口比赛均不参加，`skipped_linked` 分别列出两侧排除的场数。
 
 ```bash
 python -m zucai.national_match_links --db work/copy/feeds.db > national-witnesses.json

@@ -262,10 +262,16 @@ def national_witnesses(database):
             row["id"]: (row["name"], json.loads(row["aliases"]))
             for row in db.execute("SELECT id, name, aliases FROM teams")
         }
+        claimed_api_ids = {
+            row[0]
+            for row in db.execute(
+                "SELECT DISTINCT counterpart_id FROM matches WHERE counterpart_id LIKE 'apif:%'"
+            )
+        }
         rows = db.execute(
             """
             SELECT m.match_id,m.source,m.league,m.kickoff_utc,m.home_team_id,m.away_team_id,
-                   r.home_goals,r.away_goals
+                   m.counterpart_id,r.home_goals,r.away_goals
             FROM matches m JOIN results r USING (match_id)
             WHERE m.source IN ('jc','apif') AND m.status='finished'
             ORDER BY m.kickoff_utc,m.match_id
@@ -273,10 +279,20 @@ def national_witnesses(database):
         )
         scopes = {"jc": jc_national_competitions(), "apif": set(senior_competitions().values())}
         matches = defaultdict(lambda: defaultdict(list))
+        skipped_linked = dict.fromkeys(scopes, 0)
         for row in rows:
-            if row["league"] in scopes[row["source"]]:
-                stamp = _utc(row["kickoff_utc"])
-                matches[stamp, row["home_goals"], row["away_goals"]][row["source"]].append(row)
+            source = row["source"]
+            if row["league"] not in scopes[source]:
+                continue
+            if source == "jc":
+                linked = row["counterpart_id"] is not None
+            else:
+                linked = row["match_id"] in claimed_api_ids
+            if linked:
+                skipped_linked[source] += 1
+                continue
+            stamp = _utc(row["kickoff_utc"])
+            matches[stamp, row["home_goals"], row["away_goals"]][source].append(row)
 
     witnesses, ambiguous = [], []
     for (stamp, home, away), sources in sorted(matches.items()):
@@ -316,7 +332,7 @@ def national_witnesses(database):
                     "apif_league": apif_match["league"],
                 }
             )
-    return {"witnesses": witnesses, "ambiguous": ambiguous}
+    return {"witnesses": witnesses, "ambiguous": ambiguous, "skipped_linked": skipped_linked}
 
 
 def main(argv=None):

@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 
 from zucai.db import upsert_match
 from zucai.models import Match, Result, Team
+from zucai.national_team_scope import RENAMED_NATIONAL_PREFIX, classified_senior_leagues
 from zucai.sources.api_common import LocalValidationError
 from zucai.sources.apif_aliases import binding_scope_allows
 from zucai.sources.apif_identity_guard import (
@@ -132,15 +133,25 @@ class _Teams:
         binding = f"{prefix}{provider_id}"
         previous = self.one(binding)
         independent = self.one(provisional)
+        renamed = self.one(f"{RENAMED_NATIONAL_PREFIX}{provider_id}")
         if independent and independent.name != provisional:
             raise ValueError(f"来源保留队名已被用作别名：{provisional}")
+        if renamed is not None and (
+            independent is not None or league not in classified_senior_leagues()
+        ):
+            raise LocalValidationError("已定名国家队的接口编号或赛事类别冲突")
         if canonical is None:
             if previous:
                 raise ValueError(f"已有生效的球队ID关联，新别名未获核准：{binding}")
+            if renamed is not None:
+                # Preserve the old APIF row outside the approval without claiming a new link.
+                return _Side(renamed.name, renamed, None)
             return _Side(provisional, independent, None)
         if canonical.casefold().startswith("apif:"):
             raise ValueError(f"规范队名使用了来源ID保留前缀：{canonical}")
         team = self.one(canonical)
+        if renamed is not None and renamed != team:
+            raise LocalValidationError("已定名国家队的获批规范行不一致")
         if previous and team != previous:
             raise ValueError(f"来源球队ID的规范身份发生变化：{binding}")
         if team and any(a.startswith(prefix) and a != binding for a in team.aliases):
@@ -165,6 +176,8 @@ class _Teams:
         ):
             if blocked:
                 name = f"apif:team:{provider_id}"
+                if self.one(f"{RENAMED_NATIONAL_PREFIX}{provider_id}") is not None:
+                    raise LocalValidationError("已定名国家队的本次观察未通过身份核验")
                 team = self.one(name)
                 if team and team.name != name:
                     raise ValueError(f"来源保留队名已被用作别名：{name}")

@@ -189,6 +189,40 @@ def test_same_time_same_score_witness_is_read_only_and_ambiguity_bars_link(natio
         assert _match(db, JC) == (1, 2, None)
 
 
+def test_witness_ignores_jc_already_linked_and_claimed_api_rows(national_db, capsys):
+    same_time = "2026-10-21T12:00:00.000000Z"
+    claimed_time = "2026-10-23T12:00:00.000000Z"
+    with closing(sqlite3.connect(national_db)) as db, db:
+        # This JC row's true counterpart has already been absorbed. The only
+        # standalone API match at its time and score belongs to different teams.
+        _add_match(db, "jc:2041694", "欧国联", (1, 2), same_time, score=(0, 1))
+        _add_match(db, "apif:1528884", "欧国联", (4, 3), same_time, score=(0, 1))
+        db.execute(
+            "UPDATE matches SET counterpart_id=? WHERE match_id=?",
+            ("apif:1528882", "jc:2041694"),
+        )
+
+        _add_match(db, "jc:156010", "国际赛", (1, 2), claimed_time, score=(2, 1))
+        _add_match(db, "apif:156010", "国际友谊赛", (3, 4), claimed_time, score=(2, 1))
+        # A claim still reserves the API match when the claiming JC row has
+        # no result or belongs to a competition outside this witness search.
+        _add_match(db, "jc:156011", "英超", (1, 2), claimed_time)
+        db.execute(
+            "UPDATE matches SET counterpart_id=? WHERE match_id=?",
+            ("apif:156010", "jc:156011"),
+        )
+
+    before = national_db.read_bytes()
+    assert witness_command(["--db", str(national_db)]) == 0
+    document = json.loads(capsys.readouterr().out)
+    assert [(row["jc_match_id"], row["apif_match_id"]) for row in document["witnesses"]] == [
+        (JC, APIF)
+    ]
+    assert document["skipped_linked"] == {"jc": 1, "apif": 1}
+    assert document["ambiguous"] == []
+    assert national_db.read_bytes() == before
+
+
 def test_late_jc_sale_uses_the_already_approved_teams_without_rekeying(national_db, monkeypatch):
     monkeypatch.setattr(apif_command, "ALIASES", scoped.ALIASES)
     kickoff = "2026-10-29T12:00:00.000000Z"

@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from zucai.league_registry import load_registry
 from zucai.models import Match, Team
+from zucai.national_team_scope import RENAMED_NATIONAL_PREFIX
 from zucai.sources.apif_aliases import validate_approvals
 from zucai.sources.base import _atomic_write
 from zucai.sources.fd_ingest import _canonical
@@ -249,7 +250,9 @@ def excluded_database_matches(session, exclusions):
             raw_ids.update(
                 key
                 for key in leagues[game.league]
-                if name == f"apif:team:{key}" or f"apif:{game.league}:team:{key}" in aliases
+                if name == f"apif:team:{key}"
+                or f"apif:{game.league}:team:{key}" in aliases
+                or f"{RENAMED_NATIONAL_PREFIX}{key}" in aliases
             )
         hits = tuple(matching_exclusions(exclusions, game.league, raw_ids, game.match_id))
         if hits:
