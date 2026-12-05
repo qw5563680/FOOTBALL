@@ -39,6 +39,7 @@ from zucai.digest_display import (
 )
 from zucai.digest_experimental_activity import activity as experimental_activity
 from zucai.digest_history import source_hashes, version_context
+from zucai.digest_national import national_digest_lines
 from zucai.digest_views import (
     forecast_sections as _forecast_sections,
 )
@@ -405,12 +406,15 @@ def _paper_sections(ledger, summary, pending, previous, at, repository, *, pause
     return lines
 
 
-def _anomaly_sections(feed, summary, quota, repository, coverage=None, *, goal_pricing=False):
+def _anomaly_sections(
+    feed, summary, quota, repository, coverage=None, *, goal_pricing=False, national=()
+):
     lines = [
         "## 异常与采集记录",
         "",
         f"来源：{_link('feed_manifest.json', repository)} collection。",
         "",
+        *national,
     ]
     collection = daily_collection(feed.get("collection", {}))
     for source in ("jc", "fd", "fdorg", "apif"):
@@ -810,6 +814,7 @@ def generate(
     sales_catalog, backup_replacement_reasons = _sales_catalog_with_backup(
         archive, feed, sales_catalog, forecast_rows, at
     )
+    national_header, national_anomalies = national_digest_lines(archive, feed, sales_catalog, at)
     display_batches = batches
     if backup_replacement_reasons:
         # Official identity corrections affect display after they become known.
@@ -1028,6 +1033,7 @@ def generate(
         "",
         *formal_fallback_lines(formal_batch if formal_batch else training_run),
         *_switch_lines(switch, formal_batch, today),
+        *national_header,
         watchdog_line(watchdog),
         "",
         *_apif_quota_warnings(quota, collection.get("apif"), run_id=run_id, at=at),
@@ -1125,7 +1131,15 @@ def generate(
         *_paper_sections(ledger, summary, pending, previous, at, repository, paused=orders_paused),
         *experiment_lines,
         *experiment_details,
-        *_anomaly_sections(feed, summary, quota, repository, coverage, goal_pricing=goal_pricing),
+        *_anomaly_sections(
+            feed,
+            summary,
+            quota,
+            repository,
+            coverage,
+            goal_pricing=goal_pricing,
+            national=national_anomalies,
+        ),
         *(experiment_warnings if goal_pricing else []),
     ]
     text = "\n".join(lines)

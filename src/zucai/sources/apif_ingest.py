@@ -614,7 +614,11 @@ def import_apif_games(
                         team_key = str(provider_id)
                         if (game.league, team_key) in national_bindings:
                             validate_national_binding(
-                                index, team_key, aliases[game.league][team_key], national_conflicts
+                                index,
+                                team_key,
+                                aliases[game.league][team_key],
+                                national_conflicts,
+                                session=session,
                             )
                 sides = index.sides(session, game, unknown, blocked=bool(blocks), excluded=excluded)
                 retain = game.league in retained_leagues

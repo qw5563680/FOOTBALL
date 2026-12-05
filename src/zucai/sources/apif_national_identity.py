@@ -6,11 +6,21 @@ from sqlalchemy import or_, select
 
 from zucai.alias_propagation import propagated_entry
 from zucai.models import ApifFixtureIndex, Match, Team
-from zucai.national_team_scope import classified_senior_competitions, senior_competitions
-from zucai.nations import LEAGUE, identities
+from zucai.national_team_scope import (
+    classified_senior_competitions,
+    jc_national_competitions,
+    senior_competitions,
+)
+from zucai.nations import (
+    LEAGUE,
+    SENIOR_CATEGORY,
+    identities,
+    senior_approval,
+    senior_approval_records,
+)
 
 TARGET_CODES = (1, 4, 10, 32, 960, 1222)
-CATEGORY = "national/men/senior/standard"
+CATEGORY = SENIOR_CATEGORY
 
 
 def _from_nations(entry):
@@ -26,7 +36,38 @@ def _from_nations(entry):
     )
 
 
-def scoped_national_aliases(aliases, source_sha):
+def _senior_rules(aliases):
+    approvals, held = senior_approval_records()
+    for key, entry in list(approvals.items()):
+        names = {
+            local[key]["canonical"]
+            for local in aliases.values()
+            if isinstance(local, dict)
+            and isinstance(local.get(key), dict)
+            and local[key].get("status") in {"approved", "auto_verified"}
+            and isinstance(local[key].get("canonical"), str)
+        }
+        if names - {entry["canonical"]}:
+            del approvals[key]
+            held[key] = "同一来源编号已对应不同规范队名"
+    return approvals, held
+
+
+def new_senior_aliases(aliases, *, decisions=None):
+    """Project only the new signed approvals and leave legacy entries untouched."""
+    approvals, held = _senior_rules(aliases)
+    output, projected = dict(aliases), set()
+    for key, entry in approvals.items():
+        for league in entry["binding_scope"]["leagues"]:
+            if key not in aliases.get(league, {}):
+                output[league] = {**output.get(league, {}), key: entry}
+                projected.add((league, key))
+    if decisions is not None:
+        decisions.update(approved=approvals, held=held)
+    return output, projected
+
+
+def scoped_national_aliases(aliases, source_sha, *, decisions=None):
     """Project signed scopes in memory, preserving independent local approvals."""
     origins = aliases.get(LEAGUE, {})
     direct = {
@@ -37,7 +78,7 @@ def scoped_national_aliases(aliases, source_sha):
         if _from_nations(entry)
     }
     if not origins and not direct:
-        return aliases, set()
+        return new_senior_aliases(aliases, decisions=decisions)
     senior = senior_competitions()
     effective = dict(aliases)
     bindings = set()
@@ -57,7 +98,8 @@ def scoped_national_aliases(aliases, source_sha):
                 bindings.add((league, key))
         if updated != existing:
             effective[league] = updated
-    return effective, bindings
+    effective, projected = new_senior_aliases(effective, decisions=decisions)
+    return effective, bindings | projected
 
 
 def _validate_approval(key, entry):
@@ -113,10 +155,31 @@ def conflicting_national_ids(session, bindings):
     return conflicts
 
 
-def validate_national_binding(teams, key, entry, conflicts):
-    _validate_approval(key, entry)
+def validate_national_binding(teams, key, entry, conflicts, *, session=None):
+    new = senior_approval(entry)
+    if new:
+        approved, _ = senior_approval_records()
+        if approved.get(key) != entry:
+            raise ValueError("缺少同编号、同规范队名及同适用范围的所有者批准")
+    else:
+        _validate_approval(key, entry)
     if leagues := conflicts.get(key):
         raise ValueError(f"同一来源编号在非成年男子国家队赛事出现：{'、'.join(sorted(leagues))}")
+    if new:
+        target = teams.one(entry["canonical"])
+        if target is None or target.name != entry["canonical"]:
+            raise ValueError("库内没有获批规范队名的唯一既有行")
+        allowed = jc_national_competitions() | frozenset(classified_senior_competitions().values())
+        if session.scalar(
+            select(Match.match_id)
+            .where(
+                Match.league.not_in(allowed),
+                or_(Match.home_team_id == target.id, Match.away_team_id == target.id),
+            )
+            .limit(1)
+        ):
+            raise ValueError("获批目标球队在库内也用于非成年男子国家队赛事")
+        return
     target = teams.one(f"apif:{LEAGUE}:team:{key}")
     if target is None or target.name != entry["canonical"]:
         raise ValueError("库内缺少与核验表一致的欧国联球队编号绑定")

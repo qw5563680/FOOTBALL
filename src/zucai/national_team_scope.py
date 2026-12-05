@@ -48,6 +48,11 @@ def official_competitions():
     return {int(code): row["league"] for code, row in _scope()[0].items() if row["official"]}
 
 
+def jc_national_competitions():
+    """Exact JC labels, including the generic senior international sale category."""
+    return frozenset({"国际赛", *senior_competitions().values()})
+
+
 def classified_senior_leagues():
     """Senior competitions are never treated as conflicting youth/women/club evidence."""
     return frozenset(_scope()[1].values())

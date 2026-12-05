@@ -14,7 +14,10 @@ from sqlalchemy import or_, select, text
 
 from zucai.db import get_engine, session_scope
 from zucai.league_registry import load_registry
-from zucai.models import Base, Match
+from zucai.models import ApifFixtureIndex, Base, Match
+from zucai.national_match_links import national_jc_candidate
+from zucai.national_team_scope import NATIONS
+from zucai.nations import SENIOR_CATEGORY, senior_approval
 from zucai.sources import jc_counterpart
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
 from zucai.sources.apif_command import ALIASES
@@ -34,6 +37,96 @@ from zucai.sources.apif_reconcile import _formal_entry, _references, write_audit
 from zucai.sources.base import _atomic_write
 
 
+def _audit_row(run_id, league, key, temporary, entry, aliases_sha):
+    return dict(
+        run_id=run_id,
+        league=league,
+        team_id=key,
+        provisional_team_row_id=temporary.id,
+        canonical=entry.get("canonical", ""),
+        matches_rekeyed=0,
+        alias_status=entry.get("status", ""),
+        reason="",
+        alias_source=json.dumps(
+            dict(
+                formal_aliases_sha256=aliases_sha,
+                entry=entry,
+                verified_utc=datetime.now(UTC).isoformat(),
+            ),
+            ensure_ascii=False,
+            sort_keys=True,
+        ),
+    )
+
+
+def _scoped_fixture_indexes(session, games, league, code, temporary, key):
+    """An indexed APIF match can keep its original evidence under the same rekey."""
+    by_id = {game.match_id: game for game in games}
+    indexes = []
+    for index in session.scalars(
+        select(ApifFixtureIndex).where(ApifFixtureIndex.match_id.in_(by_id))
+    ):
+        game = by_id[index.match_id]
+        side = "home" if game.home_team_id == temporary.id else "away"
+        if (
+            f"apif:{index.provider_fixture_id}" != game.match_id
+            or index.provider != "apif"
+            or index.league != league
+            or index.provider_league_id != int(code)
+            or index.kickoff_utc != game.kickoff_utc
+            or index.home_team_id != game.home_team_id
+            or index.away_team_id != game.away_team_id
+            or getattr(index, f"{side}_provider_id") != int(key)
+        ):
+            raise ValueError("国家队接口比赛索引的赛事、开球或主客编号不一致")
+        indexes.append((index, side))
+    return indexes
+
+
+def _jc_link(session, game, report, relinks, *, national=False):
+    row = dict(
+        api_id=game.match_id,
+        league=game.league,
+        api_kickoff_utc=game.kickoff_utc,
+    )
+    try:
+        target = (national_jc_candidate if national else jc_counterpart.late_jc_candidate)(
+            session, game
+        )
+        if target is not None and target.counterpart_id != game.match_id:
+            target.counterpart_id = game.match_id
+            report["linked"] += 1
+            relinks.append(
+                dict(
+                    **row,
+                    jc_id=target.match_id,
+                    jc_kickoff_utc=target.kickoff_utc,
+                    outcome="linked",
+                    reason="t156_national_reconcile" if national else "scoped_reconcile",
+                    candidates=[target.match_id],
+                )
+            )
+    except jc_counterpart.CounterpartConflict as exc:
+        report["pending_links"].append(
+            dict(
+                match_id=game.match_id,
+                league=game.league,
+                reason=str(exc),
+                candidates=exc.candidates,
+            )
+        )
+        relinks.append(
+            dict(
+                **row,
+                jc_id="",
+                jc_kickoff_utc="",
+                outcome="skipped",
+                reason=str(exc),
+                candidates=exc.candidates,
+            )
+        )
+
+
 def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
     database = Path(database)
     if not database.is_file():
@@ -43,19 +136,35 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
     aliases = json.loads(raw)
     validate_approvals(aliases, require_metadata=True)
     aliases_sha = sha256(raw).hexdigest()
-    aliases, national_bindings = scoped_national_aliases(aliases, aliases_sha)
+    national_review = {}
+    aliases, national_bindings = scoped_national_aliases(
+        aliases, aliases_sha, decisions=national_review
+    )
     exclusions = load_exclusions()
     from zucai.jc_catalogue_kickoffs import APPROVED_ROUTE_IDS, cup_identity_route
 
     registry = load_registry()["providers"]["apif"]
     codes = sorted(set(str(c) for c in codes))
-    if not codes or any(
-        (c not in APPROVED_ROUTE_IDS and not cup_identity_route(c, registry.get(c)))
-        or c not in registry
-        or registry[c]["status"] != "verified"
-        or registry[c].get("mode") != "import"
+    allowed = {
+        c
         for c in codes
+        if (c in APPROVED_ROUTE_IDS or cup_identity_route(c, registry.get(c)))
+        and c in registry
+        and registry[c]["status"] == "verified"
+        and registry[c].get("mode") == "import"
+    }
+    nations_route = registry.get("5", {})
+    if (
+        nations_route.get("status") == "verified"
+        and nations_route.get("mode") == "nations"
+        and any(
+            senior_approval(aliases[NATIONS][key])
+            for league, key in national_bindings
+            if league == NATIONS
+        )
     ):
+        allowed.add("5")
+    if not codes or set(codes) - allowed:
         raise ValueError("须明确选择已核验的 import 路线")
     report = dict(
         operation="scoped-reconcile",
@@ -74,7 +183,7 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
     }
     guard_rows = {}
     engine = get_engine(database)
-    moved, audit, relinks = set(), [], []
+    moved, audit, relinks, national_links = set(), [], [], set()
     try:
         with session_scope(engine) as session:
             session.execute(text("BEGIN IMMEDIATE"))
@@ -84,34 +193,37 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
                 league = registry[code]["config"]["league"]
                 teams = _Teams(session, aliases)
                 plans = []
+                for key in sorted(
+                    national_review["held"].keys() | national_review["approved"].keys()
+                ):
+                    if (league, key) in national_bindings:
+                        continue
+                    temporary = teams.one(f"apif:team:{key}")
+                    if temporary is None or not _references(session, temporary.id, league):
+                        continue
+                    entry = national_review["approved"].get(key, {})
+                    row = _audit_row(run_id, league, key, temporary, entry, aliases_sha)
+                    row["reason"] = national_review["held"].get(
+                        key, "此赛事不在已批准国家队适用范围，或已有独立赛事批准"
+                    )
+                    audit.append(row)
                 for key, entry in sorted(aliases.get(league, {}).items()):
                     if entry.get("status") != "approved" or "binding_scope" not in entry:
                         continue  # This entry cannot authorize any legacy migration.
+                    if code == "5" and not senior_approval(entry):
+                        continue  # Keep the original European scope from authorizing new moves.
                     temporary = teams.one(f"apif:team:{key}")
                     if temporary is None:
                         continue
-                    row = dict(
-                        run_id=run_id,
-                        league=league,
-                        team_id=key,
-                        provisional_team_row_id=temporary.id,
-                        canonical=entry["canonical"],
-                        matches_rekeyed=0,
-                        alias_status=entry["status"],
-                        reason="",
-                        alias_source=json.dumps(
-                            dict(
-                                formal_aliases_sha256=aliases_sha,
-                                entry=entry,
-                                verified_utc=datetime.now(UTC).isoformat(),
-                            ),
-                            ensure_ascii=False,
-                            sort_keys=True,
-                        ),
-                    )
+                    row = _audit_row(run_id, league, key, temporary, entry, aliases_sha)
+                    new_national = (league, key) in national_bindings and senior_approval(entry)
                     try:
+                        if senior_approval(entry) and not new_national:
+                            raise ValueError("国家队新增证据须在已批准的国家队编号表内")
                         if (league, key) in national_bindings:
-                            validate_national_binding(teams, key, entry, national_conflicts)
+                            validate_national_binding(
+                                teams, key, entry, national_conflicts, session=session
+                            )
                         _formal_entry(session, aliases, league, key)
                         if temporary.name != f"apif:team:{key}" or temporary.aliases:
                             raise ValueError("临时身份名称或 aliases 冲突")
@@ -128,7 +240,9 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
                         if any(a.startswith(prefix) and a != binding for a in target.aliases):
                             raise ValueError("规范身份已有另一个同联赛来源编号")
                         for table in Base.metadata.sorted_tables:
-                            if table.name == "matches":
+                            if table.name == "matches" or (
+                                new_national and table is ApifFixtureIndex.__table__
+                            ):
                                 continue
                             columns = [
                                 c
@@ -158,14 +272,27 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
                         )
                         games = [game for game in games if game.match_id not in excluded]
                         if not games:
+                            if new_national and references:
+                                row["reason"] = "本赛事比赛未通过获批开球范围或身份核验"
+                                audit.append(row)
                             continue
-                        plans.append((temporary, target, binding, games, row))
+                        indexes = []
+                        if new_national:
+                            indexes = _scoped_fixture_indexes(
+                                session, games, league, code, temporary, key
+                            )
+                            source = json.loads(row["alias_source"])
+                            source["canonical_team_row_id"] = target.id
+                            row["alias_source"] = json.dumps(
+                                source, ensure_ascii=False, sort_keys=True
+                            )
+                        plans.append((temporary, target, binding, games, row, indexes))
                     except ValueError as exc:
                         row["reason"] = str(exc)
                         audit.append(row)
                 # One projected snapshot, never per-team iteration order.
                 projected = {}
-                for temporary, target, _binding, games, _row in plans:
+                for temporary, target, _binding, games, _row, _indexes in plans:
                     for game in games:
                         pair = projected.setdefault(
                             game.match_id, [game.home_team_id, game.away_team_id]
@@ -175,10 +302,12 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
                                 pair[side] = target.id
                 if any(pair[0] == pair[1] for pair in projected.values()):
                     raise ValueError("投影后主客球队相同；事务回滚")
-                for _temporary, target, binding, games, row in plans:
+                for _temporary, target, binding, games, row, indexes in plans:
                     for game in games:
                         game.home_team_id, game.away_team_id = projected[game.match_id]
                         moved.add(game.match_id)
+                    for index, side in indexes:
+                        setattr(index, f"{side}_team_id", target.id)
                     if binding not in target.aliases:
                         target.aliases.append(binding)
                     row.update(matches_rekeyed=len(games), reason="scoped_identity_merged")
@@ -190,9 +319,13 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
                 for key, entry in aliases.get(league, {}).items():
                     if entry.get("status") != "approved" or "binding_scope" not in entry:
                         continue
+                    if senior_approval(entry) and (league, key) not in national_bindings:
+                        continue
                     try:
                         if (league, key) in national_bindings:
-                            validate_national_binding(current, key, entry, national_conflicts)
+                            validate_national_binding(
+                                current, key, entry, national_conflicts, session=session
+                            )
                         _formal_entry(session, aliases, league, key)
                         target = current.one(entry["canonical"])
                         if (
@@ -207,64 +340,39 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
                 for game in session.scalars(
                     select(Match).where(Match.source == "apif", Match.league == league)
                 ):
-                    if all(
-                        any(
-                            binding_scope_allows(e, league, kickoff_utc=game.kickoff_utc)
+                    entries = [
+                        [
+                            e
                             for e in authorized.get(tid, [])
-                        )
+                            if binding_scope_allows(e, league, kickoff_utc=game.kickoff_utc)
+                        ]
                         for tid in (game.home_team_id, game.away_team_id)
-                    ):
+                    ]
+                    national = any(senior_approval(e) for side in entries for e in side)
+                    if national:
+                        link_ids.discard(game.match_id)
+                        if game.match_id not in excluded and all(
+                            any(e["binding_scope"]["category"] == SENIOR_CATEGORY for e in side)
+                            for side in entries
+                        ):
+                            national_links.add(game.match_id)
+                    if all(entries):
                         if game.match_id in excluded:
                             audit_database_exclusions(
                                 guard_rows, excluded, [game], aliases, scoped_only=True
                             )
                             continue
-                        link_ids.add(game.match_id)
+                        if not national:
+                            link_ids.add(game.match_id)
                 for mid in sorted(link_ids):
-                    game = session.get(Match, mid)
-                    try:
-                        target = jc_counterpart.late_jc_candidate(session, game)
-                        if target is not None and target.counterpart_id != mid:
-                            target.counterpart_id = mid
-                            report["linked"] += 1
-                            relinks.append(
-                                dict(
-                                    api_id=mid,
-                                    jc_id=target.match_id,
-                                    league=league,
-                                    api_kickoff_utc=game.kickoff_utc,
-                                    jc_kickoff_utc=target.kickoff_utc,
-                                    outcome="linked",
-                                    reason="scoped_reconcile",
-                                    candidates=[target.match_id],
-                                )
-                            )
-                    except jc_counterpart.CounterpartConflict as exc:
-                        report["pending_links"].append(
-                            dict(
-                                match_id=mid,
-                                league=league,
-                                reason=str(exc),
-                                candidates=exc.candidates,
-                            )
-                        )
-                        relinks.append(
-                            dict(
-                                api_id=mid,
-                                jc_id="",
-                                league=league,
-                                api_kickoff_utc=game.kickoff_utc,
-                                jc_kickoff_utc="",
-                                outcome="skipped",
-                                reason=str(exc),
-                                candidates=exc.candidates,
-                            )
-                        )
+                    _jc_link(session, session.get(Match, mid), report, relinks)
                 # Shared provisional rows in other competitions remain intact.
                 for temporary, *_ in plans:
                     if not _references(session, temporary.id):
                         session.delete(temporary)
                 session.flush()
+            for mid in sorted(national_links):
+                _jc_link(session, session.get(Match, mid), report, relinks, national=True)
             if audit:
                 write_audit(audit_path, audit)
             write_guard_audit(guard_path, guard_rows, operation="scoped-reconcile", run_id=run_id)

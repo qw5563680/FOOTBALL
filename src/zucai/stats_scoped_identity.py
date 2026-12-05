@@ -9,6 +9,7 @@ from functools import cached_property
 from pathlib import Path
 
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
+from zucai.sources.apif_national_identity import new_senior_aliases
 from zucai.sources.apif_reconcile import FIELDS
 from zucai.sources.football_data import CONFIG_ROOT
 from zucai.stats_failures import SCOPED_AUDIT, ScopedIdentityRedirectError
@@ -137,7 +138,8 @@ class ScopedRedirects:
     @cached_property
     def aliases(self):
         try:
-            return json.loads(Path(ALIASES).read_bytes())
+            aliases = json.loads(Path(ALIASES).read_bytes())
+            return new_senior_aliases(aliases)[0]
         except (OSError, ValueError) as exc:
             raise ScopedIdentityRedirectError("无法核实当前 APIF 球队批准表") from exc
 
@@ -150,7 +152,8 @@ class ScopedRedirects:
             raise ScopedIdentityRedirectError("赛事和供应商球队编号没有对应的已执行并队审计")
         try:
             entry = self.aliases.get(league, {}).get(provider_id)
-            archived = json.loads(audit["alias_source"])["entry"]
+            evidence = json.loads(audit["alias_source"])
+            archived = evidence["entry"]
             if (
                 any(
                     not isinstance(value, dict)
@@ -177,6 +180,8 @@ class ScopedRedirects:
         ):
             raise ScopedIdentityRedirectError("并队审计的规范队名无法唯一命中既有球队")
         target = matches[0][0]
+        if evidence.get("canonical_team_row_id", target) != target:
+            raise ScopedIdentityRedirectError("并队审计的规范球队行号与当前库不符")
         receipt = {
             "league": league,
             "provider_team_id": int(provider_id),
