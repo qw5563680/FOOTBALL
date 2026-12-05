@@ -124,6 +124,10 @@ T148 比较同一场比赛有无缺阵人数时的概率：`PYTHONHASHSEED=0 OPE
 双方均无名单时，两版概率和比分矩阵完全一致。附件记录每侧缺阵人数、采集时间、预期进球变化和训练用伤停行数。
 断网复算带伤停版时，可按批次用 `--absences <已冻结的absences.json>` 提供同批伤停原件，再用 `--reference` 对比已发布结果。
 
+使用 `zucai stats restore-people --db <已恢复的普通库> --archive <归档副本> --shard-cache <本地分片目录>`
+核验并恢复球队资料。技术补采的教练核对报告可离线运行
+`python -m zucai.stats_people_report --db <已恢复技术库> --audit <state/audit/stats_ingest_audit.csv> --as-of <UTC截点>`。
+
 ### 正式模型指针（T149）
 
 `data/model/formal_model.json` 决定当班先算并发布哪个模型。本次配置仍是 `dixon-coles`。运行清单和预测批次头冻结 `formal_model` 与 `formal_model_version`，缺少这两项的历史批次按 Dixon–Coles 读取。

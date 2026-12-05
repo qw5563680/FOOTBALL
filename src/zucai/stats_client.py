@@ -108,6 +108,40 @@ class StatsClient(ApiFootball):
             name="people-" + endpoint.replace("/", "-"),
         )
 
+    def fetch_people_tail(self, endpoint, *, team_id, page=1):
+        """The tail installs its own cutoff and reserve check before each HTTP request."""
+        if self.people_probe or self.batch_preflight is None or endpoint not in PEOPLE_ENDPOINTS:
+            raise ValueError("球队资料采集只允许在日报后的技术补采中请求")
+        if type(team_id) is not int or team_id < 1 or type(page) is not int or not 1 <= page <= 5:
+            raise ValueError("球队资料请求编号或页码无效")
+        params = {"team": team_id}
+        if page != 1:
+            params["page"] = page
+        self.last_http = None
+        previous = self.limiter.preflight
+
+        def preflight(now):
+            if previous is not None:
+                previous(now)
+            self.batch_preflight(now)
+
+        self.limiter.preflight = preflight
+        try:
+            with self.quota.locked():
+                self.quota.check_drop_block()
+                if self.stopped or self.request_count >= self.max_requests:
+                    raise StatsStopped(self.stopped or "已达 max_requests，本批停止")
+                return self._request(
+                    API + "/" + endpoint + "?" + urlencode(params),
+                    name="people-" + endpoint.replace("/", "-"),
+                )
+        except QuotaExceeded as exc:
+            raise StatsStopped(str(exc)) from exc
+        finally:
+            self.limiter.preflight = previous
+            if self.stopped:
+                raise StatsStopped(self.stopped)
+
     def _observe_response(self, response, *args, **kwargs):
         # Observe transport status even when HTML/unsafe JSON cannot be archived.
         # The inherited adapter still owns safe raw persistence and daily quota headers.

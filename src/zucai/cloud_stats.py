@@ -63,6 +63,12 @@ def write_summary(report):
             f"fd 文件 {report.get('downloaded_files', 0)}；新增行 {report.get('inserted', 0)}；"
             f"剩余配额 {report.get('remaining_quota', '未知')}。\n\n"
         )
+        if people := report.get("people"):
+            output.write(
+                f"球队资料覆盖 {people['teams_in_scope']} 支；请求 {people['requests']}；"
+                f"取得 {people['ok']}，空 {people['empty']}，分页受限 {people['partial']}，"
+                f"失败 {people['error']}。\n\n"
+            )
         output.write(
             "| 赛事 | 季 | 端点 | 范围 | 应取 | 已取 | 有效 | 空值 | 失败 | 未支持 | 拒绝行 |\n"
         )
@@ -173,6 +179,8 @@ def main(argv=None):
             daily=args.command in {"daily", "tail"},
             phase="tail" if args.command == "tail" else args.phase,
             tail_budget=budget,
+            include_people=args.command == "tail"
+            and not (args.leagues or args.seasons or args.endpoints),
             resume=args.resume,
             max_requests=maximum,
         )

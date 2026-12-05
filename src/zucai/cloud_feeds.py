@@ -51,8 +51,10 @@ from zucai.stats_archive import (
     validate_stats_manifest,
     write_rows_manifest,
 )
+from zucai.stats_people_rows import PEOPLE_MANIFEST, read_people_manifest, verify_people_export
 
 LOG = logging.getLogger(__name__)
+
 TABLES = {
     "teams": ("id", "name", "aliases"),
     "matches": (
@@ -112,7 +114,8 @@ CATALOGUE_FILE = (
     rf"supplement/(?:summary\.json|(?:jc|superseded/{CATALOGUE_RUN_ID}/jc)/{MONTH}/{CATALOGUE_DATE}-p[1-9][0-9]*\.json(?:\.meta\.json)?))"
 )
 STATE_FILE = (
-    r"state/(?:(?:api_football_quota|nations_league|fd_collection|t68_cross_day_receipts|jc_fixture_backup)\.json|stats_(?:rows_manifest|coverage|backfill_cursor)\.json|"
+    r"state/(?:(?:api_football_quota|nations_league|fd_collection|t68_cross_day_receipts|jc_fixture_backup)\.json|"
+    r"stats_(?:rows_manifest|people_rows_manifest|coverage|backfill_cursor)\.json|"
     rf"audit/jc_(?:catalog|skipped)/{MONTH}\.csv|"
     r"audit/(?:jc|fd|fdorg|apif|sfc|stats|injuries)_[a-z_]+\.csv|"
     r"audit/archive_originals_repairs\.csv|"
@@ -375,6 +378,7 @@ def export_feeds(
         result_identities = export_result_identities(db, archive)
         if result_identities is not None:
             files.append(RESULT_IDENTITY_FILE)
+        verify_people_export(db, source)
         technical_data = export_stats(db, archive, source)
         files.extend((INDEX_FILE, ROWS_MANIFEST))
         sources = source_inventory(db)
@@ -516,6 +520,8 @@ def archive_info(archive: Path) -> dict:
     if meta["version"] == 2 and "state/closing_odds.jsonl" not in meta["files"]:
         raise ValueError("云端数据校验失败：缺少 closing_odds")
     validate_stats_manifest(meta)
+    if PEOPLE_MANIFEST in meta["files"]:
+        read_people_manifest(archive)
     validate_fd_links_manifest(meta)
     if RECEIPT_FILE in meta["files"]:
         read_receipts(archive / RECEIPT_FILE)
@@ -663,6 +669,7 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             "state/audit/stats_link_audit.csv",
             "state/audit/apif_people_probes.csv",
             "state/audit/apif_people_probe_assets.csv",
+            PEOPLE_MANIFEST,
             "state/stats_backfill_cursor.json",
             "state/stats_coverage.json",
             "state/nations_league.json",
