@@ -731,6 +731,7 @@ def generate(
     require_notified_history=False,
     watchdog_token=None,
     stats_collection=None,
+    weekly_scorecard=None,
 ):
     """Return dated Markdown path; the only permitted in-archive output is daily/."""
     archive, out = Path(archive).absolute(), Path(out).absolute()
@@ -1020,12 +1021,19 @@ def generate(
             experiment_lines = ["", "## 实验模型"]
     displayed_ids = set()
     training_run = (manifest or {}).get("runs", {}).get(run_id)
+    weekly_lines = []
+    if weekly_scorecard:
+        from zucai.scoreboard.weekly import digest_card
+
+        if digest_card(archive, weekly_scorecard, today):
+            weekly_lines.append(f"本周成绩单已出。{_link(weekly_scorecard, repository)}")
     lines = [
         DISCLAIMER,
         f"<!-- zucai-daily:{today} -->",
         "",
         f"# 每日摘要 {today}（北京时间）",
         "",
+        *weekly_lines,
         *formal_fallback_lines(formal_batch if formal_batch else training_run),
         *_switch_lines(switch, formal_batch, today),
         watchdog_line(watchdog),
@@ -1206,6 +1214,7 @@ def main(argv=None):
             jc_sync_run_id=args.jc_sync_run_id,
             jc_publish_status=args.jc_publish_status,
             require_notified_history=args.require_notified_history,
+            weekly_scorecard=os.environ.get("WEEKLY_SCORECARD") or None,
             watchdog_token=os.environ.get("GITHUB_TOKEN")
             if os.environ.get("GITHUB_ACTIONS") == "true"
             else None,

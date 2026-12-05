@@ -25,7 +25,7 @@ on:
         type: string
         default: ''
       options:
-        description: 'JSON 选项：from_season、to_season、probe_kind（seasons/leagues/stats/catalogue/jc-catalogue/jc-kickoffs/jc-supplement/okooo-sfc/backup-sources/team-countries/people；默认 seasons）、catalogue（backfill 按目录赛季，默认 false）、max_requests（jc-kickoffs 默认5，先导后可扩量）、per_scope（默认 1）、slot（默认 auto；daily 固定 auto）、canonical_approvals（reconcile 且 leagues 为空时应用批准创建）、identity_evidence（reconcile 且 leagues 为赛事编号时离线生成开启证据并跑开启检查）；candidate-review 仅接受 {"plan":"data/jc_candidate_reviews/<file>.json"}；web-research 的 T70 单场试跑使用 web_research_max_cost，T109 用 mode: facts、max_matches（至多 10）和 facts_max_cost'
+        description: 'JSON 选项：from_season、to_season、probe_kind（seasons/leagues/stats/catalogue/jc-catalogue/jc-kickoffs/jc-supplement/okooo-sfc/backup-sources/team-countries/people；默认 seasons）、catalogue（backfill 按目录赛季，默认 false）、max_requests（jc-kickoffs 默认5，先导后可扩量）、per_scope（默认 1）、slot（默认 auto；daily 固定 auto）、canonical_approvals（reconcile 且 leagues 为空时应用批准创建）、identity_evidence（reconcile 且 leagues 为赛事编号时离线生成开启证据并跑开启检查）；candidate-review 仅接受 {"plan":"data/jc_candidate_reviews/<file>.json"}；web-research 的 T70 单场试跑使用 web_research_max_cost，T109 用 mode: facts、max_matches（至多 10）和 facts_max_cost。scoreboard 可指定 weekly_end（周五日期）及 weekly_reissue（默认 false）'
         type: string
         default: '{}'
       endpoints:
@@ -1088,6 +1088,8 @@ jobs:
     if: ${{ !cancelled() && (needs.schedule-gate.result != 'success' || needs.schedule-gate.outputs.run_early != 'false') && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.operation == 'daily' || inputs.operation == 'predict' || inputs.operation == 'scoreboard'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      weekly_scorecard: ${{ steps.publish.outcome == 'success' && (steps.weekly.outputs.weekly_scorecard || steps.score.outputs.weekly_scorecard) || '' }}
     steps:
       - name: Identify manual daily chain
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'daily' }}
@@ -1109,8 +1111,17 @@ jobs:
       - name: Install project for offline scoring
         run: python -m pip install -e ./app
       - name: Restore, score frozen predictions and settle virtual accounts
-        run: python -m zucai.scoreboard run --archive cloud-data
+        id: score
+        env:
+          SCOREBOARD_OPTIONS: ${{ inputs.operation == 'scoreboard' && (inputs.options || '{}') || '{}' }}
+        run: python -m zucai.scoreboard run --archive cloud-data --dispatch-options "$SCOREBOARD_OPTIONS"
+      - name: Generate weekly scorecard for the first Friday slot
+        id: weekly
+        if: ${{ github.event_name == 'schedule' && github.event.schedule == '40 2 * * *' }}
+        continue-on-error: true
+        run: python -m zucai.scoreboard weekly --archive cloud-data --scheduled
       - name: Publish scoreboard
+        id: publish
         working-directory: cloud-data
         run: bash ../app/scripts/publish-football-feeds.sh
       - name: Keep scoreboard evidence even on publish conflict
@@ -1171,6 +1182,7 @@ jobs:
         if: ${{ !env.DIGEST_DATE && !env.DIGEST_VERSION }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          WEEKLY_SCORECARD: ${{ needs.scoreboard.outputs.weekly_scorecard }}
           SPORTTERY_STATUS: ${{ needs.sporttery.result }}
           SPORTTERY_PUBLISH_STATUS: ${{ needs.sporttery.outputs.publish_status }}
           STATS_APIF_STATUS: ${{ needs.apis.outputs.stats_apif_status }}
