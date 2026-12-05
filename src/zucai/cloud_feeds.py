@@ -1515,6 +1515,7 @@ def main():
     status_collection = None
     if args.command in {"sync", "apis"}:
         from zucai.jc_candidate_queue import resolve_pending
+        from zucai.national_match_links import link_late_national_sales
         from zucai.source_result_reconcile import reconcile_source_results
         from zucai.source_results_audit import audit_source_results
 
@@ -1523,6 +1524,7 @@ def main():
         from zucai.cross_day_decisions import apply_decisions
 
         apply_decisions(target)
+        national_matches = link_late_national_sales(target, checked_at)
         resolved = resolve_pending(target, args.run_id, recorded=datetime.now(UTC))
         if resolved:
             LOG.info("本次按既有获批证据自动出队 %d 条竞彩待核队名", resolved)
@@ -1533,6 +1535,8 @@ def main():
         if owner in collection:
             collection[owner]["result_source_links"] = links
             collection[owner]["source_results_audit"] = audit
+            if national_matches is not None:
+                collection[owner]["national_matches"] = national_matches
         for result in collection.values():
             result.update(run_id=args.run_id, observed_utc=datetime.now(UTC).isoformat())
         previous = {

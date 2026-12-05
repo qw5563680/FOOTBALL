@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from zucai.db import session_scope
 from zucai.models import Team
+from zucai.national_team_scope import RENAMED_NATIONAL_PREFIX, jc_national_competitions
 from zucai.sources.base import _atomic_write
 from zucai.sources.football_data import CONFIG_ROOT, read_json
 from zucai.sources.teams import normalize_team, upsert_team
@@ -77,7 +78,17 @@ def resolve_teams(session, game, captured, *, aliases=None, candidates=None):
             }
             if len(owners) > 1:
                 raise ValueError(f"竞彩规范队名存在多个既有身份：{canonical}")
-        team = upsert_team(session, canonical if canonical is not None else raw_name, "jc")
+        lookup = canonical if canonical is not None else raw_name
+        normalized = normalize_team(lookup).casefold()
+        for present in known:
+            if (
+                any(label.startswith(RENAMED_NATIONAL_PREFIX) for label in present.aliases)
+                and normalized
+                in {normalize_team(label).casefold() for label in (present.name, *present.aliases)}
+                and (game.league not in jc_national_competitions() or lookup != present.name)
+            ):
+                raise ValueError("竞彩队名或赛事与已定名的成年男子国家队不符")
+        team = upsert_team(session, lookup, "jc")
         if canonical is None and candidates is not None and team.id not in existing:
             candidates.append(
                 dict(

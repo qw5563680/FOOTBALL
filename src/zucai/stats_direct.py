@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from zucai.league_registry import provider_config
 from zucai.models import Match, Team
+from zucai.national_team_scope import RENAMED_NATIONAL_PREFIX, classified_senior_leagues
 from zucai.sources.apif_stats import instant
 from zucai.stats_link import provider_season
 
@@ -67,6 +68,11 @@ class _ProviderTeams:
         ]
         if name.startswith("apif:team:"):
             scoped.append((name, name.removeprefix("apif:team:")))
+        scoped.extend(
+            (token, token.removeprefix(RENAMED_NATIONAL_PREFIX))
+            for token in aliases
+            if token.startswith(RENAMED_NATIONAL_PREFIX) and league in classified_senior_leagues()
+        )
         values = {
             int(key)
             for token, key in scoped
