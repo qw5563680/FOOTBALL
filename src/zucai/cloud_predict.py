@@ -1248,6 +1248,7 @@ def _goal_pricing_technical_source(archive, run, directory, *, restore):
     from zucai.predict.goal_pricing.technical import TechnicalRestoreError
     from zucai.publication_history import git_read
     from zucai.stats_archive import ROWS_MANIFEST
+    from zucai.stats_failures import SCOPED_AUDIT
 
     commit = run.get("feed_snapshot", {}).get("commit")
     manifest_sha = None
@@ -1268,6 +1269,7 @@ def _goal_pricing_technical_source(archive, run, directory, *, restore):
                 ROWS_MANIFEST,
                 "state/audit/stats_ingest_audit.csv",
                 "state/audit/injuries_ingest_audit.csv",
+                SCOPED_AUDIT,
             ):
                 if key in files:
                     raw = git_read(archive, "show", f"{commit}:{key}")

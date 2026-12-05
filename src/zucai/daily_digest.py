@@ -75,7 +75,7 @@ from zucai.scoreboard.score import (
 from zucai.sfc_digest import published_reports
 from zucai.sfc_digest import section as sfc_section
 from zucai.sources.base import _atomic_write
-from zucai.stats_failures import REASON_CODES
+from zucai.stats_failures import REASON_CODES, reason_label
 from zucai.stats_progress import progress_line
 from zucai.stats_schedule import daily_summary_lines
 from zucai.upset_review import sfc_known_outcomes, sfc_prematch_rows
@@ -591,7 +591,7 @@ def _stats_collection_warnings(collection, report, *, run_id, at, tail=None):
             reasons = [code for code in reasons if code not in reported]
             if not reasons:
                 continue
-        reason = "、".join(reasons) or "COLLECTION_FAILED"
+        reason = "、".join(map(reason_label, reasons)) or "COLLECTION_FAILED"
         lines.append(f"技术统计采集：{label} {status}（{reason}）。")
     return lines
 
