@@ -18,6 +18,7 @@ from zucai.stats_archive import (
     row_snapshot,
     validate_stats_manifest,
 )
+from zucai.stats_failures import SCOPED_AUDIT
 from zucai.stats_release import ReleaseStore, sha256
 from zucai.stats_rows import restore_rows
 
@@ -75,7 +76,7 @@ def _read_manifest(path, expected=None):
     return raw, digest, block
 
 
-def _restored_counts(path, block, *, verify_snapshot=False):
+def _restored_counts(path, block, *, verify_snapshot=False, scoped_snapshot=None):
     _static_database(path)
     uri = path.resolve(strict=True).as_uri() + "?mode=ro&immutable=1"
     expected = {table: block["counts"].get(table, 0) for table in ROW_TABLES}
@@ -85,7 +86,7 @@ def _restored_counts(path, block, *, verify_snapshot=False):
         }
         if actual != expected:
             raise ValueError("技术行恢复后各表行数与清单不符")
-        snapshot = block.get("snapshot")
+        snapshot = scoped_snapshot if scoped_snapshot is not None else block.get("snapshot")
         if (
             verify_snapshot
             and snapshot is not None
@@ -123,9 +124,10 @@ def restore_technical_database(
 ):
     """Restore pinned shards into a new DB in the caller's private working directory."""
     source, destination = Path(source_db), Path(dest_db)
+    manifest_path = Path(manifest_path)
     if destination.exists() or destination.is_symlink():
         raise FileExistsError(destination)
-    raw, manifest_sha, block = _read_manifest(Path(manifest_path), expected_manifest_sha256)
+    raw, manifest_sha, block = _read_manifest(manifest_path, expected_manifest_sha256)
     try:
         _static_database(source)
         shutil.copyfile(source, destination)
@@ -134,6 +136,8 @@ def restore_technical_database(
             raise ValueError("进球定价后台训练库与正式冻结记录不符")
         if release is None:
             release = ReleaseStore()
+        scoped_snapshot = {}
+        scoped_audit = manifest_path.parent / "audit" / Path(SCOPED_AUDIT).name
         with TemporaryDirectory(prefix="goal-pricing-manifest-", dir=destination.parent) as temp:
             pinned = Path(temp) / "stats_rows_manifest.json"
             pinned.write_bytes(raw)
@@ -142,15 +146,15 @@ def restore_technical_database(
                 pinned,
                 release=_ReleaseReader(release, manifest_sha),
                 shard_cache=shard_cache,
+                scoped_audit=scoped_audit,
+                scoped_snapshot=scoped_snapshot,
             )
         rows = _restored_counts(destination, block)
         (destination.parent / ROWS_MANIFEST).write_bytes(raw)
-        (destination.parent / _PROOF).write_bytes(
-            (
-                json.dumps({"database_sha256": original_sha, "manifest_sha256": manifest_sha})
-                + "\n"
-            ).encode()
-        )
+        proof = {"database_sha256": original_sha, "manifest_sha256": manifest_sha}
+        if scoped_snapshot:
+            proof["scoped_snapshot"] = scoped_snapshot
+        (destination.parent / _PROOF).write_bytes((json.dumps(proof) + "\n").encode())
         return TechnicalInputs(original_sha, manifest_sha, rows)
     except TechnicalRestoreError:
         destination.unlink(missing_ok=True)
@@ -172,6 +176,8 @@ def read_technical_inputs(database):
     database = Path(database)
     try:
         proof = json.loads((database.parent / _PROOF).read_bytes())
+        has_scoped_snapshot = "scoped_snapshot" in proof
+        scoped_snapshot = proof.pop("scoped_snapshot", None)
         if proof.keys() != {"database_sha256", "manifest_sha256"} or not all(
             isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)
             for digest in proof.values()
@@ -180,7 +186,16 @@ def read_technical_inputs(database):
         _, manifest_sha, block = _read_manifest(
             database.parent / ROWS_MANIFEST, proof["manifest_sha256"]
         )
-        counts = _restored_counts(database, block, verify_snapshot=True)
+        snapshot_tables = block.get("snapshot", {}).get("counts", ROW_TABLES)
+        if has_scoped_snapshot and (
+            not isinstance(scoped_snapshot, dict)
+            or scoped_snapshot.get("counts")
+            != {table: block["counts"].get(table, 0) for table in snapshot_tables}
+        ):
+            raise ValueError("并队后技术行复算快照不完整")
+        counts = _restored_counts(
+            database, block, verify_snapshot=True, scoped_snapshot=scoped_snapshot
+        )
         return TechnicalInputs(proof["database_sha256"], manifest_sha, counts)
     except TechnicalRestoreError:
         raise
