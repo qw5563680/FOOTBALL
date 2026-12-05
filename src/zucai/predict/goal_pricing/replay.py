@@ -333,12 +333,20 @@ def main():
     parser.add_argument("--selection-end", default=HOLDOUT_START)
     parser.add_argument("--holdout-start", default=HOLDOUT_START)
     parser.add_argument("--params-file", type=Path)
+    parser.add_argument("--candidate", choices=("t157",), help="离线比较 T157 两个候选")
     parser.add_argument("--fixture", action="store_true", help="只验证小型离线夹具，产出标记为合成")
     args = vars(parser.parse_args())
     logging.basicConfig(level=logging.INFO)
     database = args.pop("db")
     out = args.pop("out")
-    run(database, out, **args)
+    if args.pop("candidate") == "t157":
+        from zucai.predict.goal_pricing.t157_replay import run as run_t157
+
+        if args.pop("params_file") is not None:
+            parser.error("T157 沿用正式模型已冻结参数，不接受 --params-file")
+        run_t157(database, out, **args)
+    else:
+        run(database, out, **args)
 
 
 if __name__ == "__main__":
