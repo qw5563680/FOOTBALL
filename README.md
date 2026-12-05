@@ -127,6 +127,7 @@ T148 比较同一场比赛有无缺阵人数时的概率：`PYTHONHASHSEED=0 OPE
 使用 `zucai stats restore-people --db <已恢复的普通库> --archive <归档副本> --shard-cache <本地分片目录>`
 核验并恢复球队资料。技术补采的教练核对报告可离线运行
 `python -m zucai.stats_people_report --db <已恢复技术库> --audit <state/audit/stats_ingest_audit.csv> --as-of <UTC截点>`。
+复核历史截点时，加 `--aliases <同版本的 API-Football 批准表>` 可固定球队归属依据。
 
 ### 正式模型指针（T149）
 

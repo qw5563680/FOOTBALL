@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from zucai.models import Match, MatchLineup
 from zucai.sources.apif_stats import instant
 from zucai.stats_client import PEOPLE_ENDPOINTS
+from zucai.stats_people_identity import REASONS, PeopleIdentity
 from zucai.stats_people_store import people_as_of
 from zucai.stats_storage import read_audit
 
@@ -98,12 +99,14 @@ def _active_tenures(tenures, cutoff):
     return active
 
 
-def compare(session, audit, as_of):
+def compare(session, audit, as_of, *, aliases_path=None):
     """Count the observed coverage and provider identifiers at a fixed UTC cutoff."""
     cutoff = instant(as_of)
     receipts = _latest_receipts(audit, cutoff)
     lineups = _lineup_coaches(session, cutoff)
-    active = _active_tenures(people_as_of(session, cutoff, endpoint="coachs"), cutoff)
+    identity = PeopleIdentity(session, aliases_path=aliases_path)
+    people = people_as_of(session, cutoff, identity=identity)
+    active = _active_tenures(people["coach_tenures"], cutoff)
     observed_coaches = {
         team
         for (team, endpoint), row in receipts.items()
@@ -130,6 +133,14 @@ def compare(session, audit, as_of):
         for (_, endpoint), row in receipts.items()
         if endpoint == "transfers" and json.loads(row["detail"])["national"] is False
     ]
+    unresolved = 0
+    reasons = Counter()
+    for table, records in people.items():
+        prefixes = ("from_", "to_") if table == "player_transfers" else ("",)
+        for row in records:
+            codes = {row[f"{prefix}team_resolution_code"] for prefix in prefixes} - {None}
+            unresolved += bool(codes)
+            reasons.update(codes)
     return {
         "as_of_utc": cutoff.isoformat(),
         "coaches_with_lineup": dict(matches),
@@ -138,6 +149,15 @@ def compare(session, audit, as_of):
         "clubs_with_empty_transfers": sum(
             (row["outcome"] == "empty") for row in club_transfer_observations
         ),
+        "identity_approvals": identity.provenance,
+        "unresolved_current_team_ids": {
+            "label": "解析不出当前行号的记录数",
+            "records": unresolved,
+            "by_reason": {
+                code: {"count": count, "label": REASONS[code]}
+                for code, count in sorted(reasons.items())
+            },
+        },
     }
 
 
@@ -146,6 +166,7 @@ def main(argv=None):
     parser.add_argument("--db", required=True, type=Path)
     parser.add_argument("--audit", required=True, type=Path)
     parser.add_argument("--as-of", required=True)
+    parser.add_argument("--aliases", type=Path, help="与恢复库同版本的 API-Football 批准表")
     args = parser.parse_args(argv)
     if not args.audit.is_file():
         parser.error("技术数据审计文件不存在")
@@ -153,7 +174,7 @@ def main(argv=None):
     engine = create_engine("sqlite+pysqlite://", creator=lambda: sqlite3.connect(uri, uri=True))
     try:
         with Session(engine) as session:
-            report = compare(session, read_audit(args.audit), args.as_of)
+            report = compare(session, read_audit(args.audit), args.as_of, aliases_path=args.aliases)
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
     finally:
         engine.dispose()
