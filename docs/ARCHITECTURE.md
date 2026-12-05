@@ -8,7 +8,7 @@
 主客反向、多候选、已占用关系留待核，不按比分选一场；再次执行仍检查这些关系以及后来出现的竞彩行。
 临时球队已有技术数据或身份快照外键引用时保守阻断，须专项核对，不能只改比赛表留下不一致的附件。
 身份审计在 `state/audit/apif_scoped_identity_merges.csv`，关联审计沿用 `jc_relink.csv`，失败恢复审计并回滚数据库。
-线上入口：Actions 手动触发 `operation=reconcile` 且 `leagues` 非空时运行 `cloud_feeds scoped-reconcile`（恢复→合并→导出→发布）；
+线上入口：Actions 手动触发 `operation=reconcile` 且 `leagues` 非空时运行 `cloud_feeds scoped-reconcile`（恢复→合并→试恢复技术分片→导出→发布）；
 清单只记 `operation/status/run_id/leagues/各计数`，明细留在上述两个审计 CSV，且该记录不进入每日状态，不替换原有各来源记录。
 规范身份创建的线上入口同型：`operation=reconcile` 且 `options={"canonical_approvals": true}` 时运行 `cloud_feeds canonical-apply`，
 读取 `data/identity_reviews/t68-canonical-approvals.json`（空清单为安全空操作）；清单只记 `operation/status/run_id/created/already_applied/decisions`，
@@ -767,6 +767,16 @@ Actions 保留 raw/state/stats_assets 90 天，整个工作流共用 `write-foot
 并以恢复后快照核实后台复算库的内容。发布前使用同一并队规则核对历史行，新分片写入核准后的队号，
 清单留用到的赛事、旧新行号、审计及批准链接。既有 fd 身份重定向仍按自己的批准清单处理。
 
+### T154 球队身份变更的发布前试恢复
+
+手动 `reconcile`（含 APIF、FDORG 和竞彩存量身份校正）、`scoped-reconcile`、`canonical-apply`
+完成本地变更后、导出 feeds 之前，把改后的库复制到临时目录。用本班恢复的技术清单、刚写好的并队审计和
+每日技术采集共用的 `restore_rows` 试恢复所有分片。只读取本项目 GitHub Release，沿用现有下载缓存和请求预算。
+试恢复通过后才导出改后的原库。失败时作业报错，摘要写「并队以后技术数据存档恢复不了，本次没有生效」，
+按分片列出已核实的旧球队行号、当前球队行号和受影响技术行数。无法读取或核验的分片标明明细未核实。
+普通并队或竞彩定名导致的旧技术行号冲突会挡住发布，只有 T153 已支持的按赛事并队可以依批准和审计换行号。
+`relink-jc`、`relink-fdorg` 只补比赛关联，日常 FD 技术采集在恢复技术行后同步校正球队关联，继续沿用各自入口。
+
 
 ### T139 近期采集和每日链结束后续采
 
@@ -1276,7 +1286,8 @@ APIF 两张拒绝/疑似重复表选择**汇总表去重**方案：按
 
 ### 存量同源身份合并（T23 第 8 项 / T29）
 
-`cloud_feeds reconcile` 是独立的手动 Actions 操作，不接收来源/联赛/年份选择，不访问网络或注入 key。
+`cloud_feeds reconcile` 是独立的手动 Actions 操作，不接收来源/联赛/年份选择，不访问体育接口或注入体育数据 key；
+只在试恢复时读取本项目 GitHub Release。
 `apif_reconcile` 遍历 `apif:team:<正整数>` 和 `fdorg:team:<正整数>` 临时行及其有比赛的每个联赛。
 T29 的合并授权只来自各自正式文件 api_football.json / football_data_org.json 中的 active 别名：
 同一来源数字 ID 在任意联赛为 `auto_verified/approved`，便对它在所有联赛的存量历史生效，

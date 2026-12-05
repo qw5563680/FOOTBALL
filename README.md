@@ -317,9 +317,9 @@ python -m zucai.cloud_feeds backfill --archive ../cloud-data --run-id cups-el-ec
 python -m zucai.cloud_feeds probe --probe-kind stats --archive ../cloud-data --run-id stats-1 --source apif --leagues 3,848 --seasons 2024 --per-scope 2  # 仅审查者在 Actions 探测技术数据，不入库
 python -m zucai.cloud_feeds backfill --relink-fdorg --archive ../cloud-data --run-id fd-links-1  # 仅审查者在 Actions 手动补链，不联网
 python -m zucai.cloud_feeds backfill --relink-jc --archive ../cloud-data --run-id jc-links-1  # 仅审查者在 Actions 手动补 API 先到、竞彩后到的链接，不联网
-python -m zucai.cloud_feeds reconcile --archive ../cloud-data --run-id identity-merge-1  # 审查者在 Actions 校正已核验的 APIF/FDORG 与显式批准的竞彩身份，不联网
-python -m zucai.cloud_feeds scoped-reconcile --archive ../cloud-data --run-id scoped-merge-1 --leagues 307,1  # 仅审查者在 Actions：按已核验 import 路线代码做范围身份合并，不联网；Actions 手动触发时 operation=reconcile 且 leagues 非空即此路径，为空走旧全量合并
-python -m zucai.cloud_feeds canonical-apply --archive ../cloud-data --run-id canonical-1  # 仅审查者在 Actions：读取 data/identity_reviews/t68-canonical-approvals.json 的已批准决定，恢复后执行规范身份创建、导出、发布，不联网；Actions 手动触发时 operation=reconcile 且 options={"canonical_approvals":true} 即此路径；决定清单为空时不做任何修改
+python -m zucai.cloud_feeds reconcile --archive ../cloud-data --run-id identity-merge-1  # 审查者在 Actions 校正已核验的 APIF/FDORG 与显式批准的竞彩身份，不请求体育接口
+python -m zucai.cloud_feeds scoped-reconcile --archive ../cloud-data --run-id scoped-merge-1 --leagues 307,1  # 仅审查者在 Actions：按已核验 import 路线代码做范围身份合并；Actions 手动触发时 operation=reconcile 且 leagues 非空即此路径，为空走旧全量合并
+python -m zucai.cloud_feeds canonical-apply --archive ../cloud-data --run-id canonical-1  # 仅审查者在 Actions：读取 data/identity_reviews/t68-canonical-approvals.json 的已批准决定，执行后通过试恢复才导出及发布；Actions 手动触发时 operation=reconcile 且 options={"canonical_approvals":true} 即此路径；决定清单为空时不做任何修改
 python -m zucai.cloud_feeds identity-evidence --archive ../cloud-data --run-id evidence-1 --leagues 307,98  # 仅审查者在 Actions：离线生成开启证据（当季/近 30 天重放、风险清单、导出后再恢复）并同次运行开启检查，不联网；Actions 手动触发时 operation=reconcile 且 options={"identity_evidence":true} 即此路径；请求的每个赛事都进入开启检查，证据未能生成的部分列为缺项并写明原因；大体积中间产物留在临时目录，数据分支只新增检查结论 register.json、各赛事 index.json 与不超过 64 KB 的小文档（单赛事单次 ≤ 1 MB，超出即报错）；可用 `--cutoff` 指定检查截止时刻
 python -m zucai.cloud_feeds market-sample --archive ../cloud-data --match jc:123456 [--out reports/market-sample.md]  # 只读：输出一场比赛的市场参考完整出处页（每家运营商每条快照、来源报价时间、首次采集/预测采用标记、球队模型与市场概率并排、必发各字段状态）；默认打印到标准输出，--out 写入文件（不超过 200 KB）
 zucai aliases proposals --provider apif --leagues 3,848,292,119,188,244,169 --archive ../cloud-data --out docs/aliases/2026-11-03-apif-proposed.md
@@ -718,7 +718,8 @@ T30 的 `probe_kind=stats` 只在手动 Actions 中探测逐场技术统计、�
   `collection.jc`、步骤摘要及 `state/audit/jc_relink.csv` 保存补链数、已链接数、跳过原因和逐对清单。
   后续 API 入库对同样的唯一后到竞彩记 `linked_late_jc`，竞彩赛果优先；联合训练仅排除已核验链接的 API 行，未链接重叠仍拒绝。
 - `operation=reconcile`：仅手动运行 APIF/FDORG 存量身份合并及显式批准的竞彩比赛身份校正，不触发采集、预测或记分板；
-  复用写回锁，保持竞彩水位，归档恢复及冻结预测哈希校验后发布。
+  复用写回锁，保持竞彩水位。普通并队、按赛事并队和竞彩定名都先在临时副本试恢复现有技术分片，再校验并发布归档。
+  此步骤只读取本项目 GitHub Release。恢复不了时数据分支保持原样，摘要会列出未能恢复的明细。
 - `operation=backfill`：**一次性历史回填，不定时**。只在 `apis` 托管机运行（60 分钟上限），
   `sporttery` 与 `predict` 跳过；沿用写回锁和发布脚本。
   `source=fd`（默认）保持国内历史回填；`source=fdorg` 默认欧冠 CL 2023 至当季；
