@@ -25,7 +25,7 @@ from zucai.stats_direct import (
     technical_competitions,
 )
 from zucai.stats_direct import technical_season as _technical_season
-from zucai.stats_failures import REASON_CODES
+from zucai.stats_failures import REASON_CODES, reason_label
 from zucai.stats_link import CALENDAR_LEAGUES, provider_season
 from zucai.stats_match_identity import matches_provider_fixture, verified_match_groups
 from zucai.stats_scope import (
@@ -48,7 +48,10 @@ def _daily_reason_text(record):
     if not isinstance(codes, list):
         return ""
     return "、".join(
-        dict.fromkeys(code for code in codes if isinstance(code, str) and code in REASON_CODES)
+        reason_label(code)
+        for code in dict.fromkeys(
+            code for code in codes if isinstance(code, str) and code in REASON_CODES
+        )
     )
 
 

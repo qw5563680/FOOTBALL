@@ -656,6 +656,7 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             RECEIPT_FILE,
             "state/audit/apif_results_crosscheck.csv",
             "state/audit/apif_identity_guard.csv",
+            "state/audit/apif_scoped_identity_merges.csv",
             "state/audit/fdorg_identity_guard.csv",
             "state/audit/jc_catalog.csv",
             "state/audit/jc_skipped.csv",

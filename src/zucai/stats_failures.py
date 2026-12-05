@@ -13,9 +13,23 @@ from zucai.stats_client import StatsStopped
 from zucai.stats_release import ReleaseHttpError
 
 LOG = logging.getLogger(__name__)
+SCOPED_AUDIT = "state/audit/apif_scoped_identity_merges.csv"
+SCOPED_IDENTITY_REDIRECT_REQUIRED = "SCOPED_IDENTITY_REDIRECT_REQUIRED"
+_REASON_LABELS = {SCOPED_IDENTITY_REDIRECT_REQUIRED: "并队后技术数据存档未跟上"}
+
+
+class ScopedIdentityRedirectError(ValueError):
+    """A stale technical team ID lacks a fully verified scoped merge."""
+
+
+def reason_label(code):
+    return _REASON_LABELS.get(code, code)
+
+
 REASON_CODES = frozenset(
     {
         "RESTORE_ROWS_FAILED",
+        SCOPED_IDENTITY_REDIRECT_REQUIRED,
         "FD_RAW_INVALID",
         "FD_RAW_MISSING_COLUMNS",
         "FD_RAW_UNAVAILABLE",
@@ -93,6 +107,8 @@ def reason_code(exc, stage="collection"):
     archive_upload, archive_validation and collection. A declared archive/restore
     stage remains distinguishable even if its underlying exception is a transport error.
     """
+    if isinstance(exc, ScopedIdentityRedirectError):
+        return SCOPED_IDENTITY_REDIRECT_REQUIRED
     if stage in _STAGE_CODES:
         return _STAGE_CODES[stage]
     if stage in {"fd", "fd_raw"}:

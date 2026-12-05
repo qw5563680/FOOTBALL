@@ -185,9 +185,10 @@ def test_mixed_official_archive_preserves_scores_and_splits_all_four_markets(
             assert block["n"] == count
             assert block["model_log_loss"] == pytest.approx(_mean_loss(*probabilities))
     markdown = (board / "scoreboard.md").read_text()
-    for title in ("旧模型，到 11 月 1 日止", "新模型，自 11 月 3 日起"):
+    for title in ("旧模型，到 11 月 1 日 21:00 止", "新模型，自 11 月 3 日 02:00 起"):
         assert title in markdown.split("## 概率质量")[1].split("## 比分、总进球、半全场")[0]
         assert title in markdown.split("## 比分、总进球、半全场")[1].split("## 虚拟账户")[0]
+        assert title in markdown.split("## 14 场胜负彩诊断")[1]
     assert f"| 总计 | 1 | 0 | {_mean_loss(0.55):.4f}" in markdown
     assert "| 总计 | 比分 | 5 |" not in markdown
 
@@ -302,7 +303,10 @@ def test_formal_context_on_new_and_old_fallback_forecasts(scoreboard_archive, tm
     weekly = digest_text.split("## 复盘（本周已开球）", 1)[1].split("### 竞彩完整清单逐号核对", 1)[
         0
     ]
-    old_label, new_label = "### 旧模型，到 11 月 3 日止", "### 新模型，自 11 月 3 日起"
+    old_label, new_label = (
+        "### 旧模型，到 11 月 3 日 15:00 止",
+        "### 新模型，自 11 月 3 日 02:00 起",
+    )
     old_week, new_week = weekly.split(old_label, 1)[1].split(new_label, 1)
     for section, actual_probability in ((old_week, 1.0), (new_week, 0.55)):
         assert "已结 1 场、猜对 1 场、猜错 0 场、待核对 0 场。" in section
@@ -311,6 +315,8 @@ def test_formal_context_on_new_and_old_fallback_forecasts(scoreboard_archive, tm
     assert "- 比分 5 场" in old_week and "- 总进球 5 场" in old_week
     assert "- 比分 1 场" in new_week and "- 半全场（实验） 1 场" in new_week
     yesterday = digest_text.split("## 昨日结算", 1)[1].split("## 虚拟账户", 1)[0]
+    assert "模拟盈利证据" not in yesterday
+    assert "旧模型纸面账户 · 模拟盈利证据" in digest_text.split("## 虚拟账户", 1)[1]
     old_day, new_day = yesterday.split(old_label, 1)[1].split(new_label, 1)
     assert "当日 LogLoss：0.0000" in old_day and "累计样本：5" in old_day
     assert "昨日无已结算场次" in new_day

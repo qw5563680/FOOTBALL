@@ -84,6 +84,14 @@ def test_new_digest_and_fallback_read_only_the_effective_formal_forecasts(
     assert "0球 " in forecast and "7+球 " in forecast
     assert "竞彩赔率" in forecast and "2.30 / 3.20 / 2.80" in forecast
     assert "市场信息状态" in text and "市场参考榜" in text
+    assert "球队模型" not in text
+    assert "正式模型与市场参考差距最大的方向" in forecast
+    assert "正式模型是否计入" in text
+    headings = ("### 旧模型，到 11 月 3 日 02:00 止", "### 新模型，自 11 月 3 日 02:01 起")
+    assert all(title in text for title in headings)
+    score_archive(archive, as_of=clock + timedelta(seconds=3))
+    score_markdown = (archive / "scoreboard" / "scoreboard.md").read_text()
+    assert all(title in score_markdown for title in headings)
     assert "进攻 / 防守强度\n" in forecast and "进攻 / 防守强度（球队模型）" not in forecast
     assert all(word not in text for word in ("球队＋市场（实验）", "实验模型参考榜", "融合有结果"))
     for account in ("二串一候选", "虚拟账户"):
@@ -123,7 +131,8 @@ def test_new_digest_and_fallback_read_only_the_effective_formal_forecasts(
     assert "正式预测由旧模型出" in "\n".join(text.splitlines()[:10])
     assert "日报里的预测换回旧模型" not in text
     assert "球队＋市场（实验）" in section(text, "今日与明日预测")
-    assert section(text, "虚拟账户").split("\n", 1)[1].strip() == PAPER_PAUSE_NOTICE
+    account = section(text, "虚拟账户")
+    assert PAPER_PAUSE_NOTICE in account and "旧模型纸面账户 · 模拟盈利证据" in account
 
 
 def test_switch_notices_follow_publication_and_expire_on_the_eighth_beijing_day():

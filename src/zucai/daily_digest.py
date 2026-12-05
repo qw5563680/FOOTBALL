@@ -75,7 +75,7 @@ from zucai.scoreboard.score import (
 from zucai.sfc_digest import published_reports
 from zucai.sfc_digest import section as sfc_section
 from zucai.sources.base import _atomic_write
-from zucai.stats_failures import REASON_CODES
+from zucai.stats_failures import REASON_CODES, reason_label
 from zucai.stats_progress import progress_line
 from zucai.stats_schedule import daily_summary_lines
 from zucai.upset_review import sfc_known_outcomes, sfc_prematch_rows
@@ -241,20 +241,23 @@ def _settlement_sections(scored, summary, batches, yesterday, repository, *, for
             )
     else:
         lines.extend(_settlement_group(rows, names, probability, yesterday, repository))
+    if GOAL_PRICING not in periods:
+        lines.extend([_paper_profit_line(summary), ""])
+    return lines
+
+
+def _paper_profit_line(summary, *, old_model=False):
     accounts = (summary or {}).get("accounts", {}).get("1.05", {})
     status = (
         "已达成（原记分板标记）"
         if (summary or {}).get("gates", {}).get("simulated_profit_evidence")
         else "证据不足"
     )
-    lines.extend(
-        [
-            f"- 模拟盈利证据（A / 1.05）：已结 {accounts.get('A', {}).get('settled', '未提供')} "
-            f"/ 500；{status}。样本进度不替代其余门槛，BET 保持禁用。",
-            "",
-        ]
+    label = "旧模型纸面账户 · " if old_model else ""
+    return (
+        f"- {label}模拟盈利证据（A / 1.05）：已结 {accounts.get('A', {}).get('settled', '未提供')} "
+        f"/ 500；{status}。样本进度不替代其余门槛，BET 保持禁用。"
     )
-    return lines
 
 
 def _settlement_group(rows, names, probability, yesterday, repository):
@@ -377,12 +380,18 @@ def _account_sections(ledger, summary, yesterday, repository):
 
 def _paper_sections(ledger, summary, pending, previous, at, repository, *, paused):
     day = _day(at)
+    profit_line = (
+        [_paper_profit_line(summary, old_model=True), ""]
+        if GOAL_PRICING in (summary or {}).get("formal_model_periods", {})
+        else []
+    )
     if not paused:
         return [
             *_account_sections(ledger, summary, day - timedelta(days=1), repository),
+            *profit_line,
             *pending_sections(pending, ledger, previous, at),
         ]
-    lines = ["## 虚拟账户（1.05 档）", "", PAPER_PAUSE_NOTICE, ""]
+    lines = ["## 虚拟账户（1.05 档）", "", PAPER_PAUSE_NOTICE, "", *profit_line]
     tickets = [r for r in ledger if r.get("record_type") == "ticket" and r["threshold"] == "1.05"]
     for ticket in settled_on(tickets, day, as_of=at):
         settlement = ticket["settlement"]
@@ -582,7 +591,7 @@ def _stats_collection_warnings(collection, report, *, run_id, at, tail=None):
             reasons = [code for code in reasons if code not in reported]
             if not reasons:
                 continue
-        reason = "、".join(reasons) or "COLLECTION_FAILED"
+        reason = "、".join(map(reason_label, reasons)) or "COLLECTION_FAILED"
         lines.append(f"技术统计采集：{label} {status}（{reason}）。")
     return lines
 
@@ -870,7 +879,7 @@ def generate(
     from zucai.digest_context import prediction_window
 
     runs = list((manifest or {}).get("runs", {}).values())
-    periods = formal_model_periods(runs, publications, at)
+    periods = formal_model_periods(runs, publications, at, with_times=True)
 
     summary = _published_score_view(archive, summary, scored, forecast_rows, runs, periods, at)
     window = prediction_window(current_batches, at, catalog)

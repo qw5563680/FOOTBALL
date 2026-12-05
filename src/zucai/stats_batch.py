@@ -242,6 +242,7 @@ def collect_batch(
 
             source.batch_preflight = tail_checkpoint
         stopped = None
+        restored_scoped_snapshot = {}
         complete_xg = set()
         injuries = []
         prior_ingested = 0
@@ -689,7 +690,13 @@ def collect_batch(
                 prior_ingested = ingested_injuries()
             stage = "restore_rows"
             if original.get("technical_data", {}).get("version") in (2, 3):
-                restore_rows(staged, archive, release=release, shard_cache=shard_cache)
+                restore_rows(
+                    staged,
+                    archive,
+                    release=release,
+                    shard_cache=shard_cache,
+                    scoped_snapshot=restored_scoped_snapshot,
+                )
             if xg_leagues:
                 complete_xg = _complete_xg(staged)
                 # Reopen old `ok` statistics before queue ordering, so missing
@@ -806,6 +813,7 @@ def collect_batch(
                 or report.get("reused_files", 0)
                 or report["context_updates"]
                 or report["identity"]["merged_teams"]
+                or restored_scoped_snapshot
                 or previous is None
             ):
                 stage = "archive_upload"
@@ -822,7 +830,7 @@ def collect_batch(
                     or report["context_updates"]
                     or report["identity"]["merged_teams"]
                 )
-                if match_or_fd or previous is None:
+                if match_or_fd or restored_scoped_snapshot or previous is None:
                     publish_rows(
                         staged,
                         assets,

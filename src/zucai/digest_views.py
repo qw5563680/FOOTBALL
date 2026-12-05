@@ -92,7 +92,7 @@ def _fusion_cell(row):
     return text, changed
 
 
-def _market_gap_line(rows):
+def _market_gap_line(rows, *, model_label="球队模型"):
     """One sentence stating the direction and size of the largest model-vs-market gap."""
     gaps = []
     for row in rows:
@@ -105,9 +105,10 @@ def _market_gap_line(rows):
     if not gaps:
         return []
     difference, label, signed = max(gaps)
-    side = "球队模型" if signed > 0 else "市场参考"
+    side = model_label if signed > 0 else "市场参考"
     return [
-        f"球队模型与市场参考差距最大的方向：{label}，{side}高 {difference * 100:.1f} 个百分点。",
+        f"{model_label}与市场参考差距最大的方向：{label}，"
+        f"{side}高 {difference * 100:.1f} 个百分点。",
         "",
     ]
 
@@ -453,7 +454,13 @@ def _goal_table(rows, batch, frozen_rows, checked_at):
             ]
         )
         lines.append("| " + " | ".join(cells) + " |")
-    lines.extend(["", *strength_lines(rows, goal_pricing=True), *_market_gap_line(rows)])
+    lines.extend(
+        [
+            "",
+            *strength_lines(rows, goal_pricing=True),
+            *_market_gap_line(rows, model_label="正式模型"),
+        ]
+    )
     if note := prior_footnote(rows):
         lines.extend([_text(note), ""])
     return lines

@@ -16,6 +16,7 @@ from zucai.sources.base import _atomic_write
 from zucai.stats_direct import DirectArchiveIdentity, direct_row_season
 from zucai.stats_release import validate_name, validate_tag
 from zucai.stats_schema import STATS_COLUMNS, STATS_MODELS
+from zucai.stats_scoped_identity import validate_scoped_redirects
 
 LEGACY_ROW_TABLES = ("match_stats", "match_events", "match_lineups")
 ROW_TABLES = (*LEGACY_ROW_TABLES, "match_injuries")
@@ -31,7 +32,7 @@ def manifest_columns(block):
     }
 
 
-def row_snapshot(db, tables=ROW_TABLES):
+def row_snapshot(db, tables=ROW_TABLES, *, original_teams=None):
     result = {"counts": {}, "max_ids": {}, "sha256": {}}
     present = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     for table in tables:
@@ -42,11 +43,17 @@ def row_snapshot(db, tables=ROW_TABLES):
             if table in present
             else ()
         )
-        for row in values:
+        old_teams = (original_teams or {}).get(table, {})
+        id_pos = STATS_COLUMNS[table].index("id")
+        team_pos = STATS_COLUMNS[table].index("team_id") if old_teams else None
+        for sql_row in values:
+            row = list(sql_row)
+            if team_pos is not None and row[id_pos] in old_teams:
+                row[team_pos] = old_teams[row[id_pos]]
             digest.update(
-                (json.dumps(list(row), ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+                (json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
             )
-            count, last = count + 1, row[STATS_COLUMNS[table].index("id")]
+            count, last = count + 1, row[id_pos]
         result["counts"][table], result["max_ids"][table] = count, last
         result["sha256"][table] = digest.hexdigest()
     return result
@@ -342,6 +349,7 @@ def validate_stats_manifest(meta):
         if asset.get("relative_path") != expected or expected in paths or asset["size"] == 0:
             raise ValueError("伤停回执路径、大小或重复描述无效")
         paths.add(expected)
+    validate_scoped_redirects(block.get("scoped_identity_redirects", []))
     for asset in block["raw_archives"]:
         validate_asset(asset)
         if "checksum_asset" in asset:

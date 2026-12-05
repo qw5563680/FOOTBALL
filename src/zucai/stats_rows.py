@@ -24,6 +24,7 @@ from zucai.stats_archive import (
     write_rows_manifest,
 )
 from zucai.stats_direct import direct_row_season
+from zucai.stats_failures import SCOPED_AUDIT
 from zucai.stats_identity import approved_fd_merges
 from zucai.stats_release import (
     sha256,
@@ -33,9 +34,11 @@ from zucai.stats_release import (
     validate_tag,
 )
 from zucai.stats_schema import STATS_COLUMNS
+from zucai.stats_scoped_identity import ScopedRedirects
 
 
 def _manifest(database, archive):
+    document, path = {}, None
     if archive is None:
         block = read_rows_manifest(database)
     else:
@@ -49,7 +52,7 @@ def _manifest(database, archive):
     if block.get("version") not in (2, 3):
         raise ValueError("restore-rows 需要 technical_data version 2/3 外部分片清单")
     validate_stats_manifest({"technical_data": block, "files": {INDEX_FILE: ""}})
-    return block
+    return block, path, document.get("files")
 
 
 def _fd_seasons(database):
@@ -211,7 +214,7 @@ def _identity_redirects(db, previous):
     return result
 
 
-def _apply(db, prepared, database, *, verify_only=False, redirects=None):
+def _apply(db, prepared, database, *, scoped, verify_only=False, redirects=None):
     inserted = dict.fromkeys(ROW_TABLES, 0)
     fd_seasons, cache, seen = _fd_seasons(database), {}, set()
     redirects = redirects or {}
@@ -230,16 +233,17 @@ def _apply(db, prepared, database, *, verify_only=False, redirects=None):
                     shard["provider_season"],
                 ):
                     raise ValueError("技术数据分片联赛、供应商赛季或身份校验失败")
+                team_column = columns.index("team_id")
+                if verify_only and row[team_column] in redirects:
+                    # Keep the existing FD publication authorization, including its technical rows.
+                    row[team_column] = redirects[row[team_column]]
+                elif revised := scoped.team_for(table, dict(zip(columns, row, strict=True))):
+                    row[team_column] = revised
                 existing = db.execute(
                     f"SELECT {','.join(columns)} FROM {table} WHERE id=?", (row_id,)
                 ).fetchone()
                 if existing is not None:
                     expected = row.copy()
-                    if verify_only:
-                        team_column = columns.index("team_id")
-                        expected[team_column] = redirects.get(
-                            expected[team_column], expected[team_column]
-                        )
                     if verify_only and table == "match_injuries":
                         last = columns.index("last_captured_utc")
                         if existing[last] >= expected[last]:
@@ -260,14 +264,32 @@ def _apply(db, prepared, database, *, verify_only=False, redirects=None):
     return inserted
 
 
-def restore_rows(database, archive=None, *, release, tag=None, shard_cache=None):
+def restore_rows(
+    database,
+    archive=None,
+    *,
+    release,
+    tag=None,
+    shard_cache=None,
+    scoped_audit=None,
+    scoped_snapshot=None,
+):
     """Hash/decompress every requested asset before staging a fully validated DB replacement."""
     database = Path(database)
     if not database.is_file():
         raise ValueError("restore-rows 需要已有 feeds 数据库")
     if tag is not None:
         validate_tag(tag)
-    block = _manifest(database, archive)
+    block, feed_path, files = _manifest(database, archive)
+    audit_sha = None
+    if isinstance(files, dict) and feed_path is not None:
+        if SCOPED_AUDIT in files:
+            audit_sha = files[SCOPED_AUDIT]
+            scoped_audit = feed_path.parent / SCOPED_AUDIT
+        else:
+            # A stale copied audit cannot authorize anything in a different feed edition.
+            scoped_audit = False
+    transformed = None
     with TemporaryDirectory(prefix="stats-restore-", dir=database.parent) as temporary:
         directory = Path(temporary)
         prepared = _download_shards(block, directory, release, tag, shard_cache=shard_cache)
@@ -286,7 +308,10 @@ def restore_rows(database, archive=None, *, release, tag=None, shard_cache=None)
         with sqlite3.connect(staged) as db:
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("BEGIN IMMEDIATE")
-            result = _apply(db, prepared, database)
+            scoped = ScopedRedirects(
+                db, database, scoped_audit=scoped_audit, audit_sha256=audit_sha
+            )
+            result = _apply(db, prepared, database, scoped=scoped)
             check_stats(db)
             if db.execute("PRAGMA foreign_key_check").fetchone():
                 raise ValueError("技术数据分片外键校验失败")
@@ -298,9 +323,14 @@ def restore_rows(database, archive=None, *, release, tag=None, shard_cache=None)
             if (
                 tag is None
                 and "snapshot" in block
-                and row_snapshot(db, block["snapshot"]["counts"]) != block["snapshot"]
+                and row_snapshot(
+                    db, block["snapshot"]["counts"], original_teams=scoped.original_teams
+                )
+                != block["snapshot"]
             ):
                 raise ValueError("技术数据恢复 snapshot 哈希或版本校验失败")
+            if scoped_snapshot is not None and scoped.original_teams:
+                transformed = row_snapshot(db, block.get("snapshot", {}).get("counts", ROW_TABLES))
             db.commit()
         install_receipts(receipts)
         write_rows_manifest(database, block)
@@ -310,6 +340,8 @@ def restore_rows(database, archive=None, *, release, tag=None, shard_cache=None)
             ).fetchone()
         if any(result.values()) or migrated:
             os.replace(staged, database)
+        if transformed is not None:
+            scoped_snapshot.update(transformed)
     return result
 
 
@@ -335,9 +367,10 @@ def publish_rows(
         db.execute("BEGIN")
         check_stats(db)
         redirects = _identity_redirects(db, previous or {})
+        scoped = ScopedRedirects(db, database)
         if previous and previous.get("row_shards"):
             prepared = _download_shards(previous, Path(temporary), release, shard_cache=shard_cache)
-            _apply(db, prepared, database, verify_only=True, redirects=redirects)
+            _apply(db, prepared, database, scoped=scoped, verify_only=True, redirects=redirects)
         fd_seasons, cache, groups = _fd_seasons(database), {}, {}
         # One ordered pass through each table, writing directly into each scope's compressor.
         with ExitStack() as stack:
@@ -392,6 +425,15 @@ def publish_rows(
         }
         if previous and previous.get("identity_redirects"):
             block["identity_redirects"] = previous["identity_redirects"]
+        scoped_receipts = {
+            row["audit_row_sha256"]: row
+            for row in (previous or {}).get("scoped_identity_redirects", [])
+        }
+        scoped_receipts.update(scoped.receipts)
+        if scoped_receipts:
+            block["scoped_identity_redirects"] = [
+                scoped_receipts[key] for key in sorted(scoped_receipts)
+            ]
         checksum = upload_checksums(release, tag, out, run_id, [*shards, *receipts])
         if checksum is not None:
             block["checksum_asset"] = checksum

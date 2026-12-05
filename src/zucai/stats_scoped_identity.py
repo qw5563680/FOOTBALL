@@ -1,0 +1,242 @@
+"""Rebind frozen APIF rows only for completed and still-approved scoped merges."""
+
+import csv
+import hashlib
+import io
+import json
+import re
+from functools import cached_property
+from pathlib import Path
+
+from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
+from zucai.sources.apif_reconcile import FIELDS
+from zucai.sources.football_data import CONFIG_ROOT
+from zucai.stats_failures import SCOPED_AUDIT, ScopedIdentityRedirectError
+
+ALIASES = CONFIG_ROOT / "team_aliases/api_football.json"
+PROVENANCE_FIELDS = frozenset(
+    {
+        "league",
+        "provider_team_id",
+        "old_team_id",
+        "new_team_id",
+        "canonical",
+        "audit_run_id",
+        "audit_row_sha256",
+        "approval_pr",
+    }
+)
+_ID = re.compile(r"[1-9][0-9]*")
+
+
+def _positive(value):
+    return type(value) is int and value > 0
+
+
+def _sha256(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def validate_scoped_redirects(records):
+    """Persist descriptive receipts independently of the FD authorization list."""
+    if not isinstance(records, list):
+        raise ValueError("按赛事并队的技术分片回执清单无效")
+    seen = set()
+    for row in records:
+        if not isinstance(row, dict) or row.keys() != PROVENANCE_FIELDS:
+            raise ValueError("按赛事并队的技术分片回执字段无效")
+        if (
+            any(
+                not _positive(row[key])
+                for key in ("provider_team_id", "old_team_id", "new_team_id")
+            )
+            or row["old_team_id"] == row["new_team_id"]
+            or any(
+                not isinstance(row[key], str) or not row[key].strip()
+                for key in ("canonical", "league", "audit_run_id", "audit_row_sha256")
+            )
+            or not re.fullmatch(r"[0-9a-f]{64}", row["audit_row_sha256"])
+            or row["audit_row_sha256"] in seen
+        ):
+            raise ValueError("按赛事并队的技术分片回执内容无效")
+        urls = row["approval_pr"]
+        urls = [urls] if isinstance(urls, str) else urls
+        if (
+            not isinstance(urls, list)
+            or not urls
+            or any(
+                not isinstance(url, str)
+                or not re.fullmatch(
+                    r"https://github\.com/qw5563680/FOOTBALL/pull/[1-9][0-9]*(?:#issuecomment-[1-9][0-9]*)?",
+                    url,
+                )
+                for url in urls
+            )
+        ):
+            raise ValueError("按赛事并队的技术分片回执缺少批准 PR")
+        seen.add(row["audit_row_sha256"])
+
+
+class ScopedRedirects:
+    def __init__(self, db, database, *, scoped_audit=None, audit_sha256=None):
+        self.db = db
+        self.audit_path = (
+            Path(scoped_audit)
+            if scoped_audit not in (None, False)
+            else (Path(database).parent / SCOPED_AUDIT)
+        )
+        self.audit_disabled = scoped_audit is False
+        self.audit_sha256 = audit_sha256
+        self.teams = {}
+        self.matches = {}
+        self.targets = {}
+        self.original_teams = {}
+        self.receipts = {}
+
+    @cached_property
+    def audit(self):
+        try:
+            if self.audit_disabled:
+                return {}
+            if self.audit_path.is_symlink():
+                raise ValueError("按赛事并队审计不接受符号链接")
+            if not self.audit_path.exists():
+                if self.audit_sha256:
+                    raise ValueError("feeds 清单中的按赛事并队审计缺失")
+                return {}
+            raw = self.audit_path.read_bytes()
+            if self.audit_sha256 and _sha256(raw) != self.audit_sha256:
+                raise ValueError("按赛事并队审计 SHA256 与 feeds 清单不符")
+            with io.StringIO(raw.decode("utf-8"), newline="") as stream:
+                reader = csv.DictReader(stream, strict=True)
+                if reader.fieldnames != list(FIELDS):
+                    raise ValueError("按赛事并队审计列头无效")
+                records = {}
+                for row in reader:
+                    if None in row or any(v is None for v in row.values()):
+                        raise ValueError("按赛事并队审计行不完整")
+                    if row["reason"] != "scoped_identity_merged":
+                        continue
+                    if (
+                        not _ID.fullmatch(row["provisional_team_row_id"])
+                        or not _ID.fullmatch(row["team_id"])
+                        or not _ID.fullmatch(row["matches_rekeyed"])
+                        or not row["run_id"]
+                        or not row["league"]
+                        or not row["canonical"]
+                    ):
+                        raise ValueError("按赛事并队审计缺少已执行的赛事或球队编号")
+                    key = (row["league"], int(row["provisional_team_row_id"]), row["team_id"])
+                    if key in records and records[key] != row:
+                        raise ValueError("同一赛事的临时球队有冲突的并队审计")
+                    records[key] = row
+                return records
+        except (ValueError, csv.Error, OSError) as exc:
+            raise ScopedIdentityRedirectError("无法核实按赛事并队审计") from exc
+
+    @cached_property
+    def aliases(self):
+        try:
+            return json.loads(Path(ALIASES).read_bytes())
+        except (OSError, ValueError) as exc:
+            raise ScopedIdentityRedirectError("无法核实当前 APIF 球队批准表") from exc
+
+    def _approval(self, key):
+        if key in self.targets:
+            return self.targets[key]
+        league, old, provider_id = key
+        audit = self.audit.get(key)
+        if audit is None:
+            raise ScopedIdentityRedirectError("赛事和供应商球队编号没有对应的已执行并队审计")
+        try:
+            entry = self.aliases.get(league, {}).get(provider_id)
+            archived = json.loads(audit["alias_source"])["entry"]
+            if (
+                any(
+                    not isinstance(value, dict)
+                    or value.get("status") != "approved"
+                    or "binding_scope" not in value
+                    or value.get("canonical") != audit["canonical"]
+                    for value in (entry, archived)
+                )
+                or audit["alias_status"] != "approved"
+            ):
+                raise ValueError("当前批准表或审计的批准身份与规范球队不符")
+            for value in (entry, archived):
+                validate_approvals({league: {provider_id: value}}, require_metadata=True)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise ScopedIdentityRedirectError("球队对应缺少仍有效的赛事范围批准") from exc
+        canonical = audit["canonical"]
+        matches = self.db.execute(
+            "SELECT id FROM teams WHERE name=? LIMIT 2", (canonical,)
+        ).fetchall()
+        if (
+            len(matches) != 1
+            or matches[0][0] == old
+            or canonical.startswith(("apif:", "fdorg:", "fd:"))
+        ):
+            raise ScopedIdentityRedirectError("并队审计的规范队名无法唯一命中既有球队")
+        target = matches[0][0]
+        receipt = {
+            "league": league,
+            "provider_team_id": int(provider_id),
+            "old_team_id": old,
+            "new_team_id": target,
+            "canonical": canonical,
+            "audit_run_id": audit["run_id"],
+            "audit_row_sha256": _sha256(
+                json.dumps(
+                    audit, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+                ).encode()
+            ),
+            "approval_pr": archived["approval_pr"],
+        }
+        result = (entry, archived, target, receipt)
+        self.targets[key] = result
+        return result
+
+    def team_for(self, table, row):
+        """Return a replacement ID only if this archived row needs an approved redirect."""
+        if (
+            row["provider"] != "apif"
+            or row["team_id"] is None
+            or row["side"] not in {"home", "away"}
+        ):
+            return None
+        match_id = row["match_id"]
+        if match_id not in self.matches:
+            self.matches[match_id] = self.db.execute(
+                "SELECT league,kickoff_utc,home_team_id,away_team_id FROM matches WHERE match_id=?",
+                (match_id,),
+            ).fetchone()
+        match = self.matches[match_id]
+        if match is None:
+            return None  # Existing validators handle a row with no match.
+        league, kickoff, home, away = match
+        expected = home if row["side"] == "home" else away
+        old = row["team_id"]
+        if old == expected:
+            return None
+        if old not in self.teams:
+            self.teams[old] = self.db.execute(
+                "SELECT name FROM teams WHERE id=?", (old,)
+            ).fetchone()
+        old_name = self.teams[old]
+        if old_name is not None and not old_name[0].startswith("apif:team:"):
+            return None  # Preserve ordinary corruption checks for non-provisional rows.
+        provider_id = row["provider_team_id"]
+        if (
+            not _positive(old)
+            or not _positive(provider_id)
+            or (old_name is not None and old_name[0] != f"apif:team:{provider_id}")
+            or ("league" in row and row["league"] != league)
+        ):
+            raise ScopedIdentityRedirectError("技术行与待并队的供应商编号或赛事不符")
+        entry, archived, target, receipt = self._approval((league, old, str(provider_id)))
+        if target != expected or not all(
+            binding_scope_allows(value, league, kickoff_utc=kickoff) for value in (entry, archived)
+        ):
+            raise ScopedIdentityRedirectError("规范球队不在本场获批范围或不等于当前主客一侧")
+        self.original_teams.setdefault(table, {})[row["id"]] = old
+        self.receipts[receipt["audit_row_sha256"]] = receipt
+        return target
