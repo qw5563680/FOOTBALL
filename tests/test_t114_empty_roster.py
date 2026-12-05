@@ -139,7 +139,7 @@ def test_sync_empty_official_roster_checks_only_the_existing_root_read(
         return save(self, source, name, response, extension, captured_at=observed)
 
     monkeypatch.setattr(cloud_feeds, "datetime", Clock)
-    monkeypatch.setattr(cloud_feeds, "fetch_results", lambda *args: None)
+    monkeypatch.setattr(cloud_feeds, "fetch_results", lambda *args, **kwargs: None)
     monkeypatch.setattr(cloud_feeds.time, "sleep", lambda _: None)
     monkeypatch.setattr("zucai.sources.sfc.collect_current_sfc", sfc)
     monkeypatch.setattr(RawStore, "save_response", save_at)
@@ -191,7 +191,7 @@ def test_empty_official_roster_keeps_same_day_predictions_current(
     today = (PREDICT_AT + timedelta(hours=8)).date()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("ZUCAI_DB", str(database))
-    monkeypatch.setattr(cloud_feeds, "fetch_results", lambda *args: None)
+    monkeypatch.setattr(cloud_feeds, "fetch_results", lambda *args, **kwargs: None)
     monkeypatch.setattr(cloud_feeds.time, "sleep", lambda _: None)
     monkeypatch.setattr(cloud_predict, "_now", lambda: PREDICT_AT)
     save = RawStore.save_response

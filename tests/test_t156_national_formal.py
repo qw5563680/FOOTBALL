@@ -5,6 +5,8 @@ import sqlite3
 from contextlib import closing
 from datetime import date, timedelta
 
+import pytest
+
 from test_daily_digest import NOW, snapshot
 from test_daily_digest import digest_archive as digest_archive
 from test_t147_goal_pricing_daily import BATCH, CODE_SHA, CUT, FUTURE, KNOWN, RUN
@@ -23,7 +25,13 @@ from zucai.predict.goal_pricing import daily
 from zucai.predict.goal_pricing.formal import build_formal_batches
 from zucai.predict.goal_pricing.national_targets import ROUTE, UNMATCHED
 from zucai.sources import apif_scoped_reconcile
-from zucai.sources.sporttery import CATALOG_FIELDS, LEGACY_AUDIT_MONTH, _audit_content
+from zucai.sources.sporttery import (
+    CATALOG_FIELDS,
+    LEGACY_AUDIT_MONTH,
+    JcMatch,
+    _audit_content,
+    save_schedule,
+)
 
 MATCHED = "jc:156101"
 UNLINKED = "jc:156102"
@@ -32,7 +40,7 @@ TEMP_AWAY = "apif:team:990102"
 NATIONAL_TEAMS = ("样本甲国", "样本乙国")
 
 
-def _national_matches(database):
+def _national_matches(database, *, alternate=None):
     engine = get_engine(database)
     with session_scope(engine) as session:
         teams = [Team(name=name) for name in (*NATIONAL_TEAMS, TEMP_HOME, TEMP_AWAY)]
@@ -49,6 +57,25 @@ def _national_matches(database):
             (102, "国际赛", h, a, None, utc(FUTURE) + timedelta(hours=7), None),
         ]:
             mid = f"{'jc' if league == '国际赛' else 'apif'}:156{i:03d}"
+            if mid == MATCHED and alternate:
+                sale = JcMatch(
+                    mid,
+                    utc(CUT).date(),
+                    "周二001",
+                    league,
+                    alternate,
+                    NATIONAL_TEAMS[1],
+                    kickoff,
+                    [],
+                )
+                candidates = []
+                assert save_schedule(
+                    session, [sale], utc(CUT), aliases={}, alias_candidates=candidates
+                ) == (1, 0)
+                assert not candidates
+                match = session.get(Match, mid)
+                assert (match.home_team_id, match.away_team_id) == (h, a)
+                continue
             session.add(
                 Match(
                     match_id=mid,
@@ -100,10 +127,13 @@ def _row(rows, match_id):
     return next(row for row in rows if row["match_id"] == match_id)
 
 
+@pytest.mark.parametrize("alternate", [None, "样本甲共和国"])
 def test_formal_route_preserves_club_bytes_and_uses_joined_league(
-    daily_database, injected_roster_counts, approvals, monkeypatch
+    daily_database, injected_roster_counts, approvals, monkeypatch, alternate
 ):
-    _national_matches(daily_database)
+    if alternate:
+        approvals[0]["other_jc_names"] = [alternate]
+    _national_matches(daily_database, alternate=alternate)
     report = apif_scoped_reconcile.reconcile_scoped(daily_database, ["10"], "t156-model")
     assert report["linked"] == 1 and report["rekeyed_matches"] == 4
     formal, attachment = _models(daily_database, injected_roster_counts)

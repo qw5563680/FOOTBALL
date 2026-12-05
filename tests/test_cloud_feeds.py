@@ -271,13 +271,15 @@ def test_schedule_and_results_success_times_are_separate_and_failed_attempt_keep
         def now(cls, tz=None):
             return datetime.fromisoformat(now["utc"]).astimezone(tz)
 
-    def schedule(*, metadata):
+    def schedule(*, metadata, run_id):
+        assert run_id == "trial"
         if failed_stage == "schedule":
             raise ConnectionError("fixture schedule unavailable")
         metadata["captured_utc"] = schedule_time
         return 0, 0
 
-    def results(start, end):
+    def results(start, end, *, run_id):
+        assert run_id == "trial"
         now["utc"] = results_time
         if failed_stage == "results":
             raise ConnectionError("fixture results unavailable")

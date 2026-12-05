@@ -14,6 +14,8 @@ from zucai.sources.football_data import CONFIG_ROOT, read_json
 LEAGUE = "欧国联"
 SENIOR_CATEGORY = "national/men/senior/standard"
 SENIOR_EVIDENCE = "national_provider_identity"
+SOURCE_PREFIXES = ("apif:", "fdorg:", "fd:", "jc:")
+_HAN = re.compile(r"[\u3400-\u9fff\U00020000-\U000323af]")
 
 
 @lru_cache(maxsize=1)
@@ -59,6 +61,48 @@ def _verified_name(entry, key):
     )
 
 
+def _other_jc_spellings(groups, european):
+    spellings, held = {}, {}
+    owners = defaultdict(set)
+    alternates = set()
+    for key, entries in groups.items():
+        for entry in entries:
+            canonical = entry.get("canonical")
+            if isinstance(canonical, str) and canonical.strip():
+                owners[canonical.strip()].add(key)
+            if "other_jc_names" not in entry:
+                continue
+            names = entry["other_jc_names"]
+            if not isinstance(names, list):
+                held[key] = "other_jc_names 必须是中文队名数组"
+                continue
+            cleaned = []
+            for value in names:
+                name = value.strip() if isinstance(value, str) else ""
+                if name.casefold().startswith(SOURCE_PREFIXES):
+                    held[key] = f"竞彩备用写法不能带来源前缀：{name}"
+                    continue
+                if not name.isprintable() or not _HAN.search(name):
+                    held[key] = "竞彩备用写法必须是非空中文队名"
+                    continue
+                if name == canonical:
+                    held[key] = f"竞彩备用写法与本条规范名相同：{name}"
+                elif name in cleaned:
+                    held[key] = f"本条竞彩备用写法重复：{name}"
+                elif name in european:
+                    held[key] = f"竞彩备用写法与欧洲表规范名冲突：{name}"
+                cleaned.append(name)
+                owners[name].add(key)
+                alternates.add(name)
+            spellings[key] = cleaned
+
+    for name, keys in sorted(owners.items()):
+        if len(keys) > 1 and (name in alternates or keys.intersection(spellings)):
+            for key in keys:
+                held.setdefault(key, f"竞彩队名在多个批准条目中重复：{name}")
+    return spellings, held
+
+
 def senior_approval_records():
     """Return usable non-European additions and precise reasons for held entries."""
     document = senior_approval_document()
@@ -76,6 +120,9 @@ def senior_approval_records():
         if key is None:
             raise ValueError("成年男子国家队批准条目缺少正整数接口球队编号")
         groups[key].append(entry)
+    spellings, spelling_holds = _other_jc_spellings(
+        groups, {entry["canonical"] for entry in current_europe.values()}
+    )
     verified, held = {}, {}
     senior = set(senior_competitions().values())
     for key, entries in groups.items():
@@ -96,10 +143,12 @@ def senior_approval_records():
             not isinstance(canonical, str)
             or not canonical.strip()
             or canonical != canonical.strip()
-            or canonical.casefold().startswith(("apif:", "fdorg:", "fd:", "jc:"))
+            or canonical.casefold().startswith(SOURCE_PREFIXES)
             or not _verified_name(entry, key)
         ):
             held[key] = "缺少规范队名或可复核的归档接口英文队名及编号"
+        elif key in spelling_holds:
+            held[key] = spelling_holds[key]
         else:
             try:
                 if not scope["leagues"] or len(scope["leagues"]) != len(set(scope["leagues"])):
@@ -114,7 +163,9 @@ def senior_approval_records():
             except ValueError as exc:
                 held[key] = f"国家队批准或适用范围无效：{exc}"
             else:
-                verified[key] = entry
+                verified[key] = (
+                    dict(entry, other_jc_names=spellings[key]) if key in spellings else entry
+                )
     return verified, held
 
 

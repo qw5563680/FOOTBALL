@@ -149,7 +149,7 @@ def mock_sync_sources(monkeypatch, now):
         )
 
     monkeypatch.setattr(cloud_feeds, "datetime", Clock)
-    monkeypatch.setattr(cloud_feeds, "fetch_results", lambda *args: None)
+    monkeypatch.setattr(cloud_feeds, "fetch_results", lambda *args, **kwargs: None)
     monkeypatch.setattr("zucai.sources.sfc.collect_current_sfc", collect_sfc)
 
 
