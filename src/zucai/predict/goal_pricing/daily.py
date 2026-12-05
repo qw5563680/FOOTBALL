@@ -26,6 +26,11 @@ from zucai.predict.goal_pricing.model import (
     fit_pair,
     prepare,
 )
+from zucai.predict.goal_pricing.national_targets import (
+    ROUTE,
+    route_national_target,
+    valid_national_route,
+)
 from zucai.predict.goal_pricing.technical import (
     TECHNICAL_RESTORE_REASONS,
     TechnicalRestoreError,
@@ -213,9 +218,10 @@ def _prediction_rows(
     predictions, targets = [], []
     for match_id, frozen_match in sorted(_matches(batch).items()):
         fixture = corpus.fixture(match_id)
+        target, national_route = route_national_target(fixture, corpus._fixtures)
         kickoff_value = (fixture or frozen_match).get("kickoff_utc")
         kickoff = utc(kickoff_value) if kickoff_value is not None else None
-        reason = (exclusions or {}).get(match_id) or _reason(fixture or {}, kickoff, cutoff, model)
+        reason = (exclusions or {}).get(match_id) or _reason(target or {}, kickoff, cutoff, model)
         identity = fixture or frozen_match
         home_id, away_id = (fixture or {}).get("home_id"), (fixture or {}).get("away_id")
         team_counts = {"home": counts[home_id], "away": counts[away_id]}
@@ -244,9 +250,11 @@ def _prediction_rows(
             "half_share": None,
             "half_share_reason_code": None,
         }
+        if national_route is not None:
+            row[ROUTE] = national_route
         predictions.append(row)
         if reason is None:
-            targets.append((row, fixture))
+            targets.append((row, target))
     prepared = corpus.targets(cutoff, [fixture for _, fixture in targets], history=history)
     with_absences = {}
     for (row, _), target in zip(targets, prepared, strict=True):
@@ -520,7 +528,7 @@ def _valid_row(row, cutoff, *, variant=False):
     fields = _ROW_FIELDS | {"absences"} if variant else _ROW_FIELDS
     version = ABSENCE_VERSION if variant else MODEL_VERSION
     if (
-        row.keys() != fields
+        row.keys() - {ROUTE} != fields
         or not isinstance(row["match_id"], str)
         or not row["match_id"]
         or utc(row["as_of_utc"]) != cutoff
@@ -530,6 +538,7 @@ def _valid_row(row, cutoff, *, variant=False):
         or row["bet_allowed"] is not False
         or row["training_matches"].keys() != {"home", "away"}
         or row["uses_league_prior"].keys() != {"home", "away"}
+        or (ROUTE in row and not valid_national_route(row["match_id"], row["league"], row[ROUTE]))
     ):
         return False
     for side, count in row["training_matches"].items():
@@ -636,6 +645,7 @@ def _valid_variant(document, cutoff):
     return all(
         _valid_row(row, cutoff, variant=True)
         and all(row[key] == base[key] for key in common)
+        and row.get(ROUTE) == base.get(ROUTE)
         and (row["status"] != "predicted" or _valid_absence_effect(row, base, cutoff))
         for row, base in zip(rows, baseline, strict=True)
     )

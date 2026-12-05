@@ -1,18 +1,121 @@
-"""Verified national team identities, scoped to the men's UEFA Nations League."""
+"""Verified Nations League identities and separately signed senior approvals."""
 
 import json
+import re
+from collections import defaultdict
 from datetime import date, timedelta
 from functools import lru_cache
 
+from zucai.national_team_scope import senior_competitions
+from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
 from zucai.sources.base import _atomic_write
 from zucai.sources.football_data import CONFIG_ROOT, read_json
 
 LEAGUE = "欧国联"
+SENIOR_CATEGORY = "national/men/senior/standard"
+SENIOR_EVIDENCE = "national_provider_identity"
 
 
 @lru_cache(maxsize=1)
 def identities():
     return read_json(CONFIG_ROOT / "api_football/nations.json")
+
+
+@lru_cache(maxsize=1)
+def senior_approval_document():
+    # Archived T51 plans pin the legacy document byte-for-byte.
+    return read_json(CONFIG_ROOT / "api_football/nations_senior_approvals.json")
+
+
+def senior_approval(entry):
+    items = entry.get("evidence") if isinstance(entry, dict) else None
+    return isinstance(items, list) and any(
+        isinstance(evidence, dict) and evidence.get("kind") == SENIOR_EVIDENCE for evidence in items
+    )
+
+
+def _provider_id(value):
+    return str(value) if re.fullmatch(r"[1-9][0-9]*", str(value)) else None
+
+
+def _verified_name(entry, key):
+    name = entry.get("name")
+    evidence = entry.get("evidence")
+    return (
+        isinstance(name, str)
+        and bool(name.strip())
+        and isinstance(evidence, list)
+        and any(
+            isinstance(row, dict)
+            and row.get("kind") == SENIOR_EVIDENCE
+            and _provider_id(row.get("provider_team_id")) == key
+            and row.get("provider_name") == name
+            and re.fullmatch(r"[0-9a-f]{40}", str(row.get("data_commit")))
+            and isinstance(row.get("path"), str)
+            and row["path"].startswith("state/")
+            and ".." not in row["path"].split("/")
+            for row in evidence
+        )
+    )
+
+
+def senior_approval_records():
+    """Return usable non-European additions and precise reasons for held entries."""
+    document = senior_approval_document()
+    if (
+        not isinstance(document, dict)
+        or type(document.get("schema_version")) is not int
+        or document["schema_version"] != 1
+        or not isinstance(document.get("senior_approvals"), list)
+    ):
+        raise ValueError("成年男子国家队批准段版本无效或缺少逐条列明的数组")
+    current_europe = identities()["teams"]
+    groups = defaultdict(list)
+    for entry in document["senior_approvals"]:
+        key = _provider_id(entry.get("provider_team_id")) if isinstance(entry, dict) else None
+        if key is None:
+            raise ValueError("成年男子国家队批准条目缺少正整数接口球队编号")
+        groups[key].append(entry)
+    verified, held = {}, {}
+    senior = set(senior_competitions().values())
+    for key, entries in groups.items():
+        entry = entries[0]
+        scope = entry.get("binding_scope")
+        canonical = entry.get("canonical")
+        if len(entries) != 1 or key in current_europe:
+            held[key] = "国家队接口编号在现有表或新增表重复，无法唯一核实规范队名"
+        elif entry.get("status") != "approved" or entry.get("approved_by") != "qw5563680":
+            held[key] = "国家队球队对应尚未得到所有者批准"
+        elif not isinstance(scope, dict) or scope.get("category") != SENIOR_CATEGORY:
+            held[key] = "不是已核实的成年男子国家队类别"
+        elif not isinstance(scope.get("leagues"), list) or any(
+            not isinstance(league, str) or league not in senior for league in scope["leagues"]
+        ):
+            held[key] = "适用赛事须逐项指定为成年男子国家队赛事清单中的赛事"
+        elif (
+            not isinstance(canonical, str)
+            or not canonical.strip()
+            or canonical != canonical.strip()
+            or canonical.casefold().startswith(("apif:", "fdorg:", "fd:", "jc:"))
+            or not _verified_name(entry, key)
+        ):
+            held[key] = "缺少规范队名或可复核的归档接口英文队名及编号"
+        else:
+            try:
+                if not scope["leagues"] or len(scope["leagues"]) != len(set(scope["leagues"])):
+                    raise ValueError("适用赛事缺失或重复")
+                validate_approvals(
+                    {league: {key: entry} for league in scope["leagues"]}, require_metadata=True
+                )
+                if "start_utc" in scope or "end_utc" in scope:
+                    binding_scope_allows(
+                        entry, scope["leagues"][0], kickoff_utc=scope.get("start_utc")
+                    )
+            except ValueError as exc:
+                held[key] = f"国家队批准或适用范围无效：{exc}"
+            else:
+                verified[key] = entry
+    return verified, held
 
 
 @lru_cache(maxsize=1)
