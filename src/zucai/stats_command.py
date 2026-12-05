@@ -17,6 +17,12 @@ def add_stats_parser(sub):
     restore.add_argument("--archive", type=Path, help="feeds 归档目录；默认读取数据库旁持久清单")
     restore.add_argument("--release", help="仅恢复指定 stats-raw-YYYYMM 月份；默认恢复全部")
     restore.add_argument("--repository", help="GitHub owner/repo；默认 GITHUB_REPOSITORY")
+    people = commands.add_parser("restore-people", help="单独恢复人员数据，供离线对照使用")
+    people.add_argument("--db", type=Path, required=True, help="已经恢复的 feeds 数据库")
+    people.add_argument("--archive", type=Path, help="核对同一份 feeds 归档；默认读数据库旁清单")
+    assets = people.add_mutually_exclusive_group()
+    assets.add_argument("--repository", help="GitHub owner/repo；默认 GITHUB_REPOSITORY")
+    assets.add_argument("--shard-cache", type=Path, help="仅用目录中的已下载附件，不联网")
     replay = commands.add_parser("replay-fd", help="按哈希清单离线重放已有 fd CSV，不请求网络")
     replay.add_argument("--db", type=Path, required=True)
     replay.add_argument(
@@ -105,6 +111,16 @@ def run_stats(args):
 
         result = restore_rows(
             args.db, args.archive, release=ReleaseStore(args.repository), tag=args.release
+        )
+    elif args.stats_command == "restore-people":
+        from zucai.stats_people_rows import restore_people_rows
+        from zucai.stats_release import ReleaseStore
+
+        if args.shard_cache is not None and not args.shard_cache.is_dir():
+            raise ValueError("本地人员技术附件目录不存在")
+        release = ReleaseStore(args.repository) if args.shard_cache is None else None
+        result = restore_people_rows(
+            args.db, args.archive, release=release, shard_cache=args.shard_cache
         )
     elif args.stats_command == "migrate":
         if not args.db.is_file():

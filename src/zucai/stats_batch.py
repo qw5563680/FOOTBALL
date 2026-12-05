@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 from collections import Counter
 from datetime import date
+from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -27,6 +28,8 @@ from zucai.stats_client import (
 from zucai.stats_context import refresh_context
 from zucai.stats_failures import add_issue, reason_code
 from zucai.stats_identity import reconcile_fd_aliases
+from zucai.stats_people_queue import collect_people
+from zucai.stats_people_rows import PEOPLE_MANIFEST, publish_people_rows, restore_people_rows
 from zucai.stats_probe import parse_response
 from zucai.stats_release import publish_raw
 from zucai.stats_rows import publish_rows, restore_rows
@@ -34,6 +37,7 @@ from zucai.stats_schedule import (
     coverage,
     due,
     fd_units,
+    fixture_season_region,
     index_units,
     injury_units,
     load_cursor,
@@ -163,6 +167,7 @@ def collect_batch(
     daily=False,
     phase=None,
     tail_budget=None,
+    include_people=False,
     resume=True,
     max_requests=7000,
     client_factory=StatsClient,
@@ -170,6 +175,8 @@ def collect_batch(
 ):
     database, archive = Path(database), Path(archive)
     tail = phase == "tail"
+    if include_people and not tail:
+        raise ValueError("球队资料必须排在日报后的技术补采")
     if tail and (not daily or tail_budget is None):
         raise ValueError("历史补采需要独立的停止策略")
     original = archive_info(archive)
@@ -544,6 +551,95 @@ def collect_batch(
                     day = source.now().astimezone(BEIJING).date().isoformat()
                     tail_requests[day] += source.request_count - count
 
+        def fixture_work_left(item, context):
+            if not context or item.get("missed") or unsupported(item, cursor, context):
+                return False
+            if item["phase"] != "pregame" and (
+                context["fixture"]["status"]["short"] not in {"FT", "AET", "PEN"}
+                and not context.get("direct")
+            ):
+                return False
+            if not due(item, cursor, now, daily=True):
+                return False
+            old = cursor["records"].get(item["key"], {})
+            # An explicitly empty fixture response is not retried again on the
+            # same Beijing day before moving on to team endpoints.
+            return not (
+                old.get("outcome") == "empty"
+                and old.get("last_empty_utc")
+                and instant(old["last_empty_utc"]).astimezone(BEIJING).date()
+                == now.astimezone(BEIJING).date()
+            )
+
+        def collect_tail_people():
+            nonlocal stopped
+            if any(
+                item["phase"] == "history"
+                and season_group((item, context)) == "current"
+                and fixture_work_left(item, context)
+                for item, context in match_units(staged, selection, now, daily=True, phase="recent")
+            ):
+                return False
+            try:
+                tail_checkpoint(source.now())
+                if (archive / PEOPLE_MANIFEST).is_file():
+                    try:
+                        restore_people_rows(
+                            staged, archive, release=release, shard_cache=shard_cache
+                        )
+                    except (OSError, ValueError, sqlite3.DatabaseError) as exc:
+                        add_issue(
+                            report, "archive", "restore_rows", reason_code(exc, "restore_rows")
+                        )
+                        report["people_stop"] = "restore_rows"
+                        return False
+                collect_people(
+                    staged,
+                    source,
+                    now,
+                    location,
+                    report,
+                    checkpoint=tail_checkpoint,
+                    requests_by_day=tail_requests,
+                )
+            except TailPaused as exc:
+                stopped = report["tail_stop"] = str(exc)
+            except (StatsStopped, QuotaExceeded) as exc:
+                stop({"provider": "apif", "endpoint": "all"}, exc)
+            counts = report.get("people", {})
+            report["inserted"] += counts.get("inserted", 0)
+            report["rejected_rows"] += counts.get("rejected", 0)
+
+            return not stopped
+
+        def season_group(unit):
+            item, _ = unit
+            return fixture_season_region(
+                instant(item["kickoff_utc"]),
+                now,
+                item["league_id"],
+                item["season"],
+            )
+
+        def collect_tail_queue(items):
+            people_done = False
+            for region, group in groupby(items, key=season_group):
+                if region == "history":
+                    if not collect_tail_people():
+                        return
+                    people_done = True
+                unfinished = False
+                for item, context in group:
+                    handle(item, context)
+                    if stopped:
+                        return
+                    if region == "current" and fixture_work_left(item, context):
+                        unfinished = True
+                if unfinished:
+                    return
+            if not people_done:
+                collect_tail_people()
+
         def collect_injuries(items):
             started = source.request_count
             try:
@@ -644,34 +740,41 @@ def collect_batch(
             injuries_waiting = daily_injuries is not None and phase == "recent"
             if daily_injuries is not None and not injuries_waiting:
                 collect_injuries(injuries)
-            injury_stop = stopped if daily else None
-            for item, context in resume_units(
-                match_units(staged, selection, now, daily=daily, phase=phase),
+            fixture_queue = resume_units(
+                match_units(
+                    staged, selection, now, daily=daily, phase=phase, current_first=include_people
+                ),
                 cursor,
                 resume,
                 daily=daily,
                 fixture_ordered=daily,
-            ):
-                if injuries_waiting and item["phase"] != "pregame":
-                    injuries_waiting = False
-                    collect_injuries(injuries)
-                    injury_stop = stopped
-                if (
-                    injury_stop
-                    and context
-                    and (
-                        item["phase"] == "pregame"
-                        or context["fixture"]["status"]["short"] in {"FT", "AET", "PEN"}
-                    )
-                    and not item.get("missed")
-                    and due(item, cursor, now, daily=True)
-                    and not unsupported(item, cursor, context)
-                ):
-                    add_issue(report, item["provider"], item["endpoint"], injury_stop)
-                    break
-                handle(item, context)
-                if tail and stopped:
-                    break
+            )
+            if include_people:
+                # Release the queue reader before restoring the staged SQLite sidecars.
+                collect_tail_queue(list(fixture_queue))
+            else:
+                injury_stop = stopped if daily else None
+                for item, context in fixture_queue:
+                    if injuries_waiting and item["phase"] != "pregame":
+                        injuries_waiting = False
+                        collect_injuries(injuries)
+                        injury_stop = stopped
+                    if (
+                        injury_stop
+                        and context
+                        and (
+                            item["phase"] == "pregame"
+                            or context["fixture"]["status"]["short"] in {"FT", "AET", "PEN"}
+                        )
+                        and not item.get("missed")
+                        and due(item, cursor, now, daily=True)
+                        and not unsupported(item, cursor, context)
+                    ):
+                        add_issue(report, item["provider"], item["endpoint"], injury_stop)
+                        break
+                    handle(item, context)
+                    if tail and stopped:
+                        break
             if injuries_waiting:
                 collect_injuries(injuries)
             if not daily:
@@ -719,16 +822,35 @@ def collect_batch(
                     raw = publish_raw(raw_root, assets, release=release, tag=tag, run_id=run_id)
                     if raw is not None:
                         raw_archives.append(raw)
-                publish_rows(
-                    staged,
-                    assets,
-                    release=release,
-                    tag=tag,
-                    run_id=run_id,
-                    previous=previous,
-                    raw_archives=raw_archives,
-                    shard_cache=shard_cache,
+                people_requests = report.get("people", {}).get("requests", 0)
+                match_or_fd = (
+                    source.request_count > people_requests
+                    or report["downloaded_files"]
+                    or report.get("reused_files", 0)
+                    or report["context_updates"]
+                    or report["identity"]["merged_teams"]
                 )
+                if match_or_fd or restored_scoped_snapshot or previous is None:
+                    publish_rows(
+                        staged,
+                        assets,
+                        release=release,
+                        tag=tag,
+                        run_id=run_id,
+                        previous=previous,
+                        raw_archives=raw_archives if match_or_fd else (),
+                        shard_cache=shard_cache,
+                    )
+                if people_requests:
+                    publish_people_rows(
+                        staged,
+                        assets,
+                        release=release,
+                        tag=tag,
+                        run_id=run_id,
+                        raw_archives=raw_archives,
+                        shard_cache=shard_cache,
+                    )
             if quota_path.exists():
                 shutil.copyfile(quota_path, state / quota_path.name)
             feed = root / "feed"

@@ -442,3 +442,98 @@ class ResultSourceIdentity(Base):
     kickoff_utc: Mapped[str] = mapped_column(UTCString)
     home_provider_binding: Mapped[str]
     away_provider_binding: Mapped[str]
+
+
+class PeopleBase(DeclarativeBase):
+    """Optional technical tables restored separately from the prediction database."""
+
+
+class PeopleObservation:
+    """APIF people observations. A local team ID is approval evidence at capture."""
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    provider: Mapped[str]
+    record_key: Mapped[str]
+    captured_utc: Mapped[str] = mapped_column(UTCString)
+    available_utc: Mapped[str] = mapped_column(UTCString, index=True)
+    availability_basis: Mapped[str]
+    raw_sha256: Mapped[str]
+    raw_location: Mapped[str]
+
+
+class PlayerTransfer(PeopleObservation, PeopleBase):
+    __tablename__ = "player_transfers"
+    __table_args__ = (
+        UniqueConstraint("provider", "record_key"),
+        CheckConstraint("last_captured_utc >= captured_utc"),
+        CheckConstraint("provider = 'apif' AND player_id > 0 AND length(raw_sha256) = 64"),
+        CheckConstraint("availability_basis IN ('captured', 'transfer_date_backfill')"),
+    )
+
+    player_id: Mapped[int]
+    player_name: Mapped[str | None]
+    transfer_date: Mapped[str]
+    from_provider_team_id: Mapped[int | None]
+    to_provider_team_id: Mapped[int | None]
+    from_team_id: Mapped[int | None]
+    to_team_id: Mapped[int | None]
+    type_text: Mapped[str | None]
+    api_updated: Mapped[str | None]
+    suspicious_date: Mapped[bool]
+    last_captured_utc: Mapped[str] = mapped_column(UTCString)
+
+
+class TeamSquadSnapshot(PeopleObservation, PeopleBase):
+    __tablename__ = "team_squad_snapshots"
+    __table_args__ = (
+        UniqueConstraint("provider", "provider_team_id", "captured_utc", "record_key"),
+        CheckConstraint("provider = 'apif' AND provider_team_id > 0 AND length(raw_sha256) = 64"),
+        CheckConstraint("length(content_sha256) = 64"),
+        CheckConstraint("available_utc = captured_utc AND availability_basis = 'captured'"),
+        CheckConstraint(
+            "(row_kind = 'player' AND player_id IS NOT NULL AND player_id > 0 "
+            "AND snapshot_ref_utc IS NULL) OR "
+            "(row_kind = 'empty' AND player_id IS NULL AND snapshot_ref_utc IS NULL) OR "
+            "(row_kind = 'unchanged' AND player_id IS NULL AND snapshot_ref_utc IS NOT NULL "
+            "AND snapshot_ref_utc < captured_utc)"
+        ),
+    )
+
+    provider_team_id: Mapped[int]
+    team_id: Mapped[int | None]
+    player_id: Mapped[int | None]
+    player_name: Mapped[str | None]
+    position: Mapped[str | None]
+    shirt_number: Mapped[int | None]
+    age: Mapped[int | None]
+    row_kind: Mapped[str]
+    content_sha256: Mapped[str]
+    snapshot_ref_utc: Mapped[str | None] = mapped_column(UTCString)
+
+
+class CoachTenure(PeopleObservation, PeopleBase):
+    __tablename__ = "coach_tenures"
+    __table_args__ = (
+        UniqueConstraint("provider", "record_key"),
+        CheckConstraint("last_captured_utc >= captured_utc"),
+        CheckConstraint("provider = 'apif' AND coach_id > 0"),
+        CheckConstraint("provider_team_id > 0 OR provider_team_id IS NULL"),
+        CheckConstraint("length(raw_sha256) = 64"),
+        CheckConstraint("availability_basis IN ('captured', 'coach_month_backfill')"),
+        CheckConstraint(
+            "(end_date IS NULL AND end_available_utc IS NULL) OR "
+            "(end_date IS NOT NULL AND end_available_utc IS NOT NULL "
+            "AND end_available_utc >= available_utc)"
+        ),
+        Index("ix_coach_tenures_team", "provider", "provider_team_id"),
+    )
+
+    provider_team_id: Mapped[int | None]
+    provider_team_name: Mapped[str | None]
+    team_id: Mapped[int | None]
+    coach_id: Mapped[int]
+    coach_name: Mapped[str | None]
+    start_date: Mapped[str]
+    end_date: Mapped[str | None]
+    end_available_utc: Mapped[str | None] = mapped_column(UTCString)
+    last_captured_utc: Mapped[str] = mapped_column(UTCString)
