@@ -1315,6 +1315,34 @@ proposed 不生效，未知身份用 `apif:team:<id>` 保存。当前自动核�
 用途以站方当前条款为准，标注来源 [API-Football](https://www.api-football.com/)；
 本任务不授予额外的数据再分发许可；T14 已将最近三天日期增量接入 cloud_feeds 定时采集。
 
+## T140 API-Football 教练/转会/名单端点探测（2026-12-05 实测）
+
+教练、转会与球员名单三个端点在本账户套餐（Pro，7500 请求/天）下可用，且都计入每日额度。
+审查者触发 `operation=probe`（`options={"probe_kind":"people"}`），
+[run 47494080470](https://github.com/qw5563680/FOOTBALL/actions/runs/47494080470)（head 2a49c6bb）成功：
+任务单 12 类抽样（英超/西甲/意甲/德甲/德乙/英甲/日职/中超/欧国联/国际友谊赛/英足总杯/葡萄牙杯各 1 支）全部取到，
+38 次请求（两次 /status + 36 次端点调用）全部 HTTP 200，限速 6.1 秒生效。
+审计 `state/audit/apif_people_probes.csv`、`state/audit/apif_people_probe_assets.csv` 与 feed_manifest.json 条目在数据分支；
+原件在 Release `stats-raw-202612` 的 `stats-raw-47494080470-1.zip`，sha256 `801677e6ccdf233653d2e48f29fa694d5df92ebdf4dc09b16d48b03607bb8d6a`，下载与 SHA256SUMS 核对一致。
+
+- 端点：`coachs`、`transfers`、`players/squads`（按 `{team}` 取）。限速 ≥ 6.1 秒。
+- 计费：三个端点都计每日额度；/status 前后 `requests.current` 2608 → 2634（净增 26），每个成功请求计 1 次。
+  本次与 daily 班并发运行，逐端点精确计数对不齐（审计标「计费待核」），额度增减真实可见。
+- coachs 字段：id/name/firstname/lastname/age/birth{date,place,country}/height/weight/nationality/photo/
+  team{id,name,logo}/career[]{team{id,name,logo},start,end}；日期 YYYY-MM-DD；每队 1–6 名教练、履历 2–29 行，
+  在任行（end 为 null）普遍存在。
+- transfers 字段：players[]{player{id,name},transfers[]{date,type,teams{in{id,name,logo},out{…}}}}；
+  日期 YYYY-MM-DD；每队 49–355 名球员、82–874 行转会。
+- squads 字段：team{id,name,logo}+players[]{id,name,age,number,position,photo}；17–37 人，
+  号码/位置基本齐全（个别球员缺 number）。
+
+已知坑（写 T141 前注意）：
+1. 国家队（欧国联、国际友谊赛）的 transfers 返回空数组，coachs/squads 正常。
+2. transfers.type 混枚举值（Loan/Free/Transfer/Return from loan 等）与金额字符串，金额格式不统一
+   （"€ 5M"、"10M €"、"700K €"、"2M"），解析需单独处理。
+3. 转会方向两端 id 可能为空（missing_in_team 最多 13、missing_out_team 最多 11）。
+4. 日职/中超最早的转会日期出现 1926-01-01，疑似脏占位值。
+
 ## T40 后到竞彩的精确补链（2026-11-05，离线实现）
 
 依据 [T40 任务单](tasks/T40-late-jc-counterpart-relink.md) 对晚班
