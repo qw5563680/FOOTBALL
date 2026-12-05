@@ -206,17 +206,31 @@ def test_shared_inputs_have_safe_defaults_for_backfill_and_probe():
     assert "default: ''" in leagues
 
 
-def test_reconcile_step_has_no_key_or_collection_and_keeps_publish_lock():
+def test_reconcile_steps_use_only_github_credentials_and_publish_on_success():
     text = WORKFLOW.read_text()
     steps = text.split("      - name:")
-    reconcile = next(step for step in steps if "Reconcile verified APIF" in step)
-    assert "env.FEED_MODE == 'reconcile'" in reconcile
-    assert "zucai.cloud_feeds reconcile" in reconcile
-    assert "secrets." not in reconcile and "API_FOOTBALL_KEY" not in reconcile
+    publish = next(step for step in steps if "Publish verified data" in step)
+    expression = re.search(r"if: \$\{\{ (.*?) \}\}", publish).group(1)
+    assert "env.FEED_MODE == 'reconcile'" in expression
+    # No status override means GitHub applies its implicit success() condition.
+    assert not re.search(r"\b(?:always|cancelled|failure)\(", expression)
+    for title, command in (
+        ("Reconcile verified APIF", "reconcile"),
+        ("Scoped reconcile approved bindings", "scoped-reconcile"),
+        ("Apply approved canonical identity creations", "canonical-apply"),
+    ):
+        step = next(step for step in steps if title in step)
+        assert "env.FEED_MODE == 'reconcile'" in step
+        assert f"zucai.cloud_feeds {command} --archive" in step
+        assert "GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}" in step
+        assert re.findall(r"\bsecrets\.\w+", step) == ["secrets.GITHUB_TOKEN"]
+        assert "API_FOOTBALL_KEY" not in step and "FOOTBALL_DATA_ORG_TOKEN" not in step
+        assert "continue-on-error" not in step
+        assert steps.index(step) < steps.index(publish)
     collect = next(step for step in steps if "Restore and collect APIs" in step)
     assert "env.FEED_MODE != 'reconcile'" in collect
-    for title in ("Publish verified data", "Keep collection originals"):
-        assert "env.FEED_MODE == 'reconcile'" in next(s for s in steps if title in s)
+    keep = next(step for step in steps if "Keep collection originals" in step)
+    assert "env.FEED_MODE == 'reconcile'" in keep
     assert "group: write-football-feed-data" in text
 
 

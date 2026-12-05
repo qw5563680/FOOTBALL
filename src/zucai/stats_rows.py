@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+from collections import Counter
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,7 +25,7 @@ from zucai.stats_archive import (
     write_rows_manifest,
 )
 from zucai.stats_direct import direct_row_season
-from zucai.stats_failures import SCOPED_AUDIT
+from zucai.stats_failures import SCOPED_AUDIT, ScopedIdentityRedirectError
 from zucai.stats_identity import approved_fd_merges
 from zucai.stats_release import (
     sha256,
@@ -111,7 +112,7 @@ def _scope(db, table, row, fd_seasons, cache):
     return cache[key]
 
 
-def _download_shards(block, directory, release, tag=None, *, shard_cache=None):
+def _download_shards(block, directory, release, tag=None, *, shard_cache=None, diagnostics=None):
     prepared = []
     cache = Path(shard_cache) if shard_cache is not None else None
     if cache is not None:
@@ -119,6 +120,8 @@ def _download_shards(block, directory, release, tag=None, *, shard_cache=None):
     for number, shard in enumerate(block["row_shards"]):
         if tag is not None and shard["tag"] != tag:
             continue
+        if diagnostics is not None:
+            diagnostics["asset"] = (shard["tag"], shard["name"])
         compressed = (
             cache / f"{shard['sha256']}.jsonl.zst"
             if cache is not None
@@ -173,6 +176,8 @@ def _download_shards(block, directory, release, tag=None, *, shard_cache=None):
         prepared.append((shard, plain))
     if tag is not None and not prepared:
         raise ValueError(f"技术数据清单没有 Release {tag}")
+    if diagnostics is not None:
+        diagnostics.pop("asset", None)
     return prepared
 
 
@@ -214,11 +219,13 @@ def _identity_redirects(db, previous):
     return result
 
 
-def _apply(db, prepared, database, *, scoped, verify_only=False, redirects=None):
+def _apply(db, prepared, database, *, scoped, verify_only=False, redirects=None, diagnostics=None):
     inserted = dict.fromkeys(ROW_TABLES, 0)
     fd_seasons, cache, seen = _fd_seasons(database), {}, set()
     redirects = redirects or {}
     for shard, plain in prepared:
+        if diagnostics is not None:
+            diagnostics["asset"] = (shard["tag"], shard["name"])
         with plain.open(encoding="utf-8") as stream:
             for line in stream:
                 entry = json.loads(line)
@@ -261,7 +268,40 @@ def _apply(db, prepared, database, *, scoped, verify_only=False, redirects=None)
                     row,
                 )
                 inserted[table] += 1
+    if diagnostics is not None:
+        diagnostics.pop("asset", None)
     return inserted
+
+
+def _unresolved_trial_teams(db, prepared, scoped):
+    """Count stale team IDs from already-verified assets after a failed trial."""
+    matches = {
+        match_id: (home, away)
+        for match_id, home, away in db.execute(
+            "SELECT match_id,home_team_id,away_team_id FROM matches"
+        )
+    }
+    counts = Counter()
+    for shard, plain in prepared:
+        with plain.open(encoding="utf-8") as stream:
+            for line in stream:
+                entry = json.loads(line)
+                table = entry["table"]
+                row = dict(zip(STATS_COLUMNS[table], entry["row"], strict=True))
+                teams = matches.get(row["match_id"])
+                old = row["team_id"]
+                if not teams or old is None or row["side"] not in {"home", "away"}:
+                    continue
+                current = teams[row["side"] == "away"]
+                if old == current:
+                    continue
+                try:
+                    if scoped.team_for(table, row) == current:
+                        continue
+                except ScopedIdentityRedirectError:
+                    pass  # This stale row has no usable approved redirect.
+                counts[shard["tag"], shard["name"], old, current] += 1
+    return counts
 
 
 def restore_rows(
@@ -273,6 +313,7 @@ def restore_rows(
     shard_cache=None,
     scoped_audit=None,
     scoped_snapshot=None,
+    diagnostics=None,
 ):
     """Hash/decompress every requested asset before staging a fully validated DB replacement."""
     database = Path(database)
@@ -292,7 +333,9 @@ def restore_rows(
     transformed = None
     with TemporaryDirectory(prefix="stats-restore-", dir=database.parent) as temporary:
         directory = Path(temporary)
-        prepared = _download_shards(block, directory, release, tag, shard_cache=shard_cache)
+        prepared = _download_shards(
+            block, directory, release, tag, shard_cache=shard_cache, diagnostics=diagnostics
+        )
         receipts = prepare_receipts(database.parent, block, directory, release)
         staged = directory / "rows.db"
         with sqlite3.connect(database) as source, sqlite3.connect(staged) as db:
@@ -311,8 +354,13 @@ def restore_rows(
             scoped = ScopedRedirects(
                 db, database, scoped_audit=scoped_audit, audit_sha256=audit_sha
             )
-            result = _apply(db, prepared, database, scoped=scoped)
-            check_stats(db)
+            try:
+                result = _apply(db, prepared, database, scoped=scoped, diagnostics=diagnostics)
+                check_stats(db)
+            except (ValueError, sqlite3.IntegrityError):
+                if diagnostics is not None:
+                    diagnostics["team_rows"] = _unresolved_trial_teams(db, prepared, scoped)
+                raise
             if db.execute("PRAGMA foreign_key_check").fetchone():
                 raise ValueError("技术数据分片外键校验失败")
             if tag is None and any(

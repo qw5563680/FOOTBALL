@@ -1557,6 +1557,10 @@ def main():
         previous = separate_backfill_collection(meta.get("collection", {}))
         published_collection = {**previous, **collection}
         status_collection = daily_collection(previous)
+    if args.command in {"reconcile", "scoped-reconcile", "canonical-apply"}:
+        from zucai.identity_trial import verify_merge_restore
+
+        verify_merge_restore(target, meta.get("technical_data"))
     manifest = export_feeds(
         target,
         archive,
