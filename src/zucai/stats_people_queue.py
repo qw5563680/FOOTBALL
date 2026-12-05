@@ -1,6 +1,7 @@
 """Post-digest collection of API-Football transfers, squads and coach careers."""
 
 import json
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -17,15 +18,19 @@ from zucai.sources.apif_stats import instant
 from zucai.sources.football_data import CONFIG_ROOT, read_json
 from zucai.sources.sporttery import BEIJING
 from zucai.stats_client import PEOPLE_ENDPOINTS, StatsStopped
-from zucai.stats_direct import direct_teams
+from zucai.stats_direct import direct_teams, technical_season
 from zucai.stats_failures import add_issue, reason_code
 from zucai.stats_people_store import ingest_people_pages, migrate_people, people_page_count
+from zucai.stats_schedule import fixture_season_region
 from zucai.stats_storage import read_audit, write_audit
 from zucai.stats_tail import TailPaused
 
-SEASON_START = datetime(2026, 7, 1, tzinfo=UTC)
 AUDIT = "state/audit/stats_ingest_audit.csv"
 MAX_PAGES = 5
+UNSUPPORTED = re.compile(
+    r"not (?:supported|available|allowed|included)|(?:do not|don't|does not|doesn't) have access",
+    re.I,
+)
 
 
 @dataclass(frozen=True)
@@ -62,15 +67,22 @@ def people_teams(session, now, *, aliases=None):
     validate_approvals(approved, require_metadata=True)
     lookup = _Teams(session, approved)
     provider = direct_teams(session)
-    national_leagues = {
-        entry["config"]["league"]
-        for entry in provider_entries("apif").values()
-        if entry.get("identity_national") or entry["mode"] == "nations"
-    }
+    routes = provider_entries("apif")
+    league_ids = defaultdict(set)
+    national_leagues = set()
+    for code, entry in routes.items():
+        league = entry["config"]["league"]
+        league_ids[league].add(int(code))
+        if entry.get("identity_national") or entry["mode"] == "nations":
+            national_leagues.add(league)
+    earliest = min(
+        datetime(now.year, 1, 1, tzinfo=UTC),
+        datetime(now.year - (now.month < 7), 7, 1, tzinfo=UTC),
+    )
     # The linked index supplies IDs even when the preferred match is from a different feed.
     indexed = {row.match_id: row for row in session.scalars(select(ApifFixtureIndex))}
     observations = defaultdict(set)
-    for game in session.scalars(select(Match).where(Match.kickoff_utc >= SEASON_START)):
+    for game in session.scalars(select(Match).where(Match.kickoff_utc >= earliest)):
         if game.status == "cancelled":
             continue
         kickoff = instant(game.kickoff_utc)
@@ -82,12 +94,18 @@ def people_teams(session, now, *, aliases=None):
             and instant(index.kickoff_utc) == kickoff
         ):
             ids = (index.home_provider_id, index.away_provider_id)
+            league_id, season = index.provider_league_id, index.season
         elif game.source == "apif":
             ids = tuple(
                 provider.provider_id(tid, game.league)
                 for tid in (game.home_team_id, game.away_team_id)
             )
+            routes = league_ids[game.league]
+            league_id = next(iter(routes)) if len(routes) == 1 else None
+            season = technical_season(kickoff, league_id) if league_id is not None else None
         else:
+            continue
+        if fixture_season_region(kickoff, now, league_id, season) != "current":
             continue
         for provider_id in ids:
             if provider_id is not None:
@@ -99,7 +117,7 @@ def people_teams(session, now, *, aliases=None):
             scheduled and now < kickoff <= now + timedelta(days=7)
             for _, kickoff, scheduled in entries
         )
-        latest = max((kickoff for _, kickoff, _ in entries if kickoff <= now), default=SEASON_START)
+        latest = max((kickoff for _, kickoff, _ in entries if kickoff <= now), default=earliest)
         teams.append(
             TeamScope(
                 provider_id,
@@ -123,13 +141,34 @@ def people_teams(session, now, *, aliases=None):
     return teams, bindings
 
 
+@dataclass(frozen=True)
+class Attempt:
+    captured: datetime
+    outcome: str
+    failures: int
+
+    def due(self, now, team, endpoint):
+        if self.outcome == "error":
+            days = min(2 ** min(self.failures - 1, 3), 7)
+        elif self.outcome == "empty" and team.national and endpoint == "transfers":
+            days = 30
+        else:
+            days = 7
+        return now >= self.captured + timedelta(days=days)
+
+
 def _history(audit, now):
-    first, latest, seen = None, {}, set()
+    first, seen, attempts = None, set(), defaultdict(dict)
     for row in read_audit(audit):
         key = row["record_key"].split(":")
         if row["endpoint"] not in PEOPLE_ENDPOINTS or len(key) < 3 or key[0] != "team":
             continue
-        if key[2] != "capture" or row["outcome"] not in {
+        outcome = row["outcome"]
+        if outcome == "deferred" and row["reason"] == "RATE_LIMITED":
+            outcome = "error"  # The request failed, even though the entire pass had to stop.
+        if outcome == "error" and row["reason"] == "AUTHORIZATION_DENIED":
+            outcome = "unsupported"  # Keep the existing seven-day permission retry.
+        if key[2] != "capture" or outcome not in {
             "ok",
             "empty",
             "partial",
@@ -141,13 +180,19 @@ def _history(audit, now):
         if captured > now:
             continue
         pair = (int(key[1]), row["endpoint"])
-        if pair not in latest or captured > latest[pair][0]:
-            latest[pair] = (captured, row["outcome"])
-        if row["outcome"] in {"ok", "empty", "partial"}:
+        attempts[pair].setdefault(captured, outcome)
+        if outcome in {"ok", "empty", "partial"}:
             detail = json.loads(row["detail"])
             observed = instant(detail.get("first_page_captured_utc") or row["captured_utc"])
             first = min(first, observed) if first else observed
             seen.add(pair)
+    latest = {}
+    for pair, observations in attempts.items():
+        failures = 0
+        for _, outcome in sorted(observations.items()):
+            failures = failures + 1 if outcome == "error" else 0
+        captured = max(observations)
+        latest[pair] = Attempt(captured, outcome, failures)
     return first, latest, seen
 
 
@@ -227,6 +272,30 @@ def _receipt(team, endpoint, at, outcome, pages, *, requests, reason="", rejecte
     return notes
 
 
+def _explicitly_unsupported(pages, endpoint, provider_id, http_status):
+    """Keep a seven-day pause for an explicit endpoint refusal, not a timeout."""
+    if http_status == 501:
+        return True
+    if not pages:
+        return False
+    try:
+        body = json.loads(pages[-1]["raw"])
+    except (ValueError, UnicodeError):
+        return False
+    if not isinstance(body, dict) or body.get("get") != endpoint:
+        return False
+    parameters, errors = body.get("parameters"), body.get("errors")
+    return (
+        isinstance(parameters, dict)
+        and str(parameters.get("team")) == str(provider_id)
+        and isinstance(errors, dict)
+        and any(
+            isinstance(errors.get(key), str) and UNSUPPORTED.search(errors[key])
+            for key in ("plan", "access")
+        )
+    )
+
+
 def collect_people(database, source, now, location, report, *, checkpoint, requests_by_day):
     """Use the same paced source, request count and stop rules as the fixture tail."""
     audit = database.parent / AUDIT
@@ -244,18 +313,8 @@ def collect_people(database, source, now, location, report, *, checkpoint, reque
                 for team in teams:
                     for endpoint in PEOPLE_ENDPOINTS:
                         prior = history.get((team.provider_id, endpoint))
-                        if prior:
-                            days = (
-                                30
-                                if (
-                                    team.national
-                                    and endpoint == "transfers"
-                                    and prior[1] == "empty"
-                                )
-                                else 7
-                            )
-                            if now < prior[0] + timedelta(days=days):
-                                continue
+                        if prior and not prior.due(now, team, endpoint):
+                            continue
                         start = source.request_count
                         pages = []
                         try:
@@ -334,18 +393,24 @@ def collect_people(database, source, now, location, report, *, checkpoint, reque
                             raise
                         except (ValueError, TypeError, KeyError) as exc:
                             code = reason_code(exc)
-                            if source.last_http in (401, 403):
+                            unsupported = _explicitly_unsupported(
+                                pages, endpoint, team.provider_id, source.last_http
+                            )
+                            if unsupported:
+                                code = "UNSUPPORTED_SCOPE"
+                            elif source.last_http in (401, 403):
                                 code = "AUTHORIZATION_DENIED"
                             if code == "COLLECTION_FAILED":
                                 code = "RESPONSE_INVALID"
                             add_issue(report, "apif", endpoint, code)
-                            counts["error"] += 1
+                            outcome = "unsupported" if unsupported else "error"
+                            counts[outcome] += 1
                             notes.extend(
                                 _receipt(
                                     team,
                                     endpoint,
                                     source.now(),
-                                    "error",
+                                    outcome,
                                     pages,
                                     requests=source.request_count - start,
                                     reason=code,

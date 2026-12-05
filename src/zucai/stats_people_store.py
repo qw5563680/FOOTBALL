@@ -9,6 +9,7 @@ from sqlalchemy.dialects.sqlite import insert
 
 from zucai.models import CoachTenure, PeopleBase, PlayerTransfer, TeamSquadSnapshot
 from zucai.sources.apif_stats import identifier, instant
+from zucai.stats_people_identity import PeopleIdentity, annotate_team_ownership
 
 PEOPLE_MODELS = (PlayerTransfer, TeamSquadSnapshot, CoachTenure)
 PEOPLE_COLUMNS = {
@@ -457,8 +458,10 @@ def ingest_people(
     )
 
 
-def people_as_of(session, cutoff, *, endpoint=None):
-    """Read rows known strictly before the cutoff, with future observation metadata hidden."""
+def people_as_of(session, cutoff, *, endpoint=None, aliases_path=None, identity=None):
+    """Read cutoff-visible rows and add current owners without replacing frozen IDs."""
+    if identity is not None and (identity.session is not session or aliases_path is not None):
+        raise ValueError("人员球队依据须属于同一个读取会话")
     cutoff = instant(cutoff)
     by_endpoint = dict(zip(("transfers", "players/squads", "coachs"), PEOPLE_MODELS, strict=True))
     if endpoint is not None and endpoint not in by_endpoint:
@@ -496,4 +499,11 @@ def people_as_of(session, cutoff, *, endpoint=None):
                 row.update(end_date=None, end_available_utc=None)
             visible.append(row)
         result[table] = visible
+    if any(result.values()):
+        resolver = (
+            identity if identity is not None else PeopleIdentity(session, aliases_path=aliases_path)
+        )
+        for table, records in result.items():
+            for row in records:
+                annotate_team_ownership(resolver, table, row)
     return result if endpoint is None else result[by_endpoint[endpoint].__tablename__]

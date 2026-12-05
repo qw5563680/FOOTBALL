@@ -144,7 +144,18 @@ def test_offline_report_counts_receipts_coaches_and_latest_lineups(tmp_path, cap
         ],
     )
     unchanged = database.read_bytes(), audit.read_bytes()
-    args = ["--db", str(database), "--audit", str(audit), "--as-of", AS_OF]
+    aliases = tmp_path / "aliases.json"
+    aliases.write_text("{}", encoding="utf-8")
+    args = [
+        "--db",
+        str(database),
+        "--audit",
+        str(audit),
+        "--as-of",
+        AS_OF,
+        "--aliases",
+        str(aliases),
+    ]
     assert main(args) == 0
     output = capsys.readouterr().out
     assert main(args) == 0
@@ -155,6 +166,17 @@ def test_offline_report_counts_receipts_coaches_and_latest_lineups(tmp_path, cap
         "coaches_without_lineup": {"one_active": 1, "multiple_active": 1},
         "clubs_with_transfer_receipt": 2,
         "clubs_with_empty_transfers": 1,
+        "identity_approvals": {
+            "origin": "explicit_snapshot",
+            "sha256": hashlib.sha256(aliases.read_bytes()).hexdigest(),
+        },
+        "unresolved_current_team_ids": {
+            "label": "解析不出当前行号的记录数",
+            "records": 13,
+            "by_reason": {
+                "no_approved_binding": {"count": 13, "label": "这个供应商编号没有有效批准"}
+            },
+        },
     }
     assert (database.read_bytes(), audit.read_bytes()) == unchanged
     assert not list(Path(tmp_path).glob("*.db-*"))
