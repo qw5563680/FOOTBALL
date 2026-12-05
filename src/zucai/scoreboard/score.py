@@ -81,28 +81,42 @@ def load_forecasts(archive: Path, as_of: datetime, *, publications=None) -> list
     return rows
 
 
-def formal_model_periods(runs, publications, as_of):
+def formal_model_periods(runs, publications, as_of, *, with_times=False):
     """Beijing generation dates of official batches already visible at this cutoff."""
     at = instant(as_of)
-    dates = defaultdict(list)
+    stamps = defaultdict(list)
     for run in runs:
         name = frozen_formal_model(run).name
         for entry in run["forecasts"].values():
             published = publications.get(frozen_batch_path(entry), {}).get("published_utc")
             generated = instant(entry["generated_utc"])
             if published and generated <= at and instant(published) <= at:
-                dates[name].append(generated.astimezone(BEIJING).date().isoformat())
-    return {
-        name: {"first_date": min(dates[name]), "last_date": max(dates[name])}
-        for name in (DIXON_COLES, GOAL_PRICING)
-        if dates[name]
-    }
+                stamps[name].append(generated)
+    mixed = bool(stamps.get(DIXON_COLES) and stamps.get(GOAL_PRICING))
+    periods = {}
+    for name in (DIXON_COLES, GOAL_PRICING):
+        if not stamps[name]:
+            continue
+        first, last = min(stamps[name]), max(stamps[name])
+        period = {
+            "first_date": first.astimezone(BEIJING).date().isoformat(),
+            "last_date": last.astimezone(BEIJING).date().isoformat(),
+        }
+        if with_times and mixed:
+            period.update(
+                first_generated_utc=first.isoformat(), last_generated_utc=last.isoformat()
+            )
+        periods[name] = period
+    return periods
 
 
 def formal_period_label(name, period):
     old = name == DIXON_COLES
-    day = date.fromisoformat(period["last_date" if old else "first_date"])
+    last_or_first = "last" if old else "first"
+    day = date.fromisoformat(period[f"{last_or_first}_date"])
     stamp = f"{day.month} 月 {day.day} 日"
+    if generated := period.get(f"{last_or_first}_generated_utc"):
+        stamp += " " + instant(generated).astimezone(BEIJING).strftime("%H:%M") + " "
     return f"旧模型，到 {stamp}止" if old else f"新模型，自 {stamp}起"
 
 

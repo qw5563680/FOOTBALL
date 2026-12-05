@@ -8,6 +8,20 @@ def _ordered_probabilities(values):
     return " / ".join(_number(values[key], 2, percent=True) for key in "hda") if values else "—"
 
 
+def _sfc_display_rows(rows, *, compact):
+    # Collapse only a complete run of identical missing rows. Keep each fixture when
+    # another field would be lost, even if the missing reason itself is the same.
+    if (
+        compact
+        and [row["seq"] for row in rows] == list(range(1, 15))
+        and not rows[0]["formal"]
+        and rows[0].get("reason")
+        and all(row == dict(rows[0], seq=row["seq"]) for row in rows[1:])
+    ):
+        return [("第 1–14 场", rows[0])]
+    return [(f"第 {row['seq']} 场", row) for row in rows]
+
+
 def sections(coverage, repository, *, formal_only=False):
     if coverage is None:
         return [], []
@@ -39,8 +53,12 @@ def sections(coverage, repository, *, formal_only=False):
     for scope in ("sfc", "jc"):
         for group, rows in sorted(coverage[scope].items()):
             label = _text(f"14 场 {group} 期" if scope == "sfc" else f"竞彩 {group}")
-            for row in rows:
-                number = f"第 {row['seq']} 场" if scope == "sfc" else _text(row.get("jc_num"))
+            shown = (
+                _sfc_display_rows(rows, compact=formal_only)
+                if scope == "sfc"
+                else [(_text(row.get("jc_num")), row) for row in rows]
+            )
+            for number, row in shown:
                 kickoff = row.get("kickoff_utc")
                 time = (
                     _instant(kickoff).astimezone(BEIJING).strftime("%Y-%m-%d %H:%M")

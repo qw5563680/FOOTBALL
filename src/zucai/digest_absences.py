@@ -286,7 +286,7 @@ def section(
     parents = {path: batch for _, path, batch in batches}
     rows, cache, hashes, unavailable = [], {}, {}, Counter()
     has_goal_rows = False
-    api_n = web_n = 0
+    api_n = web_n = both_n = 0
     for match in _match_rows(
         latest, batches, publications, kickoffs or {}, now, planned_days, spillover or {}
     ):
@@ -320,6 +320,7 @@ def section(
         has_web = any(_listed(w, side) for side in SIDES)
         api_n += has_api
         web_n += has_web
+        both_n += has_api and has_web
         if not has_api and not has_web:
             reasons = {
                 _reason(item[side]["reason_code"])
@@ -337,16 +338,23 @@ def section(
         return [], {}
     n = sum(unavailable.values())
     details = "，".join(f"{key} {count} 场" for key, count in sorted(unavailable.items()))
-    summary = f"{len(rows)} 场中接口取得 {api_n} 场，联网取得 {web_n} 场，未取得 {n} 场"
+    if has_goal_rows:
+        summary = (
+            f"{len(rows)} 场：接口和联网都取得 {both_n} 场，只有接口 {api_n - both_n} 场，"
+            f"只有联网 {web_n - both_n} 场，都没取得 {n} 场"
+        )
+    else:
+        summary = f"{len(rows)} 场中接口取得 {api_n} 场，联网取得 {web_n} 场，未取得 {n} 场"
     if details:
         summary += f"（{details}）"
+    model_label = "正式模型" if has_goal_rows else "球队模型"
     return [
         "## 赛前缺阵一览",
         "",
         summary + "。",
         "",
         "| 竞彩编号 | 对阵 | 主队缺阵名单 | 客队缺阵名单 | 存疑人数 |"
-        " 来源与采集时间 | 球队模型是否计入 |",
+        f" 来源与采集时间 | {model_label}是否计入 |",
         "| --- | --- | --- | --- | --- | --- | --- |",
         *rows,
         "",

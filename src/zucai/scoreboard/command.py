@@ -409,9 +409,17 @@ def run(archive: Path, *, as_of=None, replay_days=None):
         summary["parlay_sd"] = parlay_paper.summarize(parlay_view, results, at)
         summary["parlay_sd"]["publication_audit"] = parlay_publication_audit
         summary["parlay_sd"]["ledger_sha256"] = hashlib.sha256(parlay_raw).hexdigest()
+    display_summary = (
+        dict(
+            summary,
+            formal_model_periods=formal_model_periods(runs, publications, at, with_times=True),
+        )
+        if DIXON_COLES in periods and GOAL_PRICING in periods
+        else summary
+    )
     markdown = (
-        render_scoreboard(summary)
-        + render_diagnostics(summary)
+        render_scoreboard(display_summary)
+        + render_diagnostics(display_summary)
         + baselines.render(baseline_summary)
         + team_market_blend.render(blend_summary)
         + render_experiments(experiments, include_comparison=True)

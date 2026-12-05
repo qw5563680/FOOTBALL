@@ -308,8 +308,10 @@ def render_diagnostics(summary):
     if section is None:
         return ""
     if groups := section.get("by_formal_model"):
+        periods = summary.get("formal_model_periods", {})
         body = "".join(
-            f"### {formal_period_label(name, group['period'])}\n\n" + _render_statistics(group)
+            f"### {formal_period_label(name, periods.get(name, group['period']))}\n\n"
+            + _render_statistics(group)
             for name, group in groups.items()
         )
     else:
