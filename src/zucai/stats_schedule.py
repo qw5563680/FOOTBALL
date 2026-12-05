@@ -5,7 +5,7 @@ import logging
 import os
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from itertools import groupby, zip_longest
 from pathlib import Path
 
@@ -26,9 +26,14 @@ from zucai.stats_direct import (
 )
 from zucai.stats_direct import technical_season as _technical_season
 from zucai.stats_failures import REASON_CODES
-from zucai.stats_link import provider_season
+from zucai.stats_link import CALENDAR_LEAGUES, provider_season
 from zucai.stats_match_identity import matches_provider_fixture, verified_match_groups
-from zucai.stats_scope import TECHNICAL_LEAGUES, catalogue_season_started, unsupported_reason
+from zucai.stats_scope import (
+    TECHNICAL_LEAGUES,
+    catalogue_same_calendar_year,
+    catalogue_season_started,
+    unsupported_reason,
+)
 
 FD_CODES = ("E0", "E1", "SP1", "I1", "D1", "F1", "F2", "N1", "P1")
 ORDER = ("index", "fd", *DETAILS, "injuries")
@@ -486,7 +491,18 @@ def _pregame_matches(session, games, fixtures, now):
             yield fixture.observation("lineups", phase="pregame", missed=True)
 
 
-def match_units(database, selection, now, *, daily=False, phase=None):
+def fixture_season_region(kickoff, now, league_id, season):
+    is_calendar = league_id in CALENDAR_LEAGUES or (
+        league_id is not None and catalogue_same_calendar_year(league_id, season)
+    )
+    if is_calendar:
+        boundary = datetime(now.year, 1, 1, tzinfo=UTC)
+    else:
+        boundary = datetime(now.year - (now.month < 7), 7, 1, tzinfo=UTC)
+    return "current" if kickoff >= boundary else "history"
+
+
+def match_units(database, selection, now, *, daily=False, phase=None, current_first=False):
     """Yield detail requests in fixture-first daily order or legacy manual order."""
     if phase not in (None, "recent", "tail") or (phase is not None and not daily):
         raise ValueError("技术数据采集阶段无效")
@@ -499,7 +515,20 @@ def match_units(database, selection, now, *, daily=False, phase=None):
             games = {match.match_id: match for match in session.scalars(select(Match))}
             fixtures = list(_detail_fixtures(session, games, selection))
             if daily:
-                fixtures.sort(key=lambda item: (-item.kickoff.timestamp(), item.fixture_id))
+                fixtures.sort(
+                    key=lambda item: (
+                        current_first
+                        and fixture_season_region(
+                            item.kickoff,
+                            now,
+                            item.league_id,
+                            item.season,
+                        )
+                        == "history",
+                        -item.kickoff.timestamp(),
+                        item.fixture_id,
+                    )
+                )
                 if "lineups" in endpoints and phase != "tail":
                     yield from _pregame_matches(session, games, fixtures, now)
                 for fixture in fixtures:

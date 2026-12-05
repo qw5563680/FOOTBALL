@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 from collections import Counter
 from datetime import date
+from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -36,6 +37,7 @@ from zucai.stats_schedule import (
     coverage,
     due,
     fd_units,
+    fixture_season_region,
     index_units,
     injury_units,
     load_cursor,
@@ -569,6 +571,14 @@ def collect_batch(
             )
 
         def collect_tail_people():
+            nonlocal stopped
+            if any(
+                item["phase"] == "history"
+                and season_group((item, context)) == "current"
+                and fixture_work_left(item, context)
+                for item, context in match_units(staged, selection, now, daily=True, phase="recent")
+            ):
+                return False
             try:
                 tail_checkpoint(source.now())
                 if (archive / PEOPLE_MANIFEST).is_file():
@@ -581,7 +591,7 @@ def collect_batch(
                             report, "archive", "restore_rows", reason_code(exc, "restore_rows")
                         )
                         report["people_stop"] = "restore_rows"
-                        return
+                        return False
                 collect_people(
                     staged,
                     source,
@@ -592,12 +602,42 @@ def collect_batch(
                     requests_by_day=tail_requests,
                 )
             except TailPaused as exc:
-                report["tail_stop"] = str(exc)
+                stopped = report["tail_stop"] = str(exc)
             except (StatsStopped, QuotaExceeded) as exc:
                 stop({"provider": "apif", "endpoint": "all"}, exc)
             counts = report.get("people", {})
             report["inserted"] += counts.get("inserted", 0)
             report["rejected_rows"] += counts.get("rejected", 0)
+
+            return not stopped
+
+        def season_group(unit):
+            item, _ = unit
+            return fixture_season_region(
+                instant(item["kickoff_utc"]),
+                now,
+                item["league_id"],
+                item["season"],
+            )
+
+        def collect_tail_queue(items):
+            people_done = False
+            for region, group in groupby(items, key=season_group):
+                if region == "history":
+                    if not collect_tail_people():
+                        return
+                    people_done = True
+                unfinished = False
+                for item, context in group:
+                    handle(item, context)
+                    if stopped:
+                        return
+                    if region == "current" and fixture_work_left(item, context):
+                        unfinished = True
+                if unfinished:
+                    return
+            if not people_done:
+                collect_tail_people()
 
         def collect_injuries(items):
             started = source.request_count
@@ -693,46 +733,41 @@ def collect_batch(
             injuries_waiting = daily_injuries is not None and phase == "recent"
             if daily_injuries is not None and not injuries_waiting:
                 collect_injuries(injuries)
-            injury_stop = stopped if daily else None
-            unfinished_fixtures = False
-            for item, context in resume_units(
-                match_units(staged, selection, now, daily=daily, phase=phase),
+            fixture_queue = resume_units(
+                match_units(
+                    staged, selection, now, daily=daily, phase=phase, current_first=include_people
+                ),
                 cursor,
                 resume,
                 daily=daily,
                 fixture_ordered=daily,
-            ):
-                if injuries_waiting and item["phase"] != "pregame":
-                    injuries_waiting = False
-                    collect_injuries(injuries)
-                    injury_stop = stopped
-                if (
-                    injury_stop
-                    and context
-                    and (
-                        item["phase"] == "pregame"
-                        or context["fixture"]["status"]["short"] in {"FT", "AET", "PEN"}
-                    )
-                    and not item.get("missed")
-                    and due(item, cursor, now, daily=True)
-                    and not unsupported(item, cursor, context)
-                ):
-                    add_issue(report, item["provider"], item["endpoint"], injury_stop)
-                    break
-                handle(item, context)
-                if include_people and fixture_work_left(item, context):
-                    unfinished_fixtures = True
-                if tail and stopped:
-                    break
-            if include_people and not stopped and not unfinished_fixtures:
-                waiting = any(
-                    fixture_work_left(item, context)
-                    for item, context in match_units(
-                        staged, selection, now, daily=True, phase="recent"
-                    )
-                )
-                if not waiting:
-                    collect_tail_people()
+            )
+            if include_people:
+                # Release the queue reader before restoring the staged SQLite sidecars.
+                collect_tail_queue(list(fixture_queue))
+            else:
+                injury_stop = stopped if daily else None
+                for item, context in fixture_queue:
+                    if injuries_waiting and item["phase"] != "pregame":
+                        injuries_waiting = False
+                        collect_injuries(injuries)
+                        injury_stop = stopped
+                    if (
+                        injury_stop
+                        and context
+                        and (
+                            item["phase"] == "pregame"
+                            or context["fixture"]["status"]["short"] in {"FT", "AET", "PEN"}
+                        )
+                        and not item.get("missed")
+                        and due(item, cursor, now, daily=True)
+                        and not unsupported(item, cursor, context)
+                    ):
+                        add_issue(report, item["provider"], item["endpoint"], injury_stop)
+                        break
+                    handle(item, context)
+                    if tail and stopped:
+                        break
             if injuries_waiting:
                 collect_injuries(injuries)
             if not daily:

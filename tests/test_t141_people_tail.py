@@ -12,12 +12,12 @@ from test_stats_batch import batch as batch
 from zucai import cloud_stats, stats_people_queue
 from zucai.cloud_feeds import archive_info
 from zucai.db import get_engine, session_scope
-from zucai.models import Match, Team
+from zucai.models import Match, Result, Team
 from zucai.sources.api_football import API
 from zucai.stats_batch import collect_batch
 from zucai.stats_people_queue import AUDIT, TeamScope, people_teams
 from zucai.stats_people_rows import PEOPLE_MANIFEST, restore_people_rows
-from zucai.stats_schedule import plan
+from zucai.stats_schedule import fixture_season_region, plan
 from zucai.stats_storage import read_audit
 from zucai.stats_tail import TailBudget
 
@@ -31,13 +31,15 @@ def two_teams(monkeypatch):
     )
 
 
-def tail(batch, run_id, *, clock=NOW, budget=None, limit=7000, enabled=True):
+def tail(
+    batch, run_id, *, clock=NOW, budget=None, limit=7000, enabled=True, endpoints="statistics"
+):
     database, archive, release, source = batch
     source.clock[0] = clock
     return collect_batch(
         database,
         archive,
-        plan("2", "2024", "statistics", clock),
+        plan("2", "2024-2026", endpoints, clock),
         release=release,
         client_factory=source,
         run_id=run_id,
@@ -80,23 +82,60 @@ def calls(http):
     ]
 
 
-def test_waits_for_due_fixture_then_refreshes_and_preserves_model_shards(batch, two_teams):
+def seed_current(database):
+    """Make a direct, already-finished UEFA game in the current season."""
+    engine = get_engine(database)
+    try:
+        with session_scope(engine) as session:
+            home, away = Team(name="apif:team:1"), Team(name="apif:team:2")
+            session.add_all([home, away])
+            session.flush()
+            kickoff = NOW - timedelta(days=10)
+            session.add(
+                Match(
+                    match_id="apif:104",
+                    source="apif",
+                    league="欧冠",
+                    home_team_id=home.id,
+                    away_team_id=away.id,
+                    kickoff_utc=kickoff.isoformat(),
+                    status="finished",
+                )
+            )
+            session.flush()
+            session.add(
+                Result(
+                    match_id="apif:104",
+                    home_goals=2,
+                    away_goals=0,
+                    available_utc=(kickoff + timedelta(hours=2)).isoformat(),
+                    available_source="captured",
+                )
+            )
+    finally:
+        engine.dispose()
+
+
+def test_current_fixture_then_people_then_backlog_on_first_collection_and_refresh(batch, two_teams):
     database, archive, release, _ = batch
+    seed_current(database)
+    # A one-request budget can't be consumed by teams or older matches.
     with responses.RequestsMock() as http:
-        register(http, 103)
+        register(http, 104)
         cut = tail(batch, "fixture-only", limit=1)
         assert cut["tail_stop"] == "quota" and cut["requests"] == 1
-        assert set(endpoint for endpoint, _ in calls(http)) == {"fixtures/statistics"}
+        assert calls(http) == [("fixtures/statistics", {"fixture": ["104"]})]
     with responses.RequestsMock() as http:
-        register(http, 102)
         register_people(http, (47, 772))
-        result = tail(batch, "teams", clock=NOW + timedelta(seconds=1))
+        register(http, 103)
+        register(http, 102)
+        result = tail(batch, "first-team-capture", clock=NOW + timedelta(seconds=1))
         assert result["people"]["empty"] == 6
-        assert calls(http) == [("fixtures/statistics", {"fixture": ["102"]})] + [
+        assert calls(http) == [
             (endpoint, {"team": [str(team)]})
             for team in (47, 772)
             for endpoint in ("coachs", "transfers", "players/squads")
-        ]
+        ] + [("fixtures/statistics", {"fixture": [str(fixture)]}) for fixture in (103, 102)]
     receipts = [r for r in read_audit(archive / AUDIT) if r["endpoint"] == "transfers"]
     assert len(receipts) == 2 and all(r["outcome"] == "empty" for r in receipts)
     assert all(r["raw_sha256"] and r["raw_location"].startswith("release:") for r in receipts)
@@ -106,13 +145,98 @@ def test_waits_for_due_fixture_then_refreshes_and_preserves_model_shards(batch, 
     with responses.RequestsMock() as http:
         early = tail(batch, "too-early", clock=NOW + timedelta(days=6))
         assert early["requests"] == len(http.calls) == 0
+    assert stats_path.read_bytes() == before
+
+    reopen_fixture(database, "102")
     with responses.RequestsMock() as http:
         register_people(http, (47,))
         register_people(http, (772,), ("coachs", "players/squads"))
+        register(http, 102)
         fresh = tail(batch, "due", clock=NOW + timedelta(days=7, seconds=2))
-        assert fresh["people"]["empty"] == len(http.calls) == 5
+        assert fresh["people"]["empty"] == 5
+        assert len(http.calls) == 6
+        assert calls(http)[-1] == ("fixtures/statistics", {"fixture": ["102"]})
+    before = stats_path.read_bytes()
+    with responses.RequestsMock() as http:
+        register_people(http, (47,))
+        register_people(http, (772,), ("coachs", "players/squads"))
+        assert (
+            tail(batch, "people-only", clock=NOW + timedelta(days=14, seconds=3))["requests"] == 5
+        )
     assert stats_path.read_bytes() == before
     assert not any(restore_people_rows(database, archive, release=release).values())
+
+
+def test_team_observations_are_between_the_two_fixture_groups_for_all_four_endpoints(
+    batch, two_teams
+):
+    database, _, _, _ = batch
+    seed_current(database)
+    endpoints = ("statistics", "events", "lineups", "players")
+    with responses.RequestsMock() as http:
+        for fixture in (104, 103, 102):
+            register(http, fixture)
+            for endpoint in endpoints[1:]:
+                resource = f"fixtures/{endpoint}"
+                http.get(
+                    f"{API}/{resource}?fixture={fixture}",
+                    json=dict(
+                        get=resource,
+                        parameters={"fixture": str(fixture)},
+                        errors=[],
+                        results=0,
+                        paging={"current": 1, "total": 1},
+                        response=[],
+                    ),
+                )
+        register_people(http, (47, 772))
+        result = tail(batch, "all-endpoints", endpoints=",".join(endpoints))
+        order = calls(http)
+        assert result["requests"] == len(order) == 18
+        assert order[:4] == [(f"fixtures/{e}", {"fixture": ["104"]}) for e in endpoints]
+        assert all("team" in params for _, params in order[4:10])
+        assert order[10:] == [
+            (f"fixtures/{e}", {"fixture": [fixture]})
+            for fixture in ("103", "102")
+            for e in endpoints
+        ]
+
+
+def test_rate_limited_team_capture_does_not_start_the_earlier_backlog(batch, two_teams):
+    with responses.RequestsMock() as http:
+        http.get(f"{API}/coachs?team=47", status=429, json=people_response("coachs", 47))
+        stopped = tail(batch, "throttle")
+        assert stopped["tail_stop"] == "rate_limited"
+        assert calls(http) == [("coachs", {"team": ["47"]})]
+
+
+def reopen_fixture(database, fixture):
+    path = database.parent / "state/stats_backfill_cursor.json"
+    cursor = json.loads(path.read_bytes())
+    changed = False
+    for record in cursor["records"].values():
+        if record["unit"]["fixture_id"] == fixture:
+            record["outcome"] = "pending"
+            changed = True
+    assert changed
+    path.write_text(json.dumps(cursor), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "league,day,expected",
+    [
+        (2, "06-30", "history"),
+        (2, "07-01", "current"),
+        (103, "01-01", "current"),
+        (103, "06-30", "current"),
+        (103, "previous", "history"),
+    ],
+)
+def test_tail_reuses_progress_calendar_cutoff(league, day, expected):
+    from zucai.sources.apif_stats import instant
+
+    kickoff = "2025-12-31" if day == "previous" else f"2026-{day}"
+    assert fixture_season_region(instant(f"{kickoff}T00:00:00Z"), NOW, league, 2026) == expected
 
 
 @pytest.mark.parametrize(
@@ -229,34 +353,29 @@ def test_normal_entry_only_enables_people_in_tail(batch, monkeypatch, command, e
     assert received["include_people"] is (command == "tail")
 
 
-def test_missing_team_shards_do_not_stop_fixture_ingestion(batch, two_teams, monkeypatch):
+def test_missing_team_shards_do_not_stop_current_season_but_block_earlier_games(
+    batch, two_teams, monkeypatch
+):
     database, archive, _, _ = batch
     from zucai import stats_batch
 
     with responses.RequestsMock() as http:
-        register(http, 103)
-        tail(batch, "fixture-first", limit=1)
-    with responses.RequestsMock() as http:
-        register(http, 102)
         register_people(http, (47, 772))
-        tail(batch, "people-once", clock=NOW + timedelta(seconds=1))
+        register(http, 103)
+        register(http, 102)
+        tail(batch, "people-once")
     descriptor = (archive / PEOPLE_MANIFEST).read_bytes()
+    seed_current(database)
+    reopen_fixture(database, "102")
 
     def missing(*_, **__):
         raise ValueError("local fixture: missing people shard")
 
     monkeypatch.setattr(stats_batch, "restore_people_rows", missing)
-    # Reopen one verified fixture observation, as if its latest retry were due.
-    path = database.parent / "state/stats_backfill_cursor.json"
-    cursor = json.loads(path.read_bytes())
-    for record in cursor["records"].values():
-        if record["unit"]["fixture_id"] == "102":
-            record["outcome"] = "pending"
-    path.write_text(json.dumps(cursor), encoding="utf-8")
     with responses.RequestsMock() as http:
-        register(http, 102)
+        register(http, 104)
         result = tail(batch, "people-partial", clock=NOW + timedelta(days=8))
         assert result["people_stop"] == "restore_rows" and not result.get("archive_failed")
-        assert calls(http) == [("fixtures/statistics", {"fixture": ["102"]})]
+        assert calls(http) == [("fixtures/statistics", {"fixture": ["104"]})]
     assert (archive / PEOPLE_MANIFEST).read_bytes() == descriptor
     assert "RESTORE_ROWS_FAILED" in result["reason_codes"]

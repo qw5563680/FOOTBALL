@@ -1,6 +1,6 @@
 """Report technical collection progress from verified queues and saved observations."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from math import ceil
 
 from sqlalchemy import select
@@ -11,24 +11,12 @@ from zucai.sources.apif_stats import instant
 from zucai.sources.football_data import LEAGUES_PATH, read_json
 from zucai.sources.sporttery import BEIJING
 from zucai.stats_direct import direct_league_id, technical_competitions, technical_season
-from zucai.stats_link import CALENDAR_LEAGUES
 from zucai.stats_match_identity import verified_match_groups
-from zucai.stats_schedule import match_units, unsupported
-from zucai.stats_scope import DETAILS, catalogue_same_calendar_year
+from zucai.stats_schedule import fixture_season_region, match_units, unsupported
+from zucai.stats_scope import DETAILS
 from zucai.stats_tail import STOP_LABELS
 
 _LABELS = dict(statistics="球队统计", events="比赛事件", lineups="首发", players="球员")
-
-
-def _region(kickoff, now, league_id, season):
-    is_calendar = league_id in CALENDAR_LEAGUES or (
-        league_id is not None and catalogue_same_calendar_year(league_id, season)
-    )
-    if is_calendar:
-        boundary = datetime(now.year, 1, 1, tzinfo=UTC)
-    else:
-        boundary = datetime(now.year - (now.month < 7), 7, 1, tzinfo=UTC)
-    return "current" if kickoff >= boundary else "history"
 
 
 def _stored_observations(session, now, leagues):
@@ -99,7 +87,7 @@ def progress(database, selection, cursor, now):
         original = queued_fixtures.get(fixture) if provider == "apif" else None
         if original is not None:
             identity = physical(original["match_id"])
-            region = _region(
+            region = fixture_season_region(
                 instant(original["kickoff_utc"]), now, original["league_id"], original["season"]
             )
             stocked_apif.add((fixture, endpoint))
@@ -107,11 +95,13 @@ def progress(database, selection, cursor, now):
             identity = physical(match_id)
             league_id = direct_league_id(league)
             season = technical_season(kickoff, league_id) if league_id is not None else None
-            region = _region(kickoff, now, league_id, season)
+            region = fixture_season_region(kickoff, now, league_id, season)
         fixtures[region].add(identity)
         collected[region][endpoint].add(identity)
     for row, context in queued:
-        region = _region(instant(row["kickoff_utc"]), now, row["league_id"], row["season"])
+        region = fixture_season_region(
+            instant(row["kickoff_utc"]), now, row["league_id"], row["season"]
+        )
         fixtures[region].add(physical(row["match_id"]))
         old = cursor["records"].get(row["key"], {})
         if (
