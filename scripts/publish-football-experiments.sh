@@ -179,7 +179,9 @@ run_previous_goal_stage() (
   trap 'remove_worktree || true' EXIT
   budget=$((deadline - SECONDS - 300))
   if (( budget > 1495 )); then budget=1495; fi
-  if new_worktree "$base" t164-previous-goal && within_budget "$budget" \
+  if (( budget <= 0 )); then
+    reason=timeout
+  elif new_worktree "$base" t164-previous-goal && within_budget "$budget" \
     python -m zucai.cloud_predict previous-goal-pricing --archive "$scratch" \
       --run-id "$run_id" --production-state "$state" --code-sha "$GITHUB_SHA"; then
     if publish_with_receipts "$base" --previous-goal-run "$run_id"; then

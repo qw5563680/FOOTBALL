@@ -25,6 +25,11 @@ def run(archive, run_id, production_state, *, code_sha, reason=None, release=Non
     previous = current.get("previous_model_version")
     if previous is None:
         return current
+    if current.get("formal_model") == "goal-pricing":
+        from zucai.forecast_publication import _require_formal_goal_receipts
+
+        for entry in current["forecasts"].values():
+            _require_formal_goal_receipts(archive, entry, files)
     batches = [
         batch
         for batch in batches

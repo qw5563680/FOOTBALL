@@ -21,7 +21,7 @@ from zucai.absences import (
 )
 from zucai.digest_display import BEIJING, _day, _instant, _match, _text
 from zucai.forecast_archive import _path
-from zucai.formal_model import GOAL_PRICING, frozen_formal_model
+from zucai.formal_model import GOAL_PRICING, frozen_formal_model, model_uses_absences
 
 LOG = logging.getLogger(__name__)
 _DEFAULT = object()
@@ -219,7 +219,7 @@ def _model_note(formal, match, apif, web, original):
         return "未计入（正式模型不读伤停）"
     if match.get("status") == "excluded":
         return f"未计入（本场未生成正式预测：{_text(match['reason'])}）"
-    if formal.version != "t148-v1":
+    if not model_uses_absences(formal):
         return "未计入（这个版本不带伤停）"
     if original and formal_used_roster(formal, match, apif):
         changes = []

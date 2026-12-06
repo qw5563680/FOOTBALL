@@ -92,3 +92,23 @@ def test_prior_compute_failure_records_reason_without_touching_official(
         assert doc["status"] == "unavailable" and doc["reason_code"] == "failed"
         assert doc["predictions"] == doc["absence_variant"]["predictions"] == []
     assert _official_bytes(archive) == before
+
+
+def test_prior_compute_does_not_start_before_paired_formal_receipts(
+    previous_archive, tmp_path, monkeypatch
+):
+    archive, _ = previous_archive
+    confirm_fixture(archive, PUBLISHED.isoformat())
+    path = archive / "forecast_manifest.json"
+    index = json.loads(path.read_bytes())
+    for entry in index["runs"][RUN]["forecasts"].values():
+        entry.pop("goal_pricing_publication_evidence")
+        entry.pop("goal_pricing_published_utc")
+    path.write_text(json.dumps(index))
+    monkeypatch.setattr(
+        cloud_predict,
+        "_goal_pricing_technical_source",
+        lambda *a, **k: pytest.fail("no restoration before formal publication"),
+    )
+    with pytest.raises(ValueError, match="有效回执"):
+        previous_goal_pricing.run(archive, RUN, tmp_path / "state", code_sha="a" * 40)

@@ -154,6 +154,14 @@ def formal_row_context(batch):
     return {}
 
 
+def model_uses_absences(formal):
+    return formal.name == GOAL_PRICING and (
+        formal.version == "t148-v1"
+        or isinstance(formal.version, str)
+        and re.fullmatch(r"t164-(?:pre|v[1-9][0-9]*)", formal.version) is not None
+    )
+
+
 def matches_formal_prediction(row, batch):
     model = frozen_formal_model(batch)
     return row.get("model_name") == model.name and (
