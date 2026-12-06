@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from test_train_output_t16 import training_db as training_db
-from zucai.predict.goal_pricing.history import load_corpus
+from zucai.predict.goal_pricing.history import effective_technical_time, load_corpus
 from zucai.predict.goal_pricing.known_schedule import MotivationSchedule
 from zucai.predict.goal_pricing.model import Parameters
 from zucai.predict.goal_pricing.replay import _digest, _folds
@@ -14,6 +14,7 @@ from zucai.predict.goal_pricing.t164_replay import (
     BASELINE_FILE,
     Checkpoint,
     Replay,
+    _actual_roster_future_use,
     _before_monthly_training,
     _player_trial,
     _same_team_ablation,
@@ -170,3 +171,31 @@ def test_team_ablation_keeps_observed_counts_distinct_even_without_an_earned_fit
     goals = replace(trial, form_mode="goals")
     assert _same_team_ablation(first, later_in_month, goals)
     assert not _same_team_ablation(first, datetime(2026, 12, 1, tzinfo=UTC), goals)
+
+
+def test_later_capture_can_provide_historical_fit_after_effective_monday():
+    captured = datetime(2026, 11, 4, tzinfo=UTC)
+    first = effective_technical_time(
+        datetime(2025, 8, 4, tzinfo=UTC), captured, captured, "captured"
+    )
+    assert first.isoformat() == "2025-08-11T12:00:00+00:00"
+    trial = Trial("t164-a", 10, False, 0, "both", "lineup", 1, 5, 180)
+    assert _same_team_ablation(first, first, trial)
+    assert not _same_team_ablation(first, first + timedelta(microseconds=1), trial)
+    september = datetime(2025, 9, 1, tzinfo=UTC)
+    assert _player_trial(trial, first, september) == trial
+
+
+def test_actual_target_roster_captures_are_checked_even_with_historical_clock():
+    kickoff = datetime(2026, 11, 4, 12, tzinfo=UTC)
+    cutoff = kickoff - timedelta(hours=1)
+    target = {"match_id": "jc:1", "kickoff_utc": kickoff}
+    roster = {
+        "lineup_evidence": {"captured_utc": cutoff.isoformat()},
+        "absence_evidence": {
+            "captured_utc": (cutoff - timedelta(minutes=1)).isoformat(),
+            "available_utc": kickoff.isoformat(),
+        },
+    }
+    output = {"t164_inputs": {"personnel": {"home": roster, "away": {}}}}
+    assert _actual_roster_future_use(([output], [output]), [target], cutoff) == 2

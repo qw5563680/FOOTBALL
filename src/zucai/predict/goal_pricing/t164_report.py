@@ -182,6 +182,11 @@ def render(summary, manifest):
         "",
         progress["delay_text"],
         "",
+        "历史技术、球员和以前比赛的首发沿用 t148-v1 的可知时间。"
+        "赛后七天内采到的取采集与公布时间的较晚值，补采或超过七天的按随后周一 12:00 UTC 计。"
+        "当场官方首发和伤停使用实际观测，首发还须在开球前采到。"
+        "当时实际发出的预测需查对应的冻结回执。",
+        "",
         f"只用选参窗口挑出 `{primary}`。选定文件 SHA256 `{manifest['selection_sha256']}`。",
         "`t164-base` 沿用 t148-v1 的计算，只重新选长期实力的五个参数。",
         "球员三项选参在月初还无可用强度或使用人数模式时，同组候选共用相同输入。",
@@ -245,7 +250,7 @@ def render(summary, manifest):
                 f"抽取 {audit['checked']} 场，删除截点后证据后，有 "
                 f"{len(audit['truncation_mismatches'])} 个候选逐场结果不一致。",
                 f"改写当场及之后比分后，有 {len(audit['outcome_mismatches'])} 个候选输入变化。",
-                f"所用证据晚于或等于截止时间的记录共 {audit['used_after_cutoff']} 条。",
+                f"按批准的可知时间核对，截止时仍不可用的记录共 {audit['used_after_cutoff']} 条。",
                 f"构造赛程反例检查结果为「{schedule}」。",
                 f"有 {same} 个周折的月初拟合尚无球队统计，而且模型只用进球窗口，"
                 "或者该周截点还没有可用球队统计。这些周折四项消融沿用相同的预测。",

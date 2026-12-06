@@ -63,6 +63,7 @@ T157_SELECTION_SHA = "867e9503ac019029ebee67b8334bed313dab1747e054f06e62d124bace
 ACTUAL_FIELDS = ("home_goals", "away_goals", "ht_home_goals", "ht_away_goals")
 TEAM_ABLATIONS = ("fouls", "offsides", "saves", "goals_prevented")
 AUDIT_SEED = 164
+TECHNICAL_CLOCK = "t148-v1/conservative"
 MAX_FEATURE_CACHE_ENTRIES = 150_000
 SOURCE_ROOT = Path(__file__).resolve().parents[4]
 _PROCESS_REPLAY = None
@@ -162,6 +163,7 @@ def freeze_then_replay(replay, directory, end, *, publish_version=None):
         scored_market="crs",
         tolerance=TOLERANCE,
         rule="ordered_frozen_coordinates",
+        historical_technical_clock=TECHNICAL_CLOCK,
         team_earned_goals=technical,
         candidate_axes=AXES,
         base_trials=base_trials,
@@ -223,6 +225,22 @@ def _presence(inputs):
         for window in form.get(side, {}).get("windows", {}).values()
     )
     return lineup, technical
+
+
+def _actual_roster_future_use(predictions, targets, cutoff):
+    violations = set()
+    for candidate in predictions:
+        for prediction, target in zip(candidate, targets, strict=True):
+            limit = min(utc(cutoff), utc(target["kickoff_utc"]))
+            for side, roster in _inputs(prediction)["personnel"].items():
+                for source in ("lineup_evidence", "absence_evidence"):
+                    evidence = roster.get(source) or {}
+                    if any(
+                        (stamp := evidence.get(field)) is not None and utc(stamp) >= limit
+                        for field in ("captured_utc", "available_utc")
+                    ):
+                        violations.add((target["match_id"], side, source))
+    return len(violations)
 
 
 def _iso(value):
@@ -287,8 +305,8 @@ class Replay:
             receipts[month.isoformat()] = earned.coefficients
         return dict(
             monthly_fits=receipts,
-            first_strict_team_observation_utc=_iso(self.corpus.first_team_technical_utc),
-            first_strict_player_observation_utc=_iso(
+            first_effective_team_observation_utc=_iso(self.corpus.first_team_technical_utc),
+            first_effective_player_observation_utc=_iso(
                 self._player_history().first_player_observation
             ),
             share_identical_player_strength_columns=True,
@@ -414,7 +432,7 @@ class Replay:
         return [measured[trial] for trial in equivalent]
 
     def _verify_fold(self, cutoff, batch, params, variants, observed, sample, audit):
-        cropped = self.corpus.truncated(cutoff, strict_technical=True)
+        cropped = self.corpus.truncated(cutoff)
         known_schedule = self.schedule.truncated(cutoff)
         changed = _changed_truth(self.corpus, cutoff)
         subset = [batch[i] for i in sample]
@@ -511,7 +529,8 @@ class Replay:
             truncation_mismatches=[],
             outcome_mismatches=[],
             used_after_cutoff=future_rows_used(context.history, cutoff)
-            + _target_future_use(targets, cutoff),
+            + _target_future_use(targets, cutoff)
+            + _actual_roster_future_use((predictions[name] for name in variants), targets, cutoff),
             team_ablation_identical_before_first_monthly_training=same_team_inputs,
         )
         if checked:
@@ -845,6 +864,7 @@ def run(
             source_pr=source_pr,
             archived_utc=archived_at.isoformat(),
             as_of_utc=end.isoformat(),
+            historical_technical_clock=TECHNICAL_CLOCK,
             selection_sha256=digest,
             version_sha256=_digest(version_file),
             holdout_start_utc=HOLDOUT_START.isoformat(),
