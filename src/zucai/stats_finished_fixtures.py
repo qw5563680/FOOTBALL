@@ -1,6 +1,8 @@
 """Validate an archived batch member against the existing bound fixture before ingest."""
 
 import json
+import re
+from collections import Counter
 
 from zucai.fixture_batch import batch_parameters, split_block, unpack_batch
 from zucai.sources.api_common import LocalValidationError
@@ -20,6 +22,22 @@ def read_batch(path, fixture_ids, location):
     if unexpected:
         raise LocalValidationError("批量回答包含未请求或无编号的比赛")
     return members, problems, provenance
+
+
+def _single_substitution_details(events):
+    """Match the standalone endpoint's per-team numbers without changing event order."""
+    numbered = []
+    by_team = Counter()
+    for event in events:
+        team = event.get("team")
+        if event.get("type") == "subst" and isinstance(team, dict) and type(team.get("id")) is int:
+            team_id = team["id"]
+            by_team[team_id] += 1
+            detail = event.get("detail")
+            if isinstance(detail, str) and re.fullmatch(r"Substitution [1-9][0-9]*", detail):
+                event = dict(event, detail=f"Substitution {by_team[team_id]}")
+        numbered.append(event)
+    return numbered
 
 
 def endpoint_view(member, fixture_id, endpoint, context, provenance):
@@ -46,6 +64,8 @@ def endpoint_view(member, fixture_id, endpoint, context, provenance):
         )
     if payload is None:
         raise LocalValidationError(f"批量回答的 {endpoint} 区块结构无效")
+    if endpoint == "events" and outcome == "ok":
+        payload["response"] = _single_substitution_details(payload["response"])
     return json.dumps(payload).encode(), metadata, outcome
 
 

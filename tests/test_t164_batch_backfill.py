@@ -1,4 +1,4 @@
-"""Test the real collector with a constructed payload, not a measured provider response."""
+"""Verify the collector with constructed cases and both observed run 397 fixtures."""
 
 import hashlib
 import json
@@ -6,30 +6,34 @@ import shutil
 import sqlite3
 from datetime import timedelta
 from types import SimpleNamespace
+from urllib.parse import urlencode
 from zipfile import ZipFile
 
+import pytest
 import responses
 
 from test_stats_batch import FIX, NOW
 from test_stats_batch import batch as batch
 from test_t139_fixture_first_batch import _accepted_fixtures, _register
 from zucai.cloud_feeds import export_feeds, restore_feeds
-from zucai.db import get_engine, session_scope
+from zucai.db import get_engine, init_db, session_scope
 from zucai.league_registry import provider_entries
-from zucai.models import ApifFixtureIndex, Match
+from zucai.models import ApifFixtureIndex, Match, Team
 from zucai.sources.api_football import API
-from zucai.sources.apif_stats import instant
+from zucai.sources.apif_stats import fixture_identity, instant
 from zucai.sources.base import RawStore
 from zucai.stats_batch import collect_batch
-from zucai.stats_batch_policy import confirmed_fixture_charge
+from zucai.stats_batch_policy import POLICY, confirmed_fixture_charge
+from zucai.stats_finished_fixtures import endpoint_view, read_batch
 from zucai.stats_progress import progress_line
 from zucai.stats_rows import publish_rows, restore_rows
 from zucai.stats_schedule import _batch_priority, plan
 from zucai.stats_scope import DETAILS
-from zucai.stats_storage import ingest_apif
+from zucai.stats_storage import ingest_apif, ingest_apif_payload
 from zucai.stats_tail import TailBudget
 
 CONSTRUCTED = FIX / "t164-backfill/constructed-not-observed.json"
+OBSERVED = FIX / "t164-backfill/47639144775-1.observed.json"
 
 
 def table(database, name):
@@ -167,7 +171,8 @@ def test_wrong_team_identity_keeps_valid_member_only_and_reports_pending(batch):
     assert report["stats_progress"]["history"]["pending"] == 1
 
 
-def test_already_imported_fixture_is_not_requested_and_reserve_is_weighted(batch):
+@pytest.mark.parametrize("charge", [1, 2])
+def test_already_imported_fixture_is_not_requested_and_reserve_is_weighted(batch, charge):
     database, archive, release, _ = batch
     source = RawStore(database.parent / "manual")
     original = json.loads((FIX / "t30/events.json").read_bytes())
@@ -198,16 +203,16 @@ def test_already_imported_fixture_is_not_requested_and_reserve_is_weighted(batch
     )
     quota_path = database.parent / "state/api_football_quota.json"
     quota = json.loads(quota_path.read_bytes())
-    quota_path.write_text(json.dumps(dict(quota, remaining=1002)))
+    quota_path.write_text(json.dumps(dict(quota, remaining=1000 + charge)))
     with responses.RequestsMock() as http:
-        assert _collect(batch, "t164-no-room", 3, endpoints="events")["requests"] == 0
+        assert _collect(batch, "t164-no-room", charge + 1, endpoints="events")["requests"] == 0
     with responses.RequestsMock() as http:
         http.get(API + "/fixtures?ids=102", json=body)
-        report = _collect(batch, "t164-reserve", 2, endpoints="events")
+        report = _collect(batch, "t164-reserve", charge, endpoints="events")
         assert len(http.calls) == report["requests"] == 1
     assert report["remaining_quota"] == 1000
     assert report["stats_progress"]["history"]["pending"] == 0
-    assert json.loads((archive / "state/api_football_quota.json").read_bytes())["used"] == 2
+    assert json.loads((archive / "state/api_football_quota.json").read_bytes())["used"] == charge
 
 
 def test_order_prefers_current_then_season_and_competition_type():
@@ -236,14 +241,17 @@ def test_order_prefers_current_then_season_and_competition_type():
     ]
 
 
-def test_unreviewed_policy_uses_the_existing_single_requests(batch):
-    assert confirmed_fixture_charge() is None
+def test_unreviewed_policy_uses_the_existing_single_requests(batch, tmp_path):
+    policy = tmp_path / "unverified.json"
+    policy.write_text('{"status": "unverified"}')
+    charge = confirmed_fixture_charge(policy)
+    assert charge is None
     with responses.RequestsMock() as http:
         for fixture in ("102", "103"):
             sample = json.loads((FIX / "t30/events.json").read_bytes())
             sample["parameters"] = {"fixture": fixture}
             http.get(f"{API}/fixtures/events?fixture={fixture}", json=sample)
-        report = _collect(batch, "t164-unreviewed", confirmed_fixture_charge(), endpoints="events")
+        report = _collect(batch, "t164-unreviewed", charge, endpoints="events")
         assert report["requests"] == len(http.calls) == 2
     assert "fixture_batch" not in report
 
@@ -393,3 +401,117 @@ def test_tail_requests_twenty_current_league_matches_and_reports_finished_fixtur
     line = progress_line(report["stats_progress"], report, NOW + timedelta(days=1))
     assert "本赛季还差 482 场，往年还差 2 场" in line
     assert "按昨日补完 20 场估算，约 25 天" in line
+
+
+def _seed_observed_matches(database, members, captured, provenance):
+    engine = get_engine(database)
+    init_db(engine)
+    with session_scope(engine) as session:
+        for member in members:
+            identity = fixture_identity(member)
+            fixture_id = identity["provider_fixture_id"]
+            sides = {
+                f"{side}_team_id": identity[f"{side}_provider_id"] for side in ("home", "away")
+            }
+            for team_id in sides.values():
+                if session.get(Team, team_id) is None:
+                    session.add(Team(id=team_id, name=f"team-{team_id}"))
+            session.flush()
+            league = member["league"]["name"]
+            match_id = f"apif:{fixture_id}"
+            kickoff = identity["kickoff_utc"]
+            session.add(
+                Match(
+                    match_id=match_id,
+                    source="apif",
+                    league=league,
+                    kickoff_utc=kickoff,
+                    status="finished",
+                    **sides,
+                )
+            )
+            session.flush()
+            session.add(
+                ApifFixtureIndex(
+                    match_id=match_id,
+                    league=league,
+                    captured_utc=captured,
+                    raw_sha256=provenance["source_sha256"],
+                    raw_location=provenance["source_path"],
+                    parser_version="run-397-fixture",
+                    evidence={"fixture": member},
+                    **sides,
+                    **{key: value for key, value in identity.items() if key != "status"},
+                )
+            )
+    engine.dispose()
+
+
+def _save_observed_envelope(store, document, captured):
+    query = urlencode(document["parameters"])
+    return store.save(
+        "api-football",
+        "run397",
+        json.dumps(document).encode(),
+        "json",
+        captured_at=captured,
+        url=f"{API}/{document['get']}?{query}",
+        status_code=200,
+    )
+
+
+def test_measured_batch_persists_the_same_rows_as_all_eight_single_endpoints(tmp_path):
+    sample = json.loads(OBSERVED.read_bytes())
+    policy = json.loads(POLICY.read_bytes())
+    assert confirmed_fixture_charge() == 1
+    assert sample["run_id"] == f"{policy['run_id']}-1"
+    assert sample["probe_sample_sha256"] == policy["sample_sha256"]
+    batch_db, single_db = (tmp_path / path / "feeds.db" for path in ("batch", "single"))
+    batch_doc = sample["batch"]
+    single_docs = [row["response"] for row in sample["singles"]]
+    # Equal capture clocks isolate the provider-format difference from observation time.
+    observed = instant("2026-12-06T10:36:11.162024+00:00")
+    original = _save_observed_envelope(RawStore(tmp_path / "raw"), batch_doc, observed)
+    raw_bytes = original.read_bytes()
+    digest = hashlib.sha256(raw_bytes).hexdigest()
+    fixtures = batch_doc["parameters"]["ids"].split("-")
+    members, rejected, provenance = read_batch(original, fixtures, "fixture-batch.original.json")
+    assert rejected == {}
+    for database in (batch_db, single_db):
+        _seed_observed_matches(database, members.values(), observed, sample)
+    for document in single_docs:
+        fixture = document["parameters"]["fixture"]
+        endpoint = document["get"].split("/")[-1]
+        raw = _save_observed_envelope(RawStore(tmp_path / "raw"), document, observed)
+        single = ingest_apif(single_db, raw, endpoint=endpoint, daily=True)
+        payload, meta, outcome = endpoint_view(
+            members[fixture], fixture, endpoint, members[fixture], provenance
+        )
+        assert outcome == "ok"
+        assert single["inserted"] > 0 and single["rejected"] == 0
+        assert (
+            ingest_apif_payload(
+                batch_db, payload, meta, fixture=members[fixture], endpoint=endpoint, daily=True
+            )
+            == single
+        )
+        # A single observation followed by the batch view must not create a correction.
+        assert (
+            ingest_apif_payload(
+                single_db, payload, meta, fixture=members[fixture], endpoint=endpoint, daily=True
+            )["inserted"]
+            == 0
+        )
+    assert original.read_bytes() == raw_bytes
+    for name, count in {"match_stats": 72, "match_events": 27, "match_lineups": 16}.items():
+        rows = table(batch_db, name)
+        assert len(rows) == count
+        assert _data_rows(batch_db, name) == _data_rows(single_db, name)
+        assert {row["raw_sha256"] for row in rows} == {digest}
+        assert all(
+            row["raw_location"]
+            == f"fixture-batch.original.json?fixture={row['provider_fixture_id']}/{row['endpoint']}"
+            and instant(row["captured_utc"]) == observed
+            and instant(row["available_utc"]) == observed
+            for row in rows
+        )
