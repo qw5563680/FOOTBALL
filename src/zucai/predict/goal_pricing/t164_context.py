@@ -128,12 +128,13 @@ def prepare_fold(
     excluded = tuple(sorted(set(excluded_team_features)))
     if set(excluded) - set(_EXTRA_TEAM_FEATURES):
         raise ValueError("不支持的球队技术量消融")
+    source_identity = id(corpus)
     if excluded:
         corpus = MaskedTechnicalCorpus(corpus, excluded)
     shared = {} if component_cache is None else component_cache
-    cache = shared.setdefault(("components", excluded), {})
+    cache = shared.setdefault(("components", source_identity, excluded), {})
     if feature_cache is not None:
-        feature_cache = feature_cache.setdefault(("components", excluded), {})
+        feature_cache = feature_cache.setdefault(("components", source_identity, excluded), {})
     history = corpus.view(cutoff, strict_technical=True)
     technical = TechnicalFormHistory(history, corpus, earned_models=cache.setdefault("earned", {}))
     earned = technical.earned_at(cutoff)
@@ -156,6 +157,7 @@ def prepare_fold(
         technical=technical,
         personnel=personnel,
         feature_cache=feature_cache,
+        half_life_days=parameters.half_life_days,
     )
     technical_count = int(
         np.isfinite(earned.targets(history, require_technical=True)).any(axis=1).sum()
