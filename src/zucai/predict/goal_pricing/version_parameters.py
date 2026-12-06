@@ -19,6 +19,8 @@ TRIAL_FIELDS = {
     "form_mode",
     "personnel_mode",
     "regularization",
+    "player_shrinkage_matches",
+    "player_half_life_days",
 }
 PARAMETER_FIELDS = {"half_life_days", "mix", "shrink", "season_discount", "coach_discount"}
 FIELDS = {
@@ -81,6 +83,10 @@ def validate_version_parameters(document, expected_version=None):
         or trial["personnel_mode"] not in ("count", "weighted", "lineup")
         or type(trial["regularization"]) not in (int, float)
         or trial["regularization"] not in (1, 3, 10)
+        or type(trial["player_shrinkage_matches"]) is not int
+        or trial["player_shrinkage_matches"] not in (3, 5, 10)
+        or type(trial["player_half_life_days"]) is not int
+        or trial["player_half_life_days"] not in (90, 180, 365)
         or not isinstance(document["weights"], dict)
         or not isinstance(params, dict)
         or params.keys() != PARAMETER_FIELDS
