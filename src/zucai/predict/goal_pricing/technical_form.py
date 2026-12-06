@@ -110,7 +110,7 @@ class TechnicalFormHistory(FormHistory):
         month = self._month(cutoff)
         if month not in self.earned_models:
             rows = (
-                self.corpus.view(month, with_schedule=False, strict_technical=True)
+                self.corpus.view(month, with_schedule=False, extended_technical=True)
                 if self._has_possible_technical(month.value)
                 else ()
             )

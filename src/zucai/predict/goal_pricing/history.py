@@ -282,16 +282,11 @@ def _read_observations(session, fixtures, model, columns, decode, *conditions):
     return by_match
 
 
-def _technical_known(item, policy, strict_technical):
-    known = getattr(item, policy)
-    return max(known, item.captured) if strict_technical and known is not None else known
-
-
-def _latest(by_match, members, cutoff, policy, *, strict_technical=False, nonnegative=False):
+def _latest(by_match, members, cutoff, policy, *, nonnegative=False):
     selected = {}
     for key in members:
         for item in by_match.get(key, ()):
-            known = _technical_known(item, policy, strict_technical)
+            known = getattr(item, policy)
             if known is None or known >= cutoff or (nonnegative and item.value[1] < 0):
                 continue
             if item.provider == "apif" and not matches_provider_fixture(members, item.fixture_id):
@@ -488,7 +483,7 @@ class HistoryCorpus:
         selected.sort(key=lambda row: (row["kickoff_utc"], row["match_id"]))
         return selected
 
-    def _add_technical(self, row, cutoff, policy, *, strict_technical=False):
+    def _add_technical(self, row, cutoff, policy, *, extended_technical=False):
         members = row["member_ids"]
         stats = _select_provider(
             _latest(
@@ -496,16 +491,11 @@ class HistoryCorpus:
                 members,
                 cutoff,
                 policy,
-                strict_technical=strict_technical,
-                nonnegative=not strict_technical,
+                nonnegative=not extended_technical,
             )
         )
-        events = _select_provider(
-            _latest(self._events, members, cutoff, policy, strict_technical=strict_technical)
-        )
-        coaches = _select_provider(
-            _latest(self._coaches, members, cutoff, policy, strict_technical=strict_technical)
-        )
+        events = _select_provider(_latest(self._events, members, cutoff, policy))
+        coaches = _select_provider(_latest(self._coaches, members, cutoff, policy))
         stat_provider = stats[0][0].provider if stats else None
         events_by_side = _events_by_side(events)
         statistics = {side: {} for side in _SIDES}
@@ -530,7 +520,7 @@ class HistoryCorpus:
         row["technical_available_utc"] = max(
             (seen for _, seen in (*stats, *events, *coaches)), default=None
         )
-        if strict_technical:
+        if extended_technical:
             row["earned_technical_available_utc"] = max(
                 (seen for _, seen in (*stats, *events)), default=None
             )
@@ -545,19 +535,19 @@ class HistoryCorpus:
 
     @cached_property
     def first_team_technical_utc(self):
-        """Earliest possible strict team-stat evidence, before identity/result checks."""
+        """Earliest conservative team-stat evidence, before identity/result checks."""
         return min(
             (
-                known
+                item.conservative
                 for observations in self._statistics.values()
                 for item in observations
-                if (known := _technical_known(item, CONSERVATIVE, True)) is not None
+                if item.conservative is not None
             ),
             default=None,
         )
 
     def technical_revisions(self, row):
-        """Return team-stat versions on the real capture clock for a verified result."""
+        """Return team-stat versions at their conservative availability cutoffs."""
         match_id = row["match_id"]
         return self._cached_technical_revisions(match_id, tuple(row.get("member_ids", (match_id,))))
 
@@ -567,11 +557,11 @@ class HistoryCorpus:
 
     def _technical_revisions(self, match_id, members):
         available = {
-            known
+            item.conservative
             for evidence in (self._statistics, self._events)
             for member in members
             for item in evidence.get(member, ())
-            if (known := _technical_known(item, CONSERVATIVE, True)) is not None
+            if item.conservative is not None
         }
         links = tuple(
             link
@@ -589,7 +579,7 @@ class HistoryCorpus:
             cutoff = known + pd.Timedelta(nanoseconds=1)
             group = _groups(self._fixtures, links, cutoff).get(match_id, (match_id,))
             version = {"member_ids": group}
-            self._add_technical(version, cutoff, CONSERVATIVE, strict_technical=True)
+            self._add_technical(version, cutoff, CONSERVATIVE, extended_technical=True)
             if not revisions and version["stat_tier"] == "none":
                 continue
             # Coach rows are used by the long-term model, not by earned form.
@@ -602,13 +592,13 @@ class HistoryCorpus:
                 revisions.append((known.value, version))
         return tuple(revisions)
 
-    def view(self, as_of, *, policy=CONSERVATIVE, with_schedule=True, strict_technical=False):
+    def view(self, as_of, *, policy=CONSERVATIVE, with_schedule=True, extended_technical=False):
         """One representative label per verified component, known strictly before as_of."""
         _check_policy(policy)
         cutoff = utc(as_of)
         rows = self._known_results(cutoff)
         for row in rows:
-            self._add_technical(row, cutoff, policy, strict_technical=strict_technical)
+            self._add_technical(row, cutoff, policy, extended_technical=extended_technical)
             if self._absences is not None:
                 row.update(self._absences.cells(row, cutoff, mode="training"))
         if not with_schedule:
@@ -634,7 +624,7 @@ class HistoryCorpus:
         row = self._fixtures.get(match_id)
         return {key: row[key] for key in _FIXTURE_FIELDS if key in row} if row else None
 
-    def truncated(self, as_of, *, policy=CONSERVATIVE, strict_technical=False):
+    def truncated(self, as_of, *, policy=CONSERVATIVE):
         """Drop records outside the policy's visible archive before recomputing a fit.
 
         The immutable database stays untouched. A retained assumed observation
@@ -677,8 +667,7 @@ class HistoryCorpus:
                 selected = [
                     row
                     for row in rows
-                    if (seen := _technical_known(row, policy, strict_technical)) is not None
-                    and seen < cutoff
+                    if (seen := getattr(row, policy)) is not None and seen < cutoff
                 ]
                 if selected:
                     visible[key] = selected
