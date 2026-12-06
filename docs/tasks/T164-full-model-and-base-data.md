@@ -80,7 +80,7 @@ Codex 三条线同时做（手上一张任务单，不超过所有者定的 2–
 - 12-06 [补采第 24 次](https://github.com/qw5563680/FOOTBALL/actions/runs/47652489267)（#369 合并后第一次按新办法补采）北京时间 21:09 开始采集，00:33:39 被停（日志 `The operation was canceled.`）。补采班 `football-stats-tail.yml` 里「Publish verified technical records and cursor」「Keep technical originals and Release assets even on failure」两步的条件都含 `!cancelled()`，被停后都跳过；采到的原件、技术行、进度和请求计数只在运行器上，跟着运行器一起没了。数据分支和 `stats-raw-202612` 附件里没有这一次的任何东西，这一次用了多少次接口请求也不知道。
 - 13 秒前（00:33:26）来了[第 401 班](https://github.com/qw5563680/FOOTBALL/actions/runs/47673756934)（`40 7` 那档定时班，晚到 8 小时 53 分）。它只跑了时间门、什么都没采，可整个工作流占着写数据的锁（`football-feeds.yml` 顶上的 `concurrency: write-football-feed-data`）；补采的采集那一步也在这把锁里（`queue: max`）。补采正是在它进锁的时候被停的。12-05 补采第 7、15 次也在采集途中被停过（各三四分钟）。
 - `stats_tail.py` 的 `TailBudget` 每 50 次请求才查一次排队；查到有人排队才停，停之前存。被系统直接叫停时，程序只剩几秒，来不及存。
-- 定时班从 12-04 下午起天天晚 8 个多小时，这件事另行处理，不在本节；本节要的是不管哪一班什么时候来，补采都不白跑。
+- 定时班从 12-04 下午起天天晚 8 个多小时，这件事另行处理（T165），不在本节；本节要的是不管哪一班什么时候来，补采都不白跑。
 
 范围：
 
