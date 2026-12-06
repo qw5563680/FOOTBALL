@@ -7,12 +7,13 @@ import math
 import numpy as np
 import pandas as pd
 import pytest
+from sqlalchemy import update
 
 from test_injuries_storage import CAPTURE, KICKOFF, document, ingest
 from test_injuries_storage import injury_database as injury_database
 from test_t110_absence_pages import _page, _seal
 from zucai.db import get_engine, session_scope
-from zucai.models import Result
+from zucai.models import MatchLineup, Result
 from zucai.predict.goal_pricing.history import load_corpus
 from zucai.predict.goal_pricing.t164_players import (
     PLAYER_FEATURES,
@@ -34,7 +35,7 @@ _TARGET = "fd:target"
 _HOME, _AWAY = range(10, 21), range(20, 31)
 
 
-def _store(database, endpoint, fixture, response, captured):
+def _store(database, endpoint, fixture, response, captured, *, daily=True):
     path = f"fixtures/{endpoint}"
     data = dict(
         get=path,
@@ -54,12 +55,12 @@ def _store(database, endpoint, fixture, response, captured):
         status_code=200,
         url=f"https://v3.football.api-sports.io/{path}?fixture={fixture}",
     )
-    result = ingest_apif(database, raw, endpoint=endpoint)
+    result = ingest_apif(database, raw, endpoint=endpoint, daily=daily)
     assert result["inserted"] > 0 and result["rejected"] == 0
     return hashlib.sha256(content).hexdigest()
 
 
-def _lineup(database, captured, *, home=_HOME, away=_AWAY):
+def _lineup(database, captured, *, home=_HOME, away=_AWAY, fixture="100", away_team=2, daily=True):
     def side(team, starters):
         return dict(
             team=dict(id=team),
@@ -68,7 +69,9 @@ def _lineup(database, captured, *, home=_HOME, away=_AWAY):
             substitutes=[],
         )
 
-    return _store(database, "lineups", "100", [side(1, home), side(2, away)], captured)
+    return _store(
+        database, "lineups", fixture, [side(1, home), side(away_team, away)], captured, daily=daily
+    )
 
 
 def _player(pid, shots, *, minutes=90, bench=False):
@@ -161,18 +164,21 @@ def test_position_prior_and_time_minute_weighting_by_hand():
 def test_month_fit_is_reproducible_and_rejects_late_players(injury_database):
     database = injury_database
     _past_players(database)
-    original, target, rows = _load(database)
+    early_at = "2024-09-03T11:00:00Z"
+    original, target, rows = _load(database, at=early_at)
     assert original.coefficients["n_sides"] == 2
     # Team shot totals 11 and 0, targets (2, -1) and (1, -2). On standardized totals
     # +/-1, alpha=1 divides each slope of 0.5 by two, then convert to raw units.
     assert original.coefficients["attack"]["shots"] == pytest.approx(1 / 22)
     assert original.coefficients["defense"]["shots"] == pytest.approx(1 / 22)
-    _store(database, "players", "103", [_team(1, _HOME, 17)], "2024-09-11T09:00:00Z")
-    revised, new_target, new_rows = _load(database)
+    _store(database, "players", "101", [_team(1, _HOME, 17)], "2024-09-05T09:00:00Z")
+    revised, new_target, new_rows = _load(database, at=early_at)
     assert revised.coefficients == original.coefficients
-    assert revised.features(new_target, _AT, new_rows) == original.features(target, _AT, rows)
-    old_scores = original._squads(rows, pd.Timestamp(_AT), 180, 0, 10).scores
-    new_scores = revised._squads(new_rows, pd.Timestamp(_AT), 180, 0, 10).scores
+    assert revised.features(new_target, early_at, new_rows) == original.features(
+        target, early_at, rows
+    )
+    old_scores = original._squads(rows, pd.Timestamp(early_at), 180, 0, 10).scores
+    new_scores = revised._squads(new_rows, pd.Timestamp(early_at), 180, 0, 10).scores
     assert new_scores == old_scores
     assert new_scores[10] == pytest.approx((1 / 22, 1 / 22))
 
@@ -367,3 +373,96 @@ def test_month_before_first_player_capture_can_skip_training_rows(injury_databas
 
     model = archive.fit("2024-08-30T12:00:00Z", unavailable_training_rows(), None)
     assert model.coefficients["n_sides"] == 0
+
+
+@pytest.mark.parametrize(
+    ("daily", "captured", "published", "known"),
+    [
+        (False, _PAST, None, "2024-08-26T12:00:00Z"),
+        (False, "2024-09-03T09:00:00Z", None, "2024-08-26T12:00:00Z"),
+        (True, "2024-08-27T12:00:01Z", None, "2024-08-26T12:00:00Z"),
+        (True, "2024-08-27T12:00:00Z", None, "2024-08-27T12:00:00Z"),
+        (True, _PAST, "2024-08-22T12:00:00Z", "2024-08-22T12:00:00Z"),
+    ],
+)
+def test_player_first_observation_and_snapshot_use_conservative_clock(
+    injury_database, daily, captured, published, known
+):
+    database = injury_database
+    _write_labels(database)
+    _store(
+        database,
+        "players",
+        "103",
+        [_team(1, _HOME, 1), _team(3, range(31, 42), 0)],
+        captured,
+        daily=daily,
+    )
+    if published is not None:
+        engine = get_engine(database)
+        try:
+            with session_scope(engine) as session:
+                session.execute(
+                    update(MatchLineup)
+                    .where(MatchLineup.endpoint == "players")
+                    .values(available_utc=published)
+                )
+        finally:
+            engine.dispose()
+    archive = PlayerHistory.read(database)
+    stamp = pd.Timestamp(known)
+    assert archive.first_player_observation == stamp
+    corpus = load_corpus(database)
+    month_rows = corpus.view(_MONTH, with_schedule=False)
+    for offset in (-1, 0, 1):
+        at = stamp + pd.Timedelta(seconds=offset)
+        for view in (archive, archive.truncated(at)):
+            evidence = view.snapshot_rows(month_rows, at)
+            assert bool(evidence) == (offset == 1)
+    model = archive.fit(_MONTH, month_rows, np.array([[3, 2]]))
+    assert model.coefficients["n_sides"] == 2
+    assert model.coefficients["attack"]["shots"] == pytest.approx(1 / 22)
+
+
+def test_historical_lineup_revision_uses_assumed_clock_and_preserves_raw_receipt(injury_database):
+    database = injury_database
+    _write_labels(database)
+    original = _lineup(database, _PAST, away=range(31, 42), fixture="103", away_team=3)
+    changed = (*list(_HOME)[1:], 65)
+    captured = "2024-09-02T12:00:00Z"
+    corrected = _lineup(
+        database, captured, home=changed, away=range(31, 42), fixture="103", away_team=3
+    )
+    archive = PlayerHistory.read(database)
+    monday = pd.Timestamp("2024-08-26T12:00:00Z")
+    for offset in (-1, 0, 1):
+        at = monday + pd.Timedelta(seconds=offset)
+        for view in (archive, archive.truncated(at)):
+            lineup = view._lineup(("fd:older",), "home", at)
+            assert lineup.players == (changed if offset == 1 else tuple(_HOME))
+            assert lineup.evidence["raw_sha256"] == (corrected if offset == 1 else original)
+            if offset == 1:
+                assert lineup.evidence["captured_utc"] == "2024-09-02T12:00:00+00:00"
+
+
+def test_late_historical_lineup_never_resurrects_pregame_evidence(injury_database):
+    database = injury_database
+    _past_players(database)
+    pregame = "2024-09-10T10:50:00Z"
+    late = "2024-09-30T12:00:00Z"
+    first = _lineup(database, pregame, away=range(51, 62))
+    changed = (*list(_HOME)[1:], 65)
+    corrected = _lineup(database, late, home=changed, away=range(51, 62))
+    model, target, rows = _load(database)
+    before_first = model.features(target, "2024-09-10T10:49:00Z", rows)["home"]
+    assert before_first["lineup_official"] is False
+    assert model.features(target, _AT, rows)["home"]["lineup_evidence"]["raw_sha256"] == first
+    historical = pd.Timestamp("2024-09-16T12:00:01Z")
+    for archive in (model.history, model.history.truncated(historical)):
+        record = archive._lineup(("fd:target",), "home", historical)
+        assert record.players == changed and record.evidence["raw_sha256"] == corrected
+        # The same archived capture is valid past-form evidence but is after
+        # kickoff and cannot retroactively change the published pregame XI.
+        assert archive._lineup(
+            ("fd:target",), "home", pd.Timestamp(KICKOFF), pregame=True
+        ).players == (tuple(_HOME))

@@ -17,7 +17,12 @@ from sqlalchemy.orm import Session
 from zucai.models import Match, MatchLineup
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.absence_history import SIDES, AbsenceHistory
-from zucai.predict.goal_pricing.history import _read_fixtures, _read_links
+from zucai.predict.goal_pricing.history import (
+    CONSERVATIVE,
+    _read_fixtures,
+    _read_links,
+    effective_technical_time,
+)
 from zucai.predict.goal_pricing.model import _visible
 from zucai.stats_match_identity import matches_provider_fixture
 
@@ -57,6 +62,15 @@ _DAY = pd.Timedelta(days=1)
 @lru_cache(maxsize=65536)
 def _capture_time(value):
     return utc(value)
+
+
+@lru_cache(maxsize=65536)
+def _historical_time(kickoff, captured, available, basis):
+    return effective_technical_time(kickoff, captured, available, basis, policy=CONSERVATIVE)
+
+
+def _before(when, cutoff):
+    return when is not None and when < cutoff
 
 
 def _path(data, *keys):
@@ -106,6 +120,7 @@ class _Record:
     fixture: str
     captured: pd.Timestamp
     available: pd.Timestamp
+    effective: pd.Timestamp | None
     sha256: str
     location: str
     role: str
@@ -119,7 +134,9 @@ def _decode(row):
     if row.role == "start" and (type(row.player_id) is not int or row.player_id <= 0):
         return None
     captured = _capture_time(row.captured_utc)
-    available = max(captured, _capture_time(row.available_utc)) if row.available_utc else captured
+    published = _capture_time(row.available_utc) if row.available_utc else None
+    available = max(captured, published) if published is not None else captured
+    effective = _historical_time(row.kickoff_utc, captured, published, row.availability_basis)
     appearance = None
     if row.role == "player_stats":
         if type(row.player_id) is not int or row.player_id <= 0:
@@ -144,6 +161,7 @@ def _decode(row):
         row.provider_fixture_id,
         captured,
         available,
+        effective,
         row.raw_sha256,
         row.raw_location,
         row.role,
@@ -165,6 +183,7 @@ def _read_records(session):
         "provider_fixture_id",
         "captured_utc",
         "available_utc",
+        "availability_basis",
         "raw_sha256",
         "raw_location",
         "role",
@@ -177,7 +196,7 @@ def _read_records(session):
         "value",
     )
     query = (
-        select(*(getattr(model, field) for field in fields))
+        select(*(getattr(model, field) for field in fields), Match.kickoff_utc)
         .join(Match, Match.match_id == model.match_id)
         .where(
             model.provider == "apif",
@@ -255,15 +274,23 @@ def _fit_ridge(samples, targets, ridge):
 @dataclass(frozen=True, slots=True)
 class _LineupCapture:
     captured: pd.Timestamp
+    effective: pd.Timestamp | None
+    kickoff: pd.Timestamp | None
     sha256: str
     location: str
     starters: tuple
 
 
-def _read_lineup_captures(path):
+def _read_lineup_captures(path, records, fixtures):
     captures = defaultdict(list)
     if not path.is_file():
         return captures
+    clocks, kickoffs = defaultdict(list), defaultdict(set)
+    for (match, side), rows in records.items():
+        for row in rows:
+            if row.role != "player_stats":
+                clocks[row.fixture, side, row.captured, row.sha256].append(row.effective)
+                kickoffs[row.fixture].add(fixtures[match]["kickoff_utc"])
     with path.open(encoding="utf-8", newline="") as stream:
         for row in csv.DictReader(stream, strict=True):
             if row.get("endpoint") != "lineups" or row.get("outcome") != "ingested":
@@ -287,10 +314,30 @@ def _read_lineup_captures(path):
                 ids = [key.removeprefix(prefix) for key in keys if key.startswith(prefix)]
                 if any(not player.isascii() or not player.isdecimal() for player in ids):
                     continue
-                captures[row["provider_fixture_id"], side].append(
+                fixture, sha256 = row["provider_fixture_id"], row["raw_sha256"]
+                starts = kickoffs[fixture]
+                kickoff = next(iter(starts)) if len(starts) == 1 else None
+                clocks_for_capture = clocks.get((fixture, side, captured, sha256))
+                if clocks_for_capture is not None:
+                    effective = max(
+                        (time for time in clocks_for_capture if time is not None), default=None
+                    )
+                elif kickoff is not None:
+                    # A receipt for an unchanged roster may have no new row
+                    # identifying the collection basis. Wait until both clock
+                    # interpretations permit its use in historical lineups.
+                    effective = max(
+                        _historical_time(kickoff, captured, captured, "captured"),
+                        _historical_time(kickoff, captured, None, "backfilled"),
+                    )
+                else:
+                    effective = None
+                captures[fixture, side].append(
                     _LineupCapture(
                         captured,
-                        row["raw_sha256"],
+                        effective,
+                        kickoff,
+                        sha256,
                         row["raw_location"],
                         tuple(sorted(int(player) for player in ids)),
                     )
@@ -332,7 +379,11 @@ def _complete_lineup(rows):
 def _archived_lineup(rows, captures, cutoff, *, pregame):
     if not rows:
         return None
-    visible = [capture for capture in captures if capture.captured < cutoff]
+    visible = [
+        capture
+        for capture in captures
+        if _before(capture.captured if pregame else capture.effective, cutoff)
+    ]
     newest_row = max(row.captured for row in rows)
     newest = max((capture.captured for capture in visible), default=None)
     if newest is None or newest < newest_row:
@@ -344,11 +395,7 @@ def _archived_lineup(rows, captures, cutoff, *, pregame):
     # Storage retains older versions for unchanged starters. The ingest audit
     # proves the latest whole-page membership; each ID must still have a row
     # from this verified fixture that was observed by that capture.
-    proven = {
-        row.player
-        for row in rows
-        if row.role == "start" and row.captured <= newest and row.available <= newest
-    }
+    proven = {row.player for row in rows if row.role == "start" and row.captured <= newest}
     if len(capture.starters) != 11 or len(set(capture.starters)) != 11:
         return None
     new_rows = [row for row in rows if row.captured == newest]
@@ -387,7 +434,12 @@ class PlayerHistory:
         available = {}
         for (match, _), rows in self._records.items():
             first = min(
-                (row.available for row in rows if not players_only or row.appearance is not None),
+                (
+                    row.effective
+                    for row in rows
+                    if row.effective is not None
+                    and (not players_only or row.appearance is not None)
+                ),
                 default=None,
             )
             if first is not None:
@@ -433,12 +485,15 @@ class PlayerHistory:
                     else None
                 )
                 fixtures = _read_fixtures(session)
+                records = _read_records(session)
                 return cls(
-                    _read_records(session),
+                    records,
                     fixtures,
                     _read_links(session, fixtures),
                     absences,
-                    _read_lineup_captures(path.parent / "state/audit/stats_ingest_audit.csv"),
+                    _read_lineup_captures(
+                        path.parent / "state/audit/stats_ingest_audit.csv", records, fixtures
+                    ),
                 )
         finally:
             engine.dispose()
@@ -449,13 +504,26 @@ class PlayerHistory:
         records = {
             key: retained
             for key, rows in self._records.items()
-            if (retained := [row for row in rows if row.available < at])
+            if (
+                retained := [
+                    row
+                    for row in rows
+                    if _before(row.effective, at) or (row.pregame and row.available < at)
+                ]
+            )
         }
         links = [edge for edge in self._source_links if edge[2] is None or edge[2] < at]
         captures = {
             key: retained
             for key, observations in self._lineup_captures.items()
-            if (retained := [capture for capture in observations if capture.captured < at])
+            if (
+                retained := [
+                    capture
+                    for capture in observations
+                    if _before(capture.effective, at)
+                    or (capture.kickoff is not None and capture.captured < min(capture.kickoff, at))
+                ]
+            )
         }
         return PlayerHistory(
             records, self._fixtures, links, self._absences.truncated(at, actual_only=True), captures
@@ -482,13 +550,17 @@ class PlayerHistory:
                     pending.append(match)
         return tuple(sorted(members))
 
-    def _available(self, members, side, cutoff, *, player_stats=False):
+    def _available(self, members, side, cutoff, *, player_stats=False, pregame=False):
         records = [
             row
             for match in members
             for row in self._records.get((match, side), ())
             if (row.role == "player_stats") == player_stats
-            and row.available < cutoff
+            and (
+                row.pregame and row.available < cutoff
+                if pregame
+                else _before(row.effective, cutoff)
+            )
             and matches_provider_fixture(members, row.fixture)
         ]
         return records if len({row.fixture for row in records}) == 1 else []
@@ -504,9 +576,7 @@ class PlayerHistory:
         return tuple(versions[player].appearance for player in sorted(versions))
 
     def _lineup(self, members, side, cutoff, *, pregame=False):
-        rows = self._available(members, side, cutoff)
-        if pregame:
-            rows = [row for row in rows if row.pregame]
+        rows = self._available(members, side, cutoff, pregame=pregame)
         captures = self._lineup_captures.get((rows[0].fixture, side), ()) if rows else ()
         return _archived_lineup(rows, captures, cutoff, pregame=pregame)
 
