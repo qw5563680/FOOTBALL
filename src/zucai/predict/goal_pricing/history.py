@@ -543,6 +543,19 @@ class HistoryCorpus:
                 indexed[match_id].append(link)
         return indexed
 
+    @cached_property
+    def first_team_technical_utc(self):
+        """Earliest possible strict team-stat evidence, before identity/result checks."""
+        return min(
+            (
+                known
+                for observations in self._statistics.values()
+                for item in observations
+                if (known := _technical_known(item, CONSERVATIVE, True)) is not None
+            ),
+            default=None,
+        )
+
     def technical_revisions(self, row):
         """Return team-stat versions on the real capture clock for a verified result."""
         match_id = row["match_id"]
@@ -577,7 +590,7 @@ class HistoryCorpus:
             group = _groups(self._fixtures, links, cutoff).get(match_id, (match_id,))
             version = {"member_ids": group}
             self._add_technical(version, cutoff, CONSERVATIVE, strict_technical=True)
-            if version["stat_tier"] == "none":
+            if not revisions and version["stat_tier"] == "none":
                 continue
             # Coach rows are used by the long-term model, not by earned form.
             version = {

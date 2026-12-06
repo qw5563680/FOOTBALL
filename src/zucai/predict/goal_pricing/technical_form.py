@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 from zucai.predict.base import utc
-from zucai.predict.goal_pricing.model import fit_earned_goals
+from zucai.predict.goal_pricing.model import STAT_TIERS, fit_earned_goals
 from zucai.predict.goal_pricing.same_level_form import WINDOWS, FormHistory, _ratio
 
 
@@ -22,38 +22,65 @@ class _EarnedSeason:
         ]
         estimates = earned.targets((row for _, _, row in data), require_technical=True)
         by_game = defaultdict(dict)
-        for (match_id, time, _), pair in zip(data, estimates, strict=True):
+        for (match_id, time, row), pair in zip(data, estimates, strict=True):
             time = max(time, games_by_id[match_id].known)
-            by_game[match_id][time] = tuple(pair) if np.isfinite(pair).all() else None
+            observed = all(
+                row.get(f"{side}_stats")
+                and row.get(f"{side}_stat_tier", row.get("stat_tier")) in STAT_TIERS
+                for side in ("home", "away")
+            )
+            by_game[match_id][time] = (
+                observed,
+                tuple(pair) if observed and np.isfinite(pair).all() else None,
+            )
 
         self._games = {}
         changes = []
         for match_id, versions in by_game.items():
-            times, pairs = [], []
+            times, readings = [], []
             previous = (0.0, 0.0, 0)
-            for time, pair in sorted(versions.items()):
+            for time, reading in sorted(versions.items()):
                 times.append(time)
-                pairs.append(pair)
+                readings.append(reading)
+                _observed, pair = reading
+                if pair is None and previous[2] == 0:
+                    continue
                 current = (*pair, 1) if pair is not None else (0.0, 0.0, 0)
                 changes.append((time, *(v - old for v, old in zip(current, previous, strict=True))))
                 previous = current
-            self._games[match_id] = (times, pairs)
+            self._games[match_id] = (times, readings)
 
         changes.sort()
         self._times = [change[0] for change in changes]
         self._totals = np.cumsum([(0.0, 0.0, 0), *(change[1:] for change in changes)], axis=0)
 
-    def pair(self, match_id, cutoff):
+    def reading(self, match_id, cutoff):
         history = self._games.get(match_id)
         if history is None:
-            return None
-        times, pairs = history
+            return False, None
+        times, readings = history
         index = bisect_left(times, cutoff)
-        return pairs[index - 1] if index else None
+        return readings[index - 1] if index else (False, None)
 
     def means(self, cutoff):
         home, away, count = self._totals[bisect_left(self._times, cutoff)]
         return (home / count, away / count) if count else (0.0, 0.0)
+
+
+def _empty_windows():
+    return {
+        size: {
+            "technical_count": 0,
+            "earned_count": 0,
+            "earned_goals_for": None,
+            "earned_goals_against": None,
+            "earned_attack_ratio": 1.0,
+            "earned_defense_ratio": 1.0,
+            "technical_match_ids": [],
+            "earned_match_ids": [],
+        }
+        for size in WINDOWS
+    }
 
 
 class TechnicalFormHistory(FormHistory):
@@ -64,6 +91,9 @@ class TechnicalFormHistory(FormHistory):
         super().__init__(rows)
         self.corpus = corpus
         self.earned_models = {} if earned_models is None else earned_models
+        # In-memory corpora used by callers can omit this optimization hint.
+        first = getattr(corpus, "first_team_technical_utc", pd.Timestamp.min)
+        self._first_team_technical = None if first is None else first.value
         self._rows = {row["match_id"]: row for row in rows}
         self._form_games = {game.match_id: game for game in self._games}
         self._seasons = defaultdict(list)
@@ -79,9 +109,16 @@ class TechnicalFormHistory(FormHistory):
     def earned_at(self, cutoff):
         month = self._month(cutoff)
         if month not in self.earned_models:
-            rows = self.corpus.view(month, with_schedule=False, strict_technical=True)
+            rows = (
+                self.corpus.view(month, with_schedule=False, strict_technical=True)
+                if self._has_possible_technical(month.value)
+                else ()
+            )
             self.earned_models[month] = fit_earned_goals(rows, cutoff=month, extended=True)
         return self.earned_models[month]
+
+    def _has_possible_technical(self, cutoff):
+        return self._first_team_technical is not None and self._first_team_technical < cutoff
 
     def _build_earned_season(self, league, season, month):
         return _EarnedSeason(
@@ -99,14 +136,17 @@ class TechnicalFormHistory(FormHistory):
         }
 
     def _earned_windows(self, team, games, national, cutoff, shrink, *, adjusted):
+        if not games or not self._has_possible_technical(cutoff):
+            return _empty_windows()
         month = self._month(pd.Timestamp(cutoff, unit="ns", tz="UTC"))
         samples = []
         for game in games:
             season = self._earned_season(game.league, game.season, month)
-            pair = season.pair(game.match_id, cutoff)
+            observed, pair = season.reading(game.match_id, cutoff)
+            match_id = game.match_id if observed else None
             means = season.means(cutoff) if pair is not None else (0.0, 0.0)
             if pair is None or not all(means):
-                samples.append(None)
+                samples.append((match_id, None))
                 continue
             if game.neutral:
                 means = ((means[0] + means[1]) / 2,) * 2
@@ -118,18 +158,20 @@ class TechnicalFormHistory(FormHistory):
                 if adjusted
                 else None
             )
-            samples.append((game.match_id, pair, means, adjustment))
+            samples.append((match_id, (pair, means, adjustment)))
 
         result = {}
         for size in WINDOWS:
-            ids = []
+            technical_ids, earned_ids = [], []
             scored = conceded = expected_for = expected_against = 0.0
             adjusted_for = adjusted_against = 0.0
-            for sample in samples[:size]:
+            for match_id, sample in samples[:size]:
+                if match_id is not None:
+                    technical_ids.append(match_id)
                 if sample is None:
                     continue
-                match_id, (goals, against), (exposure, exposure_against), adjustment = sample
-                ids.append(match_id)
+                (goals, against), (exposure, exposure_against), adjustment = sample
+                earned_ids.append(match_id)
                 scored += goals
                 conceded += against
                 expected_for += exposure
@@ -137,14 +179,16 @@ class TechnicalFormHistory(FormHistory):
                 attack, defense = adjustment[size] if adjustment is not None else (1.0, 1.0)
                 adjusted_for += goals / defense
                 adjusted_against += against / attack
-            count = len(ids)
+            count = len(earned_ids)
             result[size] = {
-                "technical_count": count,
+                "technical_count": len(technical_ids),
+                "earned_count": count,
                 "earned_goals_for": scored / count if count else None,
                 "earned_goals_against": conceded / count if count else None,
                 "earned_attack_ratio": _ratio(adjusted_for, expected_for, count, shrink),
                 "earned_defense_ratio": _ratio(adjusted_against, expected_against, count, shrink),
-                "technical_match_ids": ids,
+                "technical_match_ids": technical_ids,
+                "earned_match_ids": earned_ids,
             }
         return result
 
@@ -159,4 +203,5 @@ class TechnicalFormHistory(FormHistory):
             if not include_match_ids:
                 window.pop("match_ids")
                 window.pop("technical_match_ids")
+                window.pop("earned_match_ids")
         return output

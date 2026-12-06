@@ -49,6 +49,8 @@ def test_t164_strict_window_uses_the_month_start_fit_and_keeps_goals_without_tec
     for window in windows.values():
         assert window["count"] == 5
         assert window["technical_count"] == 4
+        assert window["earned_count"] == 4
+        assert window["technical_match_ids"] == window["earned_match_ids"]
         assert late.match_id in window["match_ids"]
         assert late.match_id not in window["technical_match_ids"]
 
@@ -75,6 +77,47 @@ def test_t164_strict_window_uses_the_month_start_fit_and_keeps_goals_without_tec
     )
 
 
+def test_t164_observed_stats_count_even_before_first_monthly_fit(
+    db_session,  # noqa: F811
+    monkeypatch,
+):
+    kickoff = pd.Timestamp("2026-11-04T12:00Z")
+    capture = kickoff + pd.Timedelta(hours=4)
+    day = pd.Timestamp("2026-11-06T12:00Z")
+    game = _fixture(db_session, "apif:19", kickoff, league="英甲")
+    _technical(db_session, game, 4)
+    db_session.flush()
+
+    archive = HistoryCorpus(db_session)
+    assert archive.first_team_technical_utc == capture
+    rows = archive.view(day, with_schedule=False, strict_technical=True)
+    form = TechnicalFormHistory(rows, archive)
+    target = dict(rows[0], match_id="target", kickoff_utc=day)
+
+    def skipped(*_args, **_kwargs):
+        pytest.fail("No month-start evidence or pre-capture windows to materialize")
+
+    with monkeypatch.context() as before:
+        before.setattr(archive, "view", skipped)
+        before.setattr(archive, "technical_revisions", skipped)
+        assert form.earned_at(day).counts == {}
+        cutoff_window = form.features(target, capture)["home"]["windows"][6]
+    assert (cutoff_window["count"], cutoff_window["technical_count"]) == (1, 0)
+
+    november = form.features(target, day)["home"]["windows"][6]
+    assert (november["count"], november["technical_count"], november["earned_count"]) == (1, 1, 0)
+    assert november["technical_match_ids"] == [game.match_id]
+    assert november["earned_match_ids"] == []
+    assert november["earned_goals_for"] is None
+    assert november["earned_goals_against"] is None
+
+    december = pd.Timestamp("2026-12-02T12:00Z")
+    target["kickoff_utc"] = december
+    december_window = form.features(target, december)["home"]["windows"][6]
+    assert (december_window["technical_count"], december_window["earned_count"]) == (1, 1)
+    assert december_window["earned_match_ids"] == [game.match_id]
+
+
 def test_t164_technical_ratios_and_opponent_adjustment_use_the_right_home_away_means():
     rows = [
         _game("one", "英超", "2026-09-01", 2, 3),
@@ -86,11 +129,21 @@ def test_t164_technical_ratios_and_opponent_adjustment_use_the_right_home_away_m
     class PairModel:
         def targets(self, rows, *, require_technical):
             assert require_technical
-            return np.array(list(rows)).reshape(-1, 2)
+            return np.array([row["pair"] for row in rows]).reshape(-1, 2)
 
     class Corpus:
         def technical_revisions(self, row):
-            return [(pd.Timestamp(row["available_utc"]).value, estimates[row["match_id"]])]
+            return [
+                (
+                    pd.Timestamp(row["available_utc"]).value,
+                    {
+                        "pair": estimates[row["match_id"]],
+                        "stat_tier": "xg",
+                        "home_stats": {"expected_goals": 1},
+                        "away_stats": {"expected_goals": 1},
+                    },
+                )
+            ]
 
     month = pd.Timestamp("2026-09-01T00:00Z")
     form = TechnicalFormHistory(rows, Corpus(), earned_models={month: PairModel()})
@@ -100,6 +153,7 @@ def test_t164_technical_ratios_and_opponent_adjustment_use_the_right_home_away_m
     adjusted = form.features(target, kickoff, opponent_adjusted=True)["home"]["windows"][6]
     exposure = (1.0 + 3 + 2) / 3 + (4.0 + 1 + 5) / 3
     assert raw["technical_count"] == 2
+    assert raw["earned_count"] == 2
     assert raw["earned_goals_for"] == 4.0
     assert raw["earned_goals_against"] == 1.5
     assert raw["earned_attack_ratio"] == pytest.approx((2 * 8 / exposure + 6) / 8)
