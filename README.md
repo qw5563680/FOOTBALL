@@ -718,6 +718,11 @@ T30 的 `probe_kind=stats` 只在手动 Actions 中探测逐场技术统计、�
 配额触底立即停止并保留部分证据。原件及每日/分钟配额 sidecar 在本次 artifact；不自动改权限配置，
 不导入比赛、不训练，也不触发预测、记分板或摘要推送。抽样有效率不代表全赛季覆盖率。
 
+T164-1 由审查者在合并后从 main 手动运行 Football cloud feeds，选择 `operation=probe`，
+仅填 `options={"probe_kind":"fixture-batch"}`，赛事、年份留空。用归档选择三组各 20 场已完赛比赛，
+批量问三次，再对其中两场单问四个端点，合计最多 11 次并沿用 6.1 秒间隔。只写探测审计和配额，
+比赛、预测和日报不更新。摘要显示逐场四块和扣额推算，原件与裁剪样本在本次 `apis-source-*` 附件。
+
 - `operation=daily`：一次补跑完整每日链，默认不检查期次；`gate=true` 先检查今明停售期次。不会改变模型、账户或日报计算规则。
 - `operation=apis`：只采 API；`options={"slot":"early"}` 仍须在 UTC 周一才采 fd，late 始终跳过 fd。
   计划事件一律传 auto，按实际启动时刻以 UTC 09:00 为界判定早晚班，并输出 apis.slot；手动 auto 同样处理。

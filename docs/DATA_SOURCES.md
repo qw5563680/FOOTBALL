@@ -875,6 +875,16 @@ T20 已随 main `171f41a` 合入本分支；`backfill --source apif` 复用其�
 本次开发也未重新访问 robots；沿用第 6 节与 T14 的既有访问记录，真实复核留给审查者的 Actions 验证。
 正式凭据只保存在 Actions Secrets，任何开发环境不得用正式 key 发请求。
 
+### 批量逐场技术数据探测（T164-1，待实测）
+
+待验证的问法为 `fixtures?ids=<id1>-<id2>-…`，每次最多 20 个编号。由审查者在 main 以
+`operation=probe` 和 `options={"probe_kind":"fixture-batch"}` 手动运行，最多 11 次请求，
+沿用现有 6.1 秒间隔。批量问法是否可用、包含哪些数据和一次扣多少配额，等真实运行核实。
+相邻同一 UTC 日、同限额的服务端剩余额度头才用于推算，缺头或余量回升时记录无法推算。
+两场对照使用与单问相同的解析器，逐行记录差异字段。审计为 `state/audit/apif_fixture_batch_probes.csv`，
+原件和 50 KB 以内的裁剪样本位于 `apis-source-*` 附件的 `data/raw`，裁剪文件记录运行编号和原件 SHA256。
+开发用构造的离线样本，无新增访问结论。实际结果由审查者回填。
+
 ### 技术数据端点实测（T30）
 
 开发仅使用 `data/fixtures/t30/` 合成响应，没有请求真实 API、使用正式 key 或重新请求 robots；
