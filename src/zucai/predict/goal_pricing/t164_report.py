@@ -183,6 +183,8 @@ def render(summary, manifest):
         progress["delay_text"],
         "",
         f"只用选参窗口挑出 `{primary}`。选定文件 SHA256 `{manifest['selection_sha256']}`。",
+        "`t164-base` 沿用 t148-v1 的计算，只重新选长期实力的五个参数。",
+        "球员三项选参在月初还无可用强度或使用人数模式时，同组候选共用相同输入。",
         "四种玩法按同场配对。Log Loss 差为左侧减右侧，负数表示左侧损失更低。",
         "95% 区间以 UTC 周整块重抽样 2,000 次，种子 3301。",
         "",
@@ -237,6 +239,7 @@ def render(summary, manifest):
     audit = manifest.get("audit", {})
     if audit:
         schedule = "通过" if audit["conditional_schedule_safe"] else "发现条件赛程进入输入"
+        same = len(audit["team_ablation_reused_cutoffs_utc"])
         lines.extend(
             (
                 f"抽取 {audit['checked']} 场，删除截点后证据后，有 "
@@ -244,6 +247,8 @@ def render(summary, manifest):
                 f"改写当场及之后比分后，有 {len(audit['outcome_mismatches'])} 个候选输入变化。",
                 f"所用证据晚于或等于截止时间的记录共 {audit['used_after_cutoff']} 条。",
                 f"构造赛程反例检查结果为「{schedule}」。",
+                f"有 {same} 个周折的月初拟合还没有任何可用球队统计。"
+                "其中四项球队统计消融沿用原预测，参与评分的输入一致。",
                 "",
             )
         )

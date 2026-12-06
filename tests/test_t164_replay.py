@@ -1,5 +1,5 @@
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -14,6 +14,8 @@ from zucai.predict.goal_pricing.t164_replay import (
     BASELINE_FILE,
     Checkpoint,
     Replay,
+    _before_monthly_training,
+    _player_trial,
     freeze_then_replay,
 )
 from zucai.predict.goal_pricing.t164_selection import FRESH_START, HOLDOUT_START, SELECTION_START
@@ -107,6 +109,7 @@ def test_real_shared_replay_compares_ablations_and_regenerates_sample(training_d
     assert audit["checked"] == len(fixtures) > 0
     assert not audit["truncation_mismatches"] and not audit["outcome_mismatches"]
     assert audit["conditional_schedule_safe"] and audit["used_after_cutoff"] == 0
+    assert len(audit["team_ablation_reused_cutoffs_utc"]) == len(_folds(fixtures))
     assert "team_without_goals_prevented" in (tmp_path / "predictions.jsonl").read_text()
     assert "team_without_" not in (tmp_path / "references.jsonl").read_text()
     assert (_digest(BASELINE_FILE), _digest(training_db)) == (formal_hash, database_hash)
@@ -137,3 +140,20 @@ def test_completed_weeks_resume_only_under_the_same_frozen_inputs(tmp_path):
     assert tested == ["0", "1"]
     with pytest.raises(ValueError, match="已改变"), Checkpoint(tmp_path, {"code": "later"}):
         pytest.fail("不同 code 应拒绝复用")
+
+
+def test_skip_identical_monthly_training_inputs_only_before_first_eligible_fit():
+    first = datetime(2026, 11, 4, tzinfo=UTC)
+    early, late = datetime(2026, 11, 30, tzinfo=UTC), datetime(2026, 12, 1, tzinfo=UTC)
+    assert _before_monthly_training(first, early)
+    assert not _before_monthly_training(first, late)
+    assert _before_monthly_training(late, late)
+    trial = Trial("t164-a", 10, False, 0, "both", "lineup", 1, 10, 365)
+    default_player = replace(
+        trial, regularization=10, player_shrinkage_matches=5, player_half_life_days=180
+    )
+    assert _player_trial(trial, first, early) == default_player
+    assert _player_trial(trial, first, late) == trial
+    assert _player_trial(replace(trial, personnel_mode="count"), first, late) == replace(
+        default_player, personnel_mode="count"
+    )

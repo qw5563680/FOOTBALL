@@ -61,6 +61,7 @@ from zucai.predict.goal_pricing.t164_selection import (
 LOG = logging.getLogger(__name__)
 T157_SELECTION_SHA = "867e9503ac019029ebee67b8334bed313dab1747e054f06e62d124bace094f33"
 ACTUAL_FIELDS = ("home_goals", "away_goals", "ht_home_goals", "ht_away_goals")
+TEAM_ABLATIONS = ("fouls", "offsides", "saves", "goals_prevented")
 AUDIT_SEED = 164
 MAX_FEATURE_CACHE_ENTRIES = 150_000
 SOURCE_ROOT = Path(__file__).resolve().parents[4]
@@ -224,6 +225,25 @@ def _presence(inputs):
     return lineup, technical
 
 
+def _iso(value):
+    return value.isoformat() if value is not None else None
+
+
+def _before_monthly_training(first_observation, cutoff):
+    month = utc(cutoff).normalize().replace(day=1)
+    return first_observation is None or first_observation >= month
+
+
+def _player_trial(trial, first_observation, cutoff):
+    if trial.personnel_mode == "count" or _before_monthly_training(first_observation, cutoff):
+        # These settings affect player strength only. No monthly scores means
+        # the columns are unchanged even when pregame lineups are observed.
+        return replace(
+            trial, regularization=10, player_shrinkage_matches=5, player_half_life_days=180
+        )
+    return trial
+
+
 class Replay:
     def __init__(self, corpus, database, schedule, zones, t157_trial):
         from zucai.predict.goal_pricing.t164_model import Trial
@@ -237,6 +257,7 @@ class Replay:
         self.feature_cache = {}
         self.legacy_feature_cache = {}
         self.base_losses = {}
+        self.candidate_losses = {}
         self.executor = None
         self.checkpoint = None
         self._players = None
@@ -256,7 +277,14 @@ class Replay:
         for month in pd.date_range(first, HOLDOUT_START, freq="MS"):
             earned = technical.earned_at(month)
             receipts[month.isoformat()] = earned.coefficients
-        return receipts
+        return dict(
+            monthly_fits=receipts,
+            first_strict_team_observation_utc=_iso(self.corpus.first_team_technical_utc),
+            first_strict_player_observation_utc=_iso(
+                self._player_history().first_player_observation
+            ),
+            share_identical_player_strength_columns=True,
+        )
 
     def _old_fold(self, cutoff, batch):
         rows, _, earned = self.legacy.prepared(cutoff, batch)
@@ -360,16 +388,22 @@ class Replay:
         ]
 
     def score_candidates(self, folds, parameters, candidates):
-        scores = {trial: [] for trial in candidates}
-        for number, week in enumerate(
-            self._weeks("_candidate_week", folds, parameters, candidates), 1
-        ):
-            for trial, value in zip(candidates, week, strict=True):
+        first = self._player_history().first_player_observation
+        latest = max(cutoff for cutoff, _ in folds)
+        equivalent = [_player_trial(trial, first, latest) for trial in candidates]
+        measured = self.candidate_losses.setdefault(parameters, {})
+        unseen = tuple(dict.fromkeys(trial for trial in equivalent if trial not in measured))
+        if not unseen:
+            return [measured[trial] for trial in equivalent]
+        scores = {trial: [] for trial in unseen}
+        for number, week in enumerate(self._weeks("_candidate_week", folds, parameters, unseen), 1):
+            for trial, value in zip(unseen, week, strict=True):
                 scores[trial].append(value)
             if number % 5 == 0 or number == len(folds):
                 LOG.info("T164 候选择取第 %d/%d 个周折", number, len(folds))
         n = sum(len(batch) for _, batch in folds)
-        return [fsum(scores[trial]) / n for trial in candidates]
+        measured.update({trial: fsum(scores[trial]) / n for trial in unseen})
+        return [measured[trial] for trial in equivalent]
 
     def _verify_fold(self, cutoff, batch, params, variants, observed, sample, audit):
         cropped = self.corpus.truncated(cutoff, strict_technical=True)
@@ -448,11 +482,19 @@ class Replay:
                 else trial,
             ),
         ):
-            probabilities = context.fold.probabilities(alternative, targets)
+            probabilities = (
+                [prediction["probabilities"] for prediction in predictions[primary]]
+                if alternative == trial
+                else context.fold.probabilities(alternative, targets)
+            )
             predictions[name] = [{"probabilities": item} for item in probabilities]
-        for feature in ("fouls", "offsides", "saves", "goals_prevented"):
-            masked = self._new_fold(cutoff, parameters, excluded_team_features=(feature,))
-            probabilities = masked.fold.probabilities(trial, masked.targets(batch))
+        no_team_fit = _before_monthly_training(self.corpus.first_team_technical_utc, cutoff)
+        for feature in TEAM_ABLATIONS:
+            if no_team_fit:
+                probabilities = [prediction["probabilities"] for prediction in predictions[primary]]
+            else:
+                masked = self._new_fold(cutoff, parameters, excluded_team_features=(feature,))
+                probabilities = masked.fold.probabilities(trial, masked.targets(batch))
             predictions[f"team_without_{feature}"] = [
                 {"probabilities": item} for item in probabilities
             ]
@@ -462,6 +504,7 @@ class Replay:
             outcome_mismatches=[],
             used_after_cutoff=future_rows_used(context.history, cutoff)
             + _target_future_use(targets, cutoff),
+            team_ablation_identical_before_first_monthly_training=no_team_fit,
         )
         if checked:
             self._verify_fold(cutoff, batch, parameters, variants, predictions, checked, audit)
@@ -496,7 +539,11 @@ class Replay:
             .tolist()
         )
         audit = dict(
-            sample=[], truncation_mismatches=[], outcome_mismatches=[], used_after_cutoff=0
+            sample=[],
+            truncation_mismatches=[],
+            outcome_mismatches=[],
+            used_after_cutoff=0,
+            team_ablation_reused_cutoffs_utc=[],
         )
         offset = 0
         jobs = []
@@ -532,6 +579,8 @@ class Replay:
                     for key in ("sample", "truncation_mismatches", "outcome_mismatches"):
                         audit[key].extend(week_audit[key])
                     audit["used_after_cutoff"] += week_audit["used_after_cutoff"]
+                    if week_audit["team_ablation_identical_before_first_monthly_training"]:
+                        audit["team_ablation_reused_cutoffs_utc"].append(cutoff.isoformat())
                     offset += len(rows)
                     LOG.info("T164 对比累计 %d/%d 场", offset, len(fixtures))
         finally:
