@@ -1,0 +1,146 @@
+"""Constructed, entirely offline examples for strict technical form."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from test_t142_history import _fixture, _stat, db_session  # noqa: F401
+from test_t157_same_level_form import _game
+from zucai.predict.goal_pricing.history import HistoryCorpus
+from zucai.predict.goal_pricing.model import fit_earned_goals
+from zucai.predict.goal_pricing.technical_form import TechnicalFormHistory
+
+
+def _technical(session, match, hours, *, basis="captured"):
+    for side, xg, prevented in (("home", 2.4, -0.2), ("away", 0.7, 0.6)):
+        _stat(session, match, "expected_goals", side, hours, xg, basis=basis)
+        _stat(session, match, "goals_prevented", side, hours, prevented, basis=basis)
+        _stat(session, match, "saves", side, hours, 3, basis=basis)
+        _stat(session, match, "offsides", side, hours, 2, basis=basis)
+        _stat(session, match, "fouls", side, hours, 9, basis=basis)
+
+
+def test_t164_strict_window_uses_the_month_start_fit_and_keeps_goals_without_tech(
+    db_session,  # noqa: F811
+):
+    league = "英甲"
+    sep = pd.Timestamp("2026-09-01T00:00Z")
+    fit_pool = [
+        _fixture(db_session, f"apif:{i}", sep - pd.Timedelta(days=i), league=league)
+        for i in (1, 2, 3)
+    ]
+    for game in fit_pool:
+        _technical(db_session, game, 3)
+    eligible = _fixture(db_session, "apif:5", sep + pd.Timedelta(days=1), league=league)
+    late = _fixture(db_session, "apif:6", sep + pd.Timedelta(days=2), league=league)
+    _technical(db_session, eligible, 3)
+    _technical(db_session, late, 240, basis="backfilled")
+    db_session.flush()
+    archive = HistoryCorpus(db_session)
+    day = sep + pd.Timedelta(days=9)
+    rows = archive.view(day, with_schedule=False, strict_technical=True)
+    selected = {row["match_id"]: row for row in rows}
+    assert selected[late.match_id]["stat_tier"] == "none"
+    assert selected[eligible.match_id]["home_stats"]["goals_prevented"] == -0.2
+
+    form = TechnicalFormHistory(rows, archive)
+    target = dict(selected[late.match_id], match_id="target", kickoff_utc=day)
+    windows = form.features(target, day)["home"]["windows"]
+    for window in windows.values():
+        assert window["count"] == 5
+        assert window["technical_count"] == 4
+        assert late.match_id in window["match_ids"]
+        assert late.match_id not in window["technical_match_ids"]
+
+    month_history = archive.view(sep, with_schedule=False, strict_technical=True)
+    direct = fit_earned_goals(month_history, cutoff=sep, extended=True)
+    assert direct.coefficients == form.earned_at(day).coefficients
+    slopes = direct.coefficients["xg"]["standardized_coefficients"]
+    assert {"fouls", "offsides", "saves", "goals_prevented"} <= slopes.keys()
+    assert (
+        "goals_prevented"
+        not in fit_earned_goals(month_history).coefficients["xg"]["standardized_coefficients"]
+    )
+    technical = direct.targets([selected[eligible.match_id]], require_technical=True)[0]
+    np.testing.assert_allclose(
+        [windows[6]["earned_goals_for"], windows[6]["earned_goals_against"]], technical
+    )
+    assert windows[6]["earned_attack_ratio"] == pytest.approx(1.0)
+    assert windows[6]["earned_defense_ratio"] == pytest.approx(1.0)
+
+    cropped = archive.truncated(day, strict_technical=True)
+    cropped_rows = cropped.view(day, with_schedule=False, strict_technical=True)
+    assert TechnicalFormHistory(cropped_rows, cropped).features(target, day) == form.features(
+        target, day
+    )
+
+
+def test_t164_technical_ratios_and_opponent_adjustment_use_the_right_home_away_means():
+    rows = [
+        _game("one", "英超", "2026-09-01", 2, 3),
+        _game("two", "英超", "2026-09-03", 1, 2),
+        _game("three", "英超", "2026-09-05", 2, 1),
+    ]
+    estimates = {"one": (1.0, 4.0), "two": (3.0, 1.0), "three": (2.0, 5.0)}
+
+    class PairModel:
+        def targets(self, rows, *, require_technical):
+            assert require_technical
+            return np.array(list(rows)).reshape(-1, 2)
+
+    class Corpus:
+        def technical_revisions(self, row):
+            return [(pd.Timestamp(row["available_utc"]).value, estimates[row["match_id"]])]
+
+    month = pd.Timestamp("2026-09-01T00:00Z")
+    form = TechnicalFormHistory(rows, Corpus(), earned_models={month: PairModel()})
+    target = _game("next", "英超", "2026-09-07", 1, 9)
+    kickoff = target["kickoff_utc"]
+    raw = form.features(target, kickoff)["home"]["windows"][6]
+    adjusted = form.features(target, kickoff, opponent_adjusted=True)["home"]["windows"][6]
+    exposure = (1.0 + 3 + 2) / 3 + (4.0 + 1 + 5) / 3
+    assert raw["technical_count"] == 2
+    assert raw["earned_goals_for"] == 4.0
+    assert raw["earned_goals_against"] == 1.5
+    assert raw["earned_attack_ratio"] == pytest.approx((2 * 8 / exposure + 6) / 8)
+    assert raw["earned_defense_ratio"] == pytest.approx((2 * 3 / exposure + 6) / 8)
+    # At game two opponent 2 had matched league means. At game three its
+    # attack was 2 over 4.5 venue goals, and defense was 7 over 4.5.
+    attack = (2 * 2 / 4.5 + 6) / 8
+    defense = (2 * 7 / 4.5 + 6) / 8
+    assert adjusted["earned_attack_ratio"] == pytest.approx(
+        (2 * (3 + 5 / defense) / exposure + 6) / 8
+    )
+    assert adjusted["earned_defense_ratio"] == pytest.approx(
+        (2 * (1 + 2 / attack) / exposure + 6) / 8
+    )
+
+
+def test_t164_technical_revisions_obey_exact_cutoff_and_keep_earlier_values(
+    db_session,  # noqa: F811
+):
+    match = _fixture(db_session, "apif:17", league="英甲")
+    _stat(db_session, match, "expected_goals", "home", 4, 0.5)
+    _stat(db_session, match, "expected_goals", "away", 4, 1.5)
+    _stat(db_session, match, "expected_goals", "home", 7, 2.5, version=2)
+    db_session.flush()
+
+    corpus = HistoryCorpus(db_session)
+    kickoff = pd.Timestamp(match.kickoff_utc)
+    revised_at = kickoff + pd.Timedelta(hours=7)
+    known_at = revised_at + pd.Timedelta(seconds=1)
+    [same_time] = corpus.view(revised_at, with_schedule=False, strict_technical=True)
+    [after] = corpus.view(known_at, with_schedule=False, strict_technical=True)
+    assert same_time["home_stats"] == {"expected_goals": 0.5}
+    assert after["home_stats"] == {"expected_goals": 2.5}
+    assert not fit_earned_goals([after], cutoff=revised_at, extended=True).counts
+    assert fit_earned_goals([same_time], cutoff=revised_at, extended=True).counts == {"xg": 2}
+    revisions = corpus.technical_revisions(after)
+
+    assert [time for time, _ in revisions] == [
+        (kickoff + pd.Timedelta(hours=4)).value,
+        revised_at.value,
+    ]
+    assert [version["home_stats"]["expected_goals"] for _, version in revisions] == [0.5, 2.5]
+    cropped = corpus.truncated(revised_at, strict_technical=True)
+    assert cropped.technical_revisions(after) == revisions[:1]

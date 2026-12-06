@@ -28,6 +28,7 @@ EARNED_FEATURES = (
     "red_fraction",
     "opponent_red_fraction",
 )
+_EXTRA_TEAM_FEATURES = ("fouls", "offsides", "saves", "goals_prevented")
 STAT_TIERS = ("xg", "api", "fd")
 _ABSENCE_FEATURES = ("own", "opponent")
 _ABSENCE_LIMIT = 10
@@ -115,7 +116,7 @@ def _fit_poisson(features, targets, weights, offset, *, slope_bounds=None):
     return _Regression(mean, scale, result.x)
 
 
-def _side_features(row, side):
+def _side_features(row, side, *, extended=False):
     stats = row.get(f"{side}_stats") or {}
     tier = row.get(f"{side}_stat_tier", row.get("stat_tier", "none"))
     if not stats or tier not in STAT_TIERS:
@@ -130,6 +131,7 @@ def _side_features(row, side):
         _finite(events.get("penalties")),
         _finite(events.get("red_fraction")),
         _finite(counterpart.get("red_fraction")),
+        *(_finite(stats.get(key)) for key in _EXTRA_TEAM_FEATURES if extended),
     ]
 
 
@@ -151,29 +153,31 @@ def _visible(rows, cutoff):
 class EarnedGoals:
     regressions: dict
     counts: dict
+    extended: bool = False
 
     @property
     def coefficients(self):
+        names = EARNED_FEATURES + (_EXTRA_TEAM_FEATURES if self.extended else ())
         return {
             tier: {
                 "n_sides": self.counts[tier],
                 "intercept": float(regression.coefficients[0]),
                 "standardized_coefficients": dict(
-                    zip(EARNED_FEATURES, regression.coefficients[1:].tolist(), strict=True)
+                    zip(names, regression.coefficients[1:].tolist(), strict=True)
                 ),
             }
             for tier, regression in self.regressions.items()
         }
 
-    def targets(self, rows):
+    def targets(self, rows, *, require_technical=False):
         rows = list(rows)
-        expected = _scores(rows)
+        expected = np.full((len(rows), 2), np.nan) if require_technical else _scores(rows)
         additions = defaultdict(list)
         for index, row in enumerate(rows):
             if row.get("stat_tier", "none") not in STAT_TIERS:
                 continue
             for column, side in enumerate(("home", "away")):
-                evidence = _side_features(row, side)
+                evidence = _side_features(row, side, extended=self.extended)
                 if evidence is not None and evidence[0] in self.regressions:
                     tier, values = evidence
                     additions[tier].append((index, column, values))
@@ -183,15 +187,19 @@ class EarnedGoals:
         return expected
 
 
-def fit_earned_goals(rows, cutoff=None):
+def fit_earned_goals(rows, cutoff=None, *, extended=False):
     """Fit the three evidence cohorts from known current-month training rows."""
     features, targets = defaultdict(list), defaultdict(list)
-    rows = rows if cutoff is None else _visible(rows, utc(cutoff))
+    at = None if cutoff is None else utc(cutoff)
+    rows = rows if at is None else _visible(rows, at)
     for row in rows:
         if row.get("stat_tier", "none") not in STAT_TIERS:
             continue
+        known = row.get("earned_technical_available_utc", row.get("technical_available_utc"))
+        if extended and at is not None and pd.notna(known) and utc(known) >= at:
+            continue
         for side in ("home", "away"):
-            evidence = _side_features(row, side)
+            evidence = _side_features(row, side, extended=extended)
             if evidence is not None:
                 tier, values = evidence
                 features[tier].append(values)
@@ -206,7 +214,9 @@ def fit_earned_goals(rows, cutoff=None):
                 np.ones(count),
                 np.zeros(count),
             )
-    return EarnedGoals(regressions, {tier: len(values) for tier, values in features.items()})
+    return EarnedGoals(
+        regressions, {tier: len(values) for tier, values in features.items()}, extended
+    )
 
 
 def mix_targets(actual, earned, weight):
