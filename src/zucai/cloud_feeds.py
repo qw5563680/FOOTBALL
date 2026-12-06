@@ -866,6 +866,7 @@ def main():
             "jc-supplement",
             "team-countries",
             "people",
+            "fixture-batch",
         ),
         help="仅 probe：赛季权限、桥接元数据、球队资料或技术数据",
     )
@@ -1003,7 +1004,11 @@ def main():
                 or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
             ):
                 raise ValueError("API catalogue 仅允许 github-hosted Actions workflow_dispatch")
-    elif args.command == "probe" and args.probe_kind in {"team-countries", "people"}:
+    elif args.command == "probe" and args.probe_kind in {
+        "team-countries",
+        "people",
+        "fixture-batch",
+    }:
         from zucai.cloud_probe import require_probe_actions
 
         require_probe_actions()
@@ -1019,6 +1024,8 @@ def main():
         ):
             if args.probe_kind == "people":
                 parser.error("people probe 仅支持 APIF 的固定十二类球队，无需指定范围")
+            if args.probe_kind == "fixture-batch":
+                parser.error("fixture-batch probe 使用固定比赛样本，无需指定范围")
             parser.error("球队国家探测仅支持 APIF 的欧罗巴、欧协联当前赛季，无需指定范围")
     elif args.command in {"probe", "identity"}:
         from zucai.cloud_probe import probe_scopes, require_probe_actions
@@ -1077,6 +1084,13 @@ def main():
     logging.basicConfig(level=logging.INFO)
     target = args.db.resolve()
     archive = args.archive.resolve()
+    if args.command == "probe" and args.probe_kind == "fixture-batch":
+        from zucai.cloud_fixture_batch_probe import archive_fixture_batch_probe
+
+        if target.exists() or target.parent != Path("data").resolve():
+            parser.error("fixture-batch probe 须在全新隔离目录中运行")
+        archive_fixture_batch_probe(archive, target, args.run_id)
+        return
     if args.command == "probe" and args.probe_kind == "people":
         from zucai.cloud_people_probe import archive_people_probe
 
