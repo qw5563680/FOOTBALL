@@ -1,0 +1,383 @@
+"""Read only the parts of a fixture schedule that are usable in a T157 replay."""
+
+import re
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from functools import cache
+
+import pandas as pd
+from sqlalchemy import inspect, select
+
+from zucai.league_registry import load_registry
+from zucai.models import ApifFixtureIndex
+from zucai.predict.base import utc
+from zucai.predict.goal_pricing.league_standings import league_round
+from zucai.predict.seasons import season_for
+
+_EIGHT_DAYS = pd.Timedelta(days=8)
+_UEFA = {"欧冠", "欧罗巴", "欧协联", "欧超杯", "欧洲超级杯"}
+_DRAW_KINDS = {"uefa", "cup", "tournament"}
+_PHASE_ROUND = re.compile(
+    r"(?:group(?: stage)?(?: [A-Z])?|league (?:stage|phase))\s*-\s*(\d+)", re.I
+)
+_NUMBERED_ROUND = re.compile(r"(?:round\s*-?\s*(\d+)|(\d+)(?:st|nd|rd|th) round)", re.I)
+_KNOCKOUT = (
+    (r"(?:knockout phase )?play[\s-]?offs?", 100),
+    (r"round of 128", 200),
+    (r"round of 64", 201),
+    (r"round of 32|last 32", 202),
+    (r"round of 16|last 16", 203),
+    (r"quarter[\s-]?finals?", 204),
+    (r"semi[\s-]?finals?", 205),
+    (r"finals?", 206),
+)
+_CALENDAR_CUPS = {"巴西杯", "日联赛杯", "日天皇杯", "日本天皇杯", "韩国杯", "挪威杯"}
+
+
+@cache
+def _competition_kinds():
+    register = load_registry()
+    kinds = {}
+    for entry in register["competitions"]:
+        fields = entry["master_fields"]
+        category = fields["赛事类型"]
+        league = entry["project_name"]
+        if category == "国内杯赛及超级杯":
+            kinds[league] = "cup"
+        elif category == "跨国俱乐部赛事":
+            kinds[league] = "tournament"
+        elif (
+            category in {"欧洲联赛及升降级", "欧洲以外联赛及升降级"}
+            and not fields["分组"].startswith("4 ")
+            and league != "日本J1百年构想联赛"
+        ):
+            kinds[league] = "league"
+    for entry in register["providers"]["apif"].values():
+        config = entry["config"]
+        if config.get("api_type") == "League" and entry["status"] == "verified":
+            kinds.setdefault(config["league"], "league")
+        elif entry["status"] == "verified" and config["league"] in {"丹超", "中超"}:
+            kinds.setdefault(config["league"], "league")
+    kinds.update({league: "uefa" for league in _UEFA})
+    return kinds
+
+
+def read_schedule_rounds(session):
+    """Project only the schedule round from the archived provider fixture index."""
+    if not inspect(session.get_bind()).has_table(ApifFixtureIndex.__tablename__):
+        return {}
+    rounds = {}
+    for match_id, document in session.execute(
+        select(ApifFixtureIndex.match_id, ApifFixtureIndex.evidence)
+    ):
+        fixture = document.get("fixture") if isinstance(document, dict) else None
+        league = fixture.get("league") if isinstance(fixture, dict) else None
+        label = league.get("round") if isinstance(league, dict) else None
+        if isinstance(label, str) and label.strip():
+            rounds[match_id] = label.strip()
+    return rounds
+
+
+def _cup_season(kickoff, league):
+    return str(kickoff.year) if league in _CALENDAR_CUPS else season_for(kickoff, league)
+
+
+def _round_order(label):
+    normalized = label.strip().lower() if isinstance(label, str) else ""
+    if phase := _PHASE_ROUND.fullmatch(normalized):
+        return 50 + int(phase.group(1))
+    if numbered := _NUMBERED_ROUND.fullmatch(normalized):
+        return int(numbered.group(1) or numbered.group(2))
+    return next((rank for pattern, rank in _KNOCKOUT if re.fullmatch(pattern, normalized)), None)
+
+
+def _unfinished_group(fixture, latest_round):
+    if latest_round is None or latest_round >= 100 or fixture.league not in _UEFA:
+        return False
+    phase = _PHASE_ROUND.fullmatch(fixture.round_name or "")
+    if phase is None:
+        return False
+    old_group = fixture.round_name.lower().startswith("group")
+    total = 6 if old_group or fixture.league == "欧协联" else 8
+    return int(phase.group(1)) < total
+
+
+@dataclass(frozen=True, slots=True)
+class _Fixture:
+    match_id: str
+    kickoff: pd.Timestamp
+    league: str
+    home: int
+    away: int
+    round_name: str | None
+    proof: str | None = None
+
+    @property
+    def sides(self):
+        return self.home, self.away
+
+    def key(self):
+        return self.kickoff, self.match_id
+
+
+def _schedule_groups(fixtures, rounds):
+    pairs = defaultdict(list)
+    for row in fixtures.values() if isinstance(fixtures, Mapping) else fixtures:
+        label = row.get("round_name") or rounds.get(row["match_id"])
+        kickoff = utc(row["kickoff_utc"])
+        f = _Fixture(row["match_id"], kickoff, row["league"], row["home_id"], row["away_id"], label)
+        pairs[(f.league, f.kickoff, f.home, f.away)].append(f)
+    canonical, aliases = [], {}
+    for members in pairs.values():
+        labels = {f.round_name for f in members if f.round_name}
+        label = "conflicting archived rounds" if len(labels) > 1 else next(iter(labels), None)
+        first = replace(min(members, key=_Fixture.key), round_name=label)
+        canonical.append(first)
+        aliases.update({f.match_id: first.match_id for f in members})
+    return sorted(canonical, key=_Fixture.key), aliases
+
+
+class MotivationSchedule:
+    """Schedule identities only, intentionally ignoring results, prices and status fields."""
+
+    def __init__(self, fixtures, zones, rounds=None):
+        self._zones = zones
+        self._zone_leagues = {league for league, _ in zones}
+        self._league_kinds = _competition_kinds()
+        canonical, self._aliases = _schedule_groups(fixtures, rounds or {})
+        seen = defaultdict(int)
+        approved = []
+        for fixture in canonical:
+            if self.kind(fixture.league) == "league":
+                league = fixture.league
+                season = season_for(fixture.kickoff, league)
+                zone = zones.get((league, season))
+                round_ok = league_round(fixture.round_name, zone.rounds if zone else None)
+                club_keys = tuple((league, season, team) for team in fixture.sides)
+                if round_ok is True:
+                    fixture = replace(fixture, proof="regular_round")
+                elif (
+                    fixture.round_name is None
+                    and zone
+                    and zone.regular_only
+                    and all(seen[key] < zone.rounds for key in club_keys)
+                ):
+                    fixture = replace(fixture, proof="fixed_round_robin")
+                if fixture.proof is not None:
+                    for key in club_keys:
+                        seen[key] += 1
+            approved.append(fixture)
+        self._index(approved)
+
+    def kind(self, league):
+        if league in self._zone_leagues:
+            return "league"
+        return self._league_kinds.get(league, "other")
+
+    def _index(self, fixtures):
+        self._fixtures = fixtures
+        self._by_id = {f.match_id: f for f in fixtures}
+        teams, draws, cup_leagues = defaultdict(list), defaultdict(list), defaultdict(set)
+        for fixture in fixtures:
+            league = fixture.league
+            cup = self.kind(league) in _DRAW_KINDS
+            for team in fixture.sides:
+                teams[team].append(fixture)
+                if cup:
+                    draws[team, league].append(fixture)
+                    cup_leagues[team].add(league)
+        self._teams = {key: ([f.kickoff for f in rows], rows) for key, rows in teams.items()}
+        self._draws = {key: ([f.kickoff for f in rows], rows) for key, rows in draws.items()}
+        self._cup_leagues = cup_leagues
+
+    def _row_fixture(self, match_id):
+        return self._by_id.get(self._aliases.get(match_id, match_id))
+
+    @property
+    def rounds(self):
+        return {
+            alias: fixture.round_name
+            for alias, key in self._aliases.items()
+            if (fixture := self._by_id.get(key)) is not None and fixture.round_name is not None
+        }
+
+    def _first_of_cup(self, fixture, cutoff, team):
+        stamps, rows = self._draws[team, fixture.league]
+        index = bisect_left(stamps, cutoff)
+        return (
+            index < len(rows)
+            and rows[index] == fixture
+            and (index + 1 == len(rows) or rows[index + 1].kickoff != fixture.kickoff)
+        )
+
+    def _proof(self, fixture, cutoff):
+        kind = self.kind(fixture.league)
+        if kind == "league":
+            return fixture.proof
+        if kind in _DRAW_KINDS and all(
+            self._first_of_cup(fixture, cutoff, team) for team in fixture.sides
+        ):
+            return "no_intervening_same_competition"
+        return None
+
+    def next_match(self, row, side, cutoff, *, domestic_league=None):
+        kickoff = utc(row["kickoff_utc"])
+        at = min(utc(cutoff), kickoff)
+        stamps, fixtures = self._teams.get(row[f"{side}_id"], ((), ()))
+        lower, upper = bisect_right(stamps, kickoff), bisect_right(stamps, kickoff + _EIGHT_DAYS)
+        home_league = domestic_league or row["league"]
+        earliest = None
+        for fixture in fixtures[lower:upper]:
+            if earliest is not None and fixture.kickoff > earliest.kickoff:
+                break
+            if proof := self._proof(fixture, at):
+                if earliest is not None:
+                    return None  # Ambiguous simultaneously scheduled matches.
+                earliest = fixture
+                kind = self.kind(fixture.league)
+                if kind == "tournament" or (kind == "league" and fixture.league != home_league):
+                    kind = "other"
+                result = {
+                    "days": (fixture.kickoff - kickoff).total_seconds() / 86400,
+                    "kind": kind,
+                    "match_id": fixture.match_id,
+                    "kickoff_utc": fixture.kickoff.isoformat(),
+                    "league": fixture.league,
+                    "proof": proof,
+                }
+        return result if earliest is not None else None
+
+    def known_future(self, team, league, season, cutoff):
+        stamps, rows = self._draws.get((team, league), ((), ()))
+        index = bisect_left(stamps, cutoff)
+        if index == len(rows):
+            return None
+        first = rows[index]
+        if _cup_season(first.kickoff, league) == season and self._proof(first, cutoff):
+            return first
+        return None
+
+    def truncated(self, cutoff):
+        """Remove unproven future fixtures before the independent cutoff replay."""
+        cutoff = utc(cutoff)
+        cropped = object.__new__(MotivationSchedule)
+        cropped._zones, cropped._league_kinds, cropped._aliases = (
+            self._zones,
+            self._league_kinds,
+            self._aliases,
+        )
+        cropped._zone_leagues = self._zone_leagues
+        cropped._index([f for f in self._fixtures if f.kickoff < cutoff or self._proof(f, cutoff)])
+        return cropped
+
+    def cup_status(self, row, side, cutoff, known_results):
+        return CupResultHistory(known_results, self).context(row, side, cutoff)
+
+
+class CupResultHistory:
+    """Keep timed competition progress and distinguish active, exited and uncertain."""
+
+    def __init__(self, known_results, schedule):
+        self.schedule = schedule
+        events, teams = defaultdict(list), defaultdict(set)
+        for row in known_results:
+            league = row["league"]
+            if schedule.kind(league) not in {"uefa", "cup"} or row.get("available_utc") is None:
+                continue
+            kickoff, available = utc(row["kickoff_utc"]), utc(row["available_utc"])
+            if pd.isna(available) or pd.isna(kickoff):
+                continue
+            fixture = schedule._row_fixture(row["match_id"])
+            label = row.get("round_name") or (fixture.round_name if fixture else None)
+            if fixture is None:
+                fixture = _Fixture(
+                    row["match_id"], kickoff, league, row["home_id"], row["away_id"], label
+                )
+            elif label != fixture.round_name:
+                fixture = replace(fixture, round_name=label)
+            season = _cup_season(kickoff, league)
+            known = max(available, kickoff)
+            events[league, season].append((known, fixture))
+            for team in fixture.sides:
+                events[team, league, season].append((known, fixture))
+                teams[team].add(league)
+        self._history = {}
+        self._leagues = teams
+        for key, rows in events.items():
+            rows.sort(key=lambda event: (event[0], event[1].key()))
+            self._history[key] = ([seen for seen, _ in rows], [fixture for _, fixture in rows])
+
+    def _known(self, key, at):
+        stamps, rows = self._history.get(key, ((), ()))
+        return rows[: bisect_left(stamps, at)]
+
+    def _status(self, team, league, season, at):
+        if self.schedule.known_future(team, league, season, at) is not None:
+            return 1
+        own = self._known((team, league, season), at)
+        if not own:
+            return None
+        last = max(own, key=_Fixture.key)
+        latest_round = _round_order(last.round_name)
+        if latest_round is None:
+            return None
+        for other in self._known((league, season), at):
+            stage = _round_order(other.round_name)
+            if (
+                last.kickoff < other.kickoff
+                and stage is not None
+                and latest_round < stage
+                and not (50 <= latest_round < stage < 100)
+            ):
+                return 0
+        return 1 if _unfinished_group(last, latest_round) else None
+
+    def context(self, row, side, cutoff):
+        kickoff = utc(row["kickoff_utc"])
+        at = min(kickoff, utc(cutoff))
+        team = row[f"{side}_id"]
+        leagues = set(self._leagues.get(team, ())) | set(self.schedule._cup_leagues.get(team, ()))
+        statuses = defaultdict(list)
+        for league in leagues:
+            kind = self.schedule.kind(league)
+            if kind not in {"uefa", "cup"}:
+                continue
+            season = _cup_season(kickoff, league)
+            if self._known((team, league, season), at) or self.schedule.known_future(
+                team, league, season, at
+            ):
+                statuses[kind].append(self._status(team, league, season, at))
+
+        def combine(states):
+            if 1 in states:
+                return 1
+            return 0 if states and all(state == 0 for state in states) else None
+
+        return {"europe": combine(statuses["uefa"]), "domestic_cup": combine(statuses["cup"])}
+
+
+def conditional_schedule_audit():
+    """Execute the replay's conditional future-fixture guard against an independent scenario."""
+
+    def fixture(key, day, league, home, away, stage):
+        return dict(
+            match_id=key,
+            league=league,
+            kickoff_utc=f"2026-09-{day:02}T12:00Z",
+            home_id=home,
+            away_id=away,
+            round_name=stage,
+        )
+
+    target = fixture("target", 1, "英超", 1, 2, "Regular Season - 4")
+    playoff = fixture("playoff", 2, "英超", 1, 8, "Promotion Play-offs - Final")
+    conditional = fixture("next-round", 5, "德国杯", 1, 9, "Semi-finals")
+    # The next-round opponent must first play a qualifying tie. The target side
+    # does not have a fixed cup fixture of its own before the conditional game.
+    qualifier = fixture("qualification", 3, "德国杯", 9, 4, "Quarter-finals")
+    schedule = MotivationSchedule((target, playoff, qualifier, conditional), {})
+    at = "2026-09-01T11:30Z"
+    context = CupResultHistory([], schedule).context(target, "home", at)
+    return schedule.next_match(target, "home", at) is None and context["domestic_cup"] is None
