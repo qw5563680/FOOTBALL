@@ -388,6 +388,7 @@ def save_schedule(
     *,
     aliases=None,
     alias_candidates=None,
+    other_name_uses=None,
     backup_fixtures=None,
     backup_reconciled=None,
 ) -> tuple[int, int]:
@@ -411,7 +412,12 @@ def save_schedule(
         )
         if newest is None or datetime.fromisoformat(newest) <= captured:
             home, away = resolve_teams(
-                session, item, captured, aliases=aliases, candidates=alias_candidates
+                session,
+                item,
+                captured,
+                aliases=aliases,
+                candidates=alias_candidates,
+                other_name_uses=other_name_uses,
             )
             proof = (backup_fixtures or {}).get(item.match_id)
             replace_backup = False
@@ -463,7 +469,11 @@ def save_schedule(
 
 
 def fetch_schedule(
-    number_date: date | None = None, *, metadata: dict | None = None, backup_fixtures=None
+    number_date: date | None = None,
+    *,
+    metadata: dict | None = None,
+    backup_fixtures=None,
+    run_id=None,
 ) -> tuple[int, int]:
     feed = SportteryCalculator()
     try:
@@ -482,24 +492,21 @@ def fetch_schedule(
     try:
         save_schedule_audit(Path(engine.url.database).parent / "state/audit", feed)
         init_db(engine)
-        with candidate_transaction(engine) as (session, candidates):
+        with candidate_transaction(engine, run_id=run_id) as (session, candidates, uses):
+            matches, quotes = save_schedule(
+                session,
+                games,
+                captured,
+                alias_candidates=candidates,
+                other_name_uses=uses,
+                backup_fixtures=backup_fixtures,
+                backup_reconciled=reconciled,
+            )
             if backup_fixtures:
-                matches, quotes = save_schedule(
-                    session,
-                    games,
-                    captured,
-                    alias_candidates=candidates,
-                    backup_fixtures=backup_fixtures,
-                    backup_reconciled=reconciled,
-                )
                 from zucai.jc_fixture_backup import reconcile_excluded
 
                 reconciled.extend(
                     reconcile_excluded(session, feed.catalog, backup_fixtures, captured)
-                )
-            else:
-                matches, quotes = save_schedule(
-                    session, games, captured, alias_candidates=candidates
                 )
     finally:
         engine.dispose()

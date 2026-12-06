@@ -293,7 +293,7 @@ def test_collection_archives_resolutions_in_the_current_run(
     report = dict(
         status="complete", inserted=0, linked_existing=0, requests=0, rejected_rows=0, errors=[]
     )
-    monkeypatch.setattr(cloud_feeds, "collect_jc", lambda *args: (report.copy(), True))
+    monkeypatch.setattr(cloud_feeds, "collect_jc", lambda *args, **kwargs: (report.copy(), True))
     monkeypatch.setattr("zucai.sources.sfc.collect_current_sfc", lambda *a, **kw: report.copy())
     monkeypatch.setattr("zucai.cloud_apis.collect_apis", lambda *a, run_id: {"apif": report.copy()})
 

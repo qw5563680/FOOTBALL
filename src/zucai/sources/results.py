@@ -272,6 +272,7 @@ def apply_result(
     *,
     aliases=None,
     alias_candidates=None,
+    other_name_uses=None,
 ) -> str:
     if game.kickoff_utc is None:
         raise ValueError(f"{game.match_id} 缺少已核实开球时间")
@@ -280,7 +281,12 @@ def apply_result(
     provider = game.match_id.split(":")[0]
     if provider == "jc":
         home, away = resolve_teams(
-            session, game, seen, aliases=aliases, candidates=alias_candidates
+            session,
+            game,
+            seen,
+            aliases=aliases,
+            candidates=alias_candidates,
+            other_name_uses=other_name_uses,
         )
     else:
         home = upsert_team(session, game.home, provider)
@@ -380,7 +386,12 @@ def apply_result(
 
 
 def fetch_results(
-    start: date, end: date, source: str = "jc", assume: timedelta | None = None
+    start: date,
+    end: date,
+    source: str = "jc",
+    assume: timedelta | None = None,
+    *,
+    run_id=None,
 ) -> dict[str, int]:
     from zucai.sources.c500 import C500JcHistory
 
@@ -408,9 +419,9 @@ def fetch_results(
                         feed.rejected.append((day, game.match_id, seen, str(exc)))
                         continue
                 ready.append((game, seen))
-            with candidate_transaction(engine) as (s, candidates):
+            with candidate_transaction(engine, run_id=run_id) as (s, candidates, uses):
                 for game, seen in ready:
-                    row_candidates = []
+                    row_candidates, row_uses = [], []
                     try:
                         with s.begin_nested():
                             state = apply_result(
@@ -420,11 +431,13 @@ def fetch_results(
                                 assume,
                                 aliases=aliases,
                                 alias_candidates=row_candidates,
+                                other_name_uses=row_uses,
                             )
                     except (ValueError, IntegrityError) as exc:
                         feed.rejected.append((day, game.match_id, seen, str(exc)))
                         continue
                     candidates.extend(row_candidates)
+                    uses.extend(row_uses)
                     if state in {"unchanged", "cancelled"}:
                         counts[state] += 1
                     else:

@@ -41,6 +41,7 @@ from zucai.result_source_links import (
 from zucai.sfc_state import export_sfc_state, restore_sfc_state
 from zucai.sources.results import ResultRowsRejected, fetch_results
 from zucai.sources.sporttery import BEIJING, fetch_schedule
+from zucai.sources.sporttery_aliases import JC_OTHER_NAME_USES
 from zucai.stats_archive import (
     INDEX_FILE,
     ROWS_MANIFEST,
@@ -120,7 +121,7 @@ STATE_FILE = (
     r"audit/(?:jc|fd|fdorg|apif|sfc|stats|injuries)_[a-z_]+\.csv|"
     r"audit/archive_originals_repairs\.csv|"
     r"alias_candidates/(?:fdorg|apif|jc)\.json|publication/(?:forecast|sfc)_history\.json)"
-    rf"|{CANDIDATE_REVIEW_FILE}|{CATALOGUE_FILE}|{re.escape(MISSED_DATES_FILE)}"
+    rf"|{CANDIDATE_REVIEW_FILE}|{CATALOGUE_FILE}|{re.escape(MISSED_DATES_FILE)}|{re.escape(JC_OTHER_NAME_USES)}"
 )
 VIEW = """
 WITH triples AS (
@@ -661,6 +662,7 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             "state/audit/jc_catalog.csv",
             "state/audit/jc_skipped.csv",
             "state/alias_candidates/jc.json",
+            JC_OTHER_NAME_USES,
             "state/jc_fixture_backup.json",
             "state/audit/jc_identity_merges.csv",
             "state/audit/fdorg_relink.csv",
@@ -725,7 +727,9 @@ def date_windows(database: Path, previous: date, today: date, days: int) -> list
     return [(d, d) for d in sorted(extra)] + [(start, today)]
 
 
-def collect_jc(database: Path, previous: dict, today: date, days: int) -> tuple[dict, bool]:
+def collect_jc(
+    database: Path, previous: dict, today: date, days: int, *, run_id=None
+) -> tuple[dict, bool]:
     """Publish independent stages without turning a failed attempt into a success time."""
     prior = previous.get("collection", {}).get("jc", {})
     result = dict(
@@ -752,7 +756,7 @@ def collect_jc(database: Path, previous: dict, today: date, days: int) -> tuple[
         active_backups = read_state(database.parent)["active"]
         options = {"backup_fixtures": active_backups} if active_backups else {}
         result["schedule_matches"], result["odds_snapshots"] = fetch_schedule(
-            metadata=metadata, **options
+            metadata=metadata, run_id=run_id, **options
         )
         result["schedule_updated_utc"] = metadata["captured_utc"]
         if metadata.get("official_empty_roster"):
@@ -776,7 +780,7 @@ def collect_jc(database: Path, previous: dict, today: date, days: int) -> tuple[
             if i:
                 time.sleep(1)
             try:
-                fetch_results(start, end)
+                fetch_results(start, end, run_id=run_id)
             except ResultRowsRejected as exc:
                 # All pages were read; per-row rejects keep their existing retry audit.
                 rows_rejected = True
@@ -1495,7 +1499,7 @@ def main():
         from zucai.sources.c500 import C500JcRoot
         from zucai.sources.sfc import collect_current_sfc
 
-        jc, windows_complete = collect_jc(target, meta, day, args.days)
+        jc, windows_complete = collect_jc(target, meta, day, args.days, run_id=args.run_id)
         jc_root = C500JcRoot()
         previous_sfc = meta.get("collection", {}).get("sfc", {})
         collection = {

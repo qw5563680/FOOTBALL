@@ -6,6 +6,7 @@ import re
 from zucai.digest_display import _text
 from zucai.forecast_archive import _path
 from zucai.scoreboard.score import instant
+from zucai.sources.sporttery_aliases import JC_OTHER_NAME_USES
 
 _APPROVAL = re.compile(
     r"https://github\.com/qw5563680/FOOTBALL/pull/([1-9][0-9]*)"
@@ -34,11 +35,9 @@ def _resolution_reason(resolution):
 
 
 def pending_name_lines(archive, feed, now, *, run_id=None):
-    """List every pending entry and the current collection's auto-resolutions."""
+    """List pending entries and the name decisions made in this collection."""
     path = "state/alias_candidates/jc.json"
-    if path not in feed["files"]:
-        return []
-    candidates = json.loads(_path(archive, path).read_bytes())
+    candidates = json.loads(_path(archive, path).read_bytes()) if path in feed["files"] else {}
     at = instant(now)
     feed_run = feed.get("run")
     pending, resolved = [], []
@@ -75,4 +74,15 @@ def pending_name_lines(archive, feed, now, *, run_id=None):
         lines += [f"竞彩待核新队名 {len(pending)} 个。", "", *pending, ""]
     if resolved:
         lines += [f"本班自动出队 {len(resolved)} 个。", "", *resolved, ""]
+    if JC_OTHER_NAME_USES in feed["files"]:
+        first_uses = json.loads(_path(archive, JC_OTHER_NAME_USES).read_bytes())
+        batch = run_id or feed.get("collection", {}).get("jc", {}).get("run_id") or feed_run
+        notices = [
+            f"- 竞彩写作『{_text(raw_name)}』，按已批准的对照记在『{_text(canonical)}』名下。"
+            for canonical, names in sorted(first_uses.items())
+            for raw_name, first in sorted(names.items())
+            if batch and first["run_id"] == batch and instant(first["captured_utc"]) <= at
+        ]
+        if notices:
+            lines += [*notices, ""]
     return lines

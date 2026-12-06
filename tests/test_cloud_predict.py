@@ -310,7 +310,7 @@ def test_schedule_stage_controls_stale_even_when_sync_succeeds_today(
         def now(cls, tz=None):
             return NOW.astimezone(tz)
 
-    def schedule(*, metadata):
+    def schedule(*, metadata, run_id):
         if schedule_state == "failed":
             raise ConnectionError("offline schedule failure")
         metadata["captured_utc"] = NOW.isoformat()
@@ -318,7 +318,7 @@ def test_schedule_stage_controls_stale_even_when_sync_succeeds_today(
 
     monkeypatch.setattr(cloud_feeds, "datetime", Clock)
     monkeypatch.setattr(cloud_feeds, "fetch_schedule", schedule)
-    monkeypatch.setattr(cloud_feeds, "fetch_results", lambda *_: {})
+    monkeypatch.setattr(cloud_feeds, "fetch_results", lambda *args, **kwargs: {})
     monkeypatch.setattr(cloud_feeds.time, "sleep", lambda _: None)
     jc, windows_complete = cloud_feeds.collect_jc(
         database, cloud_feeds.archive_info(archive), today, 3

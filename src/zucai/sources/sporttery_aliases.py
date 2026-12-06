@@ -10,11 +10,13 @@ from sqlalchemy import select
 from zucai.db import session_scope
 from zucai.models import Team
 from zucai.national_team_scope import RENAMED_NATIONAL_PREFIX, jc_national_competitions
+from zucai.nations import senior_approval_records
 from zucai.sources.base import _atomic_write
 from zucai.sources.football_data import CONFIG_ROOT, read_json
 from zucai.sources.teams import normalize_team, upsert_team
 
 ALIASES_PATH = CONFIG_ROOT / "team_aliases/sporttery.json"
+JC_OTHER_NAME_USES = "state/jc_national_other_names.json"
 NATIONAL_TEAM_COMPETITIONS = frozenset({"欧国联", "友谊赛", "世预赛", "欧洲杯", "世界杯"})
 
 
@@ -59,14 +61,32 @@ def approved_canonical(aliases, league, raw_name):
     return next(iter(canonical_names), None)
 
 
-def resolve_teams(session, game, captured, *, aliases=None, candidates=None):
+def _national_other_names(session):
+    if "jc_national_other_names" not in session.info:
+        approved, _ = senior_approval_records()
+        session.info["jc_national_other_names"] = {
+            name: entry["canonical"]
+            for entry in approved.values()
+            for name in entry.get("other_jc_names", ())
+        }
+    return session.info["jc_national_other_names"]
+
+
+def resolve_teams(session, game, captured, *, aliases=None, candidates=None, other_name_uses=None):
     """Reuse approved canonical names without adding a globally active short alias."""
     aliases = load_aliases() if aliases is None else aliases
     known = list(session.scalars(select(Team)))
     existing = {team.id for team in known}
+    national = game.league in jc_national_competitions()
+    other_names = _national_other_names(session) if national else {}
     teams = []
     for side, raw_name in (("home", game.home), ("away", game.away)):
         canonical = approved_canonical(aliases, game.league, raw_name)
+        alternate = other_names.get(raw_name)
+        if alternate is not None:
+            if canonical is not None and canonical != alternate:
+                raise ValueError(f"竞彩核准别名与国家队备用写法冲突：{raw_name}")
+            canonical = alternate
         if canonical is not None:
             owners = {
                 team.id
@@ -85,10 +105,12 @@ def resolve_teams(session, game, captured, *, aliases=None, candidates=None):
                 any(label.startswith(RENAMED_NATIONAL_PREFIX) for label in present.aliases)
                 and normalized
                 in {normalize_team(label).casefold() for label in (present.name, *present.aliases)}
-                and (game.league not in jc_national_competitions() or lookup != present.name)
+                and (not national or lookup != present.name)
             ):
                 raise ValueError("竞彩队名或赛事与已定名的成年男子国家队不符")
         team = upsert_team(session, lookup, "jc")
+        if alternate is not None and other_name_uses is not None:
+            other_name_uses.append((alternate, raw_name, captured))
         if canonical is None and candidates is not None and team.id not in existing:
             candidates.append(
                 dict(
@@ -112,6 +134,13 @@ def resolve_teams(session, game, captured, *, aliases=None, candidates=None):
     return tuple(teams)
 
 
+def _write_name_state(target, value):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(
+        target, (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
+    )
+
+
 def save_candidates(database, pending):
     """Write review-only records; the caller coordinates rollback with the database."""
     if not pending:
@@ -129,32 +158,45 @@ def save_candidates(database, pending):
             raise ValueError("竞彩简称候选对应多个球队身份，须人工核验")
         if row["evidence"] not in entry["evidence"]:
             entry["evidence"].append(row["evidence"])
-    target.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write(
-        target,
-        (json.dumps(candidates, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode(),
-    )
+    _write_name_state(target, candidates)
+
+
+def _save_other_name_uses(target, uses, run_id):
+    first_uses = read_json(target) if target.exists() else {}
+    changed = False
+    for canonical, raw_name, captured in sorted(uses, key=lambda use: use[2]):
+        names = first_uses.setdefault(canonical, {})
+        if raw_name not in names:
+            names[raw_name] = dict(run_id=run_id, captured_utc=captured.astimezone(UTC).isoformat())
+            changed = True
+    if changed:
+        _write_name_state(target, first_uses)
 
 
 @contextmanager
-def candidate_transaction(engine):
-    """Roll back new identities on queue failure, and restore the queue on commit failure."""
-    target = Path(engine.url.database).parent / "state/alias_candidates/jc.json"
-    previous = None
-    attempted = False
+def candidate_transaction(engine, *, run_id=None):
+    """Keep the JC name evidence in step with the accepted database writes."""
+    root = Path(engine.url.database).parent
+    queue = root / "state/alias_candidates/jc.json"
+    notices = root / JC_OTHER_NAME_USES
+    previous = {}
     try:
         with session_scope(engine) as session:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-            previous = target.read_bytes() if target.exists() else None
-            candidates = []
-            yield session, candidates
+            candidates, uses = [], []
+            yield session, candidates, uses
             if candidates:
-                attempted = True
+                previous[queue] = queue.read_bytes() if queue.exists() else None
                 save_candidates(engine.url.database, candidates)
+            if run_id and uses:
+                previous[notices] = notices.read_bytes() if notices.exists() else None
+                _save_other_name_uses(notices, uses, run_id)
     except BaseException:
-        if attempted and (target.read_bytes() if target.exists() else None) != previous:
-            if previous is None:
+        for target, original in previous.items():
+            if (target.read_bytes() if target.exists() else None) == original:
+                continue
+            if original is None:
                 target.unlink(missing_ok=True)
             else:
-                _atomic_write(target, previous)
+                _atomic_write(target, original)
         raise
