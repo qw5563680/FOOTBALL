@@ -12,6 +12,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from zucai.db import get_engine, session_scope
+from zucai.league_registry import provider_entries
 from zucai.models import ApifFixtureIndex, Match, Odds
 from zucai.sources.api_football import APIF_INDEX_LEAGUE_IDS, LEAGUES
 from zucai.sources.apif_stats import instant
@@ -233,6 +234,9 @@ def load_cursor(path):
             record.get("unit", {}).get("key") != key
             or type(record.get("attempts")) is not int
             or record["attempts"] < 0
+            or type(record.get("batch_attempts", 0)) is not int
+            or not 0 <= record.get("batch_attempts", 0) <= record["attempts"]
+            or type(record.get("batch_empty", False)) is not bool
             or type(record.get("rejected_rows", 0)) is not int
             or record.get("rejected_rows", 0) < 0
         ):
@@ -261,7 +265,7 @@ def due(row, cursor, now, *, daily=False):
     old = cursor["records"].get(row["key"], {})
     if row["phase"] == "pregame" and old.get("attempts", 0) > 0:
         return False
-    if old.get("outcome") in {"ok", "unsupported", "missed"}:
+    if old.get("batch_empty") or old.get("outcome") in {"ok", "unsupported", "missed"}:
         return False
     if old.get("empty_attempts", 0):
         if daily and row["phase"] == "history":
@@ -303,6 +307,7 @@ def record(
     received=False,
     reason="",
     response_empty=None,
+    batched=False,
     **extra,
 ):
     old = cursor["records"].get(row["key"], {})
@@ -318,6 +323,8 @@ def record(
     }
     if requested:
         entry["last_attempt_utc"] = now.isoformat()
+        if batched:
+            entry["batch_attempts"] = old.get("batch_attempts", 0) + 1
     if outcome == "empty":
         entry.update(
             empty_attempts=old.get("empty_attempts", 0) + 1, last_empty_utc=now.isoformat()
@@ -505,7 +512,26 @@ def fixture_season_region(kickoff, now, league_id, season):
     return "current" if kickoff >= boundary else "history"
 
 
-def match_units(database, selection, now, *, daily=False, phase=None, current_first=False):
+def _batch_priority(item, now, routes):
+    route = routes[str(item.league_id)]
+    if route.get("identity_national") or route["mode"] == "nations":
+        cohort = 2
+    else:
+        club_cup = route.get("identity_confederation") or route["config"].get("api_type") == "Cup"
+        cohort = 1 if club_cup else 0
+    history = fixture_season_region(item.kickoff, now, item.league_id, item.season) == "history"
+    return (
+        history,
+        -item.season if history else 0,
+        cohort,
+        -item.kickoff.timestamp(),
+        item.fixture_id,
+    )
+
+
+def match_units(
+    database, selection, now, *, daily=False, phase=None, current_first=False, batch_order=False
+):
     """Yield detail requests in fixture-first daily order or legacy manual order."""
     if phase not in (None, "recent", "tail") or (phase is not None and not daily):
         raise ValueError("技术数据采集阶段无效")
@@ -518,24 +544,35 @@ def match_units(database, selection, now, *, daily=False, phase=None, current_fi
             games = {match.match_id: match for match in session.scalars(select(Match))}
             fixtures = list(_detail_fixtures(session, games, selection))
             if daily:
-                fixtures.sort(
-                    key=lambda item: (
+                routes = provider_entries("apif") if batch_order else {}
+
+                def legacy_priority(item):
+                    return (
                         current_first
-                        and fixture_season_region(
-                            item.kickoff,
-                            now,
-                            item.league_id,
-                            item.season,
-                        )
+                        and fixture_season_region(item.kickoff, now, item.league_id, item.season)
                         == "history",
                         -item.kickoff.timestamp(),
                         item.fixture_id,
                     )
+
+                fixtures.sort(
+                    key=(lambda item: _batch_priority(item, now, routes))
+                    if batch_order
+                    else legacy_priority
                 )
                 if "lineups" in endpoints and phase != "tail":
                     yield from _pregame_matches(session, games, fixtures, now)
                 for fixture in fixtures:
                     if fixture.match.status != "finished" or fixture.kickoff >= now:
+                        continue
+                    if (
+                        batch_order
+                        and fixture.season < 2023
+                        and fixture_season_region(
+                            fixture.kickoff, now, fixture.league_id, fixture.season
+                        )
+                        == "history"
+                    ):
                         continue
                     recent = fixture.kickoff >= now - RECENT_WINDOW
                     if (phase == "recent" and not recent) or (phase == "tail" and recent):
@@ -587,7 +624,10 @@ def coverage(cursor, now):
         group = groups[key]
         group["expected"] += 1
         group["fetched"] += int(entry.get("received", False))
-        group["requests"] += entry["attempts"]
+        batch_attempts = entry.get("batch_attempts", 0)
+        group["requests"] += entry["attempts"] - batch_attempts
+        if batch_attempts:
+            group["batch_observations"] = group.get("batch_observations", 0) + batch_attempts
         group["null_fields"] += entry.get("null_fields", 0)
         group["rejected_rows"] += entry.get("rejected_rows", 0)
         for status, field in (

@@ -177,28 +177,34 @@ class ApiFootball(Source[ApiGame]):
         scope = self.index_scope(league_id=league_id, season=season)
         return self._request(API + "/fixtures?" + urlencode(scope))
 
-    def _request(self, url, *, name="fixtures", recovery_status=False):
+    def _request(self, url, *, name="fixtures", recovery_status=False, charge=1, remaining_after=0):
+        budget = dict(charge=charge, remaining_after=remaining_after)
         try:
-            return self._send(url, name=name, recovery_status=recovery_status)
+            return self._send(url, name=name, recovery_status=recovery_status, **budget)
         except QuotaExceeded:
-            if name == "status":
+            if name == "status" or remaining_after:
                 raise
             if self.recheck_quota_drop():
-                return self._send(url, name=name, recovery_status=False)
+                return self._send(url, name=name, recovery_status=False, **budget)
             self.quota.check_drop_block()
             # The quota lock is released before a separate status client uses it.
             if self.on_quota_block is None or not self.on_quota_block():
                 raise
-        return self._send(url, name=name, recovery_status=False)
+        return self._send(url, name=name, recovery_status=False, **budget)
 
-    def _send(self, url, *, name, recovery_status, recheck_run_id=None):
+    def _send(
+        self, url, *, name, recovery_status, recheck_run_id=None, charge=1, remaining_after=0
+    ):
         token = os.environ.get("API_FOOTBALL_KEY", "").strip()
         if not token or not re.fullmatch(r"[!-~]+", token):
             raise LocalValidationError("请设置有效的 API_FOOTBALL_KEY")
         self.limiter.wait()
         with self.quota.locked():
             self.quota.before_request(
-                recovery_status=recovery_status, recheck_run_id=recheck_run_id
+                recovery_status=recovery_status,
+                recheck_run_id=recheck_run_id,
+                charge=charge,
+                remaining_after=remaining_after,
             )
             self.request_count += 1
             if recheck_run_id is not None:
@@ -261,7 +267,7 @@ class ApiFootball(Source[ApiGame]):
                 else:
                     self.pages.append(path)
             finally:
-                if dropped and name != "status":
+                if dropped and name != "status" and not remaining_after:
                     self.recheck_quota_drop()
         if quota_error is not None:
             raise quota_error

@@ -168,7 +168,17 @@ class DailyQuota:
             "header_sha256": raw_sha256,
         }
 
-    def before_request(self, *, recovery_status=False, recheck_run_id=None):
+    def before_request(
+        self, *, recovery_status=False, recheck_run_id=None, charge=1, remaining_after=0
+    ):
+        if (
+            type(charge) is not int
+            or charge < 1
+            or (type(remaining_after) is not int or remaining_after < 0)
+        ):
+            raise ValueError("请求扣费及预留须为有效整数")
+        if (recovery_status or recheck_run_id is not None) and (charge != 1 or remaining_after):
+            raise ValueError("配额核对仍按单次请求")
         with self.locked():
             at = self.now().astimezone(UTC)
             q = self._read(at)
@@ -199,14 +209,20 @@ class DailyQuota:
                 if self.reserve >= q["limit_day"] and not self.provider_limit_reached(q):
                     raise ValueError("--reserve 须小于 limit_day")
                 cap = min(self.daily_cap or q["limit_day"], q["limit_day"])
-                if remaining <= self.reserve or q["used"] >= cap:
+                minimum = max(self.reserve, remaining_after)
+                if remaining - charge < minimum or q["used"] + charge > cap:
                     self.remaining = remaining
+                    if remaining_after:
+                        raise QuotaExceeded(
+                            f"剩余配额 {remaining}，本次扣费 {charge}，须预留 {minimum}；"
+                            f"本地日上限 {cap}，已用 {q['used']}，已停止"
+                        )
                     raise QuotaExceeded(
                         f"API-Football 剩余配额 {remaining} <= reserve {self.reserve}，"
                         f"或本地日请求已达 {cap}；已停止，已完成部分保留"
                     )
-            q["used"] += 1
-            q["remaining"] = max(0, remaining - 1)
+            q["used"] += charge
+            q["remaining"] = max(0, remaining - charge)
             self._write(q)
 
     def _observe_headers(self, q, headers, at):

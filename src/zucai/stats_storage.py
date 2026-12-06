@@ -444,6 +444,22 @@ def ingest_apif(
         or identity["season"] != int(scope["season"])
     ):
         raise ValueError("fixture 的联赛季不一致")
+    return ingest_apif_payload(
+        database,
+        raw,
+        meta,
+        fixture=found[0],
+        endpoint=endpoint,
+        daily=daily,
+    )
+
+
+def ingest_apif_payload(database, raw, meta, *, fixture, endpoint, daily):
+    """Store a checked single-endpoint view with the caller's verified raw provenance."""
+    half = endpoint == "statistics_half"
+    direct_context = fixture if fixture.get("direct") else None
+    identity = fixture_identity(fixture)
+    fixture_id = identity["provider_fixture_id"]
     audit_row = dict(
         provider_fixture_id=fixture_id, endpoint=endpoint, season=identity["season"], **meta
     )
@@ -491,13 +507,13 @@ def ingest_apif(
             if half:
                 # All or nothing: one inconsistent side refuses both halves of the match.
                 rows = parse_half_statistics(
-                    raw, fixture=found[0], captured_utc=meta["captured_utc"]
+                    raw, fixture=fixture, captured_utc=meta["captured_utc"]
                 )
             else:
                 rows = parse_endpoint(
                     raw,
                     endpoint=endpoint,
-                    fixture=found[0],
+                    fixture=fixture,
                     captured_utc=meta["captured_utc"],
                     rejected=rejected,
                     skipped=skipped,

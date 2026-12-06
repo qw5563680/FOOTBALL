@@ -9,9 +9,11 @@ from pathlib import Path
 
 from zucai.cloud_feeds import restore_feeds
 from zucai.stats_batch import collect_batch
+from zucai.stats_batch_policy import confirmed_fixture_charge
 from zucai.stats_failures import REASON_CODES, reason_code
 from zucai.stats_release import ReleaseStore, validate_name
 from zucai.stats_schedule import plan
+from zucai.stats_scope import DETAILS
 from zucai.stats_tail import TailBudget, actions_client, queue_waiting
 
 LOG = logging.getLogger(__name__)
@@ -169,6 +171,11 @@ def main(argv=None):
                 datetime.fromtimestamp(started, UTC), lambda: queue_waiting(client, run_id)
             )
         release = ReleaseStore()
+        charge = (
+            confirmed_fixture_charge()
+            if args.command != "backfill" and not set(DETAILS).isdisjoint(selection["endpoints"])
+            else None
+        )
         report = collect_batch(
             args.db,
             args.archive,
@@ -183,6 +190,7 @@ def main(argv=None):
             and not (args.leagues or args.seasons or args.endpoints),
             resume=args.resume,
             max_requests=maximum,
+            **({"fixture_batch_charge": charge} if charge is not None else {}),
         )
         write_outputs(report)
         write_summary(report)
