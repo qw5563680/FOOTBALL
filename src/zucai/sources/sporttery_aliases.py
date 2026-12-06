@@ -108,14 +108,9 @@ def resolve_teams(session, game, captured, *, aliases=None, candidates=None, oth
                 and (not national or lookup != present.name)
             ):
                 raise ValueError("竞彩队名或赛事与已定名的成年男子国家队不符")
-        if alternate is not None:
-            team = next((present for present in known if present.name == alternate), None)
-            if team is None:
-                raise ValueError(f"竞彩国家队备用写法缺少已有规范球队行：{alternate}")
-            if other_name_uses is not None:
-                other_name_uses.append((alternate, raw_name, captured))
-        else:
-            team = upsert_team(session, lookup, "jc")
+        team = upsert_team(session, lookup, "jc")
+        if alternate is not None and other_name_uses is not None:
+            other_name_uses.append((alternate, raw_name, captured))
         if canonical is None and candidates is not None and team.id not in existing:
             candidates.append(
                 dict(

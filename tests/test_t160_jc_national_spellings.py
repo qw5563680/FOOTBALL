@@ -22,7 +22,7 @@ from zucai.models import Match, Team
 from zucai.sources.base import RawStore
 from zucai.sources.results import ResultRowsRejected, SportteryResults, fetch_results
 from zucai.sources.sporttery import API, fetch_schedule, save_schedule
-from zucai.sources.sporttery_aliases import JC_OTHER_NAME_USES
+from zucai.sources.sporttery_aliases import JC_OTHER_NAME_USES, candidate_transaction
 
 OTHER = "样本甲共和国"
 TEAM_ID = 990101
@@ -145,13 +145,61 @@ def test_alternate_name_is_not_reused_outside_senior_mens_competitions(national_
     assert not uses
 
 
-def test_missing_existing_canonical_row_does_not_create_team(database, approvals):
+def test_missing_canonical_row_is_created_and_first_use_is_saved(database, approvals):
     approvals[0]["other_jc_names"] = [OTHER]
-    with pytest.raises(ValueError, match="缺少已有规范球队行"):
-        with session_scope(database) as session:
-            save_schedule(session, [schedule(home=OTHER, league="国际赛")], CAPTURED)
+    fixture = schedule(home=OTHER, league="国际赛")
+    canonical = approvals[0]["canonical"]
+    with candidate_transaction(database, run_id=RUN) as (session, candidates, uses):
+        assert save_schedule(
+            session, [fixture], CAPTURED, alias_candidates=candidates, other_name_uses=uses
+        ) == (1, 0)
     with session_scope(database) as session:
-        assert len(session.scalars(select(Team)).all()) == 2
+        team_id = session.get(Match, fixture.match_id).home_team_id
+        team = session.get(Team, team_id)
+        assert (team.name, team.aliases) == (canonical, [])
+        assert {team.name for team in session.scalars(select(Team))} == {
+            "阿尔巴尼亚",
+            "芬兰",
+            canonical,
+        }
+    path = Path(database.url.database).parent / JC_OTHER_NAME_USES
+    assert json.loads(path.read_bytes()) == {
+        canonical: {OTHER: {"run_id": RUN, "captured_utc": CAPTURED.isoformat()}}
+    }
+    assert not candidate_file(database).exists()
+
+    with session_scope(database) as session:
+        assert save_schedule(session, [replace(fixture, home=canonical)], CAPTURED) == (1, 0)
+        assert session.get(Match, fixture.match_id).home_team_id == team_id
+        assert len(session.scalars(select(Team)).all()) == 3
+
+
+def test_schedule_batch_keeps_other_matches_when_alternate_creates_canonical_row(
+    database, approvals
+):
+    approvals[0]["other_jc_names"] = [OTHER]
+    first = replace(schedule(home="阿尔巴尼亚", match_id="jc:2042693"), jc_num="周四002")
+    alternate = schedule(home=OTHER, league="国际赛")
+    last = replace(
+        schedule(home="芬兰", match_id="jc:2042695"), away="阿尔巴尼亚", jc_num="周四004"
+    )
+    with candidate_transaction(database, run_id=RUN) as (session, candidates, uses):
+        assert save_schedule(
+            session,
+            [first, alternate, last],
+            CAPTURED,
+            alias_candidates=candidates,
+            other_name_uses=uses,
+        ) == (3, 0)
+    with session_scope(database) as session:
+        assert {
+            fixture.match_id: (fixture.home_team_id, fixture.away_team_id)
+            for fixture in session.scalars(select(Match))
+            if fixture.match_id != alternate.match_id
+        } == {first.match_id: (1149, 1148), last.match_id: (1148, 1149)}
+        new_match = session.get(Match, alternate.match_id)
+        assert session.get(Team, new_match.home_team_id).name == approvals[0]["canonical"]
+        assert new_match.away_team_id == 1148
 
 
 def test_results_keep_only_successful_alternate_uses(national_teams, monkeypatch):
