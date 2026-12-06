@@ -10,7 +10,7 @@ from zucai.predict.goal_pricing.history import effective_technical_time
 
 database = Path("/dev/shm/t164-input/restored/feeds.db")
 db = sqlite3.connect(database.as_uri()+"?mode=ro&immutable=1", uri=True)
-cuts = tuple(pd.Timestamp(value, tz="UTC") for value in ("2025-07-27 23:59:59","2026-01-01","2026-06-30 23:59:59"))
+cuts = tuple(pd.Timestamp(value, tz="UTC") for value in ("2025-07-27 23:59:59","2026-01-01","2026-06-30 16:00:00"))
 datasets = [
     ("team_stats", "match_stats", ""),
     ("events", "match_events", ""),
