@@ -24,9 +24,9 @@ class Corpus:
 
 
 class Personnel:
-    def features(self, row, at, rows, *, regularization, half_life_days):
+    def features(self, row, at, rows, *, regularization, half_life_days, shrinkage_minutes):
         assert at <= row["kickoff_utc"]
-        assert regularization == 3 and half_life_days == 180
+        assert (regularization, half_life_days, shrinkage_minutes) == (3, 180, 450)
         return {
             "home": {
                 "lineup_official": True,
@@ -90,7 +90,12 @@ def test_complete_grid_evidence_and_comparison_ignore_target_and_future_truth(va
 
 def test_absence_and_lineup_feature_directions_can_be_disabled_separately():
     evidence = Personnel().features(
-        _row(1), _row(0)["kickoff_utc"], [], regularization=3, half_life_days=180
+        _row(1),
+        _row(0)["kickoff_utc"],
+        [],
+        regularization=3,
+        half_life_days=180,
+        shrinkage_minutes=450,
     )
     counts = ((2, 5), (5, 2))
     values = t164_model._personnel_columns

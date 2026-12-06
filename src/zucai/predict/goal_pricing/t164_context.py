@@ -184,7 +184,6 @@ def prepare_fold(
         technical=technical,
         personnel=personnel,
         feature_cache=feature_cache,
-        half_life_days=parameters.half_life_days,
     )
     technical_count = int(
         np.isfinite(earned.targets(history, require_technical=True)).any(axis=1).sum()

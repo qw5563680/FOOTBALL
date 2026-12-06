@@ -22,6 +22,8 @@ VARIANTS = ("t164-a", "t164-b")
 FORM_MODES = ("goals", "earned", "both")
 PERSONNEL_MODES = ("count", "weighted", "lineup")
 _REGULARIZATION = (1, 3, 10)
+PLAYER_SHRINKAGE_MATCHES = (3, 5, 10)
+PLAYER_HALF_LIFE_DAYS = (90, 180, 365)
 _FORM_FIELDS = {
     "goals": ("attack_ratio", "defense_ratio", "count"),
     "earned": ("earned_attack_ratio", "earned_defense_ratio", "technical_count"),
@@ -47,6 +49,8 @@ class Trial:
     form_mode: str
     personnel_mode: str
     regularization: int
+    player_shrinkage_matches: int = 5
+    player_half_life_days: int = 180
 
     def __post_init__(self):
         if (
@@ -60,12 +64,20 @@ class Trial:
             or self.personnel_mode not in PERSONNEL_MODES
             or type(self.regularization) not in (int, float)
             or self.regularization not in _REGULARIZATION
+            or type(self.player_shrinkage_matches) is not int
+            or self.player_shrinkage_matches not in PLAYER_SHRINKAGE_MATCHES
+            or type(self.player_half_life_days) is not int
+            or self.player_half_life_days not in PLAYER_HALF_LIFE_DAYS
         ):
             raise ValueError("T164 候选配置无效")
 
     @property
     def families(self):
         return tuple(_FORM_FIELDS) if self.form_mode == "both" else (self.form_mode,)
+
+    @property
+    def player_parameters(self):
+        return (self.regularization, self.player_shrinkage_matches, self.player_half_life_days)
 
     @property
     def former_variant(self):
@@ -141,7 +153,6 @@ class CandidateFold(FormCandidateFold):
         *,
         technical,
         personnel,
-        half_life_days=180,
         feature_cache=None,
     ):
         super().__init__(
@@ -154,7 +165,6 @@ class CandidateFold(FormCandidateFold):
             form_history=technical,
         )
         self.personnel = personnel
-        self.half_life_days = half_life_days
         self._personnel_arrays = {}
         self._target_batch_full = None
         self._target_inputs = {}
@@ -205,13 +215,18 @@ class CandidateFold(FormCandidateFold):
         values, shortages, leagues, references = self._form_arrays[key]
         return _form_columns(values, trial.families), shortages, leagues, references
 
-    def _personnel(self, row, at, ridge):
+    def _personnel(self, row, at, trial):
         return self.personnel.features(
-            row, at, self.rows, regularization=ridge, half_life_days=self.half_life_days
+            row,
+            at,
+            self.rows,
+            regularization=trial.regularization,
+            half_life_days=trial.player_half_life_days,
+            shrinkage_minutes=90 * trial.player_shrinkage_matches,
         )
 
     def _training_personnel(self, trial):
-        key = (trial.personnel_mode, trial.regularization)
+        key = (trial.personnel_mode, trial.player_parameters)
         if key not in self._personnel_arrays:
             values = []
             first_possible = getattr(
@@ -229,8 +244,7 @@ class CandidateFold(FormCandidateFold):
                 if trial.personnel_mode != "count":
                     person_key = (
                         "personnel",
-                        trial.regularization,
-                        self.half_life_days,
+                        trial.player_parameters,
                         row["match_id"],
                         row["home_id"],
                         row["away_id"],
@@ -242,7 +256,7 @@ class CandidateFold(FormCandidateFold):
                         else None
                     )
                     if evidence is None:
-                        evidence = self._personnel(row, at, trial.regularization)
+                        evidence = self._personnel(row, at, trial)
                         if self.feature_cache is not None:
                             self.feature_cache[person_key] = evidence
                 values.extend(
@@ -276,7 +290,6 @@ class CandidateFold(FormCandidateFold):
                     league=domestic,
                     ratio_columns=2 * len(WINDOWS) * len(trial.families),
                     form_columns=form.shape[1],
-                    regularization=trial.regularization,
                     positive_tail=len(_PERSONNEL_FIELDS[trial.personnel_mode]),
                 )
                 for domestic, pick in ((True, league), (False, ~league))
@@ -325,7 +338,7 @@ class CandidateFold(FormCandidateFold):
         key = (
             trial.shrinkage,
             trial.opponent_adjusted,
-            trial.regularization,
+            trial.player_parameters,
             3 if all_evidence else trial.motivation,
             all_evidence or trial.personnel_mode != "count",
         )
@@ -335,7 +348,7 @@ class CandidateFold(FormCandidateFold):
                 at = min(self.cutoff, utc(row["kickoff_utc"]))
                 form = self._form_for(trial, row, at)
                 motive = self._motivation(row, at, key[3], form)
-                people = self._personnel(row, at, trial.regularization) if key[4] else {}
+                people = self._personnel(row, at, trial) if key[4] else {}
                 rows.append({"form": form, "motivation": motive, "personnel": people})
             self._target_inputs[key] = rows
         return self._target_inputs[key]
