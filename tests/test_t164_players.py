@@ -322,3 +322,48 @@ def test_truncation_drops_only_future_player_lineup_and_absence_evidence(injury_
         full_home["lineup_evidence"]["player_ids"] != cropped_home["lineup_evidence"]["player_ids"]
     )
     assert full_home["absence_players"] is not None and cropped_home["absence_players"] is None
+
+
+def test_frozen_month_strength_and_live_receipts_keep_separate_clocks(injury_database):
+    database = injury_database
+    _past_players(database)
+    _store(
+        database,
+        "players",
+        "101",
+        [_team(1, _HOME, 18)],
+        "2024-09-01T15:00:00Z",
+    )
+    _lineup(database, "2024-09-10T10:00:00Z", away=range(51, 62))
+    ingest(database, data=_page(document()["response"][0]), captured=CAPTURE)
+    _seal(database)
+    model, target, rows = _load(database)
+    recent = model.features(target, _AT, rows, shrinkage_minutes=0)
+    monthly = model.features(target, _AT, rows, score_as_of=_MONTH, shrinkage_minutes=0)
+    home = monthly["home"]
+    assert home["absence_attack"] == pytest.approx(1 / 22)
+    assert recent["home"]["absence_attack"] > home["absence_attack"]
+    assert home["absence_evidence"]["captured_utc"] == "2024-09-09T10:00:00+00:00"
+    assert home["lineup_official"]
+    assert home["lineup_evidence"]["typical_matches"] == 1
+    assert recent["home"]["lineup_evidence"]["typical_matches"] == 2
+    state = model._state[2]
+    repeated = model.features(
+        target, "2024-09-10T11:58:00Z", rows, score_as_of=_MONTH, shrinkage_minutes=0
+    )
+    assert repeated == monthly
+    assert model._state[2] is state
+    with pytest.raises(ValueError, match="球员实力截点"):
+        model.features(target, _AT, rows, score_as_of="2024-09-10T11:00:01Z")
+
+
+def test_month_before_first_player_capture_can_skip_training_rows(injury_database):
+    _past_players(injury_database)
+    archive = PlayerHistory.read(injury_database)
+
+    def unavailable_training_rows():
+        pytest.fail("before any player data the fit must not scan history")
+        yield
+
+    model = archive.fit("2024-08-30T12:00:00Z", unavailable_training_rows(), None)
+    assert model.coefficients["n_sides"] == 0

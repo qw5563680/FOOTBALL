@@ -5,6 +5,7 @@ import json
 import sqlite3
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from functools import lru_cache
 from math import isfinite
 from pathlib import Path
 
@@ -51,6 +52,11 @@ _POSITION = {
 }
 _ZERO = (0.0, 0.0)
 _DAY = pd.Timedelta(days=1)
+
+
+@lru_cache(maxsize=65536)
+def _capture_time(value):
+    return utc(value)
 
 
 def _path(data, *keys):
@@ -112,8 +118,8 @@ class _Record:
 def _decode(row):
     if row.role == "start" and (type(row.player_id) is not int or row.player_id <= 0):
         return None
-    captured = utc(row.captured_utc)
-    available = max(captured, utc(row.available_utc)) if row.available_utc else captured
+    captured = _capture_time(row.captured_utc)
+    available = max(captured, _capture_time(row.available_utc)) if row.available_utc else captured
     appearance = None
     if row.role == "player_stats":
         if type(row.player_id) is not int or row.player_id <= 0:
@@ -323,7 +329,7 @@ def _complete_lineup(rows):
     )
 
 
-def _archived_lineup(rows, captures, cutoff):
+def _archived_lineup(rows, captures, cutoff, *, pregame):
     if not rows:
         return None
     visible = [capture for capture in captures if capture.captured < cutoff]
@@ -345,10 +351,15 @@ def _archived_lineup(rows, captures, cutoff):
     }
     if len(capture.starters) != 11 or len(set(capture.starters)) != 11:
         return None
-    if set(capture.starters) - proven or any(
-        row.captured == newest and row.sha256 != capture.sha256 for row in rows
-    ):
+    new_rows = [row for row in rows if row.captured == newest]
+    if set(capture.starters) - proven or any(row.sha256 != capture.sha256 for row in new_rows):
         return None
+    if pregame and not new_rows:
+        # The audit alone cannot prove a newer capture was marked pregame.
+        # An unchanged roster may still use the earlier verified observation.
+        verified = [item for item in visible if item.captured <= newest_row]
+        earlier = _archived_lineup(rows, verified, cutoff, pregame=True)
+        return earlier if earlier and earlier.players == capture.starters else None
     return _Lineup(
         capture.starters,
         _lineup_evidence(capture.starters, newest, capture.sha256, capture.location),
@@ -368,6 +379,40 @@ class PlayerHistory:
             self._links[right].append((left, seen))
         self._absences = absences or AbsenceHistory()
         self._lineup_captures = lineup_captures
+        self._player_available = self._available_from(players_only=True)
+        self._squad_available = self._available_from(players_only=False)
+
+    def _available_from(self, *, players_only):
+        available = {}
+        for (match, _), rows in self._records.items():
+            first = min(
+                (row.available for row in rows if not players_only or row.appearance is not None),
+                default=None,
+            )
+            if first is not None:
+                available[match] = min(first, available.get(match, first))
+        # Record the earliest time each counterpart can contribute useful
+        # evidence. Actual selection still resolves links at each strict cutoff.
+        pending = list(available)
+        while pending:
+            match = pending.pop()
+            for other, seen in self._links.get(match, ()):
+                first = max(available[match], seen) if seen is not None else available[match]
+                if other not in available or first < available[other]:
+                    available[other] = first
+                    pending.append(other)
+        return available
+
+    def _known(self, rows, cutoff, *, players_only):
+        available = self._player_available if players_only else self._squad_available
+        return _visible(
+            (
+                row
+                for row in rows
+                if (first := available.get(row["match_id"])) is not None and first < cutoff
+            ),
+            cutoff,
+        )
 
     @classmethod
     def read(cls, database, *, with_absences=True):
@@ -458,7 +503,7 @@ class PlayerHistory:
         if pregame:
             rows = [row for row in rows if row.pregame]
         captures = self._lineup_captures.get((rows[0].fixture, side), ()) if rows else ()
-        return _archived_lineup(rows, captures, cutoff)
+        return _archived_lineup(rows, captures, cutoff, pregame=pregame)
 
     def fit(self, as_of, month_rows, earned_targets, *, ridge=1.0):
         """Fit attack and prevention weights against actual and earned goals at UTC month start."""
@@ -466,14 +511,18 @@ class PlayerHistory:
         cutoff = at.normalize().replace(day=1)
         if not isfinite(ridge) or ridge <= 0:
             raise ValueError("球员分量回归收缩常数须大于 0")
+        samples, targets = [], []
+        if not self._player_available or min(self._player_available.values()) >= cutoff:
+            return PlayerFold(self, cutoff, _fit_ridge(samples, targets, ridge))
         rows = list(month_rows)
         earned = np.asarray(earned_targets, dtype=float)
         if earned.shape != (len(rows), 2):
             raise ValueError("球员回归的应得进球与比赛未逐场对应")
-        samples, targets = [], []
-        for row, expected in zip(rows, earned, strict=True):
-            if not _visible((row,), cutoff):
-                continue
+        targets_by_match = {
+            row["match_id"]: expected for row, expected in zip(rows, earned, strict=True)
+        }
+        for row in self._known(rows, cutoff, players_only=True):
+            expected = targets_by_match[row["match_id"]]
             kickoff = utc(row["kickoff_utc"])
             members = self._members(row, cutoff)
             actual = np.asarray([row[f"{side}_goals"] for side in SIDES], dtype=float)
@@ -641,7 +690,7 @@ class PlayerFold:
         if self._state is not None and self._state[0] == key:
             return self._state[2]
         players, positions, teams = defaultdict(_totals), defaultdict(_totals), defaultdict(list)
-        for row in _visible(rows, at):
+        for row in self.history._known(rows, at, players_only=False):
             kickoff = utc(row["kickoff_utc"])
             decay = 2 ** (-(at - kickoff) / _DAY / half_life_days)
             members = self.history._members(row, at)
@@ -686,12 +735,14 @@ class PlayerFold:
         half_life_days=180,
         shrinkage_minutes=450,
         lineup_matches=10,
+        score_as_of=None,
     ):
-        """Return both variants' personnel inputs and the evidence behind their availability."""
+        """Use fixed as-of skills while separately checking target XI and injury evidence."""
         kickoff = utc(target["kickoff_utc"])
         at = min(utc(as_of), kickoff)
-        if at < self.cutoff:
-            raise ValueError("球员回归拟合截点晚于预测截点")
+        score_at = at if score_as_of is None else utc(score_as_of)
+        if not self.cutoff <= score_at <= at:
+            raise ValueError("球员实力截点须在拟合截点和预测截点之间")
         if (
             not isfinite(half_life_days)
             or half_life_days <= 0
@@ -701,7 +752,9 @@ class PlayerFold:
             or lineup_matches < 1
         ):
             raise ValueError("球员衰减、位置收缩或首发窗口无效")
-        squads = self._squads(history_rows, at, half_life_days, shrinkage_minutes, lineup_matches)
+        squads = self._squads(
+            history_rows, score_at, half_life_days, shrinkage_minutes, lineup_matches
+        )
         members = self.history._members(target, at)
         fixture = dict(target, member_ids=members, kickoff_utc=kickoff)
         absent, absence_evidence = self.history._absences.players(fixture, at)
