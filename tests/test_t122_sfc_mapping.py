@@ -204,14 +204,14 @@ def test_unregistered_label_leaves_the_existing_exact_match_behavior(session):
 
 
 def test_pending_short_name_lists_only_a_unique_possible_fixture(session):
-    fixture = _fixture("德国杯", "波鸿", "奥格斯", home_id="695", away_id="1923")
+    fixture = _fixture("德国杯", "波鸿", "奥格斯", home_id="695", away_id="99923")
     _match(session, "apif:1648354", "德国杯", "波鸿", "奥格斯堡")
     _match(session, "apif:other-side", "德国杯", "赫塔", "波鸿")
     _match(session, "apif:other-league", "德甲", "波鸿", "沙尔克")
     row = _snapshot(session, fixture, own_fixtures=True)
     assert row["match_id"] is None and row["candidate_ids"] == []
     assert row["mapping_evidence"]["pending_short_names"] == [
-        dict(side="away", provider_team_id="1923", listed_name="奥格斯")
+        dict(side="away", provider_team_id="99923", listed_name="奥格斯")
     ]
     assert row["mapping_evidence"]["possible_fixture"] == dict(
         match_id="apif:1648354", home="波鸿", away="奥格斯堡"
@@ -262,7 +262,7 @@ def test_collection_lists_pending_names_only_from_captures_in_that_batch(tmp_pat
         home="波鸿",
         away="奥格斯",
         home_id="695",
-        away_id="1923",
+        away_id="99923",
     )
     others = [replace(row, home_id=None, away_id=None) for row in issue.fixtures[1:]]
 
@@ -291,7 +291,7 @@ def test_collection_lists_pending_names_only_from_captures_in_that_batch(tmp_pat
             seq=1,
             league="德国杯",
             side="away",
-            provider_team_id="1923",
+            provider_team_id="99923",
             listed_name="奥格斯",
             observed_utc=observed.isoformat(),
             possible_fixture=dict(match_id="apif:1648354", home="波鸿", away="奥格斯堡"),
