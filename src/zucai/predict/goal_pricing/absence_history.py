@@ -70,6 +70,7 @@ class _Observation:
     available: pd.Timestamp
     page: _Evidence
     roster_rows: int = 0
+    player_ids: tuple = UNKNOWN_COUNTS
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,11 +102,13 @@ def _evidence(page):
     )
 
 
-def _observation(page, evidence, injuries, index, available):
+def _observation(page, evidence, injuries, index, available, *, with_players=False):
     # An unchanged player may retain the basis of its first row. Membership in
     # the verified whole page, not that row's first timestamp, proves this list.
-    counts, reason, roster_rows = verified_fixture_roster(page, injuries, index)
-    return _Observation(counts, reason, available, evidence, roster_rows)
+    roster = verified_fixture_roster(page, injuries, index, with_players=with_players)
+    counts, reason, roster_rows = roster[:3]
+    players = roster[3] if with_players else UNKNOWN_COUNTS
+    return _Observation(counts, reason, available, evidence, roster_rows, players)
 
 
 def _cell(count=None, reason=None, source=None, available=None, page=None, fixture=None):
@@ -136,7 +139,7 @@ class AbsenceHistory:
         self.backfills = backfills or {}
 
     @classmethod
-    def read(cls, session, *, root=None):
+    def read(cls, session, *, root=None, with_players=False):
         if root is None:
             database = session.get_bind().engine.url.database
             if not database or database == ":memory:":
@@ -161,7 +164,9 @@ class AbsenceHistory:
             by_scope[_scope(row)][row["provider_fixture_id"]] = row
         captures, backfills = {}, {}
         for scope, fixtures in by_scope.items():
-            captures[scope] = cls._captures(pages.get((*scope, True), ()), injuries, fixtures)
+            captures[scope] = cls._captures(
+                pages.get((*scope, True), ()), injuries, fixtures, with_players=with_players
+            )
             page, _ = latest_page((page, injuries) for page in pages.get((*scope, False), ()))
             if page is not None:
                 evidence = _evidence(page)
@@ -172,7 +177,7 @@ class AbsenceHistory:
         return cls(indices, captures, backfills)
 
     @staticmethod
-    def _captures(pages, injuries, fixtures):
+    def _captures(pages, injuries, fixtures, *, with_players=False):
         by_time = defaultdict(list)
         for page in pages:
             by_time[utc(page.stamp)].append((page, injuries))
@@ -189,7 +194,9 @@ class AbsenceHistory:
                 captures.append(_Capture(evidence, None))
                 continue
             counts = {
-                key: _observation(page, evidence, injuries, fixtures[key], captured)
+                key: _observation(
+                    page, evidence, injuries, fixtures[key], captured, with_players=with_players
+                )
                 for key in snapshots.keys() & fixtures.keys()
                 if captured < fixtures[key]["kickoff_utc"]
             }
@@ -279,3 +286,14 @@ class AbsenceHistory:
         if mode == "training":
             cells["absence_roster_rows"] = obs.roster_rows
         return cells
+
+    def players(self, row, cutoff):
+        """Read a verified per-side roster from a page observed strictly before cutoff."""
+        index, reason = self._index(row)
+        if index is None:
+            return UNKNOWN_COUNTS, _unknown(reason)
+        latest_at = min(cutoff, row["kickoff_utc"], index["kickoff_utc"])
+        obs, _, _ = self._picked(index, latest_at, cutoff, "cutoff")
+        return (obs.player_ids if obs is not None else UNKNOWN_COUNTS), self.cells(
+            row, cutoff, mode="cutoff"
+        )

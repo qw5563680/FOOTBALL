@@ -25,6 +25,7 @@ ATTACHMENT_LABELS = {
     "web_facts_": "联网记录清单",
     "goal_pricing_": "进球定价后台附件",
     "dixon_coles_": "旧模型后台附件",
+    "goal_pricing_previous_": "上一任模型后台附件",
 }
 
 
@@ -198,7 +199,7 @@ def publication_times(
     for entry, path, prefix in candidates(manifest):
         # Report and settlement read the frozen forecast; these separate model attachments
         # have their own receipts for independent review.
-        if prefix in {"goal_pricing_", "dixon_coles_"}:
+        if prefix in {"goal_pricing_", "dixon_coles_", "goal_pricing_previous_"}:
             continue
         if entry.get(prefix + "publication_evidence"):
             receipt = _validated_receipt(archive, entry, path, prefix, manifest["files"].get(path))
@@ -226,7 +227,13 @@ def publication_times(
 
 
 def confirm_publication(
-    archive, *, published_ref=PUBLISHED_REF, clock=None, goal_pricing_run=None, dixon_coles_run=None
+    archive,
+    *,
+    published_ref=PUBLISHED_REF,
+    clock=None,
+    goal_pricing_run=None,
+    dixon_coles_run=None,
+    previous_goal_run=None,
 ):
     """Called only after successful push and refresh of the remote-tracking ref.
 
@@ -237,9 +244,12 @@ def confirm_publication(
     manifest = verify_forecasts(archive)
     runs = (manifest or {}).get("runs", {})
     formal_goals = []
-    if goal_pricing_run is not None and dixon_coles_run is not None:
+    if (
+        sum(value is not None for value in (goal_pricing_run, dixon_coles_run, previous_goal_run))
+        > 1
+    ):
         raise ValueError("只能单独确认一种后台模型附件")
-    run_id = goal_pricing_run or dixon_coles_run
+    run_id = goal_pricing_run or dixon_coles_run or previous_goal_run
     if run_id is None:
         formal_goals = [
             forecast
@@ -251,10 +261,17 @@ def confirm_publication(
         candidates_to_confirm = [
             (entry, path, prefix)
             for entry, path, prefix in candidates(manifest)
-            if prefix not in {"goal_pricing_", "dixon_coles_"} or path in formal_goal_paths
+            if prefix not in {"goal_pricing_", "dixon_coles_", "goal_pricing_previous_"}
+            or path in formal_goal_paths
         ]
     else:
-        prefix = "goal_pricing_" if goal_pricing_run is not None else "dixon_coles_"
+        prefix = (
+            "goal_pricing_"
+            if goal_pricing_run is not None
+            else "dixon_coles_"
+            if dixon_coles_run is not None
+            else "goal_pricing_previous_"
+        )
         label = ATTACHMENT_LABELS[prefix]
         run = runs.get(run_id)
         if run is None:
@@ -313,12 +330,14 @@ def main(argv=None):
     parser.add_argument("--published-ref", default=PUBLISHED_REF)
     parser.add_argument("--goal-pricing-run")
     parser.add_argument("--dixon-coles-run")
+    parser.add_argument("--previous-goal-run")
     args = parser.parse_args(argv)
     confirm_publication(
         args.archive,
         published_ref=args.published_ref,
         goal_pricing_run=args.goal_pricing_run,
         dixon_coles_run=args.dixon_coles_run,
+        previous_goal_run=args.previous_goal_run,
     )
 
 

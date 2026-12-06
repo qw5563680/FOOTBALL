@@ -354,7 +354,17 @@ def _goal_worker(directory, request, timeout):
 
 
 def _stage_formal_goal_pricing(
-    session, archive, stage, database, batches, result, version, *, deadline, cache
+    session,
+    archive,
+    stage,
+    database,
+    batches,
+    result,
+    version,
+    *,
+    deadline,
+    cache,
+    version_parameters=None,
 ):
     from zucai.predict.goal_pricing.formal import attach_formal_market
     from zucai.predict.goal_pricing.technical import TechnicalRestoreError
@@ -385,6 +395,8 @@ def _stage_formal_goal_pricing(
         }
         if cache is not None:
             request["shard_cache"] = str(cache)
+        if version_parameters is not None:
+            request["version_parameters"] = version_parameters
         remaining = deadline - perf_counter()
         if remaining <= 0:
             raise _FormalGoalFailed("goal_pricing_timeout")
@@ -392,7 +404,14 @@ def _stage_formal_goal_pricing(
         if reason := computed.get("reason_code"):
             from zucai.predict.goal_pricing.technical import TECHNICAL_RESTORE_REASONS
 
-            if reason not in (TECHNICAL_RESTORE_REASONS | {"goal_pricing_version_unavailable"}):
+            if reason not in (
+                TECHNICAL_RESTORE_REASONS
+                | {
+                    "goal_pricing_version_unavailable",
+                    "goal_pricing_parameters_missing",
+                    "goal_pricing_parameters_invalid",
+                }
+            ):
                 reason = "goal_pricing_failed"
             raise _FormalGoalFailed(reason)
         adapted = []
@@ -469,23 +488,51 @@ def run(
         "feed_commit": feed_commit,
         "production_state": production_state,
         "technical_cache": Path(technical_cache).resolve() if technical_cache is not None else None,
-        "formal_deadline": started + formal_timeout,
+        "formal_deadline": started
+        + (formal_timeout / 2 if selected.previous_version is not None else formal_timeout),
         "cutoff": cutoff,
     }
     try:
+        if selected.name == GOAL_PRICING and selected.configuration_error:
+            raise _FormalGoalFailed(selected.configuration_error)
         return _run_formal(archive, params, run_id, formal=selected, **arguments)
     except _FormalGoalFailed as exc:
         if selected.name != GOAL_PRICING:
             raise
-        LOG.warning("新模型本班未生成（%s），正式预测改用旧模型", exc.reason_code, exc_info=True)
+        LOG.warning("新模型本班未生成（%s），尝试配置的顶班模型", exc.reason_code, exc_info=True)
+        failure = exc
+        if selected.previous_version is not None:
+            arguments["formal_deadline"] = started + formal_timeout
+            arguments["requested_version"] = selected.version
+            previous = FormalModel(
+                GOAL_PRICING,
+                selected.previous_version,
+                previous_version=selected.previous_version,
+                parameter_documents=selected.parameter_documents,
+            )
+            try:
+                return _run_formal(
+                    archive,
+                    params,
+                    run_id,
+                    formal=previous,
+                    fallback_reason=exc.reason_code,
+                    frozen_database_sha=exc.database_sha,
+                    expected_feed_sha=exc.feed_sha,
+                    failed_goal_seconds=round(perf_counter() - started, 6),
+                    **arguments,
+                )
+            except _FormalGoalFailed as previous_exc:
+                failure = previous_exc
+                arguments["fallback_previous_reason"] = previous_exc.reason_code
         return _run_formal(
             archive,
             params,
             run_id,
-            formal=FormalModel(DIXON_COLES, None),
+            formal=FormalModel(DIXON_COLES, None, previous_version=selected.previous_version),
             fallback_reason=exc.reason_code,
-            frozen_database_sha=exc.database_sha,
-            expected_feed_sha=exc.feed_sha,
+            frozen_database_sha=failure.database_sha,
+            expected_feed_sha=failure.feed_sha,
             failed_goal_seconds=round(perf_counter() - started, 6),
             **arguments,
         )
@@ -508,6 +555,8 @@ def _run_formal(
     expected_feed_sha=None,
     frozen_database_sha=None,
     failed_goal_seconds=None,
+    requested_version=None,
+    fallback_previous_reason=None,
 ) -> dict:
     """Freeze production, optionally retaining its exact database for later experiments."""
     from zucai.absences import web_enable_time
@@ -629,6 +678,10 @@ def _run_formal(
         if fallback_reason:
             result["formal_fallback_reason"] = fallback_reason
             result["formal_primary_attempt_seconds"] = failed_goal_seconds
+        if requested_version is not None:
+            result["formal_requested_version"] = requested_version
+        if fallback_previous_reason is not None:
+            result["formal_previous_fallback_reason"] = fallback_previous_reason
         if formal.configuration_error:
             result["formal_configuration_error"] = formal.configuration_error
         batches = []
@@ -727,6 +780,12 @@ def _run_formal(
                             formal.version,
                             deadline=formal_deadline,
                             cache=technical_cache,
+                            **(
+                                {"version_parameters": formal.parameter_documents[formal.version]}
+                                if formal.parameter_documents
+                                and formal.version in formal.parameter_documents
+                                else {}
+                            ),
                         )
                         formal_seconds += perf_counter() - started
                     backup_info = feed.get("collection", {}).get("jc_backup", {})
@@ -1403,7 +1462,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=["run", "experiments", "experiment-unavailable", "goal-pricing", "dixon-coles"],
+        choices=[
+            "run",
+            "experiments",
+            "experiment-unavailable",
+            "goal-pricing",
+            "dixon-coles",
+            "previous-goal-pricing",
+        ],
     )
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--params", type=Path, help="默认遵循 ZUCAI_PARAMS / T16 定位规则")
@@ -1443,6 +1509,20 @@ def main():
     if args.command == "dixon-coles":
         run_dixon_coles(
             args.archive, args.run_id, args.production_state, params=args.params, reason=args.reason
+        )
+        return
+    if args.command == "previous-goal-pricing":
+        from zucai.previous_goal_pricing import run as run_previous
+
+        code_sha = args.code_sha or os.environ.get("GITHUB_SHA")
+        if code_sha is None:
+            parser.error("上一任模型后台需要 --code-sha")
+        run_previous(
+            args.archive,
+            args.run_id,
+            args.production_state,
+            code_sha=code_sha,
+            reason=args.reason,
         )
         return
     if args.command == "goal-pricing":

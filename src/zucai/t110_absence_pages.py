@@ -145,22 +145,23 @@ def latest_page(candidates):
 
 def count_fixture(page, injuries, fixture, *, basis, verify_identity=False):
     """Count distinct missing players only on the sides shown in the selected receipt."""
-    counts, reason, _ = _fixture_roster(page, injuries, fixture, basis, verify_identity)
+    counts, reason, _, _ = _fixture_roster(page, injuries, fixture, basis, verify_identity)
     return counts, reason
 
 
-def verified_fixture_roster(page, injuries, fixture):
-    """Return model counts and the number of verified player rows behind those counts."""
-    return _fixture_roster(page, injuries, fixture, None, True)
+def verified_fixture_roster(page, injuries, fixture, *, with_players=False):
+    """Verify whole-page membership and optionally return the missing player IDs."""
+    roster = _fixture_roster(page, injuries, fixture, None, True, with_players=with_players)
+    return roster if with_players else roster[:3]
 
 
-def _fixture_roster(page, injuries, fixture, basis, verify_identity):
-    unavailable = UNKNOWN_COUNTS, "unusable", 0
+def _fixture_roster(page, injuries, fixture, basis, verify_identity, *, with_players=False):
+    unavailable = UNKNOWN_COUNTS, "unusable", 0, UNKNOWN_COUNTS
     if page is None or (fixtures := page.fixtures) is None:
         return unavailable
     snapshot = fixtures.get(fixture["provider_fixture_id"])
     if snapshot is None:
-        return UNKNOWN_COUNTS, "fixture_absent", 0
+        return UNKNOWN_COUNTS, "fixture_absent", 0, UNKNOWN_COUNTS
     if snapshot["rejected"] or snapshot["conflicts"]:
         return unavailable
     if verify_identity and any(
@@ -217,7 +218,12 @@ def _fixture_roster(page, injuries, fixture, basis, verify_identity):
     if not listed:
         return unavailable
     counts = tuple(len(missing[side]) if side in listed else None for side in ("home", "away"))
-    return counts, "both_listed" if len(listed) == 2 else "one_side", len(verified_rows)
+    players = (
+        tuple(tuple(sorted(missing[side])) if side in listed else None for side in ("home", "away"))
+        if with_players
+        else UNKNOWN_COUNTS
+    )
+    return counts, "both_listed" if len(listed) == 2 else "one_side", len(verified_rows), players
 
 
 def _attach(annotation, name, page, rows, fixture):

@@ -51,7 +51,28 @@ def _supports_absences():
     return "absences" in inspect.signature(daily.build_attachments).parameters
 
 
-def _require_version(version):
+def _require_version(version, version_parameters=None):
+    from zucai.predict.goal_pricing.version_parameters import (
+        VERSION,
+        read_version_parameters,
+        validate_version_parameters,
+    )
+
+    if isinstance(version, str) and VERSION.fullmatch(version):
+        try:
+            if version_parameters is None:
+                read_version_parameters(version)
+            else:
+                validate_version_parameters(version_parameters["document"], version)
+        except FileNotFoundError as exc:
+            raise FormalGoalPricingError(
+                "goal_pricing_parameters_missing", "新版本参数文件缺失"
+            ) from exc
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            raise FormalGoalPricingError(
+                "goal_pricing_parameters_invalid", "新版本参数文件校验失败"
+            ) from exc
+        return
     if version != MODEL_VERSION and (version != ABSENCE_VERSION or not _supports_absences()):
         raise FormalGoalPricingError(
             "goal_pricing_version_unavailable", f"尚无可用的进球定价版本 {version}"
@@ -132,6 +153,9 @@ def _formal_row(base, row, model, means, version):
     )
     if "absences" in row:
         result["absences"] = row["absences"]
+    for key in ("t164_inputs", "t164_fit"):
+        if key in row:
+            result[key] = row[key]
     if reason:
         return result
     grid = row["score_matrix"]
@@ -182,9 +206,10 @@ def build_formal_batches(
     technical_restore_seconds=None,
     generated_utc=None,
     absences=None,
+    version_parameters=None,
 ):
     """Calculate an attachment once, then build the formal projection of one available version."""
-    _require_version(requested_version)
+    _require_version(requested_version, version_parameters)
     fitted_models = {}
 
     def fitted(cutoff, history, model):
@@ -198,7 +223,13 @@ def build_formal_batches(
         }
         for batch in batches
     }
-    documents = daily.build_attachments(
+    builder, extra = daily.build_attachments, {}
+    if requested_version not in (MODEL_VERSION, ABSENCE_VERSION):
+        from zucai.predict.goal_pricing import t164_daily
+
+        builder = t164_daily.build_attachments
+        extra = dict(requested_version=requested_version, version_parameters=version_parameters)
+    documents = builder(
         database,
         batches,
         run_id,
@@ -210,6 +241,7 @@ def build_formal_batches(
         on_fitted=fitted,
         exclusions=exclusions,
         **({"absences": absences} if _supports_absences() else {}),
+        **extra,
     )
     formal = {}
     for batch in batches:
@@ -279,7 +311,7 @@ def compute_request(request, *, release=None):
     """Run in a private directory so the caller can bound all download and fit work."""
     started = perf_counter()
     version = request["requested_version"]
-    _require_version(version)
+    _require_version(version, request.get("version_parameters"))
     if release is None and (cache := request.get("shard_cache")) is not None:
         release = _LocalRelease(Path(cache))
     database = Path(request["restored_database"])
@@ -309,6 +341,11 @@ def compute_request(request, *, release=None):
         technical_restore_seconds=restore_seconds,
         generated_utc=request.get("generated_utc"),
         absences=absences,
+        **(
+            {"version_parameters": request["version_parameters"]}
+            if "version_parameters" in request
+            else {}
+        ),
     )
     return {
         "formal_batches": formal,

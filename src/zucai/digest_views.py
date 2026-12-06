@@ -305,8 +305,22 @@ def formal_fallback_lines(run):
         "goal_pricing_timeout": "计算超时",
         "goal_pricing_deadline": "计算期间比赛已开球",
         "goal_pricing_failed": "计算失败",
+        "goal_pricing_parameters_missing": "新版本参数文件缺失",
+        "goal_pricing_parameters_invalid": "新版本参数文件校验失败",
     }
     label = f"{messages[reason]}，`{reason}`" if reason in messages else "计算失败"
+    if previous := run.get("previous_model_version"):
+        if (
+            run.get("formal_model") == "goal-pricing"
+            and run.get("formal_model_version") == previous
+        ):
+            return [f"新模型本班未生成（{label}），由上一任 {previous} 顶班。", ""]
+        previous_reason = run.get("formal_previous_fallback_reason")
+        return [
+            f"新模型本班未生成（{label}）；上一任 {previous} 同样未生成"
+            f"（{previous_reason or '计算失败'}），由 dixon-coles 顶班。",
+            "",
+        ]
     return [f"本班新模型没算出来（{label}），正式预测由旧模型出。", ""]
 
 

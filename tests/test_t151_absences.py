@@ -109,12 +109,13 @@ def test_formal_worker_freezes_actual_roster_usage_and_digest_reads_it(
     assert targets == {LISTED_TARGET, UNLISTED_TARGET}
 
 
-def test_web_late_and_pre_t151_rosters_follow_the_original_frozen_inputs(tmp_path):
-    formal = {"formal_model": "goal-pricing", "formal_model_version": "t148-v1"}
+@pytest.mark.parametrize("version", ["t148-v1", "t164-pre"])
+def test_web_late_and_pre_t151_rosters_follow_the_original_frozen_inputs(tmp_path, version):
+    formal = {"formal_model": "goal-pricing", "formal_model_version": version}
     match = dict(
         MATCH,
         model_name="goal-pricing",
-        model_version="t148-v1",
+        model_version=version,
         status="predicted",
         team_strengths={"home_expected_goals": 1.25, "away_expected_goals": 0.875},
         absences={

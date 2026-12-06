@@ -161,11 +161,28 @@ def _attachments(archive, manifest, run, entry, row_cache):
         archive, entry, goal_path, "goal_pricing_", manifest["files"][goal_path]
     )
     old_path = entry.get("dixon_coles_path")
-    old, _reason = load_old_batch(
-        archive, entry, run_id=run["run_id"], manifest=manifest, require_publication=True
-    )
+    old = None
+    if not run.get("previous_model_version"):
+        old, _reason = load_old_batch(
+            archive, entry, run_id=run["run_id"], manifest=manifest, require_publication=True
+        )
     old_rows, old_receipt, old_generated = {}, None, None
-    if old:
+    if run.get("previous_model_version"):
+        old_path = entry.get("goal_pricing_previous_path")
+        if old_path:
+            prior = json.loads(_path(archive, old_path).read_bytes())
+            selected = (
+                prior
+                if run["previous_model_version"] == "t142-v1"
+                else prior.get("absence_variant") or prior
+            )
+            old_receipt = _validated_receipt(
+                archive, entry, old_path, "goal_pricing_previous_", manifest["files"][old_path]
+            )
+            if prior.get("status") == selected.get("status") == "complete":
+                old_rows = {row["match_id"]: row for row in selected["predictions"]}
+                old_generated = instant(prior["generated_utc"])
+    elif old:
         old_receipt = _validated_receipt(
             archive, entry, old_path, "dixon_coles_", manifest["files"][old_path]
         )
@@ -175,7 +192,9 @@ def _attachments(archive, manifest, run, entry, row_cache):
     variant = goal.get("absence_variant") or {}
     with_absences = (
         {r["match_id"]: r for r in variant["predictions"]}
-        if variant.get("status") == "complete" and variant.get("model_version") == "t148-v1"
+        if variant.get("status") == "complete"
+        and variant.get("model_version")
+        == (run.get("formal_model_version") if goal.get("schema_version") == 4 else "t148-v1")
         else {}
     )
     document = dict(
@@ -213,8 +232,21 @@ def _record(archive, manifest, entries, row, score, result, markets, quotes, cac
                 if prediction and prediction["status"] == "predicted":
                     scores[kind] = probability_scores(prediction["probabilities"], result)
         old_time = source["old_published"]
-        if old_time is not None and source["old_generated"] <= old_time < kickoff:
-            scores["shadow"] = shadow_scores(source["old_rows"].get(key), result)
+        if (
+            old_time is not None
+            and source["old_generated"] is not None
+            and source["old_generated"] <= old_time < kickoff
+        ):
+            prior = source["old_rows"].get(key)
+            if prior and "probabilities" in prior:
+                half = prior.get("half_share")
+                prior = dict(
+                    prior,
+                    half_full_time={"status": "experimental", "share": half["share"]}
+                    if half
+                    else {},
+                )
+            scores["shadow"] = shadow_scores(prior, result)
             if scores["shadow"]:
                 evidence[source["old_path"]] = manifest["files"][source["old_path"]]
     return {

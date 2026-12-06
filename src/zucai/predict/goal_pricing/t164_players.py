@@ -1,0 +1,858 @@
+"""Cutoff-scoped API-Football player strengths, official XI and absence effects."""
+
+import csv
+import json
+import sqlite3
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from functools import lru_cache
+from math import isfinite
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from sqlalchemy import and_, create_engine, inspect, or_, select
+from sqlalchemy.orm import Session
+
+from zucai.models import Match, MatchLineup
+from zucai.predict.base import utc
+from zucai.predict.goal_pricing.absence_history import SIDES, AbsenceHistory
+from zucai.predict.goal_pricing.history import (
+    CONSERVATIVE,
+    _read_fixtures,
+    _read_links,
+    effective_technical_time,
+)
+from zucai.predict.goal_pricing.model import _visible
+from zucai.stats_match_identity import matches_provider_fixture
+
+# Order is part of the coefficient diagnostics. Only these documented inputs
+# are read from the nested player record.
+_PLAYER_FIELDS = {
+    "rating": (),
+    "shots": ("shots", "total"),
+    "shots_on_target": ("shots", "on"),
+    "key_passes": ("passes", "key"),
+    "successful_dribbles": ("dribbles", "success"),
+    "fouls_drawn": ("fouls", "drawn"),
+    "offsides": ("offsides",),
+    "tackles": ("tackles", "total"),
+    "interceptions": ("tackles", "interceptions"),
+    "blocks": ("tackles", "blocks"),
+    "duels_won": ("duels", "won"),
+    "fouls_committed": ("fouls", "committed"),
+    "saves": ("goals", "saves"),
+    "goals_prevented": ("goals", "prevented"),
+}
+PLAYER_FEATURES = tuple(_PLAYER_FIELDS)
+_POSITION = {
+    "G": "G",
+    "GK": "G",
+    "D": "D",
+    "DF": "D",
+    "M": "M",
+    "MF": "M",
+    "F": "F",
+    "FW": "F",
+}
+_ZERO = (0.0, 0.0)
+_DAY = pd.Timedelta(days=1)
+
+
+@lru_cache(maxsize=65536)
+def _capture_time(value):
+    return utc(value)
+
+
+@lru_cache(maxsize=65536)
+def _historical_time(kickoff, captured, available, basis):
+    return effective_technical_time(kickoff, captured, available, basis, policy=CONSERVATIVE)
+
+
+def _before(when, cutoff):
+    return when is not None and when < cutoff
+
+
+def _path(data, *keys):
+    for key in keys:
+        if not isinstance(data, dict):
+            return None
+        data = data.get(key)
+    return data
+
+
+def _number(raw, *, negative=False):
+    if isinstance(raw, bool):
+        return np.nan
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return np.nan
+    return value if isfinite(value) and (negative or value >= 0) else np.nan
+
+
+def _per90(stats, rating, position, minutes):
+    values = []
+    for feature, keys in _PLAYER_FIELDS.items():
+        if feature == "rating":
+            raw = rating
+        elif feature in ("saves", "goals_prevented") and position != "G":
+            raw = None
+        else:
+            raw = _path(stats, *keys)
+            if feature == "goals_prevented" and raw is None:
+                raw = _path(stats, "goals", "goals_prevented")
+        values.append(_number(raw, negative=(feature == "goals_prevented")) * 90 / minutes)
+    return tuple(values)
+
+
+@dataclass(frozen=True, slots=True)
+class _Appearance:
+    player: int
+    minutes: float
+    position: str | None
+    per90: tuple
+    starter: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _Record:
+    fixture: str
+    captured: pd.Timestamp
+    available: pd.Timestamp
+    effective: pd.Timestamp | None
+    sha256: str
+    location: str
+    role: str
+    player: int | None
+    version: int
+    pregame: bool
+    appearance: _Appearance | None
+
+
+def _decode(row):
+    if row.role == "start" and (type(row.player_id) is not int or row.player_id <= 0):
+        return None
+    captured = _capture_time(row.captured_utc)
+    published = _capture_time(row.available_utc) if row.available_utc else None
+    available = max(captured, published) if published is not None else captured
+    effective = _historical_time(row.kickoff_utc, captured, published, row.availability_basis)
+    appearance = None
+    if row.role == "player_stats":
+        if type(row.player_id) is not int or row.player_id <= 0:
+            return None
+        # Parse the retained normalized provider payload. Do not treat nulls as 0.
+        block = _path(row.value, "statistics")
+        if not isinstance(block, list) or len(block) != 1:
+            return None
+        stats = block[0]
+        minutes = _number(row.minutes)
+        if not 0 < minutes <= 120:
+            return None
+        position = _POSITION.get(row.position)
+        appearance = _Appearance(
+            row.player_id,
+            minutes,
+            position,
+            _per90(stats, row.rating, position, minutes),
+            _path(stats, "games", "substitute") is False,
+        )
+    return _Record(
+        row.provider_fixture_id,
+        captured,
+        available,
+        effective,
+        row.raw_sha256,
+        row.raw_location,
+        row.role,
+        row.player_id,
+        row.version,
+        row.captured_before_kickoff,
+        appearance,
+    )
+
+
+def _read_records(session):
+    records = defaultdict(list)
+    if not inspect(session.connection()).has_table(MatchLineup.__tablename__):
+        return records
+    model = MatchLineup
+    fields = (
+        "match_id",
+        "side",
+        "provider_fixture_id",
+        "captured_utc",
+        "available_utc",
+        "availability_basis",
+        "raw_sha256",
+        "raw_location",
+        "role",
+        "player_id",
+        "version",
+        "captured_before_kickoff",
+        "minutes",
+        "rating",
+        "position",
+        "value",
+    )
+    query = (
+        select(*(getattr(model, field) for field in fields), Match.kickoff_utc)
+        .join(Match, Match.match_id == model.match_id)
+        .where(
+            model.provider == "apif",
+            or_(
+                and_(
+                    model.endpoint == "players",
+                    model.role == "player_stats",
+                    model.eligible_90.is_(True),
+                    model.extra_time_included.is_(False),
+                ),
+                # Pregame lineups are attached to scheduled matches with
+                # period_basis=unknown. Their roster does not use a period.
+                and_(model.endpoint == "lineups", model.role.in_(("start", "team"))),
+            ),
+            or_(
+                and_(model.side == "home", model.team_id == Match.home_team_id),
+                and_(model.side == "away", model.team_id == Match.away_team_id),
+            ),
+        )
+        .execution_options(yield_per=4096)
+    )
+    for row in session.execute(query):
+        if (record := _decode(row)) is not None:
+            records[row.match_id, row.side].append(record)
+    return records
+
+
+def _team_vector(players):
+    if len(players) < 11:
+        return None
+    per90 = np.asarray([player.per90 for player in players])
+    totals = np.nansum(per90 * np.asarray([player.minutes / 90 for player in players])[:, None], 0)
+    return np.where(np.isfinite(per90).any(axis=0), totals, np.nan)
+
+
+@dataclass(frozen=True)
+class _Ridge:
+    weights: np.ndarray
+    intercepts: np.ndarray
+    n_sides: int
+
+    @property
+    def coefficients(self):
+        return {
+            "n_sides": self.n_sides,
+            "attack": dict(zip(PLAYER_FEATURES, self.weights[:, 0].tolist(), strict=True)),
+            "defense": dict(zip(PLAYER_FEATURES, self.weights[:, 1].tolist(), strict=True)),
+            "attack_intercept": float(self.intercepts[0]),
+            "defense_intercept": float(self.intercepts[1]),
+        }
+
+
+def _fit_ridge(samples, targets, ridge):
+    count = len(samples)
+    if not count:
+        return _Ridge(np.zeros((len(PLAYER_FEATURES), 2)), np.zeros(2), 0)
+    observed = np.isfinite(samples)
+    seen = observed.sum(axis=0).clip(min=1)
+    mean = np.where(observed, samples, 0).sum(axis=0) / seen
+    centered = np.where(observed, samples - mean, 0)
+    scale = np.sqrt((centered**2).sum(axis=0) / seen)
+    scale[scale < 1e-12] = 1
+    # Missing columns have no effect on the centered fit. Convert back to
+    # per-unit weights before applying individual, per-90 contributions.
+    x = centered / scale
+    y = np.asarray(targets)
+    y_mean = y.mean(axis=0)
+    slopes = np.linalg.solve(
+        x.T @ x + count * ridge * np.eye(len(PLAYER_FEATURES)), x.T @ (y - y_mean)
+    )
+    weights = slopes / scale[:, None]
+    return _Ridge(weights, y_mean - mean @ weights, count)
+
+
+@dataclass(frozen=True, slots=True)
+class _LineupCapture:
+    captured: pd.Timestamp
+    effective: pd.Timestamp | None
+    kickoff: pd.Timestamp | None
+    sha256: str
+    location: str
+    starters: tuple
+
+
+def _read_lineup_captures(path, records, fixtures):
+    captures = defaultdict(list)
+    if not path.is_file():
+        return captures
+    clocks, kickoffs = defaultdict(list), defaultdict(set)
+    for (match, side), rows in records.items():
+        for row in rows:
+            if row.role != "player_stats":
+                clocks[row.fixture, side, row.captured, row.sha256].append(row.effective)
+                kickoffs[row.fixture].add(fixtures[match]["kickoff_utc"])
+    with path.open(encoding="utf-8", newline="") as stream:
+        for row in csv.DictReader(stream, strict=True):
+            if row.get("endpoint") != "lineups" or row.get("outcome") != "ingested":
+                continue
+            try:
+                detail = json.loads(row["detail"])
+                captured = utc(row["captured_utc"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            keys = detail.get("valid_keys") if isinstance(detail, dict) else None
+            if (
+                not isinstance(keys, list)
+                or not all(isinstance(key, str) for key in keys)
+                or detail.get("rejected")
+            ):
+                continue
+            for side in SIDES:
+                if f"{side}:team" not in keys:
+                    continue
+                prefix = f"{side}:start:"
+                ids = [key.removeprefix(prefix) for key in keys if key.startswith(prefix)]
+                if any(not player.isascii() or not player.isdecimal() for player in ids):
+                    continue
+                fixture, sha256 = row["provider_fixture_id"], row["raw_sha256"]
+                starts = kickoffs[fixture]
+                kickoff = next(iter(starts)) if len(starts) == 1 else None
+                clocks_for_capture = clocks.get((fixture, side, captured, sha256))
+                if clocks_for_capture is not None:
+                    effective = max(
+                        (time for time in clocks_for_capture if time is not None), default=None
+                    )
+                elif kickoff is not None:
+                    # A receipt for an unchanged roster may have no new row
+                    # identifying the collection basis. Wait until both clock
+                    # interpretations permit its use in historical lineups.
+                    effective = max(
+                        _historical_time(kickoff, captured, captured, "captured"),
+                        _historical_time(kickoff, captured, None, "backfilled"),
+                    )
+                else:
+                    effective = None
+                captures[fixture, side].append(
+                    _LineupCapture(
+                        captured,
+                        effective,
+                        kickoff,
+                        sha256,
+                        row["raw_location"],
+                        tuple(sorted(int(player) for player in ids)),
+                    )
+                )
+    return captures
+
+
+def _lineup_evidence(players, captured, sha256, location):
+    return dict(
+        player_ids=list(players),
+        captured_utc=captured.isoformat(),
+        raw_sha256=sha256,
+        raw_location=location,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Lineup:
+    players: tuple
+    evidence: dict
+
+
+def _complete_lineup(rows):
+    if not rows:
+        return None
+    newest = max(row.captured for row in rows)
+    snapshots = {row.sha256 for row in rows if row.captured == newest}
+    if len(snapshots) != 1:
+        return None
+    selected = [row for row in rows if row.captured == newest and row.role == "start"]
+    players = tuple(sorted({row.player for row in selected}))
+    if len(players) != 11 or len(selected) != len(players):
+        return None
+    return _Lineup(
+        players, _lineup_evidence(players, newest, selected[0].sha256, selected[0].location)
+    )
+
+
+def _archived_lineup(rows, captures, cutoff, *, pregame):
+    if not rows:
+        return None
+    visible = [
+        capture
+        for capture in captures
+        if _before(capture.captured if pregame else capture.effective, cutoff)
+    ]
+    newest_row = max(row.captured for row in rows)
+    newest = max((capture.captured for capture in visible), default=None)
+    if newest is None or newest < newest_row:
+        return _complete_lineup(rows)
+    latest = {capture for capture in visible if capture.captured == newest}
+    if len(latest) != 1:
+        return None
+    (capture,) = latest
+    # Storage retains older versions for unchanged starters. The ingest audit
+    # proves the latest whole-page membership; each ID must still have a row
+    # from this verified fixture that was observed by that capture.
+    proven = {row.player for row in rows if row.role == "start" and row.captured <= newest}
+    if len(capture.starters) != 11 or len(set(capture.starters)) != 11:
+        return None
+    new_rows = [row for row in rows if row.captured == newest]
+    if set(capture.starters) - proven or any(row.sha256 != capture.sha256 for row in new_rows):
+        return None
+    if pregame and not new_rows:
+        # The audit alone cannot prove a newer capture was marked pregame.
+        # An unchanged roster may still use the earlier verified observation.
+        verified = [item for item in visible if item.captured <= newest_row]
+        earlier = _archived_lineup(rows, verified, cutoff, pregame=True)
+        return earlier if earlier and earlier.players == capture.starters else None
+    return _Lineup(
+        capture.starters,
+        _lineup_evidence(capture.starters, newest, capture.sha256, capture.location),
+    )
+
+
+class PlayerHistory:
+    """One read-only archive scan for both offline replay and online inference."""
+
+    def __init__(self, records, fixtures, links, absences, lineup_captures):
+        self._records = records
+        self._fixtures = fixtures
+        self._source_links = tuple(links)
+        self._links = defaultdict(list)
+        for left, right, seen in self._source_links:
+            self._links[left].append((right, seen))
+            self._links[right].append((left, seen))
+        self._absences = absences or AbsenceHistory()
+        self._lineup_captures = lineup_captures
+        self._player_available = self._available_from(players_only=True)
+        self.first_player_observation = min(self._player_available.values(), default=None)
+        self._squad_available = self._available_from(players_only=False)
+
+    def _available_from(self, *, players_only):
+        available = {}
+        for (match, _), rows in self._records.items():
+            first = min(
+                (
+                    row.effective
+                    for row in rows
+                    if row.effective is not None
+                    and (not players_only or row.appearance is not None)
+                ),
+                default=None,
+            )
+            if first is not None:
+                available[match] = min(first, available.get(match, first))
+        # Record the earliest time each counterpart can contribute useful
+        # evidence. Actual selection still resolves links at each strict cutoff.
+        pending = list(available)
+        while pending:
+            match = pending.pop()
+            for other, seen in self._links.get(match, ()):
+                first = max(available[match], seen) if seen is not None else available[match]
+                if other not in available or first < available[other]:
+                    available[other] = first
+                    pending.append(other)
+        return available
+
+    def _known(self, rows, cutoff, *, players_only):
+        available = self._player_available if players_only else self._squad_available
+        return _visible(
+            (
+                row
+                for row in rows
+                if (first := available.get(row["match_id"])) is not None and first < cutoff
+            ),
+            cutoff,
+        )
+
+    def snapshot_rows(self, rows, cutoff):
+        """Keep only games that could supply player or past-lineup evidence."""
+        return self._known(rows, cutoff, players_only=False)
+
+    @classmethod
+    def read(cls, database, *, with_absences=True):
+        path = Path(database).resolve(strict=True)
+        uri = path.as_uri() + "?mode=ro&immutable=1"
+        engine = create_engine("sqlite+pysqlite://", creator=lambda: sqlite3.connect(uri, uri=True))
+        try:
+            with Session(engine) as session:
+                session.connection().exec_driver_sql("PRAGMA query_only=ON")
+                absences = (
+                    AbsenceHistory.read(session, root=path.parent, with_players=True)
+                    if with_absences
+                    else None
+                )
+                fixtures = _read_fixtures(session)
+                records = _read_records(session)
+                return cls(
+                    records,
+                    fixtures,
+                    _read_links(session, fixtures),
+                    absences,
+                    _read_lineup_captures(
+                        path.parent / "state/audit/stats_ingest_audit.csv", records, fixtures
+                    ),
+                )
+        finally:
+            engine.dispose()
+
+    def truncated(self, cutoff):
+        """Independently remove future observations for replay cutoff audits."""
+        at = utc(cutoff)
+        records = {
+            key: retained
+            for key, rows in self._records.items()
+            if (
+                retained := [
+                    row
+                    for row in rows
+                    if _before(row.effective, at) or (row.pregame and row.available < at)
+                ]
+            )
+        }
+        links = [edge for edge in self._source_links if edge[2] is None or edge[2] < at]
+        captures = {
+            key: retained
+            for key, observations in self._lineup_captures.items()
+            if (
+                retained := [
+                    capture
+                    for capture in observations
+                    if _before(capture.effective, at)
+                    or (capture.kickoff is not None and capture.captured < min(capture.kickoff, at))
+                ]
+            )
+        }
+        return PlayerHistory(
+            records, self._fixtures, links, self._absences.truncated(at, actual_only=True), captures
+        )
+
+    def _members(self, target, cutoff):
+        match_id = target["match_id"]
+        identity = self._fixtures.get(match_id)
+        fields = ("league", "home_id", "away_id")
+        if (
+            identity is None
+            or any(target[field] != identity[field] for field in fields)
+            or utc(target["kickoff_utc"]) != identity["kickoff_utc"]
+        ):
+            return ()
+        # A target from the end-of-replay fixture table can contain counterpart
+        # links verified after its prediction cutoff. Resolve locally as of cutoff.
+        members = {match_id}
+        pending = [match_id]
+        while pending:
+            for match, known in self._links.get(pending.pop(), ()):
+                if (known is None or known < cutoff) and match not in members:
+                    members.add(match)
+                    pending.append(match)
+        return tuple(sorted(members))
+
+    def _available(self, members, side, cutoff, *, player_stats=False, pregame=False):
+        records = [
+            row
+            for match in members
+            for row in self._records.get((match, side), ())
+            if (row.role == "player_stats") == player_stats
+            and (
+                row.pregame and row.available < cutoff
+                if pregame
+                else _before(row.effective, cutoff)
+            )
+            and matches_provider_fixture(members, row.fixture)
+        ]
+        return records if len({row.fixture for row in records}) == 1 else []
+
+    def _appearances(self, members, side, kickoff, cutoff):
+        versions = {}
+        for row in self._available(members, side, cutoff, player_stats=True):
+            if row.captured <= kickoff:
+                continue
+            old = versions.get(row.player)
+            if old is None or (row.version, row.captured) > (old.version, old.captured):
+                versions[row.player] = row
+        return tuple(versions[player].appearance for player in sorted(versions))
+
+    def _lineup(self, members, side, cutoff, *, pregame=False):
+        rows = self._available(members, side, cutoff, pregame=pregame)
+        captures = self._lineup_captures.get((rows[0].fixture, side), ()) if rows else ()
+        return _archived_lineup(rows, captures, cutoff, pregame=pregame)
+
+    def fit(self, as_of, month_rows, earned_targets, *, ridge=1.0):
+        """Fit attack and prevention weights against actual and earned goals at UTC month start."""
+        at = utc(as_of)
+        cutoff = at.normalize().replace(day=1)
+        if not isfinite(ridge) or ridge <= 0:
+            raise ValueError("球员分量回归收缩常数须大于 0")
+        samples, targets = [], []
+        if self.first_player_observation is None or self.first_player_observation >= cutoff:
+            return PlayerFold(self, cutoff, _fit_ridge(samples, targets, ridge))
+        rows = list(month_rows)
+        earned = np.asarray(earned_targets, dtype=float)
+        if earned.shape != (len(rows), 2):
+            raise ValueError("球员回归的应得进球与比赛未逐场对应")
+        targets_by_match = {
+            row["match_id"]: expected for row, expected in zip(rows, earned, strict=True)
+        }
+        for row in self._known(rows, cutoff, players_only=True):
+            expected = targets_by_match[row["match_id"]]
+            kickoff = utc(row["kickoff_utc"])
+            members = self._members(row, cutoff)
+            actual = np.asarray([row[f"{side}_goals"] for side in SIDES], dtype=float)
+            # Giving the two outcomes equal weight in squared loss is equivalent
+            # to fitting their mean. Prevention is the negative of goals against.
+            values = (actual + np.where(np.isfinite(expected), expected, actual)) / 2
+            for index, side in enumerate(SIDES):
+                vector = _team_vector(self._appearances(members, side, kickoff, cutoff))
+                if vector is not None and np.isfinite(vector).any():
+                    samples.append(vector)
+                    targets.append((values[index], -values[1 - index]))
+        return PlayerFold(self, cutoff, _fit_ridge(samples, targets, ridge))
+
+
+@dataclass(slots=True)
+class _Totals:
+    weighted: np.ndarray
+    minutes: np.ndarray
+    positions: Counter
+
+
+@dataclass(frozen=True, slots=True)
+class _TeamMatch:
+    kickoff: pd.Timestamp
+    minutes: dict | None
+    starters: tuple
+
+
+def _totals():
+    return _Totals(np.zeros(len(PLAYER_FEATURES)), np.zeros(len(PLAYER_FEATURES)), Counter())
+
+
+def _add(totals, player, weight):
+    weighted_minutes = weight * player.minutes
+    observed = np.isfinite(player.per90)
+    totals.weighted += np.where(observed, player.per90, 0) * weighted_minutes
+    totals.minutes += observed * weighted_minutes
+    if player.position is not None:
+        totals.positions[player.position] += weighted_minutes
+
+
+def _position_priors(positions):
+    return {
+        position: np.divide(
+            group.weighted,
+            group.minutes,
+            out=np.zeros(len(PLAYER_FEATURES)),
+            where=group.minutes > 0,
+        )
+        for position, group in positions.items()
+    }
+
+
+def _scores(players, positions, weights, shrinkage_minutes):
+    priors = _position_priors(positions)
+    no_prior = np.zeros(len(PLAYER_FEATURES))
+    scores = {}
+    for player, totals in players.items():
+        if not totals.minutes.any():
+            continue
+        position = totals.positions.most_common(1)[0][0] if totals.positions else None
+        prior = priors.get(position, no_prior)
+        denominator = totals.minutes + shrinkage_minutes
+        per90 = np.divide(
+            totals.weighted + shrinkage_minutes * prior,
+            denominator,
+            out=prior.copy(),
+            where=denominator > 0,
+        )
+        scores[player] = tuple((per90 @ weights).tolist())
+    return scores
+
+
+def _for_output(cell):
+    return {
+        field: value.isoformat() if isinstance(value, pd.Timestamp) else value
+        for field, value in cell.items()
+    }
+
+
+class _Squads:
+    def __init__(self, scores, teams, cutoff, half_life_days, lineup_matches):
+        self.scores = scores
+        self.teams = teams
+        self.cutoff = cutoff
+        self.half_life_days = half_life_days
+        self.lineup_matches = lineup_matches
+        self._typical = {}
+        self._shares = {}
+
+    def _decay(self, kickoff):
+        return 2 ** (-(self.cutoff - kickoff) / _DAY / self.half_life_days)
+
+    def typical(self, team):
+        if team in self._typical:
+            return self._typical[team]
+        recent = [row for row in self.teams.get(team, ()) if row.starters][-self.lineup_matches :]
+        values, weights = [], []
+        for row in recent:
+            if (scores := self.lineup_strength(row.starters)) is not None:
+                values.append(scores)
+                weights.append(self._decay(row.kickoff))
+        value = tuple(np.average(values, axis=0, weights=weights)) if values else None
+        self._typical[team] = value, len(values)
+        return self._typical[team]
+
+    def lineup_strength(self, players):
+        if not self.scores or any(player not in self.scores for player in players):
+            return None
+        return tuple(sum(self.scores[player][axis] for player in players) for axis in range(2))
+
+    def minutes_share(self, team):
+        if team in self._shares:
+            return self._shares[team]
+        weighted_minutes = defaultdict(float)
+        total = 0.0
+        for row in self.teams.get(team, ()):
+            if row.minutes is None:
+                continue
+            weight = self._decay(row.kickoff)
+            total += 90 * weight
+            for player, minutes in row.minutes.items():
+                weighted_minutes[player] += min(minutes, 90) * weight
+        shares = {player: minutes / total for player, minutes in weighted_minutes.items()}
+        self._shares[team] = shares
+        return shares
+
+    def absence(self, team, missing):
+        if missing is None:
+            return (None, None), None
+        minutes = self.minutes_share(team) if missing else {}
+        details = []
+        for player in missing:
+            share, strength = minutes.get(player), self.scores.get(player)
+            effect = (
+                tuple(share * value for value in strength)
+                if (share is not None and strength is not None)
+                else (None, None)
+            )
+            details.append(
+                dict(player_id=player, minutes_share=share, attack=effect[0], defense=effect[1])
+            )
+        total = tuple(
+            sum((row[key] for row in details), 0.0)
+            if all(row[key] is not None for row in details)
+            else None
+            for key in ("attack", "defense")
+        )
+        return total, details
+
+
+class PlayerFold:
+    def __init__(self, history, cutoff, regression):
+        self.history = history
+        self.cutoff = cutoff
+        self.regression = regression
+        self._state = None
+
+    @property
+    def coefficients(self):
+        return self.regression.coefficients
+
+    def _squads(self, rows, at, half_life_days, shrinkage_minutes, lineup_matches):
+        key = (id(rows), at, half_life_days, shrinkage_minutes, lineup_matches)
+        if self._state is not None and self._state[0] == key:
+            return self._state[2]
+        players, positions, teams = defaultdict(_totals), defaultdict(_totals), defaultdict(list)
+        for row in self.history._known(rows, at, players_only=False):
+            kickoff = utc(row["kickoff_utc"])
+            decay = 2 ** (-(at - kickoff) / _DAY / half_life_days)
+            members = self.history._members(row, at)
+            for side in SIDES:
+                appearances = self.history._appearances(members, side, kickoff, at)
+                for player in appearances:
+                    _add(players[player.player], player, decay)
+                    if player.position is not None:
+                        _add(positions[player.position], player, decay)
+                lineup = self.history._lineup(members, side, at)
+                starters = (
+                    lineup.players
+                    if lineup
+                    else tuple(player.player for player in appearances if player.starter)
+                )
+                if appearances or len(starters) == 11:
+                    minutes = {player.player: player.minutes for player in appearances}
+                    teams[row[f"{side}_id"]].append(
+                        _TeamMatch(
+                            kickoff,
+                            minutes if len(minutes) >= 11 else None,
+                            starters if len(starters) == 11 else (),
+                        ),
+                    )
+        scores = (
+            _scores(players, positions, self.regression.weights, shrinkage_minutes)
+            if self.regression.n_sides
+            else {}
+        )
+        for matches in teams.values():
+            matches.sort(key=lambda row: row.kickoff)
+        squads = _Squads(scores, teams, at, half_life_days, lineup_matches)
+        self._state = key, rows, squads
+        return squads
+
+    def features(
+        self,
+        target,
+        as_of,
+        history_rows,
+        *,
+        half_life_days=180,
+        shrinkage_minutes=450,
+        lineup_matches=10,
+        score_as_of=None,
+    ):
+        """Use fixed as-of skills while separately checking target XI and injury evidence."""
+        kickoff = utc(target["kickoff_utc"])
+        at = min(utc(as_of), kickoff)
+        score_at = at if score_as_of is None else utc(score_as_of)
+        if not self.cutoff <= score_at <= at:
+            raise ValueError("球员实力截点须在拟合截点和预测截点之间")
+        if (
+            not isfinite(half_life_days)
+            or half_life_days <= 0
+            or not isfinite(shrinkage_minutes)
+            or shrinkage_minutes < 0
+            or type(lineup_matches) is not int
+            or lineup_matches < 1
+        ):
+            raise ValueError("球员衰减、位置收缩或首发窗口无效")
+        squads = self._squads(
+            history_rows, score_at, half_life_days, shrinkage_minutes, lineup_matches
+        )
+        members = self.history._members(target, at)
+        fixture = dict(target, member_ids=members, kickoff_utc=kickoff)
+        absent, absence_evidence = self.history._absences.players(fixture, at)
+        result = {}
+        for side, missing in zip(SIDES, absent, strict=True):
+            team = fixture[f"{side}_id"]
+            lineup = self.history._lineup(members, side, at, pregame=True)
+            typical, count = squads.typical(team) if lineup else (None, 0)
+            current = squads.lineup_strength(lineup.players) if lineup else None
+            delta = (
+                tuple(a - b for a, b in zip(current, typical, strict=True))
+                if current is not None and typical is not None
+                else (None, None)
+            )
+            loss, details = squads.absence(team, missing)
+            result[side] = dict(
+                lineup_official=lineup is not None,
+                lineup_attack_delta=delta[0],
+                lineup_defense_delta=delta[1],
+                lineup_evidence=dict(lineup.evidence, typical_matches=count) if lineup else None,
+                absence_attack=loss[0],
+                absence_defense=loss[1],
+                absence_players=details,
+                absence_evidence=_for_output(absence_evidence[f"{side}_absence"]),
+            )
+        return result

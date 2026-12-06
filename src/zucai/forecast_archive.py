@@ -125,6 +125,14 @@ def _run_files(run_id: str, run: dict) -> set[str]:
             ):
                 raise ValueError("旧模型后台附件路径或正式模型不符")
             files.add(forecast["dixon_coles_path"])
+        if "goal_pricing_previous_path" in forecast:
+            if (
+                not run.get("previous_model_version")
+                or forecast["goal_pricing_previous_path"]
+                != f"{directory}/goal_pricing_previous.json"
+            ):
+                raise ValueError("上一任模型附件路径或版本不符")
+            files.add(forecast["goal_pricing_previous_path"])
         if "parlay_path" in forecast:
             if forecast["parlay_path"] != f"{directory}/parlay_sd.json":
                 raise ValueError("复式预测路径与北京日 / run ID 不符")
@@ -150,7 +158,7 @@ def _validate_formal_goal(document, batch, run):
 
     validate_attachment(document, batch, run["run_id"])
     version = run.get("formal_model_version")
-    selected = document.get("absence_variant") if version == "t148-v1" else document
+    selected = document.get("absence_variant") if version != "t142-v1" else document
     models = batch["models"]
     if (
         document["status"] != "complete"
@@ -189,7 +197,8 @@ def _validate_formal_goal(document, batch, run):
             or prediction["score_matrix"] != source["score_matrix"]
             or (prediction.get("half_full_time") or {}).get("probabilities")
             != source["probabilities"]["hafu"]
-            or (version == "t148-v1" and prediction.get("absences") != source.get("absences"))
+            or (version != "t142-v1" and prediction.get("absences") != source.get("absences"))
+            or prediction.get("t164_inputs") != source.get("t164_inputs")
         ):
             raise ValueError("进球定价正式预测概率与附件不符")
 
@@ -269,6 +278,17 @@ def _check_dixon_publication_order(document, entry):
         raise ValueError("旧模型后台附件不得早于正式预测发布回执")
 
 
+def validate_previous_goal(document, batch, run_id):
+    from zucai.predict.goal_pricing.daily import validate_attachment
+
+    validate_attachment(document, batch, run_id)
+    expected = batch.get("previous_model_version")
+    selected = document if expected == "t142-v1" else document.get("absence_variant") or document
+    if not expected or selected.get("model_version") != expected:
+        raise ValueError("上一任模型附件与冻结的上一任版本不符")
+    return document
+
+
 def verify_forecasts(
     archive: Path,
     *,
@@ -276,6 +296,7 @@ def verify_forecasts(
     require_web_facts_receipts: bool = False,
     require_goal_pricing_receipts: bool = False,
     require_dixon_coles_receipts: bool = False,
+    require_previous_goal_receipts: bool = False,
 ) -> dict | None:
     """Verify frozen evidence. Published-archive audits can additionally require receipts."""
     manifest_path = _path(archive, MANIFEST)
@@ -379,6 +400,25 @@ def verify_forecasts(
                             is None
                         ):
                             raise ValueError(f"旧模型后台附件缺少有效发布回执：{path}")
+                if "goal_pricing_previous_path" in forecast:
+                    path = forecast["goal_pricing_previous_path"]
+                    document = _read(_path(archive, path))
+                    validate_previous_goal(document, batch, run["run_id"])
+                    _check_dixon_publication_order(document, forecast)
+                    if require_previous_goal_receipts:
+                        from zucai.forecast_publication import _validated_receipt
+
+                        if (
+                            _validated_receipt(
+                                archive,
+                                forecast,
+                                path,
+                                "goal_pricing_previous_",
+                                manifest["files"][path],
+                            )
+                            is None
+                        ):
+                            raise ValueError(f"上一任模型附件缺少有效发布回执：{path}")
             if "coverage_path" in run:
                 from zucai.forecast_coverage import read_coverage
 
@@ -469,6 +509,12 @@ def attach_dixon_coles(archive: Path, document: dict, run_id: str, day: str) -> 
     )
 
 
+def attach_previous_goal(archive: Path, document: dict, run_id: str, day: str) -> dict:
+    return _attach_forecast_file(
+        archive, document, run_id, day, "goal_pricing_previous", validate_previous_goal
+    )
+
+
 def _attach_forecast_file(archive, document, run_id, day, stem, validate):
     manifest = verify_forecasts(archive)
     run = manifest["runs"][run_id]
@@ -476,15 +522,22 @@ def _attach_forecast_file(archive, document, run_id, day, stem, validate):
     path_field = f"{stem}_path"
     if path_field in entry:
         return run
-    if stem == "dixon_coles":
+    if stem in {"dixon_coles", "goal_pricing_previous"}:
         from zucai.forecast_publication import _require_formal_goal_receipts
 
-        if frozen_formal_model(run).name != GOAL_PRICING:
+        if stem == "dixon_coles" and frozen_formal_model(run).name != GOAL_PRICING:
             raise ValueError("旧模型已是正式模型，本批不应另存旧模型后台附件")
-        _require_formal_goal_receipts(archive, entry, manifest["files"])
+        if frozen_formal_model(run).name == GOAL_PRICING:
+            _require_formal_goal_receipts(archive, entry, manifest["files"])
+        else:
+            from zucai.forecast_publication import _validated_receipt
+
+            name = f"{entry['path']}/forecast.json"
+            if _validated_receipt(archive, entry, name, "", manifest["files"][name]) is None:
+                raise ValueError("上一任模型后台计算需要正式预测发布回执")
     batch = load_batch(_path(archive, f"{entry['path']}/forecast.json"))
     validate(document, batch, run_id)
-    if stem == "dixon_coles":
+    if stem in {"dixon_coles", "goal_pricing_previous"}:
         _check_dixon_publication_order(document, entry)
     name = f"{entry['path']}/{stem}.json"
     path = _path(archive, name)
@@ -513,7 +566,7 @@ def publish_forecasts(archive: Path, stage: Path, run: dict, *, before_commit=No
     old = verify_forecasts(archive)
     run_id = run["run_id"]
     for forecast in run["forecasts"].values():
-        if "dixon_coles_path" in forecast:
+        if "dixon_coles_path" in forecast or "goal_pricing_previous_path" in forecast:
             raise ValueError("旧模型后台附件只能在正式预测发布确认后生成")
         forecast["publication_required"] = True
     files = _run_files(run_id, run)
