@@ -1,7 +1,7 @@
 """Fit the score-only and technical-data stages of the offline goal model."""
 
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from math import log
 
 import numpy as np
@@ -30,6 +30,7 @@ EARNED_FEATURES = (
 )
 _EXTRA_TEAM_FEATURES = ("fouls", "offsides", "saves", "goals_prevented")
 STAT_TIERS = ("xg", "api", "fd")
+_EARNED_RIDGE = (1, 3, 10)
 _ABSENCE_FEATURES = ("own", "opponent")
 _ABSENCE_LIMIT = 10
 _SCORE_VALUES = np.arange(10)
@@ -80,8 +81,8 @@ class _Regression:
         return self.coefficients[0] + (centered / self.scale) @ self.coefficients[1:]
 
 
-def _fit_poisson(features, targets, weights, offset, *, slope_bounds=None):
-    """Fit an intercept and L2-regularized standardized coefficients (alpha=1)."""
+def _fit_poisson(features, targets, weights, offset, *, slope_bounds=None, alpha=1):
+    """Fit an intercept and L2-regularized standardized coefficients."""
     observed = np.isfinite(features)
     counts = observed.sum(axis=0).clip(min=1)
     mean = np.where(observed, features, 0).sum(axis=0) / counts
@@ -100,8 +101,8 @@ def _fit_poisson(features, targets, weights, offset, *, slope_bounds=None):
         log_rates = offset + coefficients[0] + standardized @ slopes
         rates = np.exp(log_rates)
         residual = weights * (rates - targets)
-        loss = weights @ (rates - targets * log_rates) + 0.5 * (slopes @ slopes)
-        gradient = np.r_[residual.sum(), standardized.T @ residual + slopes]
+        loss = weights @ (rates - targets * log_rates) + 0.5 * alpha * (slopes @ slopes)
+        gradient = np.r_[residual.sum(), standardized.T @ residual + alpha * slopes]
         return loss, gradient
 
     result = minimize(
@@ -154,6 +155,7 @@ class EarnedGoals:
     regressions: dict
     counts: dict
     extended: bool = False
+    ridge_selection: dict = field(default_factory=dict)
 
     @property
     def coefficients(self):
@@ -165,6 +167,7 @@ class EarnedGoals:
                 "standardized_coefficients": dict(
                     zip(names, regression.coefficients[1:].tolist(), strict=True)
                 ),
+                **self.ridge_selection.get(tier, {}),
             }
             for tier, regression in self.regressions.items()
         }
@@ -187,35 +190,79 @@ class EarnedGoals:
         return expected
 
 
+def _earned_ridge(features, targets, clocks):
+    """Compare strengths on the last fifth of this tier's known observations."""
+    default = {"ridge_alpha": _EARNED_RIDGE[0], "validation_n_sides": 0}
+    observed = sorted(clock for clock in clocks if clock != pd.NaT.value)
+    if not observed:
+        return default
+    cutoff = observed[len(observed) * 4 // 5]
+    clocks = np.asarray(clocks)
+    training = (clocks != pd.NaT.value) & (clocks < cutoff)
+    validation = clocks >= cutoff
+    n_train, n_validation = int(training.sum()), int(validation.sum())
+    # Observations with identical knowledge times stay together, including a
+    # match's two sides. Sparse strata do not supply an out-of-sample choice.
+    if n_train < 20 or n_validation < 8:
+        return default
+    losses = []
+    for alpha in _EARNED_RIDGE:
+        regression = _fit_poisson(
+            features[training], targets[training], np.ones(n_train), np.zeros(n_train), alpha=alpha
+        )
+        log_rates = regression.linear(features[validation])
+        losses.append((float(np.mean(np.exp(log_rates) - targets[validation] * log_rates)), alpha))
+    return {
+        "ridge_alpha": min(losses)[1],
+        "validation_n_sides": n_validation,
+        "validation_cutoff_utc": pd.Timestamp(cutoff, unit="ns", tz="UTC").isoformat(),
+    }
+
+
 def fit_earned_goals(rows, cutoff=None, *, extended=False):
     """Fit the three evidence cohorts from known current-month training rows."""
-    features, targets = defaultdict(list), defaultdict(list)
+    features, targets, clocks = defaultdict(list), defaultdict(list), defaultdict(list)
     at = None if cutoff is None else utc(cutoff)
     rows = rows if at is None else _visible(rows, at)
     for row in rows:
         if row.get("stat_tier", "none") not in STAT_TIERS:
             continue
         known = row.get("earned_technical_available_utc", row.get("technical_available_utc"))
-        if extended and at is not None and pd.notna(known) and utc(known) >= at:
+        if extended and at is not None and (pd.isna(known) or utc(known) >= at):
             continue
+        result_known = row.get("available_utc")
+        joined_clock = (
+            max(utc(result_known), utc(known)).value
+            if extended and pd.notna(known) and pd.notna(result_known)
+            else pd.NaT.value
+        )
         for side in ("home", "away"):
             evidence = _side_features(row, side, extended=extended)
             if evidence is not None:
                 tier, values = evidence
                 features[tier].append(values)
                 targets[tier].append(row[f"{side}_goals"])
-    regressions = {}
+                if extended:
+                    clocks[tier].append(joined_clock)
+    regressions, ridge_selection = {}, {}
     for tier in STAT_TIERS:
         if tier in features:
             count = len(features[tier])
+            x, y = np.asarray(features[tier]), np.asarray(targets[tier])
+            if extended:
+                ridge_selection[tier] = _earned_ridge(x, y, clocks[tier])
             regressions[tier] = _fit_poisson(
-                np.asarray(features[tier]),
-                np.asarray(targets[tier]),
+                x,
+                y,
                 np.ones(count),
                 np.zeros(count),
+                alpha=ridge_selection.get(tier, {}).get("ridge_alpha", 1),
             )
     return EarnedGoals(
-        regressions, {tier: len(values) for tier, values in features.items()}, extended
+        regressions,
+        {tier: len(values) for tier, values in features.items()},
+        extended,
+        ridge_selection,
     )
 
 

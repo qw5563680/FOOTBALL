@@ -59,6 +59,8 @@ def test_t164_strict_window_uses_the_month_start_fit_and_keeps_goals_without_tec
     assert direct.coefficients == form.earned_at(day).coefficients
     slopes = direct.coefficients["xg"]["standardized_coefficients"]
     assert {"fouls", "offsides", "saves", "goals_prevented"} <= slopes.keys()
+    assert direct.coefficients["xg"]["ridge_alpha"] == 1
+    assert direct.coefficients["xg"]["validation_n_sides"] == 0
     assert (
         "goals_prevented"
         not in fit_earned_goals(month_history).coefficients["xg"]["standardized_coefficients"]
@@ -116,6 +118,41 @@ def test_t164_observed_stats_count_even_before_first_monthly_fit(
     december_window = form.features(target, december)["home"]["windows"][6]
     assert (december_window["technical_count"], december_window["earned_count"]) == (1, 1)
     assert december_window["earned_match_ids"] == [game.match_id]
+
+
+def test_t164_selects_earned_ridge_on_chronological_training_tail():
+    start = pd.Timestamp("2026-10-01T00:00Z")
+    cutoff = pd.Timestamp("2026-12-01T00:00Z")
+    rows = []
+    for index in range(50):
+        kickoff = start + pd.Timedelta(days=index)
+        xg = 0.4 if index % 2 == 0 else 2.8
+        # The held-out tail favors shrinking a relationship learned earlier.
+        home_score = 6 if (xg > 2) == (index < 40) else 0
+        rows.append(
+            dict(
+                kickoff_utc=kickoff,
+                available_utc=kickoff + pd.Timedelta(hours=3),
+                earned_technical_available_utc=kickoff + pd.Timedelta(hours=4),
+                stat_tier="xg",
+                home_goals=home_score,
+                away_goals=6 - home_score,
+                home_stats={"expected_goals": xg},
+                away_stats={"expected_goals": 3.2 - xg},
+            )
+        )
+
+    fitted = fit_earned_goals(rows, cutoff=cutoff, extended=True)
+    receipt = fitted.coefficients["xg"]
+    assert receipt["ridge_alpha"] == 10
+    assert receipt["n_sides"] == 100
+    assert receipt["validation_n_sides"] == 20
+    assert receipt["validation_cutoff_utc"] == "2026-11-10T04:00:00+00:00"
+    late = dict(rows[0], earned_technical_available_utc=cutoff, home_goals=10)
+    assert fit_earned_goals([*rows, late], cutoff=cutoff, extended=True).coefficients == (
+        fitted.coefficients
+    )
+    assert "ridge_alpha" not in fit_earned_goals(rows, cutoff=cutoff).coefficients["xg"]
 
 
 def test_t164_technical_ratios_and_opponent_adjustment_use_the_right_home_away_means():
