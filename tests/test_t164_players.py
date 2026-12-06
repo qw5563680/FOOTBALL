@@ -298,3 +298,27 @@ def test_lineup_revision_uses_receipt_to_identify_unchanged_starters(injury_data
     assert later["home"]["lineup_attack_delta"] is None
     assert later["home"]["lineup_official"] is False
     assert later["away"]["lineup_official"] is True
+
+
+def test_truncation_drops_only_future_player_lineup_and_absence_evidence(injury_database):
+    database = injury_database
+    _past_players(database)
+    _lineup(database, "2024-09-10T10:00:00Z", away=range(51, 62))
+    _lineup(database, "2024-09-10T11:05:00Z", home=(*list(_HOME)[1:], 65), away=range(51, 62))
+    ingest(database, captured="2024-09-10T11:01:00Z")
+    _seal(database)
+    original, target, rows = _load(database)
+    corpus = load_corpus(database)
+    known = corpus.view(_MONTH, with_schedule=False)
+    truncated = original.history.truncated(_AT)
+    model = truncated.fit(_AT, known, np.array([[3, 2]]))
+    assert model.coefficients == original.coefficients
+    assert model.features(target, _AT, rows) == original.features(target, _AT, rows)
+
+    later = "2024-09-10T11:07:00Z"
+    full_home = original.features(target, later, rows)["home"]
+    cropped_home = model.features(target, later, rows)["home"]
+    assert (
+        full_home["lineup_evidence"]["player_ids"] != cropped_home["lineup_evidence"]["player_ids"]
+    )
+    assert full_home["absence_players"] is not None and cropped_home["absence_players"] is None

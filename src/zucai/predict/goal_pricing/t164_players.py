@@ -361,8 +361,9 @@ class PlayerHistory:
     def __init__(self, records, fixtures, links, absences, lineup_captures):
         self._records = records
         self._fixtures = fixtures
+        self._source_links = tuple(links)
         self._links = defaultdict(list)
-        for left, right, seen in links:
+        for left, right, seen in self._source_links:
             self._links[left].append((right, seen))
             self._links[right].append((left, seen))
         self._absences = absences or AbsenceHistory()
@@ -391,6 +392,24 @@ class PlayerHistory:
                 )
         finally:
             engine.dispose()
+
+    def truncated(self, cutoff):
+        """Independently remove future observations for replay cutoff audits."""
+        at = utc(cutoff)
+        records = {
+            key: retained
+            for key, rows in self._records.items()
+            if (retained := [row for row in rows if row.available < at])
+        }
+        links = [edge for edge in self._source_links if edge[2] is None or edge[2] < at]
+        captures = {
+            key: retained
+            for key, observations in self._lineup_captures.items()
+            if (retained := [capture for capture in observations if capture.captured < at])
+        }
+        return PlayerHistory(
+            records, self._fixtures, links, self._absences.truncated(at, actual_only=True), captures
+        )
 
     def _members(self, target, cutoff):
         match_id = target["match_id"]
