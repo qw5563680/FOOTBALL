@@ -73,7 +73,7 @@ class PersonnelAdapter:
             if self.first_strength_cutoff is None or month < self.first_strength_cutoff:
                 self.cache[key] = ((), [])
             else:
-                history = self.corpus.view(month, with_schedule=False, strict_technical=True)
+                history = self.corpus.view(month, with_schedule=False, extended_technical=True)
                 rows = self.players.snapshot_rows(history, month)
                 self.cache[key] = (
                     rows,
@@ -162,7 +162,7 @@ def prepare_fold(
     cache = shared.setdefault(("components", source_identity, excluded), {})
     if feature_cache is not None:
         feature_cache = feature_cache.setdefault(("components", source_identity, excluded), {})
-    history = corpus.view(cutoff, strict_technical=True)
+    history = corpus.view(cutoff, extended_technical=True)
     technical = TechnicalFormHistory(history, corpus, earned_models=cache.setdefault("earned", {}))
     earned = technical.earned_at(cutoff)
     try:

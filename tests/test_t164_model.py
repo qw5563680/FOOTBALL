@@ -6,6 +6,7 @@ from datetime import timedelta
 import numpy as np
 import pytest
 
+from test_t142_history import _fixture, _stat, db_session  # noqa: F401
 from test_t157_model import _row
 from zucai.predict.goal_pricing import t164_model
 from zucai.predict.goal_pricing.absence_replay import BASELINE
@@ -18,8 +19,8 @@ class Corpus:
     def technical_revisions(self, row):
         return []
 
-    def view(self, at, *, with_schedule, strict_technical):
-        assert with_schedule is False and strict_technical
+    def view(self, at, *, with_schedule, extended_technical):
+        assert with_schedule is False and extended_technical
         return []
 
 
@@ -109,3 +110,55 @@ def test_absence_and_lineup_feature_directions_can_be_disabled_separately():
         [0, 0, 0.4, 0],
         [0, 0, 0, -0.7],
     ]
+
+
+def test_shared_fold_uses_backfill_only_after_the_historical_monday(db_session):  # noqa: F811
+    from datetime import UTC, datetime
+
+    from zucai.predict.goal_pricing.history import HistoryCorpus
+    from zucai.predict.goal_pricing.t164_context import prepare_fold
+    from zucai.predict.goal_pricing.t164_players import PlayerHistory
+
+    month = datetime(2026, 9, 1, tzinfo=UTC)
+    monday = datetime(2026, 9, 7, 12, tzinfo=UTC)
+    fit_pool = [
+        _fixture(
+            db_session,
+            f"apif:{index}",
+            month - timedelta(days=3, hours=index),
+            goals=(2 + index % 2, index % 2),
+            league="英甲",
+        )
+        for index in range(1, 13)
+    ]
+    carried = _fixture(db_session, "apif:801", month + timedelta(days=2), league="英甲")
+    for game in [*fit_pool, carried]:
+        for side, xg in (("home", 2.0), ("away", 1.0)):
+            _stat(db_session, game, "expected_goals", side, 24 * 90, xg, basis="backfilled")
+    db_session.flush()
+    corpus = HistoryCorpus(db_session)
+    players = PlayerHistory({}, corpus._fixtures, (), None, {})
+    trial = t164_model.Trial("t164-b", 6, False, 0, "both", "count", 3)
+    target = dict(
+        corpus.fixture(carried.match_id), match_id="next", kickoff_utc=monday + timedelta(days=1)
+    )
+
+    def evidence(cutoff):
+        context = prepare_fold(
+            corpus,
+            cutoff,
+            parameters=BASELINE,
+            schedule=MotivationSchedule([], {}),
+            zones={},
+            players=players,
+        )
+        [prediction] = context.fold.inputs(trial, [target])
+        return prediction["form"]["home"]["windows"][6]
+
+    same_time = evidence(monday)
+    after = evidence(monday + timedelta(seconds=1))
+    assert same_time["match_ids"] == after["match_ids"]
+    assert carried.match_id in same_time["match_ids"]
+    assert carried.match_id not in same_time["technical_match_ids"]
+    assert carried.match_id in after["technical_match_ids"]
+    assert carried.match_id in after["earned_match_ids"]
