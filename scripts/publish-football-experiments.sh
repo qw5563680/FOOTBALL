@@ -138,11 +138,11 @@ finish_dixon_coles() {
 }
 
 run_dixon_coles_stage() (
-  local reason
+  local reason base=${1:-$official}
   start_stage 31
   trap finish_dixon_coles EXIT
-  if new_worktree "$official" t149-dixon-coles && run_dixon_coles; then
-    if publish_with_receipts "$official" --dixon-coles-run "$run_id"; then
+  if new_worktree "$base" t149-dixon-coles && run_dixon_coles; then
+    if publish_with_receipts "$base" --dixon-coles-run "$run_id"; then
       result="旧模型后台附件及发布回执已确认。"
       return 0
     fi
@@ -159,18 +159,46 @@ run_dixon_coles_stage() (
   fi
   result="旧模型后台未生成（$reason）"
   if ! remove_worktree || ! refresh_data_ref "$archive" ||
-     [[ $(git -C "$archive" rev-parse "$ref") != "$official" ]]; then
+     [[ $(git -C "$archive" rev-parse "$ref") != "$base" ]]; then
     result+="；远端基线已变化，保留远端现有归档。"
     return 0
   fi
-  if new_worktree "$official" t149-dixon-coles && within_budget 60 \
+  if new_worktree "$base" t149-dixon-coles && within_budget 60 \
     python -m zucai.cloud_predict dixon-coles --archive "$scratch" --run-id "$run_id" \
     --production-state "$state" --reason "$reason" &&
-    publish_with_receipts "$official" --dixon-coles-run "$run_id"; then
+    publish_with_receipts "$base" --dixon-coles-run "$run_id"; then
     result+="；缺席原因及发布回执已确认。"
   else
     result+="；缺席原因未确认发布。"
   fi
+)
+
+run_previous_goal_stage() (
+  local base=$1 reason budget
+  start_stage 31
+  trap 'remove_worktree || true' EXIT
+  budget=$((deadline - SECONDS - 300))
+  if (( budget > 1495 )); then budget=1495; fi
+  if new_worktree "$base" t164-previous-goal && within_budget "$budget" \
+    python -m zucai.cloud_predict previous-goal-pricing --archive "$scratch" \
+      --run-id "$run_id" --production-state "$state" --code-sha "$GITHUB_SHA"; then
+    if publish_with_receipts "$base" --previous-goal-run "$run_id"; then
+      printf '\n上一任模型后台附件及发布回执已确认。\n' >> "$GITHUB_STEP_SUMMARY"
+      return 0
+    fi
+    [[ "$attachment_pushed" == true ]] && return 0
+    reason=publication_failed
+  else
+    case $? in 124|137) reason=timeout ;; *) reason=failed ;; esac
+  fi
+  if remove_worktree && refresh_data_ref "$archive" &&
+     [[ $(git -C "$archive" rev-parse "$ref") == "$base" ]] &&
+     new_worktree "$base" t164-previous-goal && within_budget 60 \
+       python -m zucai.cloud_predict previous-goal-pricing --archive "$scratch" \
+       --run-id "$run_id" --production-state "$state" --code-sha "$GITHUB_SHA" --reason "$reason"; then
+    publish_with_receipts "$base" --previous-goal-run "$run_id" || true
+  fi
+  printf '\n上一任模型后台未生成（%s），正式预测保留。\n' "$reason" >> "$GITHUB_STEP_SUMMARY"
 )
 
 if ! state=$(cd "$2" && pwd -P); then
@@ -189,8 +217,21 @@ if ! formal=$(within_budget 30 python -m zucai.formal_model --archive "$archive"
   exit 0
 fi
 experiment_base=$official
+old_base=$official
+if previous=$(within_budget 30 python -m zucai.formal_model --archive "$archive" --run-id "$run_id" --previous) &&
+   [[ -n "$previous" ]]; then
+  run_previous_goal_stage "$official" || printf '上一任模型后台阶段异常退出。\n' >&2
+  start_stage 36
+  if ! refresh_data_ref "$archive" || ! old_base=$(git -C "$archive" rev-parse "$ref") ||
+     ! git -C "$archive" merge-base --is-ancestor "$official" "$old_base"; then
+    result="实验未启动；未确认上一任模型后台阶段的远端基线。"
+    finish
+    exit 0
+  fi
+  experiment_base=$old_base
+fi
 if [[ "$formal" == goal-pricing ]]; then
-  run_dixon_coles_stage || printf '旧模型后台阶段异常退出。\n' >&2
+  run_dixon_coles_stage "$old_base" || printf '旧模型后台阶段异常退出。\n' >&2
   start_stage 36
   if ! refresh_data_ref "$archive" ||
      ! experiment_base=$(git -C "$archive" rev-parse "$ref") ||
