@@ -52,8 +52,11 @@ def evaluate(expression, **overrides):
         "inputs.gate": False,
         "fromJSON(inputs.options || '{}').mode": "",
         "fromJSON(inputs.options || '{}').probe_kind": "",
+        "inputs.options": "{}",
         "github.ref_name": "main",
         "github.ref_type": "branch",
+        "github.run_id": 12,
+        "github.run_attempt": 3,
         "github.event.repository.default_branch": "main",
         "vars.FOOTBALL_FEEDS_RUNNER": "configured",
         "vars.FOOTBALL_WEB_RESEARCH_ENABLED": "",
@@ -65,15 +68,19 @@ def evaluate(expression, **overrides):
         "env.FEED_MODE": "apis",
         "steps.collect.outputs.slot": "late",
     } | overrides
-    for key, value in context.items():
-        expression = expression.replace(key, repr(value))
+    for key in sorted(context, key=len, reverse=True):
+        expression = expression.replace(key, repr(context[key]))
     expression = (
         expression.replace("!cancelled()", "True")
         .replace("always()", "True")
         .replace("&&", " and ")
         .replace("||", " or ")
     )
-    return eval(expression, {"__builtins__": {}, "startsWith": str.startswith}, {})
+    return eval(
+        expression,
+        {"__builtins__": {}, "startsWith": str.startswith, "format": str.format, "false": False},
+        {},
+    )
 
 
 def condition(value):
@@ -108,6 +115,7 @@ def test_dispatch_has_exactly_ten_inputs_and_legacy_options_mapping():
 def test_all_dispatch_operation_job_conditions(operation):
     expected = {
         "schedule-gate": False,
+        "dispatch-gated-daily": False,
         "apis": operation
         in {
             "apis",
@@ -167,8 +175,10 @@ def test_stats_job_lock_timeout_secret_boundaries_and_artifact():
     text = WORKFLOW.read_text()
     job = jobs()["stats-backfill"]
     assert "timeout-minutes: 300" in job
-    assert "group: write-football-feed-data\n  cancel-in-progress: false" in text
-    permissions = text.split("permissions:\n", 1)[1].split("# One lock", 1)[0]
+    group = re.search(r"^  group: \$\{\{ (.*?) \}\}$", text, re.M).group(1)
+    assert evaluate(group, **{"inputs.operation": "stats-backfill"}) == "write-football-feed-data"
+    assert "cancel-in-progress: false" in text
+    permissions = text.split("permissions:\n", 1)[1].split("# The read-only gate", 1)[0]
     assert permissions.strip() == "contents: write"
     assert "FOOTBALL_DATA_ORG_TOKEN" not in job and "permissions:" not in job
     collector = step("Restore and backfill selected technical data", job)

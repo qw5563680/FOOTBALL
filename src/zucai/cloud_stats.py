@@ -14,7 +14,14 @@ from zucai.stats_failures import REASON_CODES, reason_code
 from zucai.stats_release import ReleaseStore, validate_name
 from zucai.stats_schedule import plan
 from zucai.stats_scope import DETAILS
-from zucai.stats_tail import TailBudget, actions_client, queue_waiting
+from zucai.stats_tail import (
+    STOP_LABELS,
+    TailBudget,
+    actions_client,
+    publish_feed_checkpoint,
+    queue_waiting,
+    summarize_checkpoint,
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -65,6 +72,14 @@ def write_summary(report):
             f"fd 文件 {report.get('downloaded_files', 0)}；新增行 {report.get('inserted', 0)}；"
             f"剩余配额 {report.get('remaining_quota', '未知')}。\n\n"
         )
+        if report.get("mode") == "tail":
+            stopped = STOP_LABELS.get(report.get("tail_stop"), "本轮已结束")
+            output.write(
+                f"已保存 {report.get('checkpoints_committed', 0)} 批，"
+                f"完成 {report.get('saved_fixtures', 0)} 场，"
+                f"已保存请求计数 {report.get('saved_requests', 0)} 次。"
+                f"结束状态：{stopped}。\n\n"
+            )
         if people := report.get("people"):
             output.write(
                 f"球队资料覆盖 {people['teams_in_scope']} 支；请求 {people['requests']}；"
@@ -190,6 +205,7 @@ def main(argv=None):
             and not (args.leagues or args.seasons or args.endpoints),
             resume=args.resume,
             max_requests=maximum,
+            **({"publish_checkpoint": _publish_tail} if args.command == "tail" else {}),
             **({"fixture_batch_charge": charge} if charge is not None else {}),
         )
         write_outputs(report)
@@ -209,6 +225,12 @@ def main(argv=None):
     finally:
         if release is not None:
             release.session.close()
+
+
+def _publish_tail(archive, receipt):
+    publisher = Path(__file__).resolve().parents[2] / "scripts/publish-football-feeds.sh"
+    publish_feed_checkpoint(archive, receipt, publisher=publisher)
+    summarize_checkpoint(receipt)
 
 
 if __name__ == "__main__":

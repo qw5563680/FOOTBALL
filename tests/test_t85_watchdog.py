@@ -81,6 +81,47 @@ def test_delayed_gate_schedule_is_not_a_nine_oclock_prediction_failure():
     assert check("08:05", [scheduled], "5 8 * * *").inputs is None
 
 
+@pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
+@pytest.mark.parametrize(
+    ("gate", "handoff", "conclusion", "repair"),
+    [
+        ("success", "skipped", "success", False),
+        ("success", "skipped", "cancelled", True),
+        ("success", "success", "success", False),
+        ("success", "failure", "failure", True),
+        ("failure", "success", "failure", False),
+        ("failure", "skipped", "failure", True),
+        ("failure", "cancelled", "cancelled", True),
+    ],
+)
+def test_gate_only_run_covers_slot_only_once_it_has_a_confirmed_outcome(
+    event, gate, handoff, conclusion, repair
+):
+    run = dict(
+        RUNS["daily"], event=event, display_title=watchdog.GATE_RUN_TITLE, conclusion=conclusion
+    )
+    run["jobs"] = [
+        {
+            "name": "schedule-gate",
+            "conclusion": gate,
+            "steps": [{"name": watchdog.DAILY_MARKER, "conclusion": "success"}],
+        },
+        {"name": "dispatch-gated-daily", "conclusion": handoff, "steps": []},
+    ]
+    assert check("08:35", [run], "35 8 * * *").inputs == (
+        {"operation": "daily", "gate": True} if repair else None
+    )
+
+
+def test_delayed_early_handoff_is_not_a_manual_daily_for_the_nine_oclock_slot():
+    child = dict(
+        RUNS["daily"],
+        display_title=watchdog.EARLY_CHAIN_TITLE,
+        created_at="2026-11-26T09:45:00Z",
+    )
+    assert check("10:05", [child]).inputs == {"operation": "daily"}
+
+
 def test_missing_job_or_unreadable_api_does_not_prove_a_missing_or_skipped_run():
     assert check("10:05", None).inputs is None
     scheduled = dict(RUNS["skipped_predict"], jobs=RUNS["skipped_predict"]["jobs"][:1])

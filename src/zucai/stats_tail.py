@@ -3,13 +3,17 @@
 import argparse
 import json
 import os
+import subprocess
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from zucai.watchdog import SLOTS, GitHub, _manual_daily
+from zucai.watchdog import GATE_RUN_TITLE, SLOTS, GitHub, _manual_daily
 
 QUEUE_STATES = ("queued", "pending", "requested", "waiting")
 WORKFLOWS = ("football-feeds.yml", "football-stats-tail.yml")
+CHECKPOINT_REQUESTS = 50
+CHECKPOINT_INTERVAL = timedelta(minutes=15)
 STOP_LABELS = {
     "next_daily": "距下一班不到 20 分钟",
     "elapsed": "已跑满 240 分钟",
@@ -40,21 +44,58 @@ class TailBudget:
         self.waiting = waiting
         self.last_queue_check = None
 
-    def check(self, now, count, remaining):
+    def check(self, now, count, remaining, *, poll_queue=True):
         if now >= self.deadline:
             return "next_daily"
         if now >= self.elapsed:
             return "elapsed"
         if remaining < 1_000:
             return "reserve"
-        if self.last_queue_check is None or count >= self.last_queue_check + 50:
+        if poll_queue and (self.last_queue_check is None or count >= self.last_queue_check + 50):
             self.last_queue_check = count
-            try:
-                if self.waiting():
-                    return "queued"
-            except (OSError, ValueError, KeyError, TypeError):
-                return "queue_unavailable"
+            return self._queue_stop()
         return None
+
+    def _queue_stop(self):
+        try:
+            return "queued" if self.waiting() else None
+        except (OSError, ValueError, KeyError, TypeError):
+            return "queue_unavailable"
+
+    def before_batch(self, now, remaining):
+        return self.check(now, 0, remaining, poll_queue=False) or self._queue_stop()
+
+
+def publish_feed_checkpoint(archive, receipt=None, *, publisher):
+    """Push one checked feed snapshot while the tail still holds the writer lock."""
+    archive = Path(archive).resolve()
+    base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=archive, text=True).strip()
+    environment = {**os.environ, "PUBLISH_EXPECTED_BASE": base}
+    if receipt is not None:
+        environment["STATS_TAIL_CHECKPOINT"] = str(receipt["checkpoint"])
+    proc = subprocess.run(["bash", str(Path(publisher).resolve())], cwd=archive, env=environment)
+    if proc.returncode:
+        raise OSError("补采检查点发布未确认成功")
+    return base
+
+
+def summarize_checkpoint(receipt):
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    duration = time.monotonic() - receipt["started_at"]
+    result = (
+        f"补采保存第 {receipt['checkpoint']} 批，新增本批完成场次 {receipt['fixtures']}，"
+        f"本批请求 {receipt['requests']}，保存耗时 {duration:.1f} 秒，"
+        f"数据分支本批变更文件共 {receipt['changed_bytes']} 字节。"
+        if receipt["requests"]
+        else "补采本轮结束状态已发布，本次没有新增请求。"
+    )
+    try:
+        with Path(path).open("a", encoding="utf-8") as output:
+            output.write(f"\n{result}\n")
+    except OSError:
+        print("补采检查点已发布，但无法追加运行摘要。")
 
 
 def queue_waiting(client, run_id):
@@ -62,12 +103,26 @@ def queue_waiting(client, run_id):
     for workflow in WORKFLOWS:
         for status in QUEUE_STATES:
             path = f"{client.root}/workflows/{workflow}/runs"
-            result = client.request(path, query={"status": status, "per_page": 2})
-            runs = result["workflow_runs"]
-            if not isinstance(runs, list):
-                raise ValueError("GitHub 排队列表格式无效")
-            if any(int(run["id"]) != run_id for run in runs):
-                return True
+            for page in range(1, 11):
+                result = client.request(
+                    path, query={"status": status, "per_page": 100, "page": page}
+                )
+                runs = result["workflow_runs"]
+                if not isinstance(runs, list):
+                    raise ValueError("GitHub 排队列表格式无效")
+                if any(
+                    int(run["id"]) != run_id
+                    and not (
+                        workflow == "football-feeds.yml"
+                        and run.get("display_title") == GATE_RUN_TITLE
+                    )
+                    for run in runs
+                ):
+                    return True
+                if len(runs) < 100 or page * 100 >= result["total_count"]:
+                    break
+            else:
+                raise ValueError("GitHub 排队列表不完整")
     return False
 
 

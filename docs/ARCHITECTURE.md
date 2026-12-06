@@ -871,12 +871,16 @@ Actions 保留 raw/state/stats_assets 90 天，整个工作流共用 `write-foot
 
 `.github/workflows/football-stats-tail.yml` 以每日工作流 `main` 的完成事件触发，核对定时班或看门狗所识别的手动整条链、
 实际执行的日报任务和排队状态，单独进入 `write-football-feed-data`。`queue: max` 保留其他已在等待的写入。
-补采只处理较早场次。触及任一停止条件时，收尾并发布可复用的原件、游标和审计。
+补采只处理较早场次。T164-5 每 50 次请求或约 15 分钟在响应处理完成后保存。人员接口在完整端点处理完后保存，沿用每端点最多五页。
+同一个采集器保留顺序、分钟限速和整轮时间及额度限制。先按 SHA-256 校验 Release 原件和技术分片，再通过原发布脚本把
+数据分支的游标、覆盖统计、请求计数和额度一起推送到同一个 Git 提交。每个原件包按运行号和批次编号命名，原表结构不变。
+分支写入以本地已知提交为基准，原件守卫验证通过且远端匹配才发布。上传完成而分支提交前中断会留下未引用的附件，
+恢复只从数据分支已发布的检查点读取。下一个批次发请求前检查排队，摘要逐批记录请求、场次、耗时和变更文件字节数。
 
 1. 距下一定时班 20 分钟（UTC 02:20、07:20、09:20）。
 2. 已运行 240 分钟，工作流任务上限 270 分钟。
 3. 当天剩余 API-Football 配额不足 1,000 次。
-4. 开始前和每 50 次请求后检查排队。检测到其他数据写入等待或无法核实队列时停止。
+4. 每个小批次开始前检查排队。检测到其他数据写入等待或无法核实队列时停止。
 5. HTTP 429、现有请求限额或配额等原有停止条件。
 
 续采复用 `stats-backfill` 的恢复、Release 校验与分支发布。补采状态属于独立运行，已结束的每日链的结果和发布时间持续可追溯。
@@ -1567,14 +1571,15 @@ T43 的 `workflow_dispatch operation=daily` 用于补跑 GitHub cron 排队迟�
 | 入口 | 期次检查 | 后续 job |
 | --- | --- | --- |
 | schedule 02:40 / 09:40 UTC | 不运行 gate | apis → sporttery → web-facts → predict → web-research → scoreboard → digest |
-| schedule 07:40 UTC | schedule-gate | 允许时 sporttery → web-facts → predict → web-research → scoreboard → digest |
+| schedule 07:40 UTC | 独立只读 schedule-gate | 允许时派发新运行，从 sporttery 开始，持锁至 digest |
 | daily，gate=false（默认） | 不运行 gate | apis → sporttery → web-facts → predict → web-research → scoreboard → digest |
-| daily，gate=true | schedule-gate | 允许时执行 daily 链。明确无期次时跳过下游 |
+| daily，gate=true | 独立只读 schedule-gate | 允许时派发 gate=false 的每日链。明确无期次时只结束时间门 |
 | apis / sync / predict / scoreboard / digest 等原手动操作 | 不受 gate 影响 | 保留各自原来的范围与后续 job |
 
-gate 成功且 `run_early=false` 才拦住下游；无法读取或 gate 失败时沿用保守执行。apis 新增对 gate 的依赖，
-使用 `!cancelled()` 避免正常跳过 gate 时被 Actions 隐含 `success()` 拦截。`web-facts` 跟随预测的 gate 判断，
-日常联网作业只在 `main` 执行。
+T164-5 将 07:40 定时和手动 `daily gate=true` 本次运行放进独立的时间门组，补采排队检查也略过这类运行。
+gate 成功且 `run_early=false` 时只保留只读结果。需要提前或无法判断时，以现有工作流派发新运行，由新运行在整个链路持有
+`write-football-feed-data`。手动入口和看门狗触发参数照常使用。新运行标记来自 07:40 定时的提前档，沿用该档跳过 `apis` 的行为。
+`web-facts` 继续按预测的时间门条件判断，每日联网作业只在 `main` 执行。
 daily 强制 `--slot auto` 和默认 days=3；按实际 UTC 09:00 分早晚，fd 仍仅 UTC 周一 early。
 predict 保留 `needs.apis.result != 'failure'`，预测失败不妨碍记分板结算旧批次；digest 继续显式依赖 sporttery，
 把其真实状态与本次 run ID 传给 daily_digest，更新次数沿用 T39 已送达版本计数，不改报告内容规则。

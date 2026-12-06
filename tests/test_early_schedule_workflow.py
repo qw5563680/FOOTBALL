@@ -1,5 +1,6 @@
 """Evaluate the real workflow DAG and run its gate with offline archive fixtures."""
 
+import json
 import os
 import re
 import subprocess
@@ -8,11 +9,23 @@ from datetime import datetime
 import pytest
 
 from test_schedule_gate import CASES, ROOT, archive_case
-from test_stats_workflow import condition, evaluate, jobs, script, step
+from test_stats_workflow import OPERATIONS, WORKFLOW, condition, evaluate, jobs, script, step
 from zucai.schedule_gate import decide_early_run
+from zucai.watchdog import EARLY_CHAIN_TITLE, GATE_RUN_TITLE
 
 EARLY = "40 7 * * *"
+HANDOFF_OPTIONS = '{"internal_early_schedule_handoff":"T164-5"}'
 FOLLOWUPS = {"sporttery", "web-facts", "predict", "scoreboard", "digest"}
+GATE_JOBS = {"schedule-gate", "dispatch-gated-daily"}
+
+
+def early_continuation(**context):
+    return {
+        "github.event_name": "workflow_dispatch",
+        "inputs.operation": "daily",
+        "inputs.options": HANDOFF_OPTIONS,
+        **context,
+    }
 
 
 def run_job_conditions(
@@ -23,6 +36,7 @@ def run_job_conditions(
     results = {}
     for name in (
         "schedule-gate",
+        "dispatch-gated-daily",
         "apis",
         "stats-backfill",
         "sporttery",
@@ -67,23 +81,106 @@ def test_early_schedule_runs_only_when_a_period_is_present_or_unknown(tmp_path, 
     results = run_job_conditions(gate_output=str(decision.run_early).lower())
     assert results["schedule-gate"] == "success"
     assert results["apis"] == results["stats-backfill"] == "skipped"
-    assert {name for name in FOLLOWUPS if results[name] == "success"} == (
-        FOLLOWUPS if case["run_early"] else set()
-    )
+    assert all(results[name] == "skipped" for name in FOLLOWUPS)
+    assert results["dispatch-gated-daily"] == ("success" if case["run_early"] else "skipped")
 
 
 @pytest.mark.parametrize("outcome", ["failure", "skipped"])
 @pytest.mark.parametrize("output", ["", "false", "true"])
 def test_unavailable_gate_does_not_suppress_the_early_chain(outcome, output):
     results = run_job_conditions(gate_output=output, outcomes={"schedule-gate": outcome})
-    assert all(results[name] == "success" for name in FOLLOWUPS)
-    assert results["apis"] == "skipped"
+    assert all(results[name] == "skipped" for name in FOLLOWUPS | {"apis"})
+    assert results["dispatch-gated-daily"] == "success"
+
+
+def test_admitted_early_schedule_continues_in_a_separate_run_under_one_writer_lock():
+    result = run_job_conditions(**early_continuation())
+    assert all(result[name] == "success" for name in FOLLOWUPS)
+    assert all(result[name] == "skipped" for name in GATE_JOBS | {"apis"})
+    workflow = WORKFLOW.read_text()
+    group = re.search(r"^  group: \$\{\{ (.*?) \}\}$", workflow, re.M)[1]
+    title = re.search(r"^run-name: \$\{\{ (.*?) \}\}$", workflow, re.M)[1]
+    for event in (
+        {"github.event_name": "schedule", "github.event.schedule": EARLY},
+        {"inputs.operation": "daily", "inputs.gate": True},
+    ):
+        assert evaluate(group, **event) == "football-feed-deadline-gate-12-3"
+        assert evaluate(title, **event) == GATE_RUN_TITLE
+    assert evaluate(title, **early_continuation()) == EARLY_CHAIN_TITLE
+    for event in (
+        early_continuation(),
+        {"github.event_name": "schedule", "github.event.schedule": "40 2 * * *"},
+        *({"inputs.operation": operation} for operation in (*OPERATIONS, "daily")),
+    ):
+        assert evaluate(group, **event) == "write-football-feed-data"
+    assert "cancel-in-progress: false" in workflow
+    assert all("concurrency:" not in job for job in jobs().values())
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_gate_handoff_pins_ref_and_preserves_manual_options_without_recursive_gate(
+    tmp_path, scheduled
+):
+    job = jobs()["dispatch-gated-daily"]
+    assert "permissions:\n      actions: write" in job
+    assert "checkout@" not in job and "secrets." not in job and "contents: write" not in job
+    assert "permissions:\n      contents: read" in jobs()["schedule-gate"]
+    command = step("Dispatch approved daily chain", job)
+    gh = tmp_path / "gh"
+    gh.write_text(
+        '#!/bin/bash\nprintf "%s\\n" "$@" > gh-args\ncat > dispatch.json\n'
+        "printf '%s\\n' '{\"workflow_run_id\":901}'\n"
+    )
+    gh.chmod(0o755)
+    ref = "main" if scheduled else "feature/gated"
+    options = '{"unused":"$(touch should-not-exist)"}'
+    subprocess.run(
+        ["/bin/bash", "-euo", "pipefail", "-c", script(command)],
+        cwd=tmp_path,
+        env=os.environ
+        | {
+            "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+            "GITHUB_EVENT_NAME": "schedule" if scheduled else "workflow_dispatch",
+            "GITHUB_REF_NAME": ref,
+            "GITHUB_REPOSITORY": "offline/football",
+            "GITHUB_SERVER_URL": "https://github.com",
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+            "GITHUB_OUTPUT": str(tmp_path / "output"),
+            "DISPATCH_OPTIONS": options,
+        },
+        check=True,
+        capture_output=True,
+    )
+    assert (tmp_path / "gh-args").read_text().splitlines() == [
+        "api",
+        "--method",
+        "POST",
+        "-H",
+        "X-GitHub-Api-Version: 2022-11-28",
+        "repos/offline/football/actions/workflows/football-feeds.yml/dispatches",
+        "--input",
+        "-",
+    ]
+    assert json.loads((tmp_path / "dispatch.json").read_text()) == {
+        "ref": ref,
+        "return_run_details": True,
+        "inputs": {
+            "operation": "daily",
+            "gate": False,
+            "options": HANDOFF_OPTIONS if scheduled else options,
+        },
+    }
+    assert (
+        "https://github.com/offline/football/actions/runs/901" in (tmp_path / "summary").read_text()
+    )
+    assert (tmp_path / "output").read_text() == "requests=1\n"
+    assert not (tmp_path / "should-not-exist").exists()
 
 
 @pytest.mark.parametrize("cron", ["40 2 * * *", "40 9 * * *"])
 def test_normal_schedules_keep_api_collection_and_followups_despite_skipped_gate(cron):
     results = run_job_conditions(cron=cron, gate_output="")
-    assert results["schedule-gate"] == results["stats-backfill"] == "skipped"
+    assert all(results[name] == "skipped" for name in GATE_JOBS | {"stats-backfill"})
     assert all(results[name] == "success" for name in FOLLOWUPS | {"apis"})
 
 
@@ -104,14 +201,15 @@ def test_manual_followups_survive_skipped_dependencies(operation):
 
 @pytest.mark.parametrize("cron", [EARLY, "40 2 * * *", "40 9 * * *"])
 def test_prediction_failure_still_scores_and_reports_existing_batches(cron):
-    results = run_job_conditions(cron=cron, outcomes={"predict": "failure"})
+    context = early_continuation() if cron == EARLY else {}
+    results = run_job_conditions(cron=cron, outcomes={"predict": "failure"}, **context)
     assert results["scoreboard"] == results["digest"] == "success"
-    cancelled = run_job_conditions(cron=cron, cancelled=True)
-    assert all(cancelled[name] == "skipped" for name in FOLLOWUPS)
+    cancelled = run_job_conditions(cron=cron, cancelled=True, **context)
+    assert all(cancelled[name] == "skipped" for name in FOLLOWUPS | {"dispatch-gated-daily"})
 
 
 def test_early_prediction_continues_if_sporttery_runner_is_unconfigured():
-    results = run_job_conditions(**{"vars.FOOTBALL_FEEDS_RUNNER": ""})
+    results = run_job_conditions(**early_continuation(**{"vars.FOOTBALL_FEEDS_RUNNER": ""}))
     assert results["sporttery"] == "skipped"
     assert all(results[name] == "success" for name in FOLLOWUPS - {"sporttery"})
 

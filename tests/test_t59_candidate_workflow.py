@@ -70,7 +70,7 @@ def test_prior_dispatch_routes_are_preserved(operation, ref):
             "schedule",
             "40 7 * * *",
             "main",
-            {"schedule-gate", "sporttery", "web-facts", "predict", "scoreboard", "digest"},
+            {"schedule-gate", "dispatch-gated-daily"},
         ),
         (
             "schedule",
@@ -108,7 +108,9 @@ def test_review_uses_existing_input_budget_and_an_independent_secret_free_job():
     assert "runs-on: ubuntu-latest" in job and "python-version: '3.12'" in job
     assert "path: app\n          persist-credentials: false" in job
     assert "ref: data/football-feeds\n          path: cloud-data\n          fetch-depth: 0" in job
-    assert "group: write-football-feed-data\n  cancel-in-progress: false" in workflow
+    group = re.search(r"^  group: \$\{\{ (.*?) \}\}$", workflow, re.M)[1]
+    assert evaluate(group, **{"inputs.operation": "candidate-review"}) == "write-football-feed-data"
+    assert "cancel-in-progress: false" in workflow
     assert "pip install -e ./app" in job
     assert job.count("python -m zucai.") == 1
     for forbidden in (

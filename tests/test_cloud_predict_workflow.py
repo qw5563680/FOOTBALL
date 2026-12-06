@@ -56,7 +56,7 @@ def test_prediction_job_runs_after_every_schedule_or_explicit_dispatch(
     assert "needs.sporttery.result" in job
     assert "zucai.cloud_predict run" in job
     assert "publish-football-feeds.sh" in job
-    assert "group: write-football-feed-data" in text
+    assert "|| 'write-football-feed-data' }}" in text
     assert (
         "options: [apis, sync, verify, predict, backfill, scoreboard, probe, "
         "identity, reconcile, relink-fdorg, relink-jc, digest, stats-backfill, "
@@ -231,7 +231,7 @@ def test_reconcile_steps_use_only_github_credentials_and_publish_on_success():
     assert "env.FEED_MODE != 'reconcile'" in collect
     keep = next(step for step in steps if "Keep collection originals" in step)
     assert "env.FEED_MODE == 'reconcile'" in keep
-    assert "group: write-football-feed-data" in text
+    assert "|| 'write-football-feed-data' }}" in text
 
 
 @pytest.mark.parametrize(

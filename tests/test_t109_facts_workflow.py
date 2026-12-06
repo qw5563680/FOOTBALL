@@ -70,7 +70,12 @@ def test_other_manual_operations_skip_facts(operation):
         {"needs.apis.result": "failure"},
         {"github.ref_name": "feature"},
         {"github.ref_type": "tag"},
-        {"needs.schedule-gate.result": "success", "needs.schedule-gate.outputs.run_early": "false"},
+        {"github.event.schedule": "40 7 * * *"},
+        {
+            "github.event_name": "workflow_dispatch",
+            "inputs.operation": "daily",
+            "inputs.gate": True,
+        },
     ],
 )
 def test_daily_facts_follows_main_and_existing_prediction_gate(context):
