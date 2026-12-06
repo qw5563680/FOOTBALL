@@ -8,6 +8,8 @@ from zucai.formal_model import FormalModel
 
 @pytest.mark.parametrize("failures", [0, 1, 2])
 def test_fallback_order_respects_one_formal_budget(tmp_path, monkeypatch, failures):
+    # This unit test explicitly exercises the offline timeout override.
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     selected = FormalModel("goal-pricing", "t164-pre", previous_version="t148-v1")
     monkeypatch.setattr(cloud_predict, "load_formal_model", lambda **kw: selected)
     monkeypatch.setattr(cloud_predict, "perf_counter", lambda: 100.0)
@@ -43,6 +45,20 @@ def test_fallback_order_respects_one_formal_budget(tmp_path, monkeypatch, failur
     assert result["formal_model_version"] == (
         "t164-pre" if failures == 0 else "t148-v1" if failures == 1 else None
     )
+
+
+@pytest.mark.parametrize("override", ["formal_timeout", "technical_cache"])
+def test_actions_rejects_offline_execution_overrides(tmp_path, monkeypatch, override):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(
+        cloud_predict, "load_formal_model", lambda **kw: FormalModel("goal-pricing", "t148-v1")
+    )
+    monkeypatch.setattr(
+        cloud_predict, "_run_formal", lambda *a, **k: pytest.fail("production override accepted")
+    )
+    value = 60 if override == "formal_timeout" else tmp_path / "cache"
+    with pytest.raises(ValueError, match="仅用于离线演练"):
+        cloud_predict.run(tmp_path, Path("params"), "ci-protection", **{override: value})
 
 
 def test_invalid_new_configuration_tries_previous_before_dixon(tmp_path, monkeypatch):
