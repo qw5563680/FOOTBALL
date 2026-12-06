@@ -22,6 +22,9 @@ PEOPLE_ENDPOINTS = ("coachs", "transfers", "players/squads")
 PEOPLE_PROBE_LIMIT = 38
 
 
+BATCH_RESERVE = 1000
+
+
 class StatsStopped(ValueError):
     """Stop this batch, preserving completed observations and charged requests."""
 
@@ -95,6 +98,39 @@ class StatsClient(ApiFootball):
         self.stopped = None
         self.last_http = None
         self.session.hooks.setdefault("response", []).append(self._observe_response)
+
+    def fetch_finished_fixtures(self, fixture_ids, *, confirmed_charge):
+        """Request one reviewed bundle, keeping the normal pacer and durable quota lock."""
+        from zucai.fixture_batch import batch_parameters
+
+        if self.people_probe or type(confirmed_charge) is not int or not 1 <= confirmed_charge < 20:
+            raise ValueError("批量技术数据只接受已核实的扣费")
+        params = batch_parameters(fixture_ids)
+        if self.stopped or self.request_count >= self.max_requests:
+            raise StatsStopped(self.stopped or "已达 max_requests，本批停止")
+        self.last_http = None
+        previous = self.limiter.preflight
+
+        def preflight(now):
+            if previous is not None:
+                previous(now)
+            if self.batch_preflight is not None:
+                self.batch_preflight(now)
+
+        self.limiter.preflight = preflight
+        try:
+            return self._request(
+                API + "/fixtures?" + urlencode(params),
+                name="stats-fixture-batch",
+                charge=confirmed_charge,
+                remaining_after=BATCH_RESERVE,
+            )
+        except QuotaExceeded as exc:
+            raise StatsStopped(str(exc)) from exc
+        finally:
+            self.limiter.preflight = previous
+            if self.stopped:
+                raise StatsStopped(self.stopped)
 
     def fetch_people(self, endpoint, *, team_id):
         if not self.people_probe or endpoint not in PEOPLE_ENDPOINTS or type(team_id) is not int:

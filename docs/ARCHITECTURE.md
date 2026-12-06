@@ -881,6 +881,14 @@ Actions 保留 raw/state/stats_assets 90 天，整个工作流共用 `write-foot
 
 续采复用 `stats-backfill` 的恢复、Release 校验与分支发布。补采状态属于独立运行，已结束的每日链的结果和发布时间持续可追溯。
 
+T164 的完赛批量取数由已核验的探测配置启用。使用官方响应的 fixture 编号、完赛状态、开球、赛事赛季及主客编号核对库内绑定，
+再把每个端点区块交给既有解析与入库流程。每行 `raw_sha256` 为整份批量原件的 SHA256，
+`raw_location` 为原有 Release 包内路径追加 `?fixture=<编号>/<端点>`。复核时用追加部分定位同一原件内的比赛和区块。
+技术表结构及 `captured_utc`、`available_utc` 的取值规则沿用单问。赛后首发不写成赛前观测。
+
+启用后，覆盖归档的 `fixture_progress` 按物理比赛去重，分别记录本赛季和历年待补场数，并逐端点记录已存、待补、接口不给。
+昨日进度按实际补完的比赛估算天数，HTTP 请求数另记。旧 `state/stats_coverage.json` 的版本和 `rows` 仍能读取。
+
 `state/stats_coverage.json` version 1 的 `observed_utc` 与 rows 按 league/season/endpoint/phase
 保存 expected/fetched/valid/null/failed/unsupported，以及 requests/null_fields/missed/rejected_rows。
 逐场端点分母为已链接 fixture，index/fd 的单位分别为页/文件。null_fields 表示空字段，不能作为 0 值；

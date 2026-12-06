@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 
 from zucai.cloud_apis import failure_reason
 from zucai.cloud_feeds import MANIFEST, archive_info, daily_collection, export_feeds
+from zucai.fixture_batch import MAX_FIXTURES
 from zucai.sources.apif_quota import QuotaExceeded
 from zucai.sources.apif_stats import instant, parse_endpoint
 from zucai.sources.base import RawStore, _atomic_write
@@ -27,6 +28,12 @@ from zucai.stats_client import (
 )
 from zucai.stats_context import refresh_context
 from zucai.stats_failures import add_issue, reason_code
+from zucai.stats_finished_fixtures import (
+    already_observed,
+    endpoint_view,
+    read_batch,
+    saved_endpoint_observations,
+)
 from zucai.stats_identity import reconcile_fd_aliases
 from zucai.stats_people_queue import collect_people
 from zucai.stats_people_rows import PEOPLE_MANIFEST, publish_people_rows, restore_people_rows
@@ -47,7 +54,13 @@ from zucai.stats_schedule import (
     unsupported,
     write_daily_summary,
 )
-from zucai.stats_storage import ingest_apif, ingest_fd, link_archive, write_audit
+from zucai.stats_storage import (
+    ingest_apif,
+    ingest_apif_payload,
+    ingest_fd,
+    link_archive,
+    write_audit,
+)
 from zucai.stats_tail import TailPaused
 
 LOG = logging.getLogger(__name__)
@@ -128,6 +141,10 @@ def _batch_collection(original, report, *, fd_only):
         record = {key: value for key, value in report.items() if key != "status"}
         record["tail_status"] = report["status"]
         record["requests_by_beijing_day"] = dict(sorted(counts.items())[-8:])
+        if "fixtures_by_beijing_day" in report:
+            fixtures = Counter(collection.get("stats_tail", {}).get("fixtures_by_beijing_day", {}))
+            fixtures.update(report["fixtures_by_beijing_day"])
+            record["fixtures_by_beijing_day"] = dict(sorted(fixtures.items())[-8:])
         return {**collection, "stats_tail": record}
     if fd_only:
         # The same workflow can run an FD-only batch after the APIF batch.
@@ -170,6 +187,7 @@ def collect_batch(
     include_people=False,
     resume=True,
     max_requests=7000,
+    fixture_batch_charge=None,
     client_factory=StatsClient,
     fd_factory=FootballDataCoUk,
 ):
@@ -179,6 +197,10 @@ def collect_batch(
         raise ValueError("球队资料必须排在日报后的技术补采")
     if tail and (not daily or tail_budget is None):
         raise ValueError("历史补采需要独立的停止策略")
+    if fixture_batch_charge is not None and (
+        not daily or type(fixture_batch_charge) is not int or not 1 <= fixture_batch_charge < 20
+    ):
+        raise ValueError("批量技术请求须使用已核对的每日班或补采班计费")
     original = archive_info(archive)
     tag = "stats-raw-" + now.strftime("%Y%m")
     quota_path = database.parent / "state/api_football_quota.json"
@@ -230,6 +252,9 @@ def collect_batch(
             quota_run_id=None if tail else run_id,
         )
         tail_requests = Counter()
+        day_fixture_counts = Counter()
+        if fixture_batch_charge is not None:
+            report["fixture_batch"] = {"charge": fixture_batch_charge, "requests": 0}
         if tail:
             report["requests_by_beijing_day"] = tail_requests
 
@@ -243,6 +268,7 @@ def collect_batch(
             source.batch_preflight = tail_checkpoint
         stopped = None
         restored_scoped_snapshot = {}
+        saved_observations = {}
         complete_xg = set()
         injuries = []
         prior_ingested = 0
@@ -266,23 +292,37 @@ def collect_batch(
             report["errors"].append(str(exc))
             add_issue(report, item["provider"], item["endpoint"], stopped)
 
-        def handle(item, context=None):
-            nonlocal stopped
-            if daily and stopped:
-                return  # Unattempted work remains discoverable; do not grow an unbounded cursor.
-            old = cursor["records"].get(item["key"], {})
-            needs_xg = (
+        def needs_xg(item):
+            return (
                 daily
                 and item["endpoint"] == "statistics"
                 and item["league"] in xg_leagues
                 and item["season"] >= 2024
             )
-            if needs_xg and old.get("outcome") == "ok" and item["fixture_id"] not in complete_xg:
+
+        def previously_collected(item):
+            return (
+                item["phase"] == "history"
+                and already_observed(item, saved_observations)
+                and (not needs_xg(item) or item["fixture_id"] in complete_xg)
+            )
+
+        def prepare(item, context):
+            if daily and stopped:
+                return False  # Keep unattempted work discoverable without filling the cursor.
+            old = cursor["records"].get(item["key"], {})
+            if (
+                needs_xg(item)
+                and old.get("outcome") == "ok"
+                and item["fixture_id"] not in complete_xg
+            ):
                 record(cursor, item, "pending", now, reason="XG_MISSING")
+            if previously_collected(item):
+                return False
             if item["key"] not in cursor["records"]:
                 record(cursor, item, "pending", now)
             if not due(item, cursor, now, daily=daily):
-                return
+                return False
             reason = unsupported(item, cursor, context)
             if reason:
                 record(cursor, item, "unsupported", now, reason=reason)
@@ -292,19 +332,19 @@ def collect_batch(
                     in cursor["unsupported"]
                 ):
                     add_issue(report, item["provider"], item["endpoint"], "AUTHORIZATION_DENIED")
-                return
+                return False
             if item.get("missed"):
                 record(cursor, item, "missed", now, reason="本班未处于开球前 60–30 分钟窗口")
-                return
+                return False
             if stopped:
-                return
+                return False
             endpoint = item["endpoint"]
             if endpoint in ("statistics", "events", "lineups", "players") and not context:
                 record(
                     cursor, item, "error", now, reason="索引缺少已归档 fixture 上下文；先运行 index"
                 )
                 add_issue(report, item["provider"], endpoint, "FIXTURE_CONTEXT_MISSING")
-                return
+                return False
             if (
                 endpoint in ("statistics", "events", "lineups", "players")
                 and item["phase"] != "pregame"
@@ -313,12 +353,19 @@ def collect_batch(
             ):
                 record(cursor, item, "error", now, reason="完赛 fixture 状态尚未取得，不推断 FT")
                 add_issue(report, item["provider"], endpoint, "FIXTURE_NOT_FINISHED")
+                return False
+            return True
+
+        def handle(item, context=None, *, bundled=None):
+            nonlocal stopped
+            if bundled is None and not prepare(item, context):
                 return
+            endpoint = item["endpoint"]
             count, page_count = source.request_count, len(source.pages)
             drop_count = source.drop_status_requests
             path, metadata = None, {}
             try:
-                if tail:
+                if tail and bundled is None:
                     tail_checkpoint(source.now())
                 if endpoint == "fd":
                     fd = fd_factory(store=RawStore(raw_root))
@@ -350,22 +397,36 @@ def collect_batch(
                         add_issue(report, "fd", "fd", "INGEST_REJECTED")
                 else:
                     name = "fixtures" if endpoint == "index" else endpoint
-                    path = source.fetch(
-                        name,
-                        league_id=item["league_id"],
-                        season=item["season"],
-                        fixture_id=item["fixture_id"] or None,
-                        kickoff_utc=item.get("kickoff_utc") if item["phase"] == "pregame" else None,
-                    )
-                    metadata = source.store.load_metadata(path)
+                    if bundled is None:
+                        path = source.fetch(
+                            name,
+                            league_id=item["league_id"],
+                            season=item["season"],
+                            fixture_id=item["fixture_id"] or None,
+                            kickoff_utc=item.get("kickoff_utc")
+                            if item["phase"] == "pregame"
+                            else None,
+                        )
+                        metadata = source.store.load_metadata(path)
+                        raw = path.read_bytes()
+                        raw_location = location(path)
+                    else:
+                        raw, provenance, block = bundled
+                        metadata = {
+                            "fetched_at_utc": provenance["captured_utc"],
+                            "sha256": provenance["raw_sha256"],
+                        }
+                        raw_location = provenance["raw_location"]
                     parameters = (
                         {"league": str(item["league_id"]), "season": str(item["season"])}
                         if endpoint in {"index", "injuries"}
                         else {"fixture": item["fixture_id"]}
                     )
                     resource = name if endpoint in {"index", "injuries"} else "fixtures/" + name
-                    parsed = parse_response(path.read_bytes(), resource, parameters)
-                    doc = json.loads(path.read_bytes())
+                    parsed = parse_response(raw, resource, parameters)
+                    if bundled is not None and block == "missing":
+                        parsed["reason"] = "批量原件缺少该端点区块"
+                    doc = json.loads(raw)
                     response_empty = (
                         parsed["results"] == 0
                         if endpoint in DETAILS and parsed["outcome"] in {"ok", "empty"}
@@ -408,21 +469,31 @@ def collect_batch(
                         if result.get("invalid"):
                             parsed.update(outcome="error", reason="伤停页解析失败，详见审计")
                     else:
-                        result = ingest_apif(
-                            staged,
-                            path,
-                            endpoint=endpoint,
-                            raw_location=location(path),
-                            daily=daily,
-                            **({"direct_context": context} if context.get("direct") else {}),
-                        )
+                        if bundled is None:
+                            result = ingest_apif(
+                                staged,
+                                path,
+                                endpoint=endpoint,
+                                raw_location=raw_location,
+                                daily=daily,
+                                **({"direct_context": context} if context.get("direct") else {}),
+                            )
+                        else:
+                            result = ingest_apif_payload(
+                                staged,
+                                raw,
+                                provenance,
+                                fixture=context,
+                                endpoint=endpoint,
+                                daily=daily,
+                            )
                         if result.get("rejected"):
                             parsed.update(
                                 outcome="error", reason="技术行解析或身份校验拒绝，详见审计"
                             )
-                        elif needs_xg and parsed["outcome"] == "ok":
+                        elif needs_xg(item) and parsed["outcome"] == "ok":
                             rows = parse_endpoint(
-                                path.read_bytes(),
+                                raw,
                                 endpoint=endpoint,
                                 fixture=context,
                                 captured_utc=metadata["fetched_at_utc"],
@@ -456,11 +527,20 @@ def collect_batch(
                         requested=True,
                         received=True,
                         reason=parsed["reason"],
+                        batched=bundled is not None,
                         null_fields=parsed["null_fields"],
                         raw_sha256=metadata["sha256"],
-                        raw_location=location(path),
+                        raw_location=raw_location,
                         rejected_rows=result.get("rejected", 0),
                         response_empty=response_empty,
+                        **(
+                            {
+                                "batch_empty": parsed["outcome"] == "empty"
+                                and parsed["reason"] != "XG_MISSING"
+                            }
+                            if bundled is not None
+                            else {}
+                        ),
                     )
                     if entry and entry.get("circuit_opened"):
                         write_audit(
@@ -475,7 +555,7 @@ def collect_batch(
                                     reason="实测为空",
                                     captured_utc=metadata["fetched_at_utc"],
                                     raw_sha256=metadata["sha256"],
-                                    raw_location=location(path),
+                                    raw_location=raw_location,
                                 )
                             ],
                         )
@@ -521,16 +601,18 @@ def collect_batch(
                     outcome,
                     captured,
                     requested=(
-                        source.request_count - count > source.drop_status_requests - drop_count
+                        bundled is not None
+                        or source.request_count - count > source.drop_status_requests - drop_count
                         or endpoint == "fd"
                     ),
                     received=bool(metadata),
                     reason=failure_reason(exc),
+                    batched=bundled is not None,
                     http=http,
                     raw_sha256=metadata.get("sha256"),
-                    raw_location=location(source.pages[-1])
-                    if len(source.pages) > page_count
-                    else None,
+                    raw_location=raw_location
+                    if bundled is not None
+                    else (location(source.pages[-1]) if len(source.pages) > page_count else None),
                 )
                 report["status"] = "partial"
                 report["errors"].append(f"{item['key']}: {failure_reason(exc)}")
@@ -551,6 +633,106 @@ def collect_batch(
                     day = source.now().astimezone(BEIJING).date().isoformat()
                     tail_requests[day] += source.request_count - count
 
+        def failed_member(item, reason, provenance=None, *, requested=True):
+            stamp = instant(provenance["captured_utc"]) if provenance else now
+            fields = {}
+            if provenance:
+                fields = {
+                    "raw_sha256": provenance["raw_sha256"],
+                    "raw_location": (
+                        f"{provenance['raw_location']}?fixture={item['fixture_id']}/{item['endpoint']}"
+                    ),
+                }
+            record(
+                cursor,
+                item,
+                "error",
+                stamp,
+                requested=requested,
+                received=bool(provenance),
+                reason=reason,
+                batched=True,
+                **fields,
+            )
+            report["status"] = "partial"
+            code = "AUTHORIZATION_DENIED" if source.last_http in {401, 403} else "RESPONSE_INVALID"
+            add_issue(report, "apif", item["endpoint"], code)
+
+        def fetch_fixture_batch(groups):
+            nonlocal stopped
+            ids = [fixture for fixture, _ in groups]
+            items = [pair for _, pairs in groups for pair in pairs]
+            started, pages = source.request_count, len(source.pages)
+            provenance = None
+            try:
+                path = source.fetch_finished_fixtures(ids, confirmed_charge=fixture_batch_charge)
+                members, problems, provenance = read_batch(path, ids, location(path))
+            except TailPaused as exc:
+                stopped = report["tail_stop"] = str(exc)
+                return
+            except StatsStopped as exc:
+                stop(items[0][0], exc)
+                if source.request_count == started:
+                    return
+                members, problems = {}, dict.fromkeys(ids, str(exc))
+            except (ValueError, TypeError) as exc:
+                members, problems = {}, dict.fromkeys(ids, failure_reason(exc))
+                stopped = "RESPONSE_INVALID"
+                if tail:
+                    report["tail_stop"] = "collection_failed"
+            finally:
+                charged = source.request_count - started
+                report["fixture_batch"]["requests"] += charged
+                day_key = source.now().astimezone(BEIJING).date().isoformat()
+                if tail and charged:
+                    tail_requests[day_key] += charged
+            if provenance is None and len(source.pages) > pages:
+                raw_path = source.pages[-1]
+                details = source.store.load_metadata(raw_path)
+                provenance = dict(
+                    captured_utc=details["fetched_at_utc"],
+                    raw_sha256=details["sha256"],
+                    raw_location=location(raw_path),
+                )
+            for item, context in items:
+                fixture_id, endpoint = item["fixture_id"], item["endpoint"]
+                if fixture_id in problems:
+                    failed_member(item, problems[fixture_id], provenance, requested=bool(charged))
+                    continue
+                try:
+                    bundled = endpoint_view(
+                        members[fixture_id], fixture_id, endpoint, context, provenance
+                    )
+                except (ValueError, TypeError, KeyError) as exc:
+                    failed_member(item, failure_reason(exc), provenance)
+                    continue
+                handle(item, context, bundled=bundled)
+            if tail:
+                day_fixture_counts[day_key] += sum(
+                    all(
+                        cursor["records"][item["key"]].get("outcome") == "ok"
+                        or cursor["records"][item["key"]].get("batch_empty")
+                        for item, _ in pairs
+                    )
+                    for _, pairs in groups
+                )
+
+        def collect_finished(pairs):
+            groups = []
+            for fixture_id, same_fixture in groupby(pairs, key=lambda pair: pair[0]["fixture_id"]):
+                available = [
+                    (row, context) for row, context in same_fixture if prepare(row, context)
+                ]
+                if available:
+                    groups.append((fixture_id, available))
+                if len(groups) == MAX_FIXTURES:
+                    fetch_fixture_batch(groups)
+                    if stopped:
+                        return
+                    groups.clear()
+            if groups:
+                fetch_fixture_batch(groups)
+
         def fixture_work_left(item, context):
             if not context or item.get("missed") or unsupported(item, cursor, context):
                 return False
@@ -559,7 +741,7 @@ def collect_batch(
                 and not context.get("direct")
             ):
                 return False
-            if not due(item, cursor, now, daily=True):
+            if previously_collected(item) or not due(item, cursor, now, daily=True):
                 return False
             old = cursor["records"].get(item["key"], {})
             # An explicitly empty fixture response is not retried again on the
@@ -629,12 +811,21 @@ def collect_batch(
                         return
                     people_done = True
                 unfinished = False
-                for item, context in group:
-                    handle(item, context)
+                if fixture_batch_charge is not None:
+                    units = list(group)
+                    collect_finished(units)
                     if stopped:
                         return
-                    if region == "current" and fixture_work_left(item, context):
-                        unfinished = True
+                    unfinished = region == "current" and any(
+                        fixture_work_left(item, context) for item, context in units
+                    )
+                else:
+                    for item, context in group:
+                        handle(item, context)
+                        if stopped:
+                            return
+                        if region == "current" and fixture_work_left(item, context):
+                            unfinished = True
                 if unfinished:
                     return
             if not people_done:
@@ -697,6 +888,10 @@ def collect_batch(
                     shard_cache=shard_cache,
                     scoped_snapshot=restored_scoped_snapshot,
                 )
+            if fixture_batch_charge is not None:
+                saved_observations = saved_endpoint_observations(
+                    state / "audit/stats_ingest_audit.csv", now
+                )
             if xg_leagues:
                 complete_xg = _complete_xg(staged)
                 # Reopen old `ok` statistics before queue ordering, so missing
@@ -742,7 +937,13 @@ def collect_batch(
                 collect_injuries(injuries)
             fixture_queue = resume_units(
                 match_units(
-                    staged, selection, now, daily=daily, phase=phase, current_first=include_people
+                    staged,
+                    selection,
+                    now,
+                    daily=daily,
+                    phase=phase,
+                    current_first=include_people,
+                    batch_order=fixture_batch_charge is not None,
                 ),
                 cursor,
                 resume,
@@ -752,6 +953,22 @@ def collect_batch(
             if include_people:
                 # Release the queue reader before restoring the staged SQLite sidecars.
                 collect_tail_queue(list(fixture_queue))
+            elif fixture_batch_charge is not None:
+                for fixture_phase, pairs in groupby(
+                    fixture_queue, key=lambda pair: pair[0]["phase"]
+                ):
+                    if fixture_phase == "pregame":
+                        for item, context in pairs:
+                            handle(item, context)
+                        continue
+                    if injuries_waiting:
+                        injuries_waiting = False
+                        collect_injuries(injuries)
+                    if not stopped:
+                        for _, region_pairs in groupby(pairs, key=season_group):
+                            collect_finished(region_pairs)
+                            if stopped:
+                                break
             else:
                 injury_stop = stopped if daily else None
                 for item, context in fixture_queue:
@@ -780,20 +997,34 @@ def collect_batch(
             if not daily:
                 collect_injuries(injury_units(selection))
             report["requests"] = source.request_count
+            if fixture_batch_charge is not None:
+                batch_requests = report["fixture_batch"]
+                batch_requests["quota_units"] = fixture_batch_charge * batch_requests["requests"]
+            if tail and fixture_batch_charge is not None:
+                report["fixtures_by_beijing_day"] = day_fixture_counts
             update_daily_report()
             report["remaining_quota"] = source.quota.describe()["remaining_quota"]
             if tail:
                 report["observed_utc"] = source.now().isoformat()
-            if phase is not None:
+            if phase is not None or fixture_batch_charge is not None:
                 from zucai.stats_progress import progress
 
-                report["stats_progress"] = progress(staged, selection, cursor, source.now())
+                report["stats_progress"] = progress(
+                    staged,
+                    selection,
+                    cursor,
+                    source.now(),
+                    batch_order=fixture_batch_charge is not None,
+                    saved=previously_collected,
+                )
             source.session.close()
             if not daily and any(row["outcome"] == "error" for row in cursor["records"].values()):
                 report["status"] = "partial"
                 if not report.get("reason_codes"):
                     add_issue(report, "all", "all", "COLLECTION_FAILED")
             summary = coverage(cursor, now)
+            if fixture_batch_charge is not None:
+                summary["fixture_progress"] = report["stats_progress"]
             from zucai.stats_availability import annotate_coverage
 
             annotate_coverage(summary, staged)
