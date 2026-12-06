@@ -14,8 +14,8 @@ HOLDOUT_START = datetime.fromisoformat(_HOLDOUT_START).astimezone(UTC)
 FRESH_START = datetime(2026, 12, 5, tzinfo=UTC)
 VARIANTS = ("t164-a", "t164-b")
 
-# Each coordinate is evaluated on the same selection matches. Revisit the
-# window size after the other inputs have been selected.
+# Each coordinate is evaluated on the same selection matches and frozen once.
+# The order first fixes form and motivation, then personnel and its parameters.
 AXES = (
     ("form_mode", ("goals", "earned", "both")),
     ("shrinkage", (10, 6, 3)),
@@ -23,7 +23,8 @@ AXES = (
     ("motivation", (0, 1, 2, 3)),
     ("personnel_mode", ("count", "weighted", "lineup")),
     ("regularization", (10, 3, 1)),
-    ("shrinkage", (10, 6, 3)),
+    ("player_shrinkage_matches", (5, 10, 3)),
+    ("player_half_life_days", (180, 90, 365)),
 )
 
 
@@ -55,7 +56,7 @@ def canonical_sections(rows, end):
 
 def tune_trials(trial_type, score_candidates):
     """Return both frozen configurations, exact scores, and the rounds examined."""
-    selected, losses, rounds = {}, {}, []
+    losses, rounds = {}, []
     starts = {field: options[0] for field, options in AXES}
     current = {name: trial_type(variant=name, **starts) for name in VARIANTS}
     for coordinate, options in AXES:
@@ -85,8 +86,7 @@ def tune_trials(trial_type, score_candidates):
                 )
             )
             current[name] = winner
-    selected.update(current)
-    return selected, losses, rounds
+    return current, losses, rounds
 
 
 def choose_candidate(selected, losses):

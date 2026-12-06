@@ -4,7 +4,18 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from zucai.predict.goal_pricing.t164_replay import freeze_then_replay
+from test_train_output_t16 import training_db as training_db
+from zucai.predict.goal_pricing.history import load_corpus
+from zucai.predict.goal_pricing.known_schedule import MotivationSchedule
+from zucai.predict.goal_pricing.model import Parameters
+from zucai.predict.goal_pricing.replay import _digest, _folds
+from zucai.predict.goal_pricing.t157_model import Trial as T157Trial
+from zucai.predict.goal_pricing.t164_replay import (
+    BASELINE_FILE,
+    Checkpoint,
+    Replay,
+    freeze_then_replay,
+)
 from zucai.predict.goal_pricing.t164_selection import FRESH_START, HOLDOUT_START, SELECTION_START
 
 
@@ -17,6 +28,8 @@ class Trial:
     form_mode: str
     personnel_mode: str
     regularization: float
+    player_shrinkage_matches: int
+    player_half_life_days: int
 
 
 def _fixture(mid, kickoff):
@@ -29,9 +42,14 @@ def test_holdout_and_fresh_are_opened_only_after_selection_hash_is_written(tmp_p
     class Replay:
         trial_type = Trial
 
+        def prepare_technical(self):
+            observed.append("team_fit")
+            return {}
+
         def fixtures(self, start, end):
             if start == SELECTION_START:
                 assert end == HOLDOUT_START
+                assert observed == ["team_fit"]
                 assert not (tmp_path / "selection.json").exists()
                 return [_fixture("selection", start + timedelta(days=1))]
             assert start == HOLDOUT_START
@@ -57,16 +75,65 @@ def test_holdout_and_fresh_are_opened_only_after_selection_hash_is_written(tmp_p
             return {}
 
     selected, digest, _ = freeze_then_replay(Replay(), tmp_path, datetime(2026, 12, 6, tzinfo=UTC))
-    assert observed == ["heldout", "fresh"]
+    assert observed == ["team_fit", "heldout", "fresh"]
     assert selected["primary"] == "t164-b"
     assert digest in (tmp_path / "selection.sha256").read_text()
 
 
 def test_rejects_selection_input_outside_approved_window(tmp_path):
     class Replay:
+        def prepare_technical(self):
+            return {}
+
         def fixtures(self, *_):
             return [_fixture("contaminated", HOLDOUT_START)]
 
     with pytest.raises(ValueError, match="超出"):
         freeze_then_replay(Replay(), tmp_path, datetime(2026, 12, 6, tzinfo=UTC))
     assert not (tmp_path / "selection.json").exists()
+
+
+def test_real_shared_replay_compares_ablations_and_regenerates_sample(training_db, tmp_path):
+    corpus = load_corpus(training_db, with_absences=True)
+    schedule = MotivationSchedule(corpus._fixtures, {})
+    replay = Replay(corpus, training_db, schedule, {}, T157Trial("t157-b", 10, False, 0))
+    fixtures = corpus.matches("2026-10-05T00:00Z", "2026-10-15T00:00Z")
+    variants = {
+        name: replay.trial_type(name, 10, False, 0, "both", "lineup", 10)
+        for name in ("t164-a", "t164-b")
+    }
+    formal_hash, database_hash = _digest(BASELINE_FILE), _digest(training_db)
+    audit = replay.compare(_folds(fixtures), Parameters(), variants, "t164-a", tmp_path)
+    assert audit["checked"] == len(fixtures) > 0
+    assert not audit["truncation_mismatches"] and not audit["outcome_mismatches"]
+    assert audit["conditional_schedule_safe"] and audit["used_after_cutoff"] == 0
+    assert "team_without_goals_prevented" in (tmp_path / "predictions.jsonl").read_text()
+    assert "team_without_" not in (tmp_path / "references.jsonl").read_text()
+    assert (_digest(BASELINE_FILE), _digest(training_db)) == (formal_hash, database_hash)
+
+
+def test_completed_weeks_resume_only_under_the_same_frozen_inputs(tmp_path):
+    pytest.importorskip("fcntl")
+    weeks = [(SELECTION_START + timedelta(days=7 * i), [{"match_id": str(i)}]) for i in range(2)]
+    tested = []
+
+    class Driver:
+        _weeks = Replay._weeks
+
+        def _measure_weeks(self, method, pending, args):
+            assert method == "fixture" and args == ()
+            for _, batch in pending:
+                tested.append(batch[0]["match_id"])
+                yield [0.25]
+
+    driver = Driver()
+    with Checkpoint(tmp_path, {"code": "frozen"}) as driver.checkpoint:
+        interrupted = driver._weeks("fixture", weeks)
+        assert next(interrupted) == [0.25]
+        interrupted.close()
+    assert tested == ["0"]
+    with Checkpoint(tmp_path, {"code": "frozen"}) as driver.checkpoint:
+        assert list(driver._weeks("fixture", weeks)) == [[0.25], [0.25]]
+    assert tested == ["0", "1"]
+    with pytest.raises(ValueError, match="已改变"), Checkpoint(tmp_path, {"code": "later"}):
+        pytest.fail("不同 code 应拒绝复用")

@@ -1,6 +1,7 @@
 """Freeze T164 selection and replay both variants without writing the formal model."""
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -9,7 +10,7 @@ import subprocess
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
-from dataclasses import asdict, replace
+from dataclasses import asdict, is_dataclass, replace
 from importlib.metadata import version as package_version
 from itertools import repeat
 from math import fsum
@@ -19,11 +20,13 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 import numpy as np
+import pandas as pd
 from sqlalchemy.orm import Session
 from threadpoolctl import threadpool_limits
 
 from zucai.predict.base import utc
 from zucai.predict.derive import crs
+from zucai.predict.experiments.evaluate import fold_cutoff
 from zucai.predict.goal_pricing.absence_replay import BASELINE, BASELINE_FILE, AbsenceReplay
 from zucai.predict.goal_pricing.evaluation import Comparisons, actual_buckets
 from zucai.predict.goal_pricing.history import future_rows_used, load_corpus
@@ -81,11 +84,65 @@ def _save(path, data):
         os.fsync(stream.fileno())
 
 
+def _job_key(value):
+    if is_dataclass(value):
+        return asdict(value)
+    if isinstance(value, dict):
+        return {key: _job_key(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_job_key(item) for item in value]
+    return value
+
+
+class Checkpoint:
+    """Resume the same frozen job with completed weeks retained across interruptions."""
+
+    def __init__(self, directory, source):
+        self.directory, self.source = directory, source
+
+    def __enter__(self):
+        import fcntl
+
+        self.directory.mkdir(parents=True, exist_ok=True)
+        lock = (self.directory / "lock").open("ab")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            receipt = self.directory / "input.json"
+            if receipt.exists():
+                if receipt.read_bytes() != _json(self.source):
+                    raise ValueError("T164 续跑的输入、代码或回放设定已改变")
+            else:
+                self.save(receipt, self.source)
+        except BaseException:
+            lock.close()
+            raise
+        self.lock = lock
+        return self
+
+    def __exit__(self, *_):
+        self.lock.close()
+
+    def paths(self, method, args, folds):
+        folder = self.directory / method / hashlib.sha256(_json(_job_key(args))).hexdigest()
+        folder.mkdir(parents=True, exist_ok=True)
+        for cutoff, batch, *rest in folds:
+            key = _json((cutoff.isoformat(), [row["match_id"] for row in batch], rest))
+            yield folder / f"{hashlib.sha256(key).hexdigest()}.json"
+
+    @staticmethod
+    def save(path, value):
+        with TemporaryDirectory(prefix="write-", dir=path.parent) as directory:
+            tmp = Path(directory) / path.name
+            _save(tmp, value)
+            tmp.rename(path)
+
+
 def freeze_then_replay(replay, directory, end, *, publish_version=None):
     """Publish the choice and its digest before opening either evaluation window."""
     end = utc(end)
     if end <= utc(HOLDOUT_START):
         raise ValueError("T164 回放截止须晚于留出窗的开始")
+    technical = replay.prepare_technical()
     matches = replay.fixtures(SELECTION_START, HOLDOUT_START)
     assert_window(matches, SELECTION_START, HOLDOUT_START)
     if not matches:
@@ -103,7 +160,8 @@ def freeze_then_replay(replay, directory, end, *, publish_version=None):
         folds=len(folds),
         scored_market="crs",
         tolerance=TOLERANCE,
-        rule="ordered_coordinate_search",
+        rule="ordered_frozen_coordinates",
+        team_earned_goals=technical,
         candidate_axes=AXES,
         base_trials=base_trials,
         parameters=asdict(parameters),
@@ -180,10 +238,25 @@ class Replay:
         self.legacy_feature_cache = {}
         self.base_losses = {}
         self.executor = None
+        self.checkpoint = None
         self._players = None
 
     def fixtures(self, start, end):
         return self.corpus.matches(start, end)
+
+    def prepare_technical(self):
+        from zucai.predict.goal_pricing.technical_form import TechnicalFormHistory
+
+        cache = self.component_cache.setdefault(("components", id(self.corpus), ()), {})
+        technical = TechnicalFormHistory(
+            (), self.corpus, earned_models=cache.setdefault("earned", {})
+        )
+        first = fold_cutoff(SELECTION_START, "weekly").normalize().replace(day=1)
+        receipts = {}
+        for month in pd.date_range(first, HOLDOUT_START, freq="MS"):
+            earned = technical.earned_at(month)
+            receipts[month.isoformat()] = earned.coefficients
+        return receipts
 
     def _old_fold(self, cutoff, batch):
         rows, _, earned = self.legacy.prepared(cutoff, batch)
@@ -228,6 +301,24 @@ class Replay:
         )
 
     def _weeks(self, method, folds, *args):
+        paths = (
+            list(self.checkpoint.paths(method, args, folds))
+            if self.checkpoint is not None
+            else [None] * len(folds)
+        )
+        cached = [path is not None and path.is_file() for path in paths]
+        pending = [fold for fold, saved in zip(folds, cached, strict=True) if not saved]
+        measured = iter(self._measure_weeks(method, pending, args))
+        for path, saved in zip(paths, cached, strict=True):
+            if saved:
+                yield json.loads(path.read_bytes())
+            else:
+                value = next(measured)
+                if path is not None:
+                    self.checkpoint.save(path, value)
+                yield value
+
+    def _measure_weeks(self, method, folds, args):
         if self.executor is None:
             # Measure deterministic aggregation in chronological fold order.
             return (getattr(self, method)(week, *args) for week in folds)
@@ -341,7 +432,7 @@ class Replay:
             coefficients.append(
                 dict(
                     cutoff_utc=cutoff.isoformat(),
-                    candidate=name,
+                    variant=name,
                     **context.receipts,
                     **context.coefficients(trial),
                 )
@@ -598,6 +689,7 @@ def run(
     version="t164-pre",
     as_of=None,
     workers=1,
+    checkpoint=None,
 ):
     """Use one frozen static database and publish into a new directory atomically."""
     from zucai.predict.goal_pricing.version_parameters import VERSION, write_version_parameters
@@ -636,6 +728,14 @@ def run(
     finally:
         engine.dispose()
     worker = Replay(corpus, database, schedule, zones, t157)
+    resume = (
+        Checkpoint(
+            Path(checkpoint),
+            dict(**source, data_commit=data_commit, as_of=end.isoformat(), model_version=version),
+        )
+        if checkpoint is not None
+        else nullcontext()
+    )
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="goal-pricing-t164-", dir=destination.parent) as temporary:
         stage = Path(temporary) / "run"
@@ -674,7 +774,7 @@ def run(
                 if workers > 1
                 else nullcontext()
             )
-            with pool as worker.executor:
+            with resume as worker.checkpoint, pool as worker.executor:
                 choice, digest, audit = freeze_then_replay(
                     worker, stage, end, publish_version=publish
                 )
@@ -725,6 +825,7 @@ def main(argv=None):
     parser.add_argument("--version", default="t164-pre")
     parser.add_argument("--as-of")
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--checkpoint", type=Path)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
     run(
@@ -738,6 +839,7 @@ def main(argv=None):
         version=args.version,
         as_of=args.as_of,
         workers=args.workers,
+        checkpoint=args.checkpoint,
     )
 
 

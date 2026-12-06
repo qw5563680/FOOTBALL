@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from zucai.predict.goal_pricing.t164_selection import (
+    AXES,
     FRESH_START,
     HOLDOUT_START,
     SELECTION_START,
@@ -22,6 +23,8 @@ class Trial:
     form_mode: str
     personnel_mode: str
     regularization: float
+    player_shrinkage_matches: int
+    player_half_life_days: int
 
 
 def test_fixed_sections_do_not_reuse_selection_rows():
@@ -61,6 +64,8 @@ def test_selected_trials_visit_every_declared_axis_and_reuse_exact_trials():
     assert {trial.form_mode for trial in seen} == {"goals", "earned", "both"}
     assert {trial.personnel_mode for trial in seen} == {"count", "weighted", "lineup"}
     assert {trial.regularization for trial in seen} == {1, 3, 10}
+    assert {trial.player_shrinkage_matches for trial in seen} == {3, 5, 10}
+    assert {trial.player_half_life_days for trial in seen} == {90, 180, 365}
     assert {trial.motivation for trial in seen} == set(range(4))
     assert {trial.opponent_adjusted for trial in seen} == {True, False}
     assert {trial.shrinkage for trial in seen} == {3, 6, 10}
@@ -68,6 +73,17 @@ def test_selected_trials_visit_every_declared_axis_and_reuse_exact_trials():
     assert choose_candidate(chosen, losses) == "t164-b"
     assert all(t.motivation == 0 and not t.opponent_adjusted for t in chosen.values())
     assert all(t.personnel_mode == "count" and t.regularization == 3 for t in chosen.values())
+    fields = [name for name, _ in AXES]
+    for variant in chosen:
+        selected_rounds = [row for row in rounds if row["candidate"] == variant]
+        assert [row["coordinate"] for row in selected_rounds] == fields
+        assert len(fields) == len(set(fields))
+        for index, row in enumerate(selected_rounds):
+            for trial in row["trials"]:
+                assert all(
+                    trial["config"][field] == getattr(chosen[variant], field)
+                    for field in fields[:index]
+                )
 
 
 def test_coordinate_must_supply_the_whole_batch_and_finite_losses():
