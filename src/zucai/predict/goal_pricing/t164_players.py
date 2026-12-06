@@ -1,5 +1,7 @@
 """Cutoff-scoped API-Football player strengths, official XI and absence effects."""
 
+import csv
+import json
 import sqlite3
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -245,6 +247,61 @@ def _fit_ridge(samples, targets, ridge):
 
 
 @dataclass(frozen=True, slots=True)
+class _LineupCapture:
+    captured: pd.Timestamp
+    sha256: str
+    location: str
+    starters: tuple
+
+
+def _read_lineup_captures(path):
+    captures = defaultdict(list)
+    if not path.is_file():
+        return captures
+    with path.open(encoding="utf-8", newline="") as stream:
+        for row in csv.DictReader(stream, strict=True):
+            if row.get("endpoint") != "lineups" or row.get("outcome") != "ingested":
+                continue
+            try:
+                detail = json.loads(row["detail"])
+                captured = utc(row["captured_utc"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            keys = detail.get("valid_keys") if isinstance(detail, dict) else None
+            if (
+                not isinstance(keys, list)
+                or not all(isinstance(key, str) for key in keys)
+                or detail.get("rejected")
+            ):
+                continue
+            for side in SIDES:
+                if f"{side}:team" not in keys:
+                    continue
+                prefix = f"{side}:start:"
+                ids = [key.removeprefix(prefix) for key in keys if key.startswith(prefix)]
+                if any(not player.isascii() or not player.isdecimal() for player in ids):
+                    continue
+                captures[row["provider_fixture_id"], side].append(
+                    _LineupCapture(
+                        captured,
+                        row["raw_sha256"],
+                        row["raw_location"],
+                        tuple(sorted(int(player) for player in ids)),
+                    )
+                )
+    return captures
+
+
+def _lineup_evidence(players, captured, sha256, location):
+    return dict(
+        player_ids=list(players),
+        captured_utc=captured.isoformat(),
+        raw_sha256=sha256,
+        raw_location=location,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class _Lineup:
     players: tuple
     evidence: dict
@@ -262,20 +319,46 @@ def _complete_lineup(rows):
     if len(players) != 11 or len(selected) != len(players):
         return None
     return _Lineup(
-        players,
-        dict(
-            player_ids=list(players),
-            captured_utc=newest.isoformat(),
-            raw_sha256=selected[0].sha256,
-            raw_location=selected[0].location,
-        ),
+        players, _lineup_evidence(players, newest, selected[0].sha256, selected[0].location)
+    )
+
+
+def _archived_lineup(rows, captures, cutoff):
+    if not rows:
+        return None
+    visible = [capture for capture in captures if capture.captured < cutoff]
+    newest_row = max(row.captured for row in rows)
+    newest = max((capture.captured for capture in visible), default=None)
+    if newest is None or newest < newest_row:
+        return _complete_lineup(rows)
+    latest = {capture for capture in visible if capture.captured == newest}
+    if len(latest) != 1:
+        return None
+    (capture,) = latest
+    # Storage retains older versions for unchanged starters. The ingest audit
+    # proves the latest whole-page membership; each ID must still have a row
+    # from this verified fixture that was observed by that capture.
+    proven = {
+        row.player
+        for row in rows
+        if row.role == "start" and row.captured <= newest and row.available <= newest
+    }
+    if len(capture.starters) != 11 or len(set(capture.starters)) != 11:
+        return None
+    if set(capture.starters) - proven or any(
+        row.captured == newest and row.sha256 != capture.sha256 for row in rows
+    ):
+        return None
+    return _Lineup(
+        capture.starters,
+        _lineup_evidence(capture.starters, newest, capture.sha256, capture.location),
     )
 
 
 class PlayerHistory:
     """One read-only archive scan for both offline replay and online inference."""
 
-    def __init__(self, records, fixtures, links, absences):
+    def __init__(self, records, fixtures, links, absences, lineup_captures):
         self._records = records
         self._fixtures = fixtures
         self._links = defaultdict(list)
@@ -283,6 +366,7 @@ class PlayerHistory:
             self._links[left].append((right, seen))
             self._links[right].append((left, seen))
         self._absences = absences or AbsenceHistory()
+        self._lineup_captures = lineup_captures
 
     @classmethod
     def read(cls, database, *, with_absences=True):
@@ -299,7 +383,11 @@ class PlayerHistory:
                 )
                 fixtures = _read_fixtures(session)
                 return cls(
-                    _read_records(session), fixtures, _read_links(session, fixtures), absences
+                    _read_records(session),
+                    fixtures,
+                    _read_links(session, fixtures),
+                    absences,
+                    _read_lineup_captures(path.parent / "state/audit/stats_ingest_audit.csv"),
                 )
         finally:
             engine.dispose()
@@ -348,7 +436,10 @@ class PlayerHistory:
 
     def _lineup(self, members, side, cutoff, *, pregame=False):
         rows = self._available(members, side, cutoff)
-        return _complete_lineup([row for row in rows if row.pregame] if pregame else rows)
+        if pregame:
+            rows = [row for row in rows if row.pregame]
+        captures = self._lineup_captures.get((rows[0].fixture, side), ()) if rows else ()
+        return _archived_lineup(rows, captures, cutoff)
 
     def fit(self, as_of, month_rows, earned_targets, *, ridge=1.0):
         """Fit attack and prevention weights against actual and earned goals at UTC month start."""

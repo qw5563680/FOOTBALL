@@ -270,15 +270,31 @@ def test_later_injury_page_and_unverified_old_archive_do_not_enter_model(injury_
     assert later["absence_attack"] == pytest.approx(2 / 22)
 
 
-def test_sparse_lineup_revision_is_never_spliced_into_an_official_roster(injury_database):
+def test_lineup_revision_uses_receipt_to_identify_unchanged_starters(injury_database):
     database = injury_database
     _past_players(database)
     _lineup(database, "2024-09-10T10:00:00Z", away=range(51, 62))
     # The versioned archive inserts only the changed member of this new response.
-    _lineup(database, "2024-09-10T11:05:00Z", home=(*list(_HOME)[1:], 65), away=range(51, 62))
+    starters = (*list(_HOME)[1:], 65)
+    changed_at = "2024-09-10T11:05:00Z"
+    sha256 = _lineup(database, changed_at, home=starters, away=range(51, 62))
     model, target, rows = _load(database)
-    assert model.features(target, _AT, rows)["home"]["lineup_official"]
+    before = model.features(target, _AT, rows)
+    assert before["home"]["lineup_evidence"]["player_ids"] == list(_HOME)
     later = model.features(target, "2024-09-10T11:10:00Z", rows)
+    assert later["home"]["lineup_evidence"]["player_ids"] == list(starters)
+    assert later["home"]["lineup_evidence"]["raw_sha256"] == sha256
+    assert later["home"]["lineup_evidence"]["captured_utc"] == "2024-09-10T11:05:00+00:00"
+    assert later["home"]["lineup_official"] is True
+    assert later["home"]["lineup_attack_delta"] is None  # Replacement's score is unavailable.
+    assert later["away"]["lineup_official"] is True
+
+    # A restored old archive without the complete ingest audit cannot stitch
+    # an official XI from the sparse revision and rows from an older snapshot.
+    (database.parent / "state/audit/stats_ingest_audit.csv").unlink()
+    restored, target, rows = _load(database)
+    assert restored.features(target, _AT, rows)["home"]["lineup_official"]
+    later = restored.features(target, "2024-09-10T11:10:00Z", rows)
     assert later["home"]["lineup_attack_delta"] is None
     assert later["home"]["lineup_official"] is False
     assert later["away"]["lineup_official"] is True
