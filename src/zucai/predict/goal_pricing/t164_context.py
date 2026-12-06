@@ -67,11 +67,15 @@ class PersonnelAdapter:
             rows = self.corpus.view(month, with_schedule=False, strict_technical=True)
             earned = self.technical.earned_at(month).targets(rows, require_technical=True)
             self.cache[key] = self.players.fit(month, rows, earned, ridge=regularization)
+            self.cache[("player_rows", month, regularization)] = rows
         return self.cache[key]
 
     def features(self, target, cutoff, history, *, regularization, half_life_days, **kwargs):
-        return self.fitted(cutoff, regularization).features(
-            target, cutoff, history, half_life_days=half_life_days, **kwargs
+        fitted = self.fitted(cutoff, regularization)
+        month = utc(cutoff).normalize().replace(day=1)
+        return fitted.features(
+            target, cutoff, self.cache[("player_rows", month, regularization)],
+            half_life_days=half_life_days, score_as_of=month, **kwargs
         )
 
 
