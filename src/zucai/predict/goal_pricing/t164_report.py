@@ -1,0 +1,253 @@
+"""Paired T164 evidence report. Price comparisons are read separately from team output."""
+
+import json
+from collections import defaultdict
+from datetime import timedelta
+
+from zucai.predict.base import utc
+from zucai.predict.goal_pricing.evaluation import BOOTSTRAP, BUCKETS, actual_buckets
+from zucai.predict.goal_pricing.t157_replay import MARKET_NAMES, _comparison, _measure
+from zucai.predict.goal_pricing.t164_selection import FRESH_START, HOLDOUT_START, VARIANTS
+
+COMPARATORS = ("t148-v1", "t157-b", "t164-base", "blind", "market")
+MIN_FRESH = 300
+BLOCK_NAMES = {"holdout": "留出", "fresh": "全新", "combined": "合计"}
+GROUP_NAMES = {
+    "with_lineup": "有赛前首发",
+    "without_lineup": "无赛前首发",
+    "league": "联赛",
+    "nonleague": "欧战、杯赛、国家队等",
+    "level_change": "升降级",
+    "technical_leagues": "有技术数据的赛事",
+    "other_leagues": "无技术数据的赛事",
+}
+LABELS = {"blind": "闭眼基线", "market": "竞彩赔率"}
+MARKET_FIELDS = {
+    "market",
+    "odds",
+    "price",
+    "prices",
+    "closing_odds",
+    "market_reference",
+    "sp",
+    "ev",
+}
+ABLATIONS = {
+    "window_goals_only": "技术近况",
+    "personnel_count_only": "球员伤停分量",
+    "personnel_without_lineup": "首发实力差",
+    "team_without_fouls": "球队犯规",
+    "team_without_offsides": "球队越位",
+    "team_without_saves": "球队扑救",
+    "team_without_goals_prevented": "球队扑救挽救进球",
+}
+
+
+def _read(path):
+    rows = {}
+    with path.open(encoding="utf-8") as stream:
+        for text in stream:
+            row = json.loads(text)
+            key = row["match_id"]
+            if key in rows:
+                raise ValueError(f"T164 回放重复比赛：{key}")
+            rows[key] = row
+    return rows
+
+
+def verify_team_output(value):
+    if isinstance(value, dict):
+        if any(str(key).lower() in MARKET_FIELDS for key in value):
+            raise ValueError("球队预测文件包含市场字段")
+        for item in value.values():
+            verify_team_output(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            verify_team_output(item)
+
+
+def _marks(row, references):
+    verify_team_output(row)
+    predictions = {name: value["probabilities"] for name, value in row["predictions"].items()}
+    if predictions.keys() & references.keys() or not {"blind", "market"} >= references.keys():
+        raise ValueError("对照资料包含球队模型字段")
+    predictions.update(references)
+    return {
+        pool: {
+            name: _measure(value[pool], pool, actual)
+            for name, value in predictions.items()
+            if value and value.get(pool) is not None
+        }
+        for pool, actual in actual_buckets(row).items()
+    }
+
+
+def _table(rows, selected, references, intervals):
+    return {
+        pool: {
+            name: _comparison(
+                [(week, scores.get(pool, {})) for _, week, scores in rows],
+                selected,
+                name,
+                intervals=intervals,
+            )
+            for name in references
+        }
+        for pool in BUCKETS
+    }
+
+
+def _block(rows, selected, *, intervals=True):
+    secondary = next(name for name in VARIANTS if name != selected)
+    return dict(
+        n=len(rows),
+        comparisons=_table(rows, selected, (*COMPARATORS, secondary), intervals),
+        secondary=_table(rows, secondary, COMPARATORS, intervals),
+        parameter_only=_table(rows, "t164-base", ("t148-v1",), intervals),
+        ablation=_table(rows, selected, ABLATIONS, intervals),
+        intervals_requested=intervals,
+    )
+
+
+def summarize(predictions, references, *, primary):
+    if primary not in VARIANTS:
+        raise ValueError("T164 主候选无效")
+    model_rows, comparison_rows = _read(predictions), _read(references)
+    if model_rows.keys() != comparison_rows.keys():
+        raise ValueError("球队回放与独立对照没有按相同比赛编号对齐")
+    blocks = {"holdout": [], "fresh": [], "combined": []}
+    groups = {name: [] for name in GROUP_NAMES}
+    leagues = defaultdict(list)
+    technical = {row["league"] for row in model_rows.values() if row["technical"]}
+    for key, row in model_rows.items():
+        kickoff = utc(row["kickoff_utc"])
+        if kickoff < utc(HOLDOUT_START):
+            raise ValueError("评估输出含选参比赛")
+        day = kickoff.date()
+        week = day - timedelta(days=day.weekday())
+        item = row, week, _marks(row, comparison_rows[key]["comparisons"])
+        blocks["holdout" if kickoff < utc(FRESH_START) else "fresh"].append(item)
+        blocks["combined"].append(item)
+        groups["with_lineup" if row["lineup"] else "without_lineup"].append(item)
+        groups[row["scope"]].append(item)
+        if row["level_change"]:
+            groups["level_change"].append(item)
+        groups["technical_leagues" if row["league"] in technical else "other_leagues"].append(item)
+        leagues[row["league"]].append(item)
+    return dict(
+        selected=primary,
+        bootstrap=dict(BOOTSTRAP),
+        blocks={
+            name: _block(rows, primary, intervals=name != "fresh" or len(rows) >= MIN_FRESH)
+            for name, rows in blocks.items()
+        },
+        by_group={name: _block(rows, primary, intervals=False) for name, rows in groups.items()},
+        by_league={
+            name: _block(rows, primary, intervals=False) for name, rows in sorted(leagues.items())
+        },
+    )
+
+
+def _number(value):
+    return "—" if value is None else f"{value:.6f}"
+
+
+def _paired_rows(section, left, lines):
+    for pool, comparisons in section.items():
+        for right, pair in comparisons.items():
+            interval = pair["interval"]
+            limits = (
+                "—" if interval is None else f"[{_number(interval[0])}, {_number(interval[1])}]"
+            )
+            label = LABELS.get(right, ABLATIONS.get(right, right))
+            lines.append(
+                f"| {left} | {MARKET_NAMES[pool]} | {label} "
+                f"| {pair['n']} | {_number(pair['left']['log_loss'])} "
+                f"| {_number(pair['right']['log_loss'])} | {_number(pair['difference'])} "
+                f"| {limits} |"
+            )
+
+
+def render(summary, manifest):
+    primary = summary["selected"]
+    blocks = summary["blocks"]
+    comparable = blocks["combined"]["comparisons"]
+    progress = manifest["data_background"]
+    lines = [
+        "# T164 模型完整版回放",
+        "",
+        manifest["status"],
+        "",
+        progress["coverage_text"],
+        "",
+        progress["delay_text"],
+        "",
+        f"只用选参窗口挑出 `{primary}`。选定文件 SHA256 `{manifest['selection_sha256']}`。",
+        "四种玩法按同场配对。Log Loss 差为左侧减右侧，负数表示左侧损失更低。",
+        "95% 区间以 UTC 周整块重抽样 2,000 次，种子 3301。",
+        "",
+    ]
+    for pool in MARKET_NAMES:
+        pair = comparable[pool]["t148-v1"]
+        difference = _number(pair["difference"])
+        lines.append(f"- {MARKET_NAMES[pool]}同场 {pair['n']} 场，较 t148-v1 差 {difference}。")
+    for name, section in blocks.items():
+        lines.extend(("", f"## {BLOCK_NAMES[name]}（{section['n']} 场）", ""))
+        if name == "fresh" and section["n"] < MIN_FRESH:
+            lines.extend(("场次不够，只报点值。", ""))
+        lines.extend(
+            (
+                "| 模型 | 玩法 | 对照 | 配对场数 | 模型 Log Loss | 对照 Log Loss | 差 | 95% 区间 |",
+                "| --- | --- | --- | ---: | ---: | ---: | ---: | --- |",
+            )
+        )
+        _paired_rows(section["comparisons"], primary, lines)
+        secondary = next(key for key in VARIANTS if key != primary)
+        _paired_rows(section["secondary"], secondary, lines)
+        _paired_rows(section["parameter_only"], "t164-base", lines)
+        _paired_rows(section["ablation"], primary, lines)
+    lines.extend(
+        (
+            "",
+            "## 分组",
+            "",
+            "| 分组 | 场数 | 胜平负 | 比分 | 总进球 | 半全场 |",
+            "| --- | ---: | --- | --- | --- | --- |",
+        )
+    )
+    for key, section in (*summary["by_group"].items(), *summary["by_league"].items()):
+        details = [
+            f"{_number(section['comparisons'][pool]['t148-v1']['difference'])} "
+            f"（{section['comparisons'][pool]['t148-v1']['n']} 场）"
+            for pool in MARKET_NAMES
+        ]
+        lines.append(f"| {GROUP_NAMES.get(key, key)} | {section['n']} | {' | '.join(details)} |")
+    lines.extend(
+        (
+            "",
+            "## 从冻结输入复核",
+            "",
+            f"- 数据提交 `{manifest['data_commit']}`。",
+            f"- 数据库 SHA256 `{manifest['database_sha256']}`。",
+            f"- 实际耗时 {manifest['elapsed_seconds']:.3f} 秒。",
+            "- 按周拟合的分量、逐场产物和来源核验均在同一验收目录。",
+            "",
+        )
+    )
+    audit = manifest.get("audit", {})
+    if audit:
+        schedule = "通过" if audit["conditional_schedule_safe"] else "发现条件赛程进入输入"
+        lines.extend(
+            (
+                f"抽取 {audit['checked']} 场，删除截点后证据后，有 "
+                f"{len(audit['truncation_mismatches'])} 个候选逐场结果不一致。",
+                f"改写当场及之后比分后，有 {len(audit['outcome_mismatches'])} 个候选输入变化。",
+                f"所用证据晚于或等于截止时间的记录共 {audit['used_after_cutoff']} 条。",
+                f"构造赛程反例检查结果为「{schedule}」。",
+                "",
+            )
+        )
+    for name, digest in manifest.get("artifacts_sha256", {}).items():
+        lines.append(f"- `{name}` 的 SHA256 为 `{digest}`。")
+    lines.append("")
+    return "\n".join(lines)

@@ -1,0 +1,94 @@
+"""Predeclared T164 selection using only the approved earlier fixture window."""
+
+from dataclasses import asdict, replace
+from datetime import UTC, datetime
+from math import isfinite
+
+from zucai.predict.base import utc
+from zucai.predict.goal_pricing.replay import HOLDOUT_START as _HOLDOUT_START
+from zucai.predict.goal_pricing.replay import SELECTION_START as _SELECTION_START
+from zucai.predict.goal_pricing.selection import TOLERANCE
+
+SELECTION_START = datetime.fromisoformat(_SELECTION_START).astimezone(UTC)
+HOLDOUT_START = datetime.fromisoformat(_HOLDOUT_START).astimezone(UTC)
+FRESH_START = datetime(2026, 12, 5, tzinfo=UTC)
+VARIANTS = ("t164-a", "t164-b")
+
+# Each coordinate is evaluated on the same selection matches. Revisit the
+# window size after the other inputs have been selected.
+AXES = (
+    ("form_mode", ("goals", "earned", "both")),
+    ("shrinkage", (10, 6, 3)),
+    ("opponent_adjusted", (False, True)),
+    ("motivation", (0, 1, 2, 3)),
+    ("personnel_mode", ("count", "weighted", "lineup")),
+    ("regularization", (10, 3, 1)),
+    ("shrinkage", (10, 6, 3)),
+)
+
+
+def assert_window(rows, start, end):
+    ids = set()
+    for row in rows:
+        name, kickoff = row["match_id"], utc(row["kickoff_utc"])
+        if name in ids or not utc(start) <= kickoff < utc(end):
+            raise ValueError("回放窗口的比赛重复或超出固定日期范围")
+        ids.add(name)
+
+
+def canonical_sections(rows, end):
+    windows = {"selection": [], "holdout": [], "fresh": []}
+    for row in rows:
+        kickoff = utc(row["kickoff_utc"])
+        if not utc(SELECTION_START) <= kickoff < utc(end):
+            continue
+        key = (
+            "selection"
+            if kickoff < utc(HOLDOUT_START)
+            else "holdout"
+            if kickoff < utc(FRESH_START)
+            else "fresh"
+        )
+        windows[key].append(row)
+    return windows
+
+
+def tune_trials(trial_type, score_candidates):
+    """Return both frozen configurations, exact scores, and the rounds examined."""
+    selected, losses, rounds = {}, {}, []
+    starts = {field: options[0] for field, options in AXES}
+    current = {name: trial_type(variant=name, **starts) for name in VARIANTS}
+    for coordinate, options in AXES:
+        groups = {
+            name: tuple(replace(trial, **{coordinate: value}) for value in options)
+            for name, trial in current.items()
+        }
+        unseen = tuple(
+            candidate for group in groups.values() for candidate in group if candidate not in losses
+        )
+        if unseen:
+            measured = tuple(score_candidates(unseen))
+            if len(measured) != len(unseen) or any(not isfinite(value) for value in measured):
+                raise ValueError("T164 选参须在共同的非空比赛上得到有限损失")
+            losses.update(zip(unseen, measured, strict=True))
+        for name, group in groups.items():
+            best = min(losses[t] for t in group)
+            winner = next(t for t in group if losses[t] - best < TOLERANCE)
+            rounds.append(
+                dict(
+                    candidate=name,
+                    coordinate=coordinate,
+                    trials=[
+                        dict(config=asdict(t), log_loss=losses[t], selected=t == winner)
+                        for t in group
+                    ],
+                )
+            )
+            current[name] = winner
+    selected.update(current)
+    return selected, losses, rounds
+
+
+def choose_candidate(selected, losses):
+    a, b = VARIANTS
+    return a if losses[selected[a]] - losses[selected[b]] < TOLERANCE else b
