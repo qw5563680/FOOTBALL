@@ -1,0 +1,284 @@
+"""T164 player contribution checks against frozen rows and actual capture receipts."""
+
+import hashlib
+import json
+import math
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from test_injuries_storage import CAPTURE, KICKOFF, document, ingest
+from test_injuries_storage import injury_database as injury_database
+from test_t110_absence_pages import _page, _seal
+from zucai.db import get_engine, session_scope
+from zucai.models import Result
+from zucai.predict.goal_pricing.history import load_corpus
+from zucai.predict.goal_pricing.t164_players import (
+    PLAYER_FEATURES,
+    PlayerHistory,
+    _add,
+    _Appearance,
+    _per90,
+    _scores,
+    _totals,
+)
+from zucai.sources.apif_stats import instant
+from zucai.sources.base import RawStore
+from zucai.stats_storage import ingest_apif
+
+_AT = "2024-09-10T11:00:00Z"
+_MONTH = "2024-09-01T00:00:00Z"
+_PAST = "2024-08-20T15:00:00Z"
+_TARGET = "fd:target"
+_HOME, _AWAY = range(10, 21), range(20, 31)
+
+
+def _store(database, endpoint, fixture, response, captured):
+    path = f"fixtures/{endpoint}"
+    data = dict(
+        get=path,
+        parameters={"fixture": fixture},
+        results=len(response),
+        response=response,
+        errors=[],
+        paging={"current": 1, "total": 1},
+    )
+    content = json.dumps(data).encode()
+    raw = RawStore(database.parent / "raw").save(
+        "api-football",
+        endpoint,
+        content,
+        "json",
+        captured_at=instant(captured),
+        status_code=200,
+        url=f"https://v3.football.api-sports.io/{path}?fixture={fixture}",
+    )
+    result = ingest_apif(database, raw, endpoint=endpoint)
+    assert result["inserted"] > 0 and result["rejected"] == 0
+    return hashlib.sha256(content).hexdigest()
+
+
+def _lineup(database, captured, *, home=_HOME, away=_AWAY):
+    def side(team, starters):
+        return dict(
+            team=dict(id=team),
+            formation="4-3-3",
+            startXI=[dict(player=dict(id=pid, pos="F")) for pid in starters],
+            substitutes=[],
+        )
+
+    return _store(database, "lineups", "100", [side(1, home), side(2, away)], captured)
+
+
+def _player(pid, shots, *, minutes=90, bench=False):
+    return dict(
+        player=dict(id=pid),
+        statistics=[
+            dict(
+                games=dict(minutes=minutes, position="F", substitute=bench),
+                shots=dict(total=shots),
+            )
+        ],
+    )
+
+
+def _team(team, ids, shots):
+    return dict(team=dict(id=team), players=[_player(pid, shots) for pid in ids])
+
+
+def _write_labels(database):
+    engine = get_engine(database)
+    try:
+        with session_scope(engine) as session:
+            for fixture, time in (("fd:older", _PAST), ("fd:homeprev", "2024-09-01T15:00:00Z")):
+                session.add(
+                    Result(
+                        match_id=fixture,
+                        home_goals=1,
+                        away_goals=0,
+                        ht_home_goals=0,
+                        ht_away_goals=0,
+                        available_utc=time,
+                        available_source="captured",
+                    )
+                )
+    finally:
+        engine.dispose()
+
+
+def _past_players(database):
+    _write_labels(database)
+    _store(database, "players", "103", [_team(1, _HOME, 1), _team(3, range(31, 42), 0)], _PAST)
+
+
+def _load(database, *, at=_AT):
+    corpus = load_corpus(database)
+    known = corpus.view(_MONTH, with_schedule=False)
+    forecasts = np.array([[3, 2] for _ in known]).reshape(-1, 2)
+    (target,) = corpus.targets(at, [corpus.fixture(_TARGET)])
+    history = corpus.view(at, with_schedule=False)
+    player = PlayerHistory.read(database)
+    return player.fit(at, known, forecasts), target, history
+
+
+def test_convert_player_fields_per_90_without_zero_filling():
+    inputs = dict(
+        shots=dict(total=3, on=1),
+        passes=dict(key=2),
+        dribbles=dict(success=1),
+        fouls=dict(drawn=None, committed=0),
+        offsides=2,
+        tackles=dict(total=3, interceptions=1, blocks=2),
+        duels=dict(won=5),
+        goals=dict(saves=2, prevented=-0.5),
+    )
+    values = dict(zip(PLAYER_FEATURES, _per90(inputs, 6, "G", 45), strict=True))
+    assert list(values.values()) == pytest.approx(
+        [12, 6, 2, 4, 2, math.nan, 4, 6, 2, 4, 10, 0, 4, -1], nan_ok=True
+    )
+    other = _per90(inputs, 6, "F", 45)
+    assert all(math.isnan(v) for v in other[-2:])
+
+
+def test_position_prior_and_time_minute_weighting_by_hand():
+    players = {10: _totals(), 20: _totals()}
+    positions = {"F": _totals()}
+    for player, minutes, per90, weight in ((10, 90, 1, 0.5), (10, 45, 4, 1), (20, 90, 10, 1)):
+        appearance = _Appearance(
+            player, minutes, "F", (per90, *[np.nan] * (len(PLAYER_FEATURES) - 1)), True
+        )
+        _add(players[player], appearance, weight)
+        _add(positions["F"], appearance, weight)
+    weights = np.zeros((len(PLAYER_FEATURES), 2))
+    weights[0] = [2, -1]
+    # Position's mean is (45*1+45*4+90*10)/180 = 6.25; the player recorded 90 effective minutes.
+    scores = _scores(players, positions, weights, 90)
+    assert scores[10] == pytest.approx((8.75, -4.375))
+    assert scores[20] == pytest.approx((16.25, -8.125))
+
+
+def test_month_fit_is_reproducible_and_rejects_late_players(injury_database):
+    database = injury_database
+    _past_players(database)
+    original, target, rows = _load(database)
+    assert original.coefficients["n_sides"] == 2
+    # Team shot totals 11 and 0, targets (2, -1) and (1, -2). On standardized totals
+    # +/-1, alpha=1 divides each slope of 0.5 by two, then convert to raw units.
+    assert original.coefficients["attack"]["shots"] == pytest.approx(1 / 22)
+    assert original.coefficients["defense"]["shots"] == pytest.approx(1 / 22)
+    _store(database, "players", "103", [_team(1, _HOME, 17)], "2024-09-11T09:00:00Z")
+    revised, new_target, new_rows = _load(database)
+    assert revised.coefficients == original.coefficients
+    assert revised.features(new_target, _AT, new_rows) == original.features(target, _AT, rows)
+    old_scores = original._squads(rows, pd.Timestamp(_AT), 180, 0, 10).scores
+    new_scores = revised._squads(new_rows, pd.Timestamp(_AT), 180, 0, 10).scores
+    assert new_scores == old_scores
+    assert new_scores[10] == pytest.approx((1 / 22, 1 / 22))
+
+
+@pytest.mark.parametrize(
+    ("capture", "at", "n", "expected"),
+    [
+        ("2024-09-10T10:59:59Z", _AT, 11, True),
+        (_AT, _AT, 11, False),
+        ("2024-09-10T11:30:00Z", _AT, 11, False),
+        ("2024-09-10T12:00:01Z", "2024-09-10T13:00:00Z", 11, False),
+        ("2024-09-10T10:59:59Z", _AT, 10, False),
+    ],
+)
+def test_only_complete_official_lineup_captured_before_both_clocks(
+    injury_database, capture, at, n, expected
+):
+    database = injury_database
+    _past_players(database)
+    sha256 = _lineup(database, capture, home=tuple(_HOME)[:n], away=range(51, 62))
+    model, target, rows = _load(database, at=at)
+    home = model.features(target, at, rows)["home"]
+    assert home["lineup_official"] is expected
+    if expected:
+        assert home["lineup_evidence"]["raw_sha256"] == sha256
+        assert home["lineup_evidence"]["player_ids"] == list(_HOME)
+        assert home["lineup_attack_delta"] == pytest.approx(0)
+        assert home["lineup_defense_delta"] == pytest.approx(0)
+    else:
+        assert home["lineup_evidence"] is None
+        assert home["lineup_attack_delta"] is None
+        assert home["lineup_defense_delta"] is None
+
+
+def test_official_xi_and_absence_use_transferable_scores_but_team_minutes(injury_database):
+    database = injury_database
+    _past_players(database)
+    # 41 played for the former club in August; two rates for the same provider
+    # player now join after the transfer. The club only credits his new match minutes.
+    _store(
+        database,
+        "players",
+        "101",
+        [
+            dict(
+                team=dict(id=1),
+                players=[
+                    *[_player(pid, 1) for pid in _HOME],
+                    _player(41, 4, minutes=45, bench=True),
+                ],
+            ),
+        ],
+        "2024-09-01T15:00:00Z",
+    )
+    # For the arithmetic, the historical 11 remained the same in both eligible
+    # fixtures because 41 was a substitute for his new club in September.
+    _lineup(database, "2024-09-10T10:00:00Z", home=(*list(_HOME)[1:], 41), away=range(51, 62))
+    injury = dict(document()["response"][0])
+    injury["player"] = dict(injury["player"], id=41, type="Missing Fixture", reason="Suspended")
+    ingest(database, data=_page(injury), captured=CAPTURE)
+    _seal(database)
+    snapshot = database.read_bytes()
+    model, target, rows = _load(database)
+    home = model.features(target, _AT, rows, half_life_days=12, shrinkage_minutes=0)["home"]
+    assert home["lineup_official"] and home["lineup_evidence"]["typical_matches"] == 2
+    # Aug 20 vs Sep 1 are 12 days apart. August's 90 minutes are weighted as much
+    # as September's 45. The transferred player's two shot rates are 0 and 8.
+    assert home["lineup_attack_delta"] == pytest.approx((4 - 1) / 22)
+    assert home["lineup_defense_delta"] == pytest.approx((4 - 1) / 22)
+    (absent,) = home["absence_players"]
+    assert absent["player_id"] == 41
+    assert absent["minutes_share"] == pytest.approx(45 / (45 + 90))
+    assert home["absence_attack"] == pytest.approx(4 / 22 / 3)
+    assert home["absence_defense"] == pytest.approx(4 / 22 / 3)
+    assert home["absence_evidence"]["captured_utc"] == "2024-09-09T10:00:00+00:00"
+    assert database.read_bytes() == snapshot
+
+
+def test_later_injury_page_and_unverified_old_archive_do_not_enter_model(injury_database):
+    database = injury_database
+    _past_players(database)
+    ingest(database, captured=CAPTURE, daily=False)
+    ingest(database, captured="2024-09-10T11:01:00Z")
+    ingest(database, captured=KICKOFF)
+    _seal(database)
+    model, target, rows = _load(database)
+    before = model.features(target, _AT, rows)
+    assert before["home"]["absence_players"] is None
+    assert before["home"]["absence_attack"] is None
+    assert before["away"]["absence_defense"] is None
+
+    later = model.features(target, "2024-09-10T11:03:00Z", rows, shrinkage_minutes=0)["home"]
+    assert [entry["player_id"] for entry in later["absence_players"]] == [10, 12]
+    assert later["absence_evidence"]["captured_utc"] == "2024-09-10T11:01:00+00:00"
+    assert later["absence_attack"] == pytest.approx(2 / 22)
+
+
+def test_sparse_lineup_revision_is_never_spliced_into_an_official_roster(injury_database):
+    database = injury_database
+    _past_players(database)
+    _lineup(database, "2024-09-10T10:00:00Z", away=range(51, 62))
+    # The versioned archive inserts only the changed member of this new response.
+    _lineup(database, "2024-09-10T11:05:00Z", home=(*list(_HOME)[1:], 65), away=range(51, 62))
+    model, target, rows = _load(database)
+    assert model.features(target, _AT, rows)["home"]["lineup_official"]
+    later = model.features(target, "2024-09-10T11:10:00Z", rows)
+    assert later["home"]["lineup_attack_delta"] is None
+    assert later["home"]["lineup_official"] is False
+    assert later["away"]["lineup_official"] is True
