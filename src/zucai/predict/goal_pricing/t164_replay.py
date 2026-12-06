@@ -234,6 +234,14 @@ def _before_monthly_training(first_observation, cutoff):
     return first_observation is None or first_observation >= month
 
 
+def _same_team_ablation(first_observation, cutoff, trial):
+    # Removing the only stat on one side can change the observed technical
+    # window count even when the month has no fitted earned-goal weights.
+    return _before_monthly_training(first_observation, cutoff) and (
+        trial.form_mode == "goals" or first_observation is None or first_observation >= utc(cutoff)
+    )
+
+
 def _player_trial(trial, first_observation, cutoff):
     if trial.personnel_mode == "count" or _before_monthly_training(first_observation, cutoff):
         # These settings affect player strength only. No monthly scores means
@@ -488,9 +496,9 @@ class Replay:
                 else context.fold.probabilities(alternative, targets)
             )
             predictions[name] = [{"probabilities": item} for item in probabilities]
-        no_team_fit = _before_monthly_training(self.corpus.first_team_technical_utc, cutoff)
+        same_team_inputs = _same_team_ablation(self.corpus.first_team_technical_utc, cutoff, trial)
         for feature in TEAM_ABLATIONS:
-            if no_team_fit:
+            if same_team_inputs:
                 probabilities = [prediction["probabilities"] for prediction in predictions[primary]]
             else:
                 masked = self._new_fold(cutoff, parameters, excluded_team_features=(feature,))
@@ -504,7 +512,7 @@ class Replay:
             outcome_mismatches=[],
             used_after_cutoff=future_rows_used(context.history, cutoff)
             + _target_future_use(targets, cutoff),
-            team_ablation_identical_before_first_monthly_training=no_team_fit,
+            team_ablation_identical_before_first_monthly_training=same_team_inputs,
         )
         if checked:
             self._verify_fold(cutoff, batch, parameters, variants, predictions, checked, audit)

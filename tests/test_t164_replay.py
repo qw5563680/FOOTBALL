@@ -16,6 +16,7 @@ from zucai.predict.goal_pricing.t164_replay import (
     Replay,
     _before_monthly_training,
     _player_trial,
+    _same_team_ablation,
     freeze_then_replay,
 )
 from zucai.predict.goal_pricing.t164_selection import FRESH_START, HOLDOUT_START, SELECTION_START
@@ -157,3 +158,15 @@ def test_skip_identical_monthly_training_inputs_only_before_first_eligible_fit()
     assert _player_trial(replace(trial, personnel_mode="count"), first, late) == replace(
         default_player, personnel_mode="count"
     )
+
+
+def test_team_ablation_keeps_observed_counts_distinct_even_without_an_earned_fit():
+    first = datetime(2026, 11, 4, tzinfo=UTC)
+    later_in_month = datetime(2026, 11, 30, tzinfo=UTC)
+    trial = Trial("t164-a", 10, False, 0, "earned", "lineup", 10, 5, 180)
+    assert _same_team_ablation(first, first, trial)
+    assert not _same_team_ablation(first, later_in_month, trial)
+    assert not _same_team_ablation(first, later_in_month, replace(trial, form_mode="both"))
+    goals = replace(trial, form_mode="goals")
+    assert _same_team_ablation(first, later_in_month, goals)
+    assert not _same_team_ablation(first, datetime(2026, 12, 1, tzinfo=UTC), goals)
