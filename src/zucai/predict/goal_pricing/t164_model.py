@@ -214,8 +214,16 @@ class CandidateFold(FormCandidateFold):
         key = (trial.personnel_mode, trial.regularization)
         if key not in self._personnel_arrays:
             values = []
+            first_possible = getattr(
+                self.personnel, "first_strength_cutoff", self.rows[0]["kickoff_utc"]
+            )
             for row in self.rows:
                 at = utc(row["kickoff_utc"])
+                if trial.personnel_mode != "count" and (
+                    first_possible is None or at < first_possible
+                ):
+                    values.extend([[0.0] * len(_PERSONNEL_FIELDS[trial.personnel_mode])] * 2)
+                    continue
                 counts = _absence_values(row, at)
                 evidence = {}
                 if trial.personnel_mode != "count":

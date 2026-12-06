@@ -380,6 +380,7 @@ class PlayerHistory:
         self._absences = absences or AbsenceHistory()
         self._lineup_captures = lineup_captures
         self._player_available = self._available_from(players_only=True)
+        self.first_player_observation = min(self._player_available.values(), default=None)
         self._squad_available = self._available_from(players_only=False)
 
     def _available_from(self, *, players_only):
@@ -413,6 +414,10 @@ class PlayerHistory:
             ),
             cutoff,
         )
+
+    def snapshot_rows(self, rows, cutoff):
+        """Keep only games that could supply player or past-lineup evidence."""
+        return self._known(rows, cutoff, players_only=False)
 
     @classmethod
     def read(cls, database, *, with_absences=True):
@@ -512,7 +517,7 @@ class PlayerHistory:
         if not isfinite(ridge) or ridge <= 0:
             raise ValueError("球员分量回归收缩常数须大于 0")
         samples, targets = [], []
-        if not self._player_available or min(self._player_available.values()) >= cutoff:
+        if self.first_player_observation is None or self.first_player_observation >= cutoff:
             return PlayerFold(self, cutoff, _fit_ridge(samples, targets, ridge))
         rows = list(month_rows)
         earned = np.asarray(earned_targets, dtype=float)

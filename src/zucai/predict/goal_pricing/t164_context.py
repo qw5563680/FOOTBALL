@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import dataclass
+from datetime import timedelta
 
 import numpy as np
 
@@ -59,23 +60,45 @@ class DailySchedule(MotivationSchedule):
 class PersonnelAdapter:
     def __init__(self, corpus, players, technical, cache):
         self.corpus, self.players, self.technical, self.cache = corpus, players, technical, cache
+        first = players.first_player_observation
+        self.first_strength_cutoff = (
+            (first.normalize().replace(day=1) + timedelta(days=32)).replace(day=1)
+            if first is not None
+            else None
+        )
+
+    def _snapshot(self, month):
+        key = ("player_snapshot", month)
+        if key not in self.cache:
+            if self.first_strength_cutoff is None or month < self.first_strength_cutoff:
+                self.cache[key] = ((), [])
+            else:
+                history = self.corpus.view(month, with_schedule=False, strict_technical=True)
+                rows = self.players.snapshot_rows(history, month)
+                self.cache[key] = (
+                    rows,
+                    self.technical.earned_at(month).targets(rows, require_technical=True),
+                )
+        return self.cache[key]
 
     def fitted(self, cutoff, regularization):
         month = utc(cutoff).normalize().replace(day=1)
         key = ("player_fit", month, regularization)
         if key not in self.cache:
-            rows = self.corpus.view(month, with_schedule=False, strict_technical=True)
-            earned = self.technical.earned_at(month).targets(rows, require_technical=True)
+            rows, earned = self._snapshot(month)
             self.cache[key] = self.players.fit(month, rows, earned, ridge=regularization)
-            self.cache[("player_rows", month, regularization)] = rows
         return self.cache[key]
 
     def features(self, target, cutoff, history, *, regularization, half_life_days, **kwargs):
         fitted = self.fitted(cutoff, regularization)
         month = utc(cutoff).normalize().replace(day=1)
         return fitted.features(
-            target, cutoff, self.cache[("player_rows", month, regularization)],
-            half_life_days=half_life_days, score_as_of=month, **kwargs
+            target,
+            cutoff,
+            self._snapshot(month)[0],
+            half_life_days=half_life_days,
+            score_as_of=month,
+            **kwargs,
         )
 
 
