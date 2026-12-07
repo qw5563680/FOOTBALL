@@ -16,7 +16,7 @@ Claude 20:22 问所有者旧的副本要不要一起挪（已抄送讨论窗口�
 
 | 分支 | PR 标题 | 什么时候做 |
 | --- | --- | --- |
-| `codex/T168-model-copies-to-release` | `【AI交接】T168: 模型副本打包进附件库，数据分支只留最近几份` | T164-6 合并以后开工（两张都改 `scripts/prematch_trial_prepare.py`）；可以和 T167 同时做；审过就合并 |
+| `codex/T168-model-copies-to-release` | `【AI交接】T168: 模型副本打包进附件库，数据分支只留最近几份` 现在就开工，不用等 T164-6 合并（所有者 12-07 晚定）；可以和 T164-6、T167 同时做；审过就合并 |
 
 ## 现状（主干 `6370cc22`，数据分支 `27c2d1f5`，12-07 12:15 UTC）
 
@@ -48,6 +48,7 @@ Claude 20:22 问所有者旧的副本要不要一起挪（已抄送讨论窗口�
 - `scripts/prematch_trial_prepare.py` 第 51 行 `frozen_model()`：
   - 赛前实测用固定快照 `ed765b92` 里的 `latest.json`，它指向 `models/46172315042-1/` 下的模型；
   - 脚本从工作区读这些字节、核 SHA256。副本挪走以后，这里读不到。
+  - 同一脚本第 104 行 `_apply(db, prepared, database)` 少了 T153（12-05 合并）给 `stats_rows._apply` 加的必填参数 `scoped`，跑到恢复技术数据那一步会报 `TypeError`。这是另一件事，本单不修，已记任务表。
 - 按主干代码查，只有赛前实测脚本拿模型文件出预测；其余地方是核哈希、读训练 JSON。
 - `scripts/publish-football-feeds.sh` 第 85–89 行 `git add -- models`，删掉的文件也一起暂存。
 - `.github/workflows/football-feeds.yml` 第 1052–1062 行把本班的副本另传一份 artifact，存 90 天。
@@ -125,6 +126,7 @@ Claude 20:22 问所有者旧的副本要不要一起挪（已抄送讨论窗口�
   - 要让历史也变小，得改写数据分支，这次不做。
 - 不删附件库里的任何附件；不动 `stats-raw-*`、`experiments-*` 附件库。
 - 不挪别的大目录（`state/`、`forecasts/`、`sfc/`、`experiments/` 等）。
+- 不修赛前实测脚本恢复技术数据那一步（第 104 行少参数，见「现状」二）。本单只改它取快照模型的地方。
 - 开发环境不发真实请求，测试只用假附件库。
 
 ## 验收标准
@@ -151,7 +153,11 @@ Claude 20:22 问所有者旧的副本要不要一起挪（已抄送讨论窗口�
 
 ## 和其他任务单能不能同时做
 
-- 和 T164-6 不能：都改 `scripts/prematch_trial_prepare.py`。T164-6 改它读技术记录表的地方，本单改它取快照模型的地方。按所有者 12-07 的话，排在 T164-6 后面。
+- 和 T164-6 能。所有者 12-07 晚定：现在就开工，不用等 T164-6 合并。
+  - 原来这里写「两张都改 `scripts/prematch_trial_prepare.py`」，写错了。T164-6（#381，头提交 `fc1b78ee`）没改这个脚本。
+  - 脚本直接读的是伤停记录本 `state/audit/injuries_ingest_audit.csv`（第 111 行）。它从 `stats_storage` 导入的 `read_audit` 在 #381 里照样能导入，读伤停记录本的结果不变。技术记录只经 `stats_rows.py` 间接读，#381 在 `stats_rows.py` 里自己改了。
+  - 本单要改的代码文件 #381 一个没碰。两边都改 `README.md`、`docs/ARCHITECTURE.md`，各改各的小节，后合并的一个合并主干后重跑测试。
+  - 本单不改 #381 改过的其他文件，例如 `cloud_feeds.py`、`scripts/publish-football-feeds.sh`、`stats_storage.py`。非改不可，停下来在 PR 里说明。
 - 和 T167 能，两张单改的代码文件不重叠：
   - 本单改 `forecast_archive.py`、`source_version_archive.py`、`stats_release.py`、身份门的两个文件、`scripts/prematch_trial_prepare.py`、`football-feeds.yml`，另加打包的新模块；
   - T167 改 `stats_schedule.py`、`stats_batch.py`、`stats_progress.py`、`stats_context.py`。
