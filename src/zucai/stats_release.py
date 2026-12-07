@@ -231,6 +231,8 @@ class ReleaseStore:
             )
             self._raise_for_status(response)
             batch = response.json()
+            if not isinstance(batch, list):
+                raise ValueError("Release 附件页须为数组")
             for asset in batch:
                 assets.setdefault(asset["name"], asset)
             if len(batch) < 100:

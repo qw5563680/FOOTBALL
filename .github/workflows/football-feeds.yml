@@ -1,4 +1,5 @@
 name: Football cloud feeds
+run-name: ${{ ((github.event_name == 'schedule' && github.event.schedule == '40 7 * * *') || (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily' && inputs.gate)) && 'Football feed deadline gate' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily' && inputs.options == '{"internal_early_schedule_handoff":"T164-5"}') && 'Football feed early scheduled chain' || '' }}
 on:
   schedule:
     - cron: '40 2 * * *'
@@ -53,9 +54,9 @@ on:
 
 permissions:
   contents: write
-# One lock covers collection and prediction, including dispatches from different branches.
+# The read-only gate stays outside the writer lock. An admitted chain enters as a separate run.
 concurrency:
-  group: write-football-feed-data
+  group: ${{ ((github.event_name == 'schedule' && github.event.schedule == '40 7 * * *') || (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily' && inputs.gate)) && format('football-feed-deadline-gate-{0}-{1}', github.run_id, github.run_attempt) || 'write-football-feed-data' }}
   cancel-in-progress: false
 
 defaults:
@@ -70,6 +71,8 @@ env:
 jobs:
   schedule-gate:
     if: ${{ (github.event_name == 'schedule' && github.event.schedule == '40 7 * * *') || (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily' && inputs.gate) }}
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -107,9 +110,47 @@ jobs:
         run: |
           printf '%s\n' 'GitHub 接口调用 0 次，余量未知，恢复时间未知。' >> "$GITHUB_STEP_SUMMARY"
 
+  dispatch-gated-daily:
+    needs: [schedule-gate]
+    if: ${{ !cancelled() && ((github.event_name == 'schedule' && github.event.schedule == '40 7 * * *') || (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily' && inputs.gate)) && (needs.schedule-gate.result != 'success' || needs.schedule-gate.outputs.run_early != 'false') }}
+    permissions:
+      actions: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch approved daily chain
+        id: handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPATCH_OPTIONS: ${{ inputs.options || '{}' }}
+        run: |
+          options="$DISPATCH_OPTIONS"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            options='{"internal_early_schedule_handoff":"T164-5"}'
+          fi
+          request=$(jq -cn --arg ref "$GITHUB_REF_NAME" --arg options "$options" \
+            '{ref: $ref, return_run_details: true, inputs: {operation: "daily", gate: false, options: $options}}')
+          printf 'requests=1\n' >> "$GITHUB_OUTPUT"
+          response=$(gh api --method POST -H 'X-GitHub-Api-Version: 2022-11-28' \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/football-feeds.yml/dispatches" --input - <<< "$request")
+          run_id=$(jq -er '.workflow_run_id | select(type == "number")' <<< "$response")
+          printf '已提交[整条日常链 %s](%s/%s/actions/runs/%s)，该运行持有写数据锁。\n' \
+            "$run_id" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$run_id" >> "$GITHUB_STEP_SUMMARY"
+      - name: Summarize GitHub API calls
+        if: ${{ always() }}
+        continue-on-error: true
+        env:
+          DISPATCH_REQUESTS: ${{ steps.handoff.outputs.requests }}
+        run: |
+          if [[ "$DISPATCH_REQUESTS" == 1 ]]; then
+            printf '%s\n' 'GitHub 接口调用 1 次，余量未知，恢复时间未知。' >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '%s\n' 'GitHub 接口调用 0 次，余量未知，恢复时间未知。' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   apis:
     needs: [schedule-gate]
-    if: ${{ !cancelled() && inputs.operation != 'candidate-review' && inputs.operation != 'web-research' && inputs.operation != 'repair-originals' && (inputs.operation != 'probe' || fromJSON(inputs.options || '{}').probe_kind != 'jc-catalogue' && fromJSON(inputs.options || '{}').probe_kind != 'jc-kickoffs' && fromJSON(inputs.options || '{}').probe_kind != 'jc-supplement' && fromJSON(inputs.options || '{}').probe_kind != 'okooo-sfc' && fromJSON(inputs.options || '{}').probe_kind != 'backup-sources') && (needs.schedule-gate.result != 'success' || needs.schedule-gate.outputs.run_early != 'false') && (github.event_name != 'schedule' || github.event.schedule != '40 7 * * *') && (github.event_name == 'schedule' || inputs.operation == 'apis' || inputs.operation == 'verify' || (github.event_name == 'workflow_dispatch' && (inputs.operation == 'daily' || inputs.operation == 'backfill' || inputs.operation == 'probe' || inputs.operation == 'identity' || inputs.operation == 'reconcile' || inputs.operation == 'relink-fdorg' || inputs.operation == 'relink-jc')) || (inputs.operation != 'stats-backfill' && inputs.operation != 'scoreboard' && inputs.operation != 'digest' && startsWith(github.ref_name, 'football-ingest-verify-'))) }}
+    if: ${{ !cancelled() && inputs.operation != 'candidate-review' && inputs.operation != 'web-research' && inputs.operation != 'repair-originals' && (inputs.operation != 'probe' || fromJSON(inputs.options || '{}').probe_kind != 'jc-catalogue' && fromJSON(inputs.options || '{}').probe_kind != 'jc-kickoffs' && fromJSON(inputs.options || '{}').probe_kind != 'jc-supplement' && fromJSON(inputs.options || '{}').probe_kind != 'okooo-sfc' && fromJSON(inputs.options || '{}').probe_kind != 'backup-sources') && (github.event_name != 'schedule' || github.event.schedule != '40 7 * * *') && (github.event_name != 'workflow_dispatch' || inputs.operation != 'daily' || inputs.gate == false) && (inputs.operation != 'daily' || inputs.options != '{"internal_early_schedule_handoff":"T164-5"}') && (github.event_name == 'schedule' || inputs.operation == 'apis' || inputs.operation == 'verify' || (github.event_name == 'workflow_dispatch' && (inputs.operation == 'daily' || inputs.operation == 'backfill' || inputs.operation == 'probe' || inputs.operation == 'identity' || inputs.operation == 'reconcile' || inputs.operation == 'relink-fdorg' || inputs.operation == 'relink-jc')) || (inputs.operation != 'stats-backfill' && inputs.operation != 'scoreboard' && inputs.operation != 'digest' && startsWith(github.ref_name, 'football-ingest-verify-'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
@@ -864,7 +905,7 @@ jobs:
   web-facts:
     needs: [schedule-gate, apis, sporttery]
     # The verified sale snapshot can still be used if Sporttery did not finish this run.
-    if: ${{ !cancelled() && github.ref_name == 'main' && github.ref_type == 'branch' && ((github.event_name == 'workflow_dispatch' && inputs.operation == 'web-research' && fromJSON(inputs.options || '{}').mode == 'facts') || ((needs.schedule-gate.result != 'success' || needs.schedule-gate.outputs.run_early != 'false') && needs.apis.result != 'failure' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily')))) }}
+    if: ${{ !cancelled() && github.ref_name == 'main' && github.ref_type == 'branch' && ((github.event_name == 'workflow_dispatch' && inputs.operation == 'web-research' && fromJSON(inputs.options || '{}').mode == 'facts') || ((github.event_name != 'schedule' || github.event.schedule != '40 7 * * *') && (github.event_name != 'workflow_dispatch' || inputs.operation != 'daily' || inputs.gate == false) && needs.apis.result != 'failure' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily')))) }}
     continue-on-error: ${{ inputs.operation != 'web-research' }}
     runs-on: ubuntu-latest
     timeout-minutes: 14
@@ -921,7 +962,7 @@ jobs:
   predict:
     # Wait for the facts job to finish writing before the forecast takes its data snapshot.
     needs: [schedule-gate, apis, sporttery, web-facts]
-    if: ${{ !cancelled() && (needs.schedule-gate.result != 'success' || needs.schedule-gate.outputs.run_early != 'false') && needs.apis.result != 'failure' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.operation == 'daily' || inputs.operation == 'predict'))) }}
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || github.event.schedule != '40 7 * * *') && (github.event_name != 'workflow_dispatch' || inputs.operation != 'daily' || inputs.gate == false) && needs.apis.result != 'failure' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.operation == 'daily' || inputs.operation == 'predict'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 130
     outputs:
@@ -1094,7 +1135,7 @@ jobs:
   scoreboard:
     needs: [schedule-gate, predict, web-research]
     # A skipped/failed prediction must not prevent settlement of earlier frozen batches.
-    if: ${{ !cancelled() && (needs.schedule-gate.result != 'success' || needs.schedule-gate.outputs.run_early != 'false') && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.operation == 'daily' || inputs.operation == 'predict' || inputs.operation == 'scoreboard'))) }}
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || github.event.schedule != '40 7 * * *') && (github.event_name != 'workflow_dispatch' || inputs.operation != 'daily' || inputs.gate == false) && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.operation == 'daily' || inputs.operation == 'predict' || inputs.operation == 'scoreboard'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -1156,7 +1197,7 @@ jobs:
       actions: read
     needs: [schedule-gate, apis, scoreboard, sporttery]
     # Report the available frozen state even if upstream work failed; never rescore here.
-    if: ${{ !cancelled() && (needs.schedule-gate.result != 'success' || needs.schedule-gate.outputs.run_early != 'false') && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.operation == 'daily' || inputs.operation == 'predict' || inputs.operation == 'scoreboard' || inputs.operation == 'digest'))) }}
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || github.event.schedule != '40 7 * * *') && (github.event_name != 'workflow_dispatch' || inputs.operation != 'daily' || inputs.gate == false) && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.operation == 'daily' || inputs.operation == 'predict' || inputs.operation == 'scoreboard' || inputs.operation == 'digest'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     env:
@@ -1242,7 +1283,7 @@ jobs:
     outputs:
       publish_status: ${{ steps.publish_jc.outcome }}
     needs: [schedule-gate, apis]
-    if: ${{ !cancelled() && inputs.operation != 'candidate-review' && inputs.operation != 'web-research' && inputs.operation != 'repair-originals' && (needs.schedule-gate.result != 'success' || needs.schedule-gate.outputs.run_early != 'false') && inputs.operation != 'stats-backfill' && inputs.operation != 'backfill' && inputs.operation != 'digest' && inputs.operation != 'scoreboard' && inputs.operation != 'probe' && inputs.operation != 'identity' && inputs.operation != 'reconcile' && inputs.operation != 'relink-fdorg' && inputs.operation != 'relink-jc' && vars.FOOTBALL_FEEDS_RUNNER != '' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily') || inputs.operation == 'sync' || startsWith(github.ref_name, 'football-ingest-run-')) }}
+    if: ${{ !cancelled() && inputs.operation != 'candidate-review' && inputs.operation != 'web-research' && inputs.operation != 'repair-originals' && (github.event_name != 'schedule' || github.event.schedule != '40 7 * * *') && (github.event_name != 'workflow_dispatch' || inputs.operation != 'daily' || inputs.gate == false) && inputs.operation != 'stats-backfill' && inputs.operation != 'backfill' && inputs.operation != 'digest' && inputs.operation != 'scoreboard' && inputs.operation != 'probe' && inputs.operation != 'identity' && inputs.operation != 'reconcile' && inputs.operation != 'relink-fdorg' && inputs.operation != 'relink-jc' && vars.FOOTBALL_FEEDS_RUNNER != '' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily') || inputs.operation == 'sync' || startsWith(github.ref_name, 'football-ingest-run-')) }}
     runs-on: ${{ vars.FOOTBALL_FEEDS_RUNNER }}
     timeout-minutes: 60
     env:

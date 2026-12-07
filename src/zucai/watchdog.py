@@ -14,6 +14,8 @@ LOG = logging.getLogger(__name__)
 SLOTS = (2, 7, 9)
 ACTIVE = ("queued", "in_progress", "pending", "requested", "waiting")
 DAILY_MARKER = "Identify manual daily chain"
+GATE_RUN_TITLE = "Football feed deadline gate"
+EARLY_CHAIN_TITLE = "Football feed early scheduled chain"
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,17 @@ def _job_result(run, name):
     return next((job["conclusion"] for job in run["jobs"] if job["name"] == name), None)
 
 
+def _gate_handled(run):
+    if run.get("display_title") != GATE_RUN_TITLE:
+        return True
+    dispatch = _job_result(run, "dispatch-gated-daily")
+    return dispatch == "success" or (
+        dispatch == "skipped"
+        and run.get("conclusion") == "success"
+        and _job_result(run, "schedule-gate") == "success"
+    )
+
+
 def _manual_daily(run):
     return any(
         step["name"] == DAILY_MARKER and step["conclusion"] in {"success", "failure"}
@@ -75,8 +88,13 @@ def decide(now, runs, *, cron=None):
     if any(run["status"] != "completed" for run in runs):
         return Decision(slot, "采集工作流有任务排队、等待或正在运行，未补跑")
 
-    candidates = [run for run in runs if _in_slot(run, now, slot)]
-    manual = [run for run in candidates if run["event"] == "workflow_dispatch"]
+    candidates = [run for run in runs if _in_slot(run, now, slot) and _gate_handled(run)]
+    manual = [
+        run
+        for run in candidates
+        if run["event"] == "workflow_dispatch"
+        and (slot == 7 or run.get("display_title") != EARLY_CHAIN_TITLE)
+    ]
     if any(_manual_daily(run) for run in manual):
         return Decision(slot, "本档已有手动整条链，未补跑")
 

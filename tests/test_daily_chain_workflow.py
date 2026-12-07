@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from test_early_schedule_workflow import FOLLOWUPS, run_job_conditions
+from test_early_schedule_workflow import FOLLOWUPS, GATE_JOBS, run_job_conditions
 from test_stats_workflow import OPERATIONS, WORKFLOW, condition, evaluate, jobs, script, step
 
 CHAIN = FOLLOWUPS | {"apis"}
@@ -30,7 +30,7 @@ def test_daily_matches_scheduled_chain_even_with_failed_or_skipped_dependencies(
     scheduled = run_job_conditions(cron=cron, **arguments)
     dispatched = run_job_conditions(cron="", **arguments, **daily())
     assert dispatched == scheduled
-    assert dispatched["schedule-gate"] == dispatched["stats-backfill"] == "skipped"
+    assert all(dispatched[name] == "skipped" for name in GATE_JOBS | {"stats-backfill"})
     if case["name"] == "all_success":
         assert all(dispatched[name] == "success" for name in CHAIN)
 
@@ -46,8 +46,10 @@ def test_daily_optional_gate_controls_every_job_and_fails_open(gate, output, out
         **daily(**{"inputs.gate": gate}),
     )
     assert results["schedule-gate"] == (outcome if gate else "skipped")
-    expected = "skipped" if gate and output == "false" and outcome == "success" else "success"
-    assert all(results[name] == expected for name in CHAIN)
+    assert results["dispatch-gated-daily"] == (
+        "success" if gate and (output != "false" or outcome != "success") else "skipped"
+    )
+    assert all(results[name] == ("skipped" if gate else "success") for name in CHAIN)
     assert results["stats-backfill"] == "skipped"
 
 

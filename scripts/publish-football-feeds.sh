@@ -89,7 +89,7 @@ for path in .gitattributes models forecasts forecast_manifest.json scoreboard da
 done
 if ! git diff --cached --quiet; then
   guard_archived_originals HEAD INDEX 暂存区
-  git commit -m "Update football feeds from Actions run ${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}"
+  git commit -m "Update football feeds from Actions run ${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}${STATS_TAIL_CHECKPOINT:+ (stats checkpoint $STATS_TAIL_CHECKPOINT)}"
 fi
 # Save the committed collection before any network operation or rebase can fail.
 # Incremental bundle contains Git objects only, never checkout credentials/config.
@@ -146,6 +146,13 @@ for attempt in 1 2 3; do
   # that decision over data the reviewer has not inspected, even without conflicts.
   if [[ -n "${PUBLISH_EXPECTED_BASE:-}" ]]; then
     if [[ "$(git rev-parse FETCH_HEAD)" != "$PUBLISH_EXPECTED_BASE" ]]; then
+      if [[ -n "${STATS_TAIL_CHECKPOINT:-}" && "$(git rev-parse FETCH_HEAD)" == "$(git rev-parse HEAD)" ]]; then
+        printf '远端已包含本次补采检查点，发布已确认。\n' >&2
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          printf '\n远端已包含本次补采检查点，发布已确认。\n' >> "$GITHUB_STEP_SUMMARY"
+        fi
+        break
+      fi
       printf '核验基线已变化，须重新 inspect 和核验计划；本次不发布。\n' > "$push_errors"
       failed_attempt 核验基线
       failed_publication 1

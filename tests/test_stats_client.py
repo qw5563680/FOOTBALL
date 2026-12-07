@@ -78,6 +78,25 @@ def test_minimum_one_second_without_minute_headers(tmp_path, monkeypatch):
     assert clock.sleeps == [1.0]
 
 
+def test_minimum_one_second_after_slow_batch_preflight(tmp_path, monkeypatch):
+    source, clock, _ = client(tmp_path, monkeypatch)
+
+    def preflight(stamp):
+        if source.request_count == 0:
+            clock.value = stamp + timedelta(seconds=3)
+
+    source.batch_preflight = preflight
+    with responses.RequestsMock() as http:
+        http.get(
+            "https://v3.football.api-sports.io/fixtures/statistics?fixture=102",
+            body=(FIX / "t30/statistics.json").read_bytes(),
+        )
+        request(source)
+        request(source)
+        assert len(http.calls) == 2
+    assert clock.sleeps == [1.0]
+
+
 @pytest.mark.parametrize("remaining", [310, 309, 0])
 def test_daily_reserve_includes_300_and_does_not_request(tmp_path, monkeypatch, remaining):
     source, _, _ = client(tmp_path, monkeypatch, remaining=remaining)

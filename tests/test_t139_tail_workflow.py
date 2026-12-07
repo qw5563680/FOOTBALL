@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 
 from test_stats_workflow import jobs, step
-from zucai.stats_tail import daily_source
-from zucai.watchdog import DAILY_MARKER
+from zucai.stats_tail import daily_source, queue_waiting
+from zucai.watchdog import DAILY_MARKER, GATE_RUN_TITLE
 
 WORKFLOWS = Path(__file__).parents[1] / ".github/workflows"
 
@@ -28,16 +28,36 @@ def test_tail_trigger_and_shared_write_queue_are_separate_from_main():
     assert "needs: admission" in collector
     assert "needs.admission.outputs.allowed == 'true'" in collector
     assert "concurrency:\n      group: write-football-feed-data\n      queue: max" in collector
-    assert "concurrency:\n  group: write-football-feed-data\n  cancel-in-progress: false" in daily
+    assert "|| 'write-football-feed-data' }}\n  cancel-in-progress: false" in daily
     assert "cancel-in-progress: true" not in collector
     assert "timeout-minutes: 270" in collector
     assert "ref: data/football-feeds" in collector
     assert "python -m zucai.cloud_stats tail --archive ../cloud-data" in collector
-    assert (
-        "steps.stats_tail.outcome == 'success' || steps.stats_tail.outcome == 'failure'"
-        in collector
+    assert "Publish verified technical records and cursor" not in collector
+    assert "if: ${{ always() }}" in step(
+        "Keep technical originals and Release assets even on failure", collector
     )
-    assert "bash ../app/scripts/publish-football-feeds.sh" in collector
+    assert "steps.stats_tail.outcome != 'success'" in collector
+
+
+def test_tail_queue_ignores_read_only_gates_and_checks_the_next_page():
+    class Queue:
+        root = "/repos/example/football/actions"
+
+        def request(self, path, *, query):
+            if "football-feeds.yml" in path and query["status"] == "queued":
+                if query["page"] == 1:
+                    return {
+                        "total_count": 101,
+                        "workflow_runs": [
+                            {"id": i, "display_title": GATE_RUN_TITLE} for i in range(100)
+                        ],
+                    }
+                return {"workflow_runs": [{"id": 120, "display_title": "Football cloud feeds"}]}
+            return {"workflow_runs": []}
+
+    assert queue_waiting(Queue(), 999)
+    assert not queue_waiting(Queue(), 120)
 
 
 def test_daily_collection_is_recent_only_and_does_not_depend_on_tail():

@@ -570,6 +570,17 @@ def test_select_first_monthly_release_with_300_free_slots(counts, chosen, tmp_pa
 
 
 @responses.activate
+def test_monthly_selection_rejects_object_instead_of_empty_asset_page():
+    from zucai.stats_release import ReleaseStore
+
+    responses.get(f"{RELEASES}/tags/{MONTH}", json={"id": 1})
+    responses.get(f"{RELEASES}/1/assets", json={})
+    store = ReleaseStore("owner/repo", "mock-token")
+    with pytest.raises(ValueError, match="附件页须为数组"):
+        store.select_monthly_release(MONTH)
+
+
+@responses.activate
 def test_upload_counts_distinct_successes_and_selects_again_only_for_next_batch(tmp_path):
     from zucai.stats_release import ReleaseRejectedError, ReleaseStore
 

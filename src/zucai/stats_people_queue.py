@@ -296,7 +296,9 @@ def _explicitly_unsupported(pages, endpoint, provider_id, http_status):
     )
 
 
-def collect_people(database, source, now, location, report, *, checkpoint, requests_by_day):
+def collect_people(
+    database, source, now, location, report, *, checkpoint, requests_by_day, save_completed=None
+):
     """Use the same paced source, request count and stop rules as the fixture tail."""
     audit = database.parent / AUDIT
     initial, history, seen = _history(audit, now)
@@ -306,6 +308,12 @@ def collect_people(database, source, now, location, report, *, checkpoint, reque
     try:
         migrate_people(engine)
         with session_scope(engine) as session:
+
+            def flush_completed():
+                session.commit()
+                write_audit(audit, notes)
+                notes.clear()
+
             teams, bindings = people_teams(session, now)
             report["people"] = counts
             counts["teams_in_scope"] = len(teams)
@@ -418,6 +426,8 @@ def collect_people(database, source, now, location, report, *, checkpoint, reque
                             )
                         finally:
                             counts["requests"] += source.request_count - start
+                        if save_completed is not None:
+                            save_completed(flush_completed)
             except (TailPaused, StatsStopped, QuotaExceeded) as exc:
                 stop = exc
     finally:

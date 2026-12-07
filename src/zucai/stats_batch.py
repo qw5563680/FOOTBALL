@@ -7,13 +7,13 @@ import os
 import shutil
 import sqlite3
 from collections import Counter
-from datetime import date
+from datetime import UTC, date
 from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 
-import requests
-
+from zucai import stats_tail
 from zucai.cloud_apis import failure_reason
 from zucai.cloud_feeds import MANIFEST, archive_info, daily_collection, export_feeds
 from zucai.fixture_batch import MAX_FIXTURES
@@ -68,6 +68,19 @@ from zucai.stats_tail import TailPaused
 LOG = logging.getLogger(__name__)
 
 
+class _ReleaseSelectionError(OSError):
+    """Selection failed before the current batch could spend supplier quota."""
+
+
+def _select_release(release, at):
+    try:
+        return release.select_monthly_release(f"stats-raw-{at.astimezone(UTC):%Y%m}")
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        raise _ReleaseSelectionError(
+            "技术归档选库失败，该批未采集：" + failure_reason(exc)
+        ) from exc
+
+
 def _complete_xg(database):
     """Latest stored sides, including genuine zeroes, reopen legacy partial `ok` units."""
     latest = {}
@@ -112,9 +125,17 @@ def _adopt(database, staged, archive, feed, meta, old, backups):
             updates[database.parent / "state" / source.relative_to(staged.parent / "state")] = (
                 source
             )
-    for key in [*meta["files"], MANIFEST]:
-        updates[archive / key] = feed / key
+    updates.update(_feed_updates(archive, feed, meta, old))
+    _adopt_files(updates, backups)
+
+
+def _feed_updates(archive, feed, meta, old):
+    updates = {archive / key: feed / key for key in [*meta["files"], MANIFEST]}
     updates.update({archive / key: None for key in set(old["files"]) - set(meta["files"])})
+    return updates
+
+
+def _adopt_files(updates, backups):
     completed = []
     backups.mkdir()
     try:
@@ -202,6 +223,7 @@ def collect_batch(
     resume=True,
     max_requests=7000,
     fixture_batch_charge=None,
+    publish_checkpoint=None,
     client_factory=StatsClient,
     fd_factory=FootballDataCoUk,
 ):
@@ -211,12 +233,13 @@ def collect_batch(
         raise ValueError("球队资料必须排在日报后的技术补采")
     if tail and (not daily or tail_budget is None):
         raise ValueError("历史补采需要独立的停止策略")
+    if publish_checkpoint is not None and not tail:
+        raise ValueError("只允许日报后补采发布检查点")
     if fixture_batch_charge is not None and (
         not daily or type(fixture_batch_charge) is not int or not 1 <= fixture_batch_charge < 20
     ):
         raise ValueError("批量技术请求须使用已核对的每日班或补采班计费")
     original = archive_info(archive)
-    base_tag = "stats-raw-" + now.strftime("%Y%m")
     quota_path = database.parent / "state/api_football_quota.json"
     report = dict(
         status="complete",
@@ -246,31 +269,29 @@ def collect_batch(
         daily_injuries = None
     if daily and not tail and set(DETAILS).intersection(selection["endpoints"]):
         report["daily_statistics"] = dict(**observed, requests=0, reason_codes=[])
-    # Each invocation selects before any provider requests or staged changes.
-    # The FD-only pass is a separate publication, even in the same daily job.
-    try:
-        destination = release.select_monthly_release(base_tag)
-    except (OSError, ValueError, RuntimeError, requests.RequestException) as exc:
-        code = reason_code(exc, "archive_upload")
-        add_issue(report, "archive", "archive_upload", code)
-        report.update(
-            archive_failed=True,
-            errors=["技术归档选库失败，该批未采集：" + failure_reason(exc)],
-        )
-        if tail:
-            report.update(tail_stop="archive_failed", requests_by_beijing_day={})
-        for key in ("daily_injuries", "daily_statistics"):
-            if key in report:
-                report[key]["reason_codes"] = [code]
-        write_daily_summary(report)
-        return report
-    tag = report["release_tag"] = destination.tag
+    destination = None
+    if publish_checkpoint is None:
+        # Daily API-Football and FD each enter here as independent publications.
+        try:
+            destination = _select_release(release, now)
+        except _ReleaseSelectionError as exc:
+            code = reason_code(exc, "archive_upload")
+            add_issue(report, "archive", "archive_upload", code)
+            report.update(archive_failed=True, errors=[str(exc)])
+            if tail:
+                report.update(tail_stop="archive_failed", requests_by_beijing_day={})
+            for key in ("daily_injuries", "daily_statistics"):
+                if key in report:
+                    report[key]["reason_codes"] = [code]
+            write_daily_summary(report)
+            return report
+        report["release_tag"] = destination.tag
     with TemporaryDirectory(prefix="stats-stage-", dir=database.parent.parent) as temp:
         root = Path(temp)
         shard_cache = root / "history-shards"
         staged = root / "data" / database.name
         shutil.copytree(database.parent, staged.parent)
-        raw_root = staged.parent / "raw"
+        raw_root = root / "tail-raw" if publish_checkpoint is not None else staged.parent / "raw"
         assets = root / "assets"
         assets.mkdir()
         state = staged.parent / "state"
@@ -286,19 +307,43 @@ def collect_batch(
         )
         tail_requests = Counter()
         day_fixture_counts = Counter()
+        completed_single_fixtures = set()
+        people_in_progress = False
+        current_archive = original
+        saved_requests = saved_fixtures = saved_people_requests = saved_batches = 0
+        checkpoint_number = 1
+        checkpoint_started = source.now() if publish_checkpoint is not None else None
+        need_admission = True
         if fixture_batch_charge is not None:
             report["fixture_batch"] = {"charge": fixture_batch_charge, "requests": 0}
         if tail:
             report["requests_by_beijing_day"] = tail_requests
 
             def tail_checkpoint(stamp):
-                reason = tail_budget.check(
-                    stamp, source.request_count, source.quota.describe()["remaining_quota"]
-                )
+                nonlocal need_admission
+                remaining = source.quota.describe()["remaining_quota"]
+                if publish_checkpoint is not None and need_admission:
+                    reason = tail_budget.before_batch(stamp, remaining)
+                    need_admission = False
+                else:
+                    reason = tail_budget.check(
+                        stamp,
+                        source.request_count,
+                        remaining,
+                        poll_queue=publish_checkpoint is None,
+                    )
                 if reason:
                     raise TailPaused(reason)
 
-            source.batch_preflight = tail_checkpoint
+            def before_tail_request(stamp):
+                nonlocal destination
+                tail_checkpoint(stamp)
+                if destination is None:
+                    destination = _select_release(release, source.now())
+                    # Pagination and retries can pass the cutoff while choosing a library.
+                    tail_checkpoint(source.now())
+
+            source.batch_preflight = before_tail_request
         stopped = None
         restored_scoped_snapshot = {}
         saved_observations = {}
@@ -315,7 +360,10 @@ def collect_batch(
 
         def location(path):
             relative = Path(path).relative_to(raw_root).as_posix()
-            return f"release:{tag}/stats-raw-{run_id}.zip#{relative}"
+            return f"release:{destination.tag}/stats-raw-{asset_run_id()}.zip#{relative}"
+
+        def asset_run_id():
+            return run_id if publish_checkpoint is None else f"{run_id}-cp-{checkpoint_number:03d}"
 
         def stop(item, exc):
             nonlocal stopped
@@ -399,7 +447,10 @@ def collect_batch(
             path, metadata = None, {}
             try:
                 if tail and bundled is None:
-                    tail_checkpoint(source.now())
+                    if endpoint in DETAILS:
+                        tail_checkpoint(source.now())
+                    else:
+                        before_tail_request(source.now())
                 if endpoint == "fd":
                     fd = fd_factory(store=RawStore(raw_root))
                     try:
@@ -575,6 +626,13 @@ def collect_batch(
                             else {}
                         ),
                     )
+                    if (
+                        tail
+                        and fixture_batch_charge is None
+                        and endpoint in DETAILS
+                        and parsed["outcome"] == "ok"
+                    ):
+                        completed_single_fixtures.add(item["fixture_id"])
                     if entry and entry.get("circuit_opened"):
                         write_audit(
                             state / "audit/stats_ingest_audit.csv",
@@ -760,11 +818,13 @@ def collect_batch(
                     groups.append((fixture_id, available))
                 if len(groups) == MAX_FIXTURES:
                     fetch_fixture_batch(groups)
+                    save_completed()
                     if stopped:
                         return
                     groups.clear()
             if groups:
                 fetch_fixture_batch(groups)
+                save_completed()
 
         def fixture_work_left(item, context):
             if not context or item.get("missed") or unsupported(item, cursor, context):
@@ -787,7 +847,7 @@ def collect_batch(
             )
 
         def collect_tail_people():
-            nonlocal stopped
+            nonlocal stopped, people_in_progress
             if any(
                 item["phase"] == "history"
                 and season_group((item, context)) == "current"
@@ -808,6 +868,7 @@ def collect_batch(
                         )
                         report["people_stop"] = "restore_rows"
                         return False
+                people_in_progress = True
                 collect_people(
                     staged,
                     source,
@@ -816,11 +877,14 @@ def collect_batch(
                     report,
                     checkpoint=tail_checkpoint,
                     requests_by_day=tail_requests,
+                    save_completed=save_completed if publish_checkpoint is not None else None,
                 )
             except TailPaused as exc:
                 stopped = report["tail_stop"] = str(exc)
             except (StatsStopped, QuotaExceeded) as exc:
                 stop({"provider": "apif", "endpoint": "all"}, exc)
+            finally:
+                people_in_progress = False
             counts = report.get("people", {})
             report["inserted"] += counts.get("inserted", 0)
             report["rejected_rows"] += counts.get("rejected", 0)
@@ -855,6 +919,7 @@ def collect_batch(
                 else:
                     for item, context in group:
                         handle(item, context)
+                        save_completed()
                         if stopped:
                             return
                         if region == "current" and fixture_work_left(item, context):
@@ -899,6 +964,195 @@ def collect_batch(
             if "daily_statistics" in report:
                 injury_requests = daily_injuries["requests"] if daily_injuries is not None else 0
                 report["daily_statistics"]["requests"] = report["requests"] - injury_requests
+
+        def save_archive(*, final):
+            nonlocal destination, stage, current_archive
+            nonlocal checkpoint_number, checkpoint_started, need_admission
+            nonlocal saved_requests, saved_fixtures, saved_people_requests, saved_batches
+            started_at = monotonic()
+            report["requests"] = source.request_count
+            if fixture_batch_charge is not None:
+                batch_requests = report["fixture_batch"]
+                batch_requests["quota_units"] = fixture_batch_charge * batch_requests["requests"]
+            if tail and fixture_batch_charge is not None:
+                report["fixtures_by_beijing_day"] = day_fixture_counts
+            update_daily_report()
+            report["remaining_quota"] = source.quota.describe()["remaining_quota"]
+            if tail:
+                report["observed_utc"] = source.now().isoformat()
+            if phase is not None or fixture_batch_charge is not None:
+                from zucai.stats_progress import progress
+
+                report["stats_progress"] = progress(
+                    staged,
+                    selection,
+                    cursor,
+                    source.now(),
+                    batch_order=fixture_batch_charge is not None,
+                    saved=previously_collected,
+                )
+            if not daily and any(row["outcome"] == "error" for row in cursor["records"].values()):
+                report["status"] = "partial"
+                if not report.get("reason_codes"):
+                    add_issue(report, "all", "all", "COLLECTION_FAILED")
+            summary = coverage(cursor, now)
+            if fixture_batch_charge is not None:
+                summary["fixture_progress"] = report["stats_progress"]
+            from zucai.stats_availability import annotate_coverage
+
+            annotate_coverage(summary, staged)
+            save_json(cursor_path, cursor)
+            save_json(state / "stats_coverage.json", summary)
+            prior_path = state / "stats_rows_manifest.json"
+            previous = json.loads(prior_path.read_bytes()) if prior_path.exists() else None
+            identity_changed = report["identity"]["merged_teams"] and checkpoint_number == 1
+            if previous and identity_changed:
+                previous["identity_redirects"] = [
+                    *previous.get("identity_redirects", []),
+                    *report["identity"]["identity_redirects"],
+                ]
+            # Archive failure here leaves all database/audit/cursor edits in this temp dir.
+            requests = source.request_count - saved_requests
+            people_total = report.get("people", {}).get("requests", 0)
+            people_requests = people_total - saved_people_requests
+            match_or_fd = (
+                requests > people_requests
+                or report["downloaded_files"]
+                or report.get("reused_files", 0)
+                or report["context_updates"]
+                or identity_changed
+            )
+            needs_release = requests or match_or_fd or restored_scoped_snapshot or previous is None
+            if needs_release:
+                if destination is None:
+                    destination = _select_release(release, source.now())
+                stage = "archive_upload"
+                tag = destination.tag
+                raw_archives = []
+                if raw_root.exists():
+                    raw = publish_raw(
+                        raw_root, assets, release=release, tag=tag, run_id=asset_run_id()
+                    )
+                    if raw is not None:
+                        raw_archives.append(raw)
+                if match_or_fd or restored_scoped_snapshot or previous is None:
+                    publish_rows(
+                        staged,
+                        assets,
+                        release=release,
+                        tag=tag,
+                        run_id=asset_run_id(),
+                        previous=previous,
+                        raw_archives=raw_archives if match_or_fd else (),
+                        shard_cache=shard_cache,
+                    )
+                if people_requests:
+                    publish_people_rows(
+                        staged,
+                        assets,
+                        release=release,
+                        tag=tag,
+                        run_id=asset_run_id(),
+                        raw_archives=raw_archives,
+                        shard_cache=shard_cache,
+                    )
+            if destination is not None and (needs_release or publish_checkpoint is None):
+                report.update(release_tag=destination.tag, release_usage=destination.usage())
+            if quota_path.exists():
+                shutil.copyfile(quota_path, state / quota_path.name)
+            snapshot = {key: value for key, value in report.items() if key != "coverage"}
+            if people_in_progress:
+                people = report.get("people", {})
+                snapshot["inserted"] += people.get("inserted", 0)
+                snapshot["rejected_rows"] += people.get("rejected", 0)
+            fixtures = (
+                sum(day_fixture_counts.values())
+                if fixture_batch_charge is not None
+                else len(completed_single_fixtures)
+            )
+            if publish_checkpoint is not None:
+                snapshot.update(
+                    checkpoints_committed=saved_batches + int(requests > 0),
+                    saved_requests=source.request_count,
+                    saved_fixtures=fixtures,
+                )
+            collection = _batch_collection(original, snapshot, fd_only=fd_only)
+            stage = "archive_validation"
+            with TemporaryDirectory(prefix="stats-publish-", dir=root) as temporary:
+                files = Path(temporary)
+                feed = files / "feed"
+                meta = export_feeds(
+                    staged,
+                    feed,
+                    date.fromisoformat(original["through_beijing"]),
+                    run_id,
+                    collection=collection,
+                    status_collection=daily_collection(collection) if daily else None,
+                )
+                _copy_evidence(raw_root, database.parent / "raw")
+                _copy_evidence(assets, database.parent / "stats_assets")
+                if publish_checkpoint is not None:
+                    changed_bytes = (feed / MANIFEST).stat().st_size + sum(
+                        (feed / key).stat().st_size
+                        for key, sha in meta["files"].items()
+                        if current_archive["files"].get(key) != sha
+                    )
+                if final:
+                    _adopt(
+                        database, staged, archive, feed, meta, current_archive, files / "backups"
+                    )
+                else:
+                    _adopt_files(
+                        _feed_updates(archive, feed, meta, current_archive), files / "backups"
+                    )
+            if publish_checkpoint is not None:
+                receipt = {
+                    "checkpoint": checkpoint_number,
+                    "requests": requests,
+                    "fixtures": fixtures - saved_fixtures,
+                    "changed_bytes": changed_bytes,
+                    "started_at": started_at,
+                    "final": final,
+                }
+                stage = "archive_upload"
+                publish_checkpoint(archive, receipt)
+                saved_requests, saved_fixtures = source.request_count, fixtures
+                saved_people_requests = people_total
+                saved_batches += int(requests > 0)
+                report.update(
+                    checkpoints_committed=saved_batches,
+                    saved_requests=saved_requests,
+                    saved_fixtures=saved_fixtures,
+                )
+                current_archive = meta
+                if not final:
+                    if raw_root.exists():
+                        shutil.rmtree(raw_root)
+                    shutil.rmtree(assets)
+                    assets.mkdir()
+                    source.pages.clear()
+                    checkpoint_number += 1
+                    checkpoint_started = source.now()
+                    need_admission = True
+                    destination = None
+                    restored_scoped_snapshot.clear()
+            report["coverage"] = summary
+            stage = "collection"
+
+        def save_completed(flush=None):
+            if (
+                publish_checkpoint is None
+                or stopped
+                or source.request_count == saved_requests
+                or (
+                    source.request_count - saved_requests < stats_tail.CHECKPOINT_REQUESTS
+                    and source.now() - checkpoint_started < stats_tail.CHECKPOINT_INTERVAL
+                )
+            ):
+                return
+            if flush is not None:
+                flush()
+            save_archive(final=False)
 
         try:
             if daily_injuries is not None:
@@ -1023,117 +1277,15 @@ def collect_batch(
                         add_issue(report, item["provider"], item["endpoint"], injury_stop)
                         break
                     handle(item, context)
+                    save_completed()
                     if tail and stopped:
                         break
             if injuries_waiting:
                 collect_injuries(injuries)
             if not daily:
                 collect_injuries(injury_units(selection))
-            report["requests"] = source.request_count
-            if fixture_batch_charge is not None:
-                batch_requests = report["fixture_batch"]
-                batch_requests["quota_units"] = fixture_batch_charge * batch_requests["requests"]
-            if tail and fixture_batch_charge is not None:
-                report["fixtures_by_beijing_day"] = day_fixture_counts
-            update_daily_report()
-            report["remaining_quota"] = source.quota.describe()["remaining_quota"]
-            if tail:
-                report["observed_utc"] = source.now().isoformat()
-            if phase is not None or fixture_batch_charge is not None:
-                from zucai.stats_progress import progress
-
-                report["stats_progress"] = progress(
-                    staged,
-                    selection,
-                    cursor,
-                    source.now(),
-                    batch_order=fixture_batch_charge is not None,
-                    saved=previously_collected,
-                )
+            save_archive(final=True)
             source.session.close()
-            if not daily and any(row["outcome"] == "error" for row in cursor["records"].values()):
-                report["status"] = "partial"
-                if not report.get("reason_codes"):
-                    add_issue(report, "all", "all", "COLLECTION_FAILED")
-            summary = coverage(cursor, now)
-            if fixture_batch_charge is not None:
-                summary["fixture_progress"] = report["stats_progress"]
-            from zucai.stats_availability import annotate_coverage
-
-            annotate_coverage(summary, staged)
-            save_json(cursor_path, cursor)
-            save_json(state / "stats_coverage.json", summary)
-            prior_path = state / "stats_rows_manifest.json"
-            previous = json.loads(prior_path.read_bytes()) if prior_path.exists() else None
-            if previous and report["identity"]["merged_teams"]:
-                previous["identity_redirects"] = [
-                    *previous.get("identity_redirects", []),
-                    *report["identity"]["identity_redirects"],
-                ]
-            # Archive failure here leaves all database/audit/cursor edits in this temp dir.
-            if (
-                source.request_count
-                or report["downloaded_files"]
-                or report.get("reused_files", 0)
-                or report["context_updates"]
-                or report["identity"]["merged_teams"]
-                or restored_scoped_snapshot
-                or previous is None
-            ):
-                stage = "archive_upload"
-                raw_archives = []
-                if raw_root.exists() and any(path.is_file() for path in raw_root.rglob("*")):
-                    raw = publish_raw(raw_root, assets, release=release, tag=tag, run_id=run_id)
-                    if raw is not None:
-                        raw_archives.append(raw)
-                people_requests = report.get("people", {}).get("requests", 0)
-                match_or_fd = (
-                    source.request_count > people_requests
-                    or report["downloaded_files"]
-                    or report.get("reused_files", 0)
-                    or report["context_updates"]
-                    or report["identity"]["merged_teams"]
-                )
-                if match_or_fd or restored_scoped_snapshot or previous is None:
-                    publish_rows(
-                        staged,
-                        assets,
-                        release=release,
-                        tag=tag,
-                        run_id=run_id,
-                        previous=previous,
-                        raw_archives=raw_archives if match_or_fd else (),
-                        shard_cache=shard_cache,
-                    )
-                if people_requests:
-                    publish_people_rows(
-                        staged,
-                        assets,
-                        release=release,
-                        tag=tag,
-                        run_id=run_id,
-                        raw_archives=raw_archives,
-                        shard_cache=shard_cache,
-                    )
-            report["release_usage"] = destination.usage()
-            if quota_path.exists():
-                shutil.copyfile(quota_path, state / quota_path.name)
-            feed = root / "feed"
-            feed.mkdir()
-            collection = _batch_collection(original, report, fd_only=fd_only)
-            stage = "archive_validation"
-            meta = export_feeds(
-                staged,
-                feed,
-                date.fromisoformat(original["through_beijing"]),
-                run_id,
-                collection=collection,
-                status_collection=daily_collection(collection) if daily else None,
-            )
-            _copy_evidence(raw_root, database.parent / "raw")
-            _copy_evidence(assets, database.parent / "stats_assets")
-            _adopt(database, staged, archive, feed, meta, original, root / "backups")
-            report["coverage"] = summary
             write_daily_summary(report)
             return report
         except Exception as exc:
@@ -1141,6 +1293,11 @@ def collect_batch(
             # Name the kind of failure in the run log. Only the class name: the text of a
             # request error can carry a signed download address.
             LOG.warning("技术归档失败，错误类型：%s", type(exc).__name__)
+            if isinstance(exc, _ReleaseSelectionError):
+                stage = "archive_upload"
+                error = str(exc)
+            else:
+                error = "技术归档失败，该批数据库/游标未提交：" + failure_reason(exc)
             if (
                 stage == "archive_upload"
                 and isinstance(exc, ValueError)
@@ -1157,13 +1314,22 @@ def collect_batch(
                 inserted=0,
                 linked_existing=0,
                 archive_failed=True,
-                release_usage=destination.usage(),
-                errors=["技术归档失败，该批数据库/游标未提交：" + failure_reason(exc)],
+                errors=[error],
             )
+            if destination is not None:
+                report.update(release_tag=destination.tag, release_usage=destination.usage())
             if tail:
                 report.update(tail_stop="archive_failed", observed_utc=source.now().isoformat())
             report.pop("stats_progress", None)
             update_daily_report(failure=code)
-            _quota_only(database, archive, original, report, fd_only=fd_only)
+            if publish_checkpoint is None:
+                _quota_only(database, archive, original, report, fd_only=fd_only)
+            else:
+                # The remote ref may already have moved despite a lost push response.
+                report.update(
+                    checkpoints_committed=saved_batches,
+                    saved_requests=saved_requests,
+                    saved_fixtures=saved_fixtures,
+                )
             write_daily_summary(report)
             return report

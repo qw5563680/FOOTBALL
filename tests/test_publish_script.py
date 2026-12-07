@@ -210,13 +210,17 @@ def test_exhausted_fetch_keeps_bundle_recoverable_after_checkout_removed(publica
         assert (run / path).read_bytes() == raw
 
 
-def test_push_succeeded_but_response_lost_does_not_publish_twice(publication):
+@pytest.mark.parametrize("checkpoint", [False, True])
+def test_push_succeeded_but_response_lost_does_not_publish_twice(publication, checkpoint):
     remote, _, _, summary, env = publication
     before = git(remote, "rev-parse", "data/football-feeds")
     env["TEST_PUSH_ACK_LOST"] = "1"
+    if checkpoint:
+        env.update(PUBLISH_EXPECTED_BASE=before, STATS_TAIL_CHECKPOINT="1")
     result = execute(publication)
     assert result.returncode == 0, result.stderr
     assert git(remote, "rev-parse", "data/football-feeds^") == before
     assert (remote / "test-push-attempts").read_text().strip() == "1"
     assert Path(env["TEST_SLEEP_LOG"]).read_text().splitlines() == ["30"]
-    assert "推送 2/3 成功" in summary.read_text()
+    expected = "远端已包含本次补采检查点" if checkpoint else "推送 2/3 成功"
+    assert expected in summary.read_text()
