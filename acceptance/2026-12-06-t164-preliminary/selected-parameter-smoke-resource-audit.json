@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "audited_at_utc": "2026-12-06T14:35:55.201780+00:00",
+  "scope": "Real already-frozen selected configuration applied to existing constructed training fixture; not either genuine daily batch",
+  "functional_smoke_passed": true,
+  "pytest_result": "1 passed in3.69s",
+  "functional_test_elapsed_seconds": 3.69,
+  "total_elapsed_seconds": 12.449771700998099,
+  "source_selection_pointer_legacy_params_unchanged": true,
+  "resource_guard": {
+    "intended_aggregate_limit_mib": 250,
+    "intended_seconds_limit": 120,
+    "recorded_lifetime_max_child_rss_kib": 276192,
+    "recorded_lifetime_max_child_rss_mib": 269.71875,
+    "reported_sampled_aggregate_rss_kib": 12656,
+    "sampled_aggregate_is_trustworthy": false,
+    "child_peak_exceeded_250_mib": true,
+    "aggregate_250_mib_limit_proven": false,
+    "seconds_limit_met": true,
+    "cause": "The runtime does not expose /proc/<pid>/task/<pid>/children. The supervisor catches that OSError and incorrectly treats it as an empty descendant list, so aggregate sampling reported only the supervisor. Namespace mismatch is not established: the independent parent/child probe shows matching Pid/NSpid values. RUSAGE_CHILDREN remains valid and shows the lifetime child peak; no per-stage peak was retained.",
+    "pid_namespace_observation_in_separate_bounded_stdlib_process": {
+      "os_getpid": 110877,
+      "proc_self_link": "110877",
+      "proc_self_NSpid": "110877",
+      "interpretation": "No namespace mismatch observed; this earlier hypothesis was not the cause established by the follow-up probe."
+    },
+    "requirement_status": "Operational overlap precaution set by coordinator; not a project acceptance threshold. Functional result retained; no rerun authorized.",
+    "independent_proc_children_probe": {
+      "parent": {
+        "Pid": "111026",
+        "PPid": "111023",
+        "NSpid": "111026",
+        "VmRSS": "10376 kB"
+      },
+      "parent_proc_self_link": "111026",
+      "child": {
+        "Pid": "111027",
+        "PPid": "111026",
+        "NSpid": "111027",
+        "VmRSS": "6324 kB"
+      },
+      "children_file_exists": false,
+      "method": "one bounded stdlib child sleeping0.3s; no tests/model/network"
+    }
+  },
+  "original_summary_preserved_sha256": "60ccae1e4490ac13f2177edc80e9108b671077e5b74054c45c1ae4705d21e2c5",
+  "original_log_sha256": "18b8c905978e3c81c1d8565e2610da31598d80aef66cc171e49fbbd1381df207",
+  "selection_sha256": "7ba625d1bd5ffbb7774818feab5844370c4e2c8d30806d2a8d9e5cef6bfefd01",
+  "parameter_sha256": "7b2f0a4daf9dd62f4b5a15ef15a31984db1c42b6ecb564892550f05da3b1f29b",
+  "primary": "t164-b",
+  "source_sha256": "b16c41d19ee035e1452d1b5002e02ebaddae9961c11ddc49d7202b615a424f2e",
+  "first_preflight_gate": {
+    "path": "selected-smoke-23757e0d/summary.json",
+    "model_started": false,
+    "reason": "Harness assumed UTC midnight; corrected to immutable production window constants and independently matched byte-locked T157 selection. Selection/parameters unchanged."
+  },
+  "two_real_daily_batches_executed": false,
+  "new_model_job_after_wait_instruction": false,
+  "reruns_after_resource_audit": 0
+}
