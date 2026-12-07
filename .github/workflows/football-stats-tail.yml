@@ -1,9 +1,20 @@
 name: Football technical data tail
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Football technical data tail / source {0} / attempt {1}', inputs.source_run_id, inputs.source_run_attempt) || '' }}
 on:
   workflow_run:
     workflows: [Football cloud feeds]
     branches: [main]
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: '已由 GitHub Actions 启动的整条日报链运行号'
+        type: string
+        required: true
+      source_run_attempt:
+        description: '该日报链的运行尝试次数'
+        type: string
+        required: true
 
 permissions:
   actions: read
@@ -11,11 +22,15 @@ permissions:
 
 jobs:
   admission:
-    if: ${{ github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch') }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && github.ref_name == 'main' && github.ref_type == 'branch') || (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')) }}
+    concurrency:
+      group: ${{ github.event_name == 'workflow_dispatch' && format('football-stats-tail-admission-{0}-{1}', inputs.source_run_id, inputs.source_run_attempt) || format('football-stats-tail-admission-legacy-{0}', github.run_id) }}
+      queue: max
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     outputs:
       allowed: ${{ steps.admission.outputs.allowed }}
+      tail_attempt: ${{ steps.accepted_admission.outputs.tail_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,10 +41,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: PYTHONPATH=src python3 -m zucai.stats_tail admit
+      - name: Record accepted tail admission
+        id: accepted_admission
+        if: ${{ github.event_name == 'workflow_dispatch' && steps.admission.outputs.allowed == 'true' }}
+        run: |
+          printf '补采已放行。\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'tail_attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   collect:
     needs: admission
-    if: ${{ needs.admission.outputs.allowed == 'true' }}
+    if: ${{ needs.admission.outputs.allowed == 'true' && (github.event_name != 'workflow_dispatch' || needs.admission.outputs.tail_attempt == format('{0}', github.run_attempt)) }}
     concurrency:
       group: write-football-feed-data
       queue: max

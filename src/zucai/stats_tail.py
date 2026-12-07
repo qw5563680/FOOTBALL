@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import time
 from datetime import UTC, datetime, timedelta
@@ -12,6 +13,10 @@ from zucai.watchdog import GATE_RUN_TITLE, SLOTS, GitHub, _manual_daily
 
 QUEUE_STATES = ("queued", "pending", "requested", "waiting")
 WORKFLOWS = ("football-feeds.yml", "football-stats-tail.yml")
+BOT = "github-actions[bot]"
+ADMISSION_MARKER = "Record accepted tail admission"
+DISPATCH_WAIT = 600
+POLL_INTERVAL = 15
 CHECKPOINT_REQUESTS = 50
 CHECKPOINT_INTERVAL = timedelta(minutes=15)
 STOP_LABELS = {
@@ -153,24 +158,141 @@ def actions_client():
     return GitHub(repository, token)
 
 
+def _dispatch_source(client, inputs, repository, *, monotonic, sleep):
+    run_id, attempt = (inputs.get(key) for key in ("source_run_id", "source_run_attempt"))
+    if not all(
+        isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,19}", value)
+        for value in (run_id, attempt)
+    ):
+        return None, "来源运行号或尝试次数无效", 0
+
+    polls = 0
+    try:
+        workflow_id = client.request(client.workflow)["id"]
+        path = f"{client.root}/runs/{run_id}/attempts/{attempt}"
+        deadline = monotonic() + DISPATCH_WAIT
+        while True:
+            polls += 1
+            run = client.request(path)
+            if (
+                run["id"] != int(run_id)
+                or run["run_attempt"] != int(attempt)
+                or run["workflow_id"] != workflow_id
+                or run["repository"]["full_name"] != repository
+                or run["head_repository"]["full_name"] != repository
+                or run["head_branch"] != "main"
+                or run["event"] != "workflow_dispatch"
+                or run["actor"]["login"] != BOT
+            ):
+                return None, "来源不是本仓库 main 上由自带钥匙启动的每日工作流", polls
+            remaining = deadline - monotonic()
+            if run["status"] == "completed" and remaining >= 0:
+                return run, None, polls
+            if remaining < POLL_INTERVAL:
+                if remaining > 0:
+                    sleep(remaining)
+                return None, "等待满 10 分钟，来源运行仍未结束", polls
+            sleep(POLL_INTERVAL)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, "无法核实来源运行或指定尝试", polls
+
+
+def _already_admitted(client, source):
+    title = (
+        f"Football technical data tail / source {source['id']} / attempt {source['run_attempt']}"
+    )
+    created = datetime.fromisoformat(source["created_at"])
+    if created.tzinfo is None:
+        raise ValueError("来源运行创建时间有缺失")
+    tails = client.listing(
+        f"{client.root}/workflows/football-stats-tail.yml/runs",
+        "workflow_runs",
+        branch="main",
+        event="workflow_dispatch",
+        created=f">={created.astimezone(UTC).isoformat()}",
+    )
+    for run in tails:
+        if run["display_title"] != title:
+            continue
+        # Include every attempt of a tail run. Its rerun must not repeat an accepted admission.
+        jobs = client.listing(f"{client.root}/runs/{int(run['id'])}/jobs", "jobs", filter="all")
+        for job in jobs:
+            if job["name"] != "admission":
+                continue
+            marker = next(
+                (step for step in (job.get("steps") or []) if step["name"] == ADMISSION_MARKER),
+                {},
+            ).get("conclusion")
+            if marker == "success":
+                return True
+            if job.get("conclusion") == "success" and marker != "skipped":
+                raise ValueError("已完成的补采放行记录缺少明确的放行标记")
+    return False
+
+
+def admit(client, event_name, event, repository, run_id, *, clock, monotonic, sleep):
+    """Apply the same daily and queue checks after verifying either handoff route."""
+    polls = 0
+    if event_name == "workflow_dispatch":
+        source, reason, polls = _dispatch_source(
+            client, event["inputs"], repository, monotonic=monotonic, sleep=sleep
+        )
+        if reason is not None:
+            return False, reason, polls
+    elif event_name == "workflow_run":
+        source = event["workflow_run"]
+        if source["head_repository"]["full_name"] != repository:
+            return False, "来源运行不属于本仓库", polls
+        if source["actor"]["login"] == BOT:
+            return False, "自带钥匙启动的每日链由手动入口接续", polls
+    else:
+        return False, "补采只能由整条每日链结束后触发", polls
+
+    try:
+        now = clock()
+        deadline = next_daily(now) - timedelta(minutes=20)
+        if now >= deadline:
+            return False, "距下一班不超过 20 分钟", polls
+        if not daily_source(client, {"workflow_run": source}):
+            return False, "来源不是已跑过日报的整条每日链", polls
+        if event_name == "workflow_dispatch" and _already_admitted(client, source):
+            return False, "这一次来源尝试已放行过补采", polls
+        if queue_waiting(client, run_id):
+            return False, STOP_LABELS["queued"], polls
+        if clock() >= deadline:
+            return False, "距下一班不超过 20 分钟", polls
+    except (OSError, ValueError, KeyError, TypeError):
+        return False, "无法核实每日链或排队状态，未安排补采", polls
+    return True, "已核实整条每日链完成，允许补采", polls
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("admit",))
     parser.parse_args()
-    allowed = False
+    allowed, polls = False, 0
+    event_name = os.environ.get("GITHUB_EVENT_NAME")
     try:
-        if os.environ.get("GITHUB_EVENT_NAME") != "workflow_run":
-            raise ValueError("补采只能由整条每日链结束后触发")
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
-        client = actions_client()
-        now = datetime.now(UTC)
-        allowed = (
-            next_daily(now) - now > timedelta(minutes=20)
-            and daily_source(client, event)
-            and not queue_waiting(client, int(os.environ["GITHUB_RUN_ID"]))
+        allowed, reason, polls = admit(
+            actions_client(),
+            event_name,
+            event,
+            os.environ["GITHUB_REPOSITORY"],
+            int(os.environ["GITHUB_RUN_ID"]),
+            clock=lambda: datetime.now(UTC),
+            monotonic=time.monotonic,
+            sleep=time.sleep,
         )
     except (OSError, ValueError, KeyError, TypeError):
-        print("无法核实每日链或排队状态，未安排补采。")
+        reason = "无法核实每日链或排队状态，未安排补采"
+    detail = f"补采放行检查：{reason}。"
+    if event_name == "workflow_dispatch":
+        detail += f"来源运行状态共查询 {polls} 次。"
+    print(detail)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary).open("a", encoding="utf-8") as stream:
+            stream.write(detail + "\n")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as stream:
         stream.write(f"allowed={str(allowed).lower()}\n")
 
