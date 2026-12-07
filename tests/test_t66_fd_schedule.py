@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 import requests
@@ -344,17 +344,26 @@ def test_restore_discards_success_from_unpublished_failed_export(
     assert fd_due(datetime.fromisoformat("2026-11-02T10:19:00Z"), "late", database.parent / STATE)
 
 
-def test_captured_fd_recovery_after_api_stats_has_no_requests_or_asset_collision(
-    batch, tmp_path, monkeypatch
+@pytest.mark.parametrize("failure", [None, "apif-select", "apif-upload", "fd-select", "fd-upload"])
+def test_daily_apif_and_captured_fd_publish_independent_batches(
+    batch, tmp_path, monkeypatch, failure
 ):
+    from copy import deepcopy
+
+    from test_stats_batch import register, table
     from zucai import cloud_stats
     from zucai.db import get_engine, session_scope
-    from zucai.models import Match
+    from zucai.models import ApifFixtureIndex, Match, Result
     from zucai.sources.base import RawStore
     from zucai.stats_batch import collect_batch
+    from zucai.stats_release import ReleaseHttpError, ReleaseRejectedError
+    from zucai.stats_rows import restore_rows
     from zucai.stats_schedule import plan
 
     database, archive, release, client = batch
+    base = "stats-raw-202611"
+    rollover = base + "-2"
+    apif_run, fd_run = "fd-recovery-3", "fd-recovery-3-fd"
     work = tmp_path / "work"
     work.mkdir()
     database.parent.rename(work / "data")
@@ -363,12 +372,80 @@ def test_captured_fd_recovery_after_api_stats_has_no_requests_or_asset_collision
     archive.rename(tmp_path / "cloud-data")
     archive = tmp_path / "cloud-data"
     fixture_root = ROOT / "data/fixtures"
+    recent_fixture = 991000
+    recent_match = f"jc:t166:{recent_fixture}"
+    kickoff = STATS_NOW - timedelta(hours=4)
     engine = get_engine(database)
     with session_scope(engine) as session:
         session.add(
             Match(**json.loads((fixture_root / "t31/store.json").read_bytes())["matches"][0])
         )
+        sample = session.get(ApifFixtureIndex, "102")
+        session.add(
+            Match(
+                match_id=recent_match,
+                source="jc",
+                league="英超",
+                status="finished",
+                home_team_id=sample.home_team_id,
+                away_team_id=sample.away_team_id,
+                kickoff_utc=kickoff,
+            )
+        )
+        session.flush()
+        session.add(Result(match_id=recent_match, home_goals=1, away_goals=0))
+        evidence = deepcopy(sample.evidence)
+        evidence["fixture"]["fixture"].update(
+            id=recent_fixture,
+            date=kickoff.isoformat(),
+            timestamp=int(kickoff.timestamp()),
+            status={"short": "FT"},
+        )
+        evidence["fixture"]["league"] = {"id": 39, "season": 2026}
+        values = {field.name: getattr(sample, field.name) for field in sample.__table__.columns}
+        session.add(
+            ApifFixtureIndex(
+                **dict(
+                    values,
+                    match_id=recent_match,
+                    provider_fixture_id=str(recent_fixture),
+                    provider_league_id=39,
+                    league="英超",
+                    season=2026,
+                    kickoff_utc=kickoff,
+                    evidence=evidence,
+                )
+            )
+        )
     engine.dispose()
+    export_feeds(database, archive, STATS_NOW.date(), "before-daily-stats")
+
+    month = release.root / base
+    month.mkdir(parents=True)
+    for index in range(700):
+        (month / f"retained-{index}").touch()
+    selection_calls, upload_calls = [], []
+    select, upload = release.select_monthly_release, release.upload
+
+    def select_batch(tag):
+        selection_calls.append(tag)
+        if (failure, len(selection_calls)) in {("apif-select", 1), ("fd-select", 2)}:
+            raise ReleaseHttpError(403, "offline release listing denied")
+        return select(tag)
+
+    def upload_asset(tag, path):
+        upload_calls.append((tag, path.name))
+        rejected_run = {"apif-upload": apif_run, "fd-upload": fd_run}.get(failure)
+        if rejected_run and path.name == f"SHA256SUMS-raw-{rejected_run}":
+            raise ReleaseRejectedError(422, "offline Release asset rejected")
+        return upload(tag, path)
+
+    monkeypatch.setattr(release, "select_monthly_release", select_batch)
+    monkeypatch.setattr(release, "upload", upload_asset)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.setenv("GITHUB_RUN_ID", "fd-recovery")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "3")
     raw = RawStore(database.parent / "raw").save(
         "football-data-co-uk",
         "E0-2425",
@@ -378,33 +455,71 @@ def test_captured_fd_recovery_after_api_stats_has_no_requests_or_asset_collision
         url="https://www.football-data.co.uk/mmz4281/2425/E0.csv",
         status_code=200,
     )
-    raw_before = raw.read_bytes()
-    metadata_before = raw.with_suffix(".csv.meta.json").read_bytes()
-    export_feeds(database, archive, STATS_NOW.date(), "before-late-stats")
-    injury = json.loads((fixture_root / "t38/injuries.json").read_bytes())
-    injury["parameters"]["season"] = "2026"
-    kickoff = json.loads((fixture_root / "t38/archive.json").read_bytes())["match"]["kickoff_utc"]
-    for row in injury["response"]:
-        row["league"]["season"] = 2026
-        row["fixture"]["date"] = kickoff
-    with responses.RequestsMock() as http:
-        http.get("https://v3.football.api-sports.io/injuries?league=39&season=2026", json=injury)
-        earlier = collect_batch(
-            database,
-            archive,
-            plan("39", "2026", "injuries", STATS_NOW),
-            release=release,
-            run_id="fd-recovery-3",
-            now=STATS_NOW,
-            daily=True,
-            client_factory=client,
-        )
-    assert earlier["status"] == "complete" and earlier["inserted"] == 4
-    assert earlier["requests"] == 1
-    prior_checksum = release.root / "stats-raw-202611/SHA256SUMS-fd-recovery-3"
-    checksum_before = prior_checksum.read_bytes()
+    initial_database = database.read_bytes()
+    initial_manifest = (archive / "feed_manifest.json").read_bytes()
     quota = database.parent / "state/api_football_quota.json"
     quota_before = quota.read_bytes()
+    raw_before = raw.read_bytes()
+    metadata_before = raw.with_suffix(".csv.meta.json").read_bytes()
+    injury = json.loads((fixture_root / "t38/injuries.json").read_bytes())
+    injury["parameters"]["season"] = "2026"
+    injury_kickoff = json.loads((fixture_root / "t38/archive.json").read_bytes())["match"][
+        "kickoff_utc"
+    ]
+    for row in injury["response"]:
+        row["league"]["season"] = 2026
+        row["fixture"]["date"] = injury_kickoff
+    with responses.RequestsMock() as http:
+        if failure != "apif-select":
+            register(http, recent_fixture)
+            http.get(
+                "https://v3.football.api-sports.io/injuries?league=39&season=2026", json=injury
+            )
+        apif = collect_batch(
+            database,
+            archive,
+            plan("39", "2026", "statistics,injuries", STATS_NOW),
+            release=release,
+            run_id=apif_run,
+            now=STATS_NOW,
+            daily=True,
+            phase="recent",
+            client_factory=client,
+        )
+        assert apif["requests"] == len(http.calls) == (0 if failure == "apif-select" else 2)
+
+    apif_failed = failure in {"apif-select", "apif-upload"}
+    if apif_failed:
+        code = "ARCHIVE_UPLOAD_FAILED" if failure == "apif-select" else "RELEASE_REJECTED"
+        assert apif["archive_failed"] and apif["reason_codes"] == [code]
+        assert apif["inserted"] == 0 and database.read_bytes() == initial_database
+        if failure == "apif-select":
+            assert (archive / "feed_manifest.json").read_bytes() == initial_manifest
+            assert quota.read_bytes() == quota_before
+    else:
+        assert apif["status"] == "complete" and apif["inserted"] == 40
+        assert apif["release_usage"]["tag"] == base and apif["release_usage"]["used"] > 700
+
+    apif_archive = archive_info(archive)
+    apif_manifest = (archive / "feed_manifest.json").read_bytes()
+    apif_db = database.read_bytes()
+    apif_quota = quota.read_bytes()
+    apif_stats = table(database, "match_stats")
+    apif_injuries = table(database, "match_injuries")
+    assert len(apif_stats) == (0 if apif_failed else 36)
+    assert len(apif_injuries) == (0 if apif_failed else 4)
+    assert json.loads(apif_quota)["used"] == (0 if failure == "apif-select" else 2)
+    cursor = database.parent / "state/stats_backfill_cursor.json"
+    apif_cursor = cursor.read_bytes() if cursor.exists() else None
+    apif_checksum = month / f"SHA256SUMS-{apif_run}"
+    apif_checksum_before = apif_checksum.read_bytes() if apif_checksum.exists() else None
+    apif_raw = {
+        path: path.read_bytes()
+        for path in (database.parent / "raw/api-football").rglob("*")
+        if path.is_file()
+    }
+    first_upload_count = len(upload_calls)
+    assert all(tag == base for tag, _ in upload_calls)
 
     class Clock(datetime):
         @classmethod
@@ -414,34 +529,87 @@ def test_captured_fd_recovery_after_api_stats_has_no_requests_or_asset_collision
     monkeypatch.setattr(cloud_stats, "datetime", Clock)
     monkeypatch.setattr(cloud_stats, "ReleaseStore", lambda: release)
     release.session = requests.Session()
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
     monkeypatch.delenv("API_FOOTBALL_KEY")
     monkeypatch.chdir(work)
+    output = tmp_path / "fd-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     argv = captured_fd_argv(tmp_path, work)
+    fd_failed = failure in {"fd-select", "fd-upload"}
     with responses.RequestsMock() as http:
-        assert cloud_stats.main(argv[2:]) == 0
+        assert cloud_stats.main(argv[2:]) == int(fd_failed)
         assert len(http.calls) == 0
-    report = archive_info(archive)["collection"]["stats"]
-    assert report["status"] == "complete", report
-    assert report["requests"] == report["downloaded_files"] == 0
-    assert report["reused_files"] == 1 and report["inserted"] == 16
-    assert quota.read_bytes() == quota_before
-    assert prior_checksum.read_bytes() == checksum_before
+
+    saved = archive_info(archive)
+    assert selection_calls == [base, base]
+    assert quota.read_bytes() == apif_quota
+    assert (archive / "state/api_football_quota.json").read_bytes() == apif_quota
     assert raw.read_bytes() == raw_before
     assert raw.with_suffix(".csv.meta.json").read_bytes() == metadata_before
+    assert all(path.read_bytes() == previous for path, previous in apif_raw.items())
+    if not apif_failed:
+        assert apif_checksum.read_bytes() == apif_checksum_before
+    fd_tag = base if failure == "apif-select" else rollover
+    assert release.selections == (
+        [base] if failure in {"apif-select", "fd-select"} else [base, rollover]
+    )
+    assert all(tag == fd_tag for tag, _ in upload_calls[first_upload_count:])
+
+    if fd_failed:
+        code = "ARCHIVE_UPLOAD_FAILED" if failure == "fd-select" else "RELEASE_REJECTED"
+        assert output.read_text().splitlines() == ["status=partial", f'reason_codes=["{code}"]']
+        assert database.read_bytes() == apif_db
+        assert cursor.read_bytes() == apif_cursor
+        assert (archive / "state/stats_backfill_cursor.json").read_bytes() == apif_cursor
+        assert saved["technical_data"] == apif_archive["technical_data"]
+        assert saved["files"] == apif_archive["files"]
+        if failure == "fd-select":
+            assert (archive / "feed_manifest.json").read_bytes() == apif_manifest
+        else:
+            assert (fd_tag, f"SHA256SUMS-raw-{fd_run}") in upload_calls
+        assert saved["collection"]["stats"]["daily_injuries"] == apif["daily_injuries"]
+        assert saved["collection"]["stats"]["daily_statistics"] == apif["daily_statistics"]
+    else:
+        assert output.read_text().splitlines() == ["status=complete", "reason_codes=[]"]
+        receipt = saved["collection"]["stats"]
+        assert receipt["requests"] == receipt["downloaded_files"] == 0
+        assert receipt["reused_files"] == 1 and receipt["inserted"] == 16
+        assert receipt["release_usage"] == {
+            "tag": fd_tag,
+            "used": len(list((release.root / fd_tag).iterdir())),
+        }
+
+    raw_receipts = {item["name"]: item for item in saved["technical_data"]["raw_archives"]}
+    expected_tags = {}
+    if not apif_failed:
+        expected_tags[f"stats-raw-{apif_run}.zip"] = base
+    if not fd_failed:
+        expected_tags[f"stats-raw-{fd_run}.zip"] = fd_tag
+    assert {name: item["tag"] for name, item in raw_receipts.items()} == expected_tags
+    assert {name: item["checksum_asset"]["tag"] for name, item in raw_receipts.items()} == (
+        expected_tags
+    )
     with sqlite3.connect(database) as db:
-        assert db.execute("SELECT count(*) FROM match_injuries").fetchone() == (4,)
         assert db.execute("SELECT count(*) FROM match_stats WHERE provider='fd'").fetchone() == (
-            16,
+            0 if fd_failed else 16,
         )
-        # The existing T31 fixture is scheduled: reuse must not invent a known result time.
         assert db.execute(
             "SELECT DISTINCT availability_basis,captured_utc,available_utc "
             "FROM match_stats WHERE provider='fd'"
-        ).fetchall() == [("backfilled", "2026-11-04T09:00:10.000000Z", None)]
-    # Published Release references restore the evidence, never prior local raw bytes.
+        ).fetchall() == ([] if fd_failed else [("backfilled", "2026-11-04T09:00:10.000000Z", None)])
+        locations = db.execute(
+            "SELECT DISTINCT raw_location FROM match_stats UNION "
+            "SELECT DISTINCT raw_location FROM match_injuries"
+        ).fetchall()
+    assert {value.removeprefix("release:").split("#", 1)[0] for (value,) in locations} == {
+        f"{tag}/{name}" for name, tag in expected_tags.items()
+    }
+    assert table(database, "match_injuries") == apif_injuries
+
     later = tmp_path / "later"
-    restore_feeds(archive, later / "data/zucai.db")
+    restored = later / "data/zucai.db"
+    restore_feeds(archive, restored)
+    restore_rows(restored, archive, release=release)
+    assert table(restored, "match_stats") == table(database, "match_stats")
+    assert table(restored, "match_injuries") == apif_injuries
     assert not (later / "data/raw/football-data-co-uk").exists()
     assert captured_fd_argv(later, later) == []

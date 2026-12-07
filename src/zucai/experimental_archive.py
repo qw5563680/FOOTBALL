@@ -27,7 +27,13 @@ from zucai.predict.experiments.parallel import (
 )
 from zucai.scoreboard.score import instant
 from zucai.sources.sporttery import BEIJING
-from zucai.stats_release import ReleaseStore, upload_checksums, upload_verified
+from zucai.stats_release import (
+    ReleaseRejectedError,
+    ReleaseStore,
+    upload_checksums,
+    upload_verified,
+    write_release_summary,
+)
 from zucai.stats_rows import restore_rows
 
 LOG = logging.getLogger(__name__)
@@ -166,6 +172,7 @@ def freeze_parallel(
     targets = _targets(batches)
     rating_targets = _rating_targets(batches, run)
     release, receipt, rows, fits, error = None, None, None, [], None
+    selection = None
     with TemporaryDirectory(prefix="zucai-experiments-") as temporary:
         root = Path(temporary)
         try:
@@ -217,7 +224,8 @@ def freeze_parallel(
         try:
             if error is None:
                 release = release or release_factory()
-                tag = "experiments-" + instant(generated).astimezone(BEIJING).strftime("%Y%m")
+                month = instant(generated).astimezone(BEIJING).strftime("%Y%m")
+                selection = release.select_monthly_release(f"experiments-{month}")
                 # Keep the explicit daily freeze in forecasts; the complete fit/feature
                 # archive goes to Release, never experiments/ on the data branch.
                 contents = {f"{day}/experimental.json": raw_json(doc) for day, doc in docs.items()}
@@ -229,14 +237,17 @@ def freeze_parallel(
                         info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
                         info.compress_type = zipfile.ZIP_DEFLATED
                         output.writestr(info, raw)
-                asset = upload_verified(release, tag, bundle)
+                asset = upload_verified(release, selection.tag, bundle)
                 checksums = upload_checksums(
-                    release, tag, root, run["run_id"] + "-" + identity[:16], [asset]
+                    release, selection.tag, root, run["run_id"] + "-" + identity[:16], [asset]
                 )
                 receipt = dict(asset=asset, checksum_asset=checksums)
         except Exception as exc:
             LOG.exception("实验 Release 上传失败；正式预测已保留")
-            error = "experiment_archive_failed:" + type(exc).__name__
+            reason = (
+                "release_rejected" if isinstance(exc, ReleaseRejectedError) else type(exc).__name__
+            )
+            error = "experiment_archive_failed:" + reason
             for doc in docs.values():
                 for row in doc["predictions"]:
                     if row.get("fallback_reason") in OLD_MODEL_REASONS:
@@ -252,6 +263,8 @@ def freeze_parallel(
         finally:
             if release is not None and hasattr(release, "session"):
                 release.session.close()
+        if selection is not None:
+            write_release_summary(selection.usage())
         # Publication time is separate from immutable bytes inside the Release.
         # Consumers exclude late publication from prospective scoring/coverage.
         return attach_experiments(Path(archive), docs, run["run_id"], release=receipt, clock=clock)

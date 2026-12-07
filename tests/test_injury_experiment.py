@@ -3,6 +3,7 @@
 import json
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -658,27 +659,39 @@ def test_read_only_command_archives_null_evidence_and_all_fits_precede_market(
     assert command.sha256(database) == before
 
 
+@pytest.mark.parametrize("rejected", [False, True])
 def test_release_zip_upload_and_checksum_receipts_are_verified(
-    injury_database, tmp_path, monkeypatch
+    injury_database, tmp_path, monkeypatch, rejected
 ):
     from zucai import stats_release
     from zucai.predict.experiments import injury_command as command
 
     database, _ = injury_database
     uploads = []
+    selections = []
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
 
     class FixtureRelease:
         def __init__(self, repository):
             assert repository == "fixture/repository"
 
+        def select_monthly_release(self, base_tag):
+            selections.append(base_tag)
+            tag = base_tag + "-2"
+            return SimpleNamespace(
+                tag=tag, usage=lambda: {"tag": tag, "used": len(uploads) - int(rejected)}
+            )
+
         def upload(self, tag, path):
             uploads.append((tag, Path(path).name))
+            if rejected and Path(path).name.startswith("SHA256SUMS"):
+                raise stats_release.ReleaseRejectedError(422, "offline rejection")
             return stats_release.descriptor(tag, path)
 
     monkeypatch.setattr(stats_release, "ReleaseStore", FixtureRelease)
-    result = command.run(
-        database,
-        tmp_path / "published",
+    output = tmp_path / "published"
+    arguments = dict(
         source_commit="fixture",
         code_commit="fixture",
         leagues=["英超"],
@@ -687,10 +700,24 @@ def test_release_zip_upload_and_checksum_receipts_are_verified(
         release="experiments-202611",
         run_id="fixture-release",
     )
+    if rejected:
+        with pytest.raises(stats_release.ReleaseRejectedError):
+            command.run(database, output, **arguments)
+    else:
+        result = command.run(database, output, **arguments)
+    assert selections == ["experiments-202611"]
     assert uploads == [
-        ("experiments-202611", "t38-injuries-fixture-release.zip"),
-        ("experiments-202611", "SHA256SUMS-fixture-release"),
+        ("experiments-202611-2", "t38-injuries-fixture-release.zip"),
+        ("experiments-202611-2", "SHA256SUMS-fixture-release"),
     ]
+    manifest = json.loads((output / "evidence/input_manifest.json").read_text())
+    assert manifest["release_tag"] == "experiments-202611-2"
+    assert "releases/tag/experiments-202611-2" in (output / "README.md").read_text()
+    assert f"`experiments-202611-2` 已用 {2 - int(rejected)} / 1000" in summary.read_text()
+    if rejected:
+        assert not (output / "publication.json").exists()
+        assert (output / "t38-injuries-fixture-release.zip").is_file()
+        return
     assert result["publication"]["asset"]["sha256"] == result["archive_sha256"]
     assert result["publication"]["checksum_asset"]["sha256"]
     assert (tmp_path / "published/publication.json").exists()
@@ -844,10 +871,15 @@ def test_corrupt_release_checksum_receipt_cannot_claim_verified_publish(
     from zucai.predict.experiments import injury_command as command
 
     database, _ = injury_database
+    summary = tmp_path / "corrupt-checksum-summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
 
     class CorruptChecksumRelease:
         def __init__(self, repository):
             pass
+
+        def select_monthly_release(self, tag):
+            return SimpleNamespace(tag=tag, usage=lambda: {"tag": tag, "used": 1})
 
         def upload(self, tag, path):
             receipt = stats_release.descriptor(tag, path)
@@ -871,3 +903,4 @@ def test_corrupt_release_checksum_receipt_cannot_claim_verified_publish(
         )
     assert not (output / "publication.json").exists()
     assert (output / "t38-injuries-bad-receipt.zip").is_file()
+    assert "`experiments-202611` 已用 1 / 1000" in summary.read_text()

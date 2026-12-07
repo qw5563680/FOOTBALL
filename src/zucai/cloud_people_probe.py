@@ -23,7 +23,13 @@ from zucai.sources.base import RawStore, _atomic_write
 from zucai.sources.fd_audit import append_unique
 from zucai.stats_client import PEOPLE_ENDPOINTS, PEOPLE_PROBE_LIMIT, StatsClient, StatsStopped
 from zucai.stats_probe import _fields
-from zucai.stats_release import ReleaseStore, publish_raw, validate_name
+from zucai.stats_release import (
+    ReleaseRejectedError,
+    ReleaseStore,
+    publish_raw,
+    validate_name,
+    write_release_summary,
+)
 
 LEAGUES = ("英超", "西甲", "意甲", "德甲", "德乙", "英甲", "日职", "中超")
 NATIONAL = ("欧国联", "国际友谊赛")
@@ -387,14 +393,18 @@ def _billing(report, first, last, first_quota, last_quota):
     }
 
 
+def _probe_report():
+    return dict(
+        status="complete", probes=[], requests=0, status_requests=0, billing={}, stopped_reason=""
+    )
+
+
 def collect_people_probe(database, run_id, *, now=None):
     require_probe_actions()
     validate_name(run_id)
     root = Path(database).parent
     audit = root / AUDIT_FILE
-    report = dict(
-        status="complete", probes=[], requests=0, status_requests=0, billing={}, stopped_reason=""
-    )
+    report = _probe_report()
     clock = None if now is None else lambda: now
     samples = sample_teams(database, now or datetime.now(UTC))
     categories_by_team = defaultdict(list)
@@ -480,11 +490,16 @@ def write_summary(report):
             reason = report["stopped_reason"].replace("\n", " ").replace("\r", " ")
             out.write(f"- 停止原因：{reason}\n")
         if report.get("archive_error"):
-            out.write(f"- Release 存档未完成：{report['archive_error']}。原件保存在运行附件。\n")
+            recovery = (
+                "原件保存在运行附件。" if any(row["raw_path"] for row in report["probes"]) else ""
+            )
+            out.write(f"- Release 存档未完成：{report['archive_error']}。{recovery}\n")
         for row in report["probes"]:
             if row["outcome"] == "skipped":
                 out.write(f"- {row['category']}：取不到。\n")
         out.write(f"\n审计 `{AUDIT_FILE}`，Release 清单 `{ASSET_FILE}`。\n")
+    if "release_usage" in report:
+        write_release_summary(report["release_usage"])
 
 
 def archive_people_probe(archive, target, run_id):
@@ -506,33 +521,48 @@ def archive_people_probe(archive, target, run_id):
             if any(row["run_id"] == run_id for row in csv.DictReader(stream, strict=True)):
                 raise ValueError("people probe 运行编号已有审计，须使用新运行编号")
     restore_feeds(archive, target)
-    report = collect_people_probe(target, run_id)
     root = target.parent
     raw = root / "raw"
-    if raw.exists() and any(raw.rglob("*.json")):
+    release = None
+    try:
         try:
             release = ReleaseStore()
+            selection = release.select_monthly_release(f"stats-raw-{datetime.now(UTC):%Y%m}")
+        except (GitHubRateLimited, OSError, RuntimeError, ValueError) as exc:
+            report = dict(_probe_report(), status="partial", archive_error=failure_reason(exc))
+            write_summary(report)
+            return report
+        report = collect_people_probe(target, run_id)
+        if raw.exists() and any(raw.rglob("*.json")):
             try:
                 asset = publish_raw(
-                    raw,
-                    root / "stats_assets",
-                    release=release,
-                    tag=f"stats-raw-{datetime.now(UTC):%Y%m}",
-                    run_id=run_id,
+                    raw, root / "stats_assets", release=release, tag=selection.tag, run_id=run_id
                 )
-            finally:
-                release.session.close()
-        except (GitHubRateLimited, OSError, ValueError) as exc:
-            report.update(status="partial", archive_error=failure_reason(exc))
-        else:
-            check = asset["checksum_asset"]
-            receipt = dict(
-                run_id=run_id,
-                **{name: asset[name] for name in ("tag", "name", "sha256", "size")},
-                checksums_name=check["name"],
-                checksums_sha256=check["sha256"],
-            )
-            append_unique(root / ASSET_FILE, ASSET_FIELDS, [receipt], lambda row: (row["run_id"],))
+            except ReleaseRejectedError:
+                report.update(
+                    status="partial",
+                    archive_error="release_rejected",
+                    release_usage=selection.usage(),
+                )
+                write_summary(report)
+                return report
+            except (GitHubRateLimited, OSError, ValueError) as exc:
+                report.update(status="partial", archive_error=failure_reason(exc))
+            else:
+                check = asset["checksum_asset"]
+                receipt = dict(
+                    run_id=run_id,
+                    **{name: asset[name] for name in ("tag", "name", "sha256", "size")},
+                    checksums_name=check["name"],
+                    checksums_sha256=check["sha256"],
+                )
+                append_unique(
+                    root / ASSET_FILE, ASSET_FIELDS, [receipt], lambda row: (row["run_id"],)
+                )
+        report["release_usage"] = selection.usage()
+    finally:
+        if release is not None:
+            release.session.close()
     paths, previous = {}, {}
     for key in (AUDIT_FILE, ASSET_FILE, QUOTA_FILE):
         if not (root / key).is_file():

@@ -469,3 +469,166 @@ def test_a_download_cut_off_half_way_starts_again(tmp_path, monkeypatch):
     store = ReleaseStore("owner/repo", "t")
     assert store.download("stats-raw-202611", "rows.zst", tmp_path / "r").read_bytes() == b"payload"
     assert waits == [RETRY_WAITS[0]]
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "stats-raw-202612",
+        "stats-raw-202612-2",
+        "experiments-202612-12",
+        "experiments-202612-99",
+    ],
+)
+def test_validate_monthly_release_tags(tag):
+    from zucai.stats_release import validate_tag
+
+    validate_tag(tag)
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "stats-raw-202612-0",
+        "stats-raw-202612-1",
+        "stats-raw-202612-02",
+        "stats-raw-202612-100",
+        "stats-raw-202613",
+    ],
+)
+def test_reject_invalid_monthly_release_tags(tag):
+    from zucai.stats_release import validate_tag
+
+    with pytest.raises(ValueError, match="Release tag"):
+        validate_tag(tag)
+
+
+MONTH = "stats-raw-202612"
+RELEASES = "https://api.github.com/repos/owner/repo/releases"
+UPLOADS = "https://uploads.github.com/repos/owner/repo/releases"
+
+
+def _monthly_inventory(tag, release_id, *counts):
+    upload = f"{UPLOADS}/{release_id}/assets"
+    responses.get(
+        f"{RELEASES}/tags/{tag}",
+        json={"id": release_id, "upload_url": upload + "{?name,label}"},
+    )
+    for count in counts:
+        for page in range(1, count // 100 + 2):
+            start = (page - 1) * 100
+            responses.get(
+                f"{RELEASES}/{release_id}/assets",
+                match=[responses.matchers.query_param_matcher({"per_page": 100, "page": page})],
+                json=[
+                    {"name": f"archive-{i}", "id": i + 1}
+                    for i in range(start, min(count, start + 100))
+                ],
+            )
+    return upload
+
+
+@pytest.mark.parametrize(
+    ("counts", "chosen"),
+    [
+        ((700,), MONTH),
+        ((701, 119), MONTH + "-2"),
+        ((808, 711), MONTH + "-3"),
+        ((), MONTH),
+    ],
+)
+@responses.activate
+def test_select_first_monthly_release_with_300_free_slots(counts, chosen, tmp_path, monkeypatch):
+    from zucai.stats_release import ReleaseStore
+
+    usage_file = tmp_path / "quota.jsonl"
+    monkeypatch.setenv("ZUCAI_GITHUB_USAGE_FILE", str(usage_file))
+    for number, count in enumerate(counts, 1):
+        tag = MONTH if number == 1 else f"{MONTH}-{number}"
+        _monthly_inventory(tag, number, count)
+    if not counts or counts[-1] > 700:
+        next_id = len(counts) + 1
+        uses = 0
+        responses.get(f"{RELEASES}/tags/{chosen}", status=404)
+        responses.post(
+            RELEASES,
+            match=[responses.matchers.json_params_matcher({"tag_name": chosen, "name": chosen})],
+            json={"id": next_id, "upload_url": f"{UPLOADS}/{next_id}/assets"},
+        )
+        responses.get(f"{RELEASES}/{next_id}/assets", json=[])
+    else:
+        uses = counts[-1]
+    store = ReleaseStore("owner/repo", "mock-token")
+    selection = store.select_monthly_release(MONTH)
+    assert selection.tag == chosen
+    assert selection.usage() == {"tag": chosen, "used": uses}
+    assert len(usage_file.read_text().splitlines()) == len(responses.calls)
+    assert sum(c.request.method == "POST" for c in responses.calls) == (uses == 0)
+    listed = [c.request.url for c in responses.calls if "/assets?" in c.request.url]
+    expected_pages = sum(count // 100 + 1 for count in counts) + (uses == 0)
+    assert len(listed) == expected_pages
+
+
+@responses.activate
+def test_upload_counts_distinct_successes_and_selects_again_only_for_next_batch(tmp_path):
+    from zucai.stats_release import ReleaseRejectedError, ReleaseStore
+
+    upload = _monthly_inventory(MONTH, 1, 699, 701)
+    _monthly_inventory(MONTH + "-2", 2, 5)
+    path = tmp_path / "new-shard.zst"
+    path.write_bytes(b"row")
+    asset = {"name": path.name, "size": 3, "digest": "sha256:" + hashlib.sha256(b"row").hexdigest()}
+    responses.post(upload, json=asset, status=201)
+    responses.post(upload, json={"message": "asset rejected"}, status=422)
+    store = ReleaseStore("owner/repo", "mock-token")
+    selection = store.select_monthly_release(MONTH)
+    assert selection.usage() == {"tag": MONTH, "used": 699}
+    assert store.upload(selection.tag, path) == store.upload(selection.tag, path)
+    assert selection.usage() == {"tag": MONTH, "used": 700}
+
+    path = tmp_path / "manifest"
+    path.write_text("more data")
+    with pytest.raises(ReleaseRejectedError, match="HTTP 422"):
+        store.upload(selection.tag, path)
+    assert selection.usage() == {"tag": MONTH, "used": 700}
+    assert all(f"/{MONTH}-2" not in c.request.url for c in responses.calls)
+    assert sum(c.request.method == "POST" for c in responses.calls) == 2
+
+    following = store.select_monthly_release(MONTH)
+    assert following.usage() == {"tag": MONTH + "-2", "used": 5}
+
+
+@responses.activate
+def test_terminal_upload_rate_limit_is_a_release_rejection(tmp_path):
+    from zucai.stats_release import ReleaseRejectedError, ReleaseStore
+
+    upload = _monthly_inventory(MONTH, 1, 0)
+    responses.post(upload, json={"message": "rate limited"}, status=429)
+    path = tmp_path / "rows.zst"
+    path.write_bytes(b"row")
+    release = ReleaseStore("owner/repo", "mock-token")
+    with pytest.raises(ReleaseRejectedError, match="HTTP 429"):
+        release.upload(MONTH, path)
+
+
+def test_monthly_release_selection_stops_at_99(monkeypatch):
+    from zucai.stats_release import ReleaseStore
+
+    store = ReleaseStore("owner/repo", "mock-token")
+    examined = []
+    full = dict.fromkeys(str(i) for i in range(701))
+
+    def release(tag, *, create):
+        assert create
+        examined.append(tag)
+        return {"id": len(examined)}
+
+    def assets(_release, *, refresh):
+        assert refresh
+        return full
+
+    monkeypatch.setattr(store, "_release", release)
+    monkeypatch.setattr(store, "_assets", assets)
+    with pytest.raises(RuntimeError, match="99.*300"):
+        store.select_monthly_release(MONTH)
+    assert examined == [MONTH, *(f"{MONTH}-{n}" for n in range(2, 100))]

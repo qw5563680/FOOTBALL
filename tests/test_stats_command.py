@@ -1,15 +1,22 @@
 """CLI paths are offline by default; even index-only acquisition requires Actions."""
 
 import json
+from datetime import date
 from pathlib import Path
 
 import pytest
 
+from test_stats_rows import FIXTURE as ROW_FIXTURE
+from test_stats_rows import LocalRelease, rows, seed
 from zucai.cli import build_parser, main
+from zucai.cloud_feeds import export_feeds, restore_feeds
+from zucai.db import get_engine, session_scope
+from zucai.models import Match, MatchStat
 from zucai.sources.api_football import LEAGUES, ApiFootball
 from zucai.sources.football_data import read_json
 from zucai.stats_command import fetch_index
 from zucai.stats_link import INDEX_REQUEST_LEAGUES
+from zucai.stats_rows import publish_rows
 
 
 def test_stats_cli_exposes_offline_replays():
@@ -60,6 +67,63 @@ def test_stats_cli_exposes_offline_replays():
         )
         == 2
     )
+
+
+def test_restore_cli_uses_each_shards_recorded_release_tag(tmp_path, monkeypatch):
+    source = tmp_path / "source" / "feeds.db"
+    source.parent.mkdir()
+    seed(source)
+    release, assets = LocalRelease(tmp_path / "release"), tmp_path / "assets"
+    first_tag, next_tag = "stats-raw-202612", "stats-raw-202612-2"
+    fixture = json.loads(ROW_FIXTURE.read_bytes())
+    match_id = "fd:D1:20241001:home:away"
+    stat = dict(fixture["stat"], match_id=match_id, provider_fixture_id=match_id)
+    engine = get_engine(source)
+    try:
+        with session_scope(engine) as session:
+            session.add(Match(**dict(fixture["matches"][0], match_id=match_id, league="德甲")))
+            session.flush()
+            session.add(MatchStat(**stat))
+        previous = publish_rows(source, assets, release=release, tag=first_tag, run_id="first")
+        with session_scope(engine) as session:
+            session.add(
+                MatchStat(**dict(stat, version=2, raw_sha256="b" * 64, value=4, raw_value=4))
+            )
+    finally:
+        engine.dispose()
+    block = publish_rows(source, assets, release=release, tag=next_tag, run_id="next")
+    older = {shard["league"]: shard for shard in previous["row_shards"]}
+    current = {shard["league"]: shard for shard in block["row_shards"]}
+    assert current["英超"] == older["英超"]
+    assert current["德甲"]["tag"] == next_tag
+    assert current["德甲"]["sha256"] != older["德甲"]["sha256"]
+    assert block["checksum_asset"]["tag"] == next_tag
+    assert {path.name for path in (release.root / next_tag).iterdir()} == {
+        current["德甲"]["name"],
+        block["checksum_asset"]["name"],
+    }
+    checksum = release.root / next_tag / block["checksum_asset"]["name"]
+    assert set(checksum.read_text().splitlines()) == {
+        f"{shard['sha256']}  {shard['name']}" for shard in current.values()
+    }
+    archive = tmp_path / "archive"
+    export_feeds(source, archive, date(2026, 12, 7), "rollover")
+    monkeypatch.setattr("zucai.stats_release.ReleaseStore", lambda _repository: release)
+
+    restored = tmp_path / "restored" / "feeds.db"
+    restore_feeds(archive, restored)
+    command = ["stats", "restore-rows", "--db", str(restored), "--archive", str(archive)]
+    release.downloads.clear()
+    assert main([*command, "--release", next_tag]) == 0
+    assert [tag for tag, _ in release.downloads] == [next_tag]
+    assert rows(restored) == rows(source)[1:]
+
+    release.downloads.clear()
+    assert main(command) == 0
+    assert set(release.downloads) == {
+        (shard["tag"], shard["name"]) for shard in block["row_shards"]
+    }
+    assert rows(restored) == rows(source)
 
 
 def test_index_fetch_blocked_locally_before_client_creation(tmp_path, monkeypatch):

@@ -2,30 +2,48 @@
 
 import hashlib
 import json
+import logging
 import os
 import re
 import time
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import quote, urlparse
 
 import requests
 
-from zucai.github_api import GitHubApi
+from zucai.github_api import GitHubApi, GitHubRateLimited
 from zucai.sources.base import _atomic_write
 
-TAG = r"(?:stats-raw|experiments)-[0-9]{4}(?:0[1-9]|1[0-2])"
+MONTH_TAG = r"(?:stats-raw|experiments)-[0-9]{4}(?:0[1-9]|1[0-2])"
+TAG = MONTH_TAG + r"(?:-(?:[2-9]|[1-9][0-9]))?"
+RELEASE_ASSET_LIMIT = 1000
+MIN_RELEASE_HEADROOM = 300
+MAX_RELEASE_NUMBER = 99
 # Waits (seconds) before repeating a call that failed at connection level (reset, timeout).
 # The separate GitHub rate handler repeats only an explicit rejection.
 RETRY_WAITS = (2, 5, 10)
 NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
 GITHUB_HOSTS = {"api.github.com", "uploads.github.com"}
+LOG = logging.getLogger(__name__)
 
 
 def validate_tag(tag):
     if not isinstance(tag, str) or not re.fullmatch(TAG, tag):
-        raise ValueError("Release tag 必须为 stats-raw-YYYYMM 或 experiments-YYYYMM")
+        raise ValueError("Release tag 须为 stats-raw-YYYYMM 或 experiments-YYYYMM，可接 -2 至 -99")
+
+
+def write_release_summary(usage):
+    if usage is not None and (summary := os.environ.get("GITHUB_STEP_SUMMARY")):
+        try:
+            with Path(summary).open("a", encoding="utf-8") as output:
+                output.write(
+                    f"\n附件库：`{usage['tag']}` 已用 {usage['used']} / {RELEASE_ASSET_LIMIT}。\n"
+                )
+        except OSError:
+            LOG.warning("Release 附件用量摘要写入失败")
 
 
 def validate_name(name):
@@ -74,6 +92,25 @@ class ReleaseHttpError(requests.HTTPError):
         excerpt = body[:200].replace("\r", "\\r").replace("\n", "\\n")
         self.summary = f"Release HTTP {status_code}: {excerpt}"
         super().__init__(self.summary)
+
+
+class ReleaseRejectedError(ReleaseHttpError):
+    """GitHub refused an actual upload with a terminal HTTP 4xx response."""
+
+
+@dataclass(frozen=True)
+class ReleaseSelection:
+    """A single publishing batch's tag and its latest verified asset inventory."""
+
+    tag: str
+    _store: "ReleaseStore"
+    _release_id: int
+    _opening_assets: dict
+
+    def usage(self):
+        # Reconciliation after an interrupted transfer may replace the cached inventory.
+        current = self._store._asset_index.get(self._release_id, self._opening_assets)
+        return {"tag": self.tag, "used": len(current)}
 
 
 class _UploadInterrupted(Exception):
@@ -143,10 +180,12 @@ class ReleaseStore:
                     raise type(exc)("Release 网络请求失败") from None
                 time.sleep(wait)
 
-    def _raise_for_status(self, response, *, redact_body=False):
-        if 400 <= response.status_code < 600:
+    def _raise_for_status(self, response, *, redact_body=False, upload=False):
+        status = response.status_code
+        if 400 <= status < 600:
             body = "[REDACTED]" if redact_body else response.text
-            raise ReleaseHttpError(response.status_code, body, token=self.token)
+            error = ReleaseRejectedError if upload and status < 500 else ReleaseHttpError
+            raise error(status, body, token=self.token)
 
     def _release(self, tag, *, create=False):
         validate_tag(tag)
@@ -164,9 +203,24 @@ class ReleaseStore:
         self._releases[tag] = release
         return release
 
-    def _assets(self, release):
+    def select_monthly_release(self, base_tag: str) -> ReleaseSelection:
+        """Select once before publishing, counting every asset through the GitHub API."""
+        if not isinstance(base_tag, str) or not re.fullmatch(MONTH_TAG, base_tag):
+            raise ValueError("Release 选库需要不带序号的月度库名")
+        for number in range(1, MAX_RELEASE_NUMBER + 1):
+            tag = base_tag if number == 1 else f"{base_tag}-{number}"
+            release = self._release(tag, create=True)
+            assets = self._assets(release, refresh=True)
+            if RELEASE_ASSET_LIMIT - len(assets) >= MIN_RELEASE_HEADROOM:
+                return ReleaseSelection(tag, self, int(release["id"]), assets)
+        raise RuntimeError(
+            f"Release 选库失败：{base_tag} 的 {MAX_RELEASE_NUMBER} 个库"
+            f"均不足 {MIN_RELEASE_HEADROOM} 个名额"
+        )
+
+    def _assets(self, release, *, refresh=False):
         release_id = int(release["id"])
-        if release_id in self._asset_index:
+        if not refresh and release_id in self._asset_index:
             return self._asset_index[release_id]
         assets, page = {}, 1
         while True:
@@ -271,10 +325,14 @@ class ReleaseStore:
                     headers={"Content-Type": "application/octet-stream"},
                     before_retry=lambda: stream.seek(0),
                 )
+            except GitHubRateLimited as exc:
+                if exc.status is None:
+                    raise
+                raise ReleaseRejectedError(exc.status, str(exc), token=self.token) from None
             except requests.RequestException as exc:
                 self._asset_index.pop(int(release["id"]), None)
                 raise _UploadInterrupted from exc
-        self._raise_for_status(response)
+        self._raise_for_status(response, upload=True)
         asset = response.json()
         if asset.get("name") != want["name"] or asset.get("size") != want["size"]:
             raise ValueError("Release 上传大小或文件名不符")

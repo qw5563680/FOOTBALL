@@ -6,6 +6,7 @@ import sqlite3
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -263,8 +264,9 @@ def test_duplicate_team_across_categories_uses_one_endpoint_observation(db, acti
     assert {row["match_id"] for row in shared} == {"apif:9,apif:10"}
 
 
+@pytest.mark.parametrize("failure", [None, "selection", "rejected"])
 def test_manual_cli_publishes_only_audit_quota_and_checked_release_receipt(
-    db, actions, monkeypatch
+    db, actions, monkeypatch, failure
 ):
     import sys
     from hashlib import sha256
@@ -273,7 +275,7 @@ def test_manual_cli_publishes_only_audit_quota_and_checked_release_receipt(
 
     from zucai.cloud_feeds import archive_info, export_feeds, main, restore_feeds
     from zucai.cloud_people_probe import ASSET_FILE, AUDIT_FILE, QUOTA_FILE
-    from zucai.stats_release import descriptor
+    from zucai.stats_release import ReleaseRejectedError, descriptor
 
     with sqlite3.connect(db) as con:
         con.execute("DELETE FROM apif_fixture_index")  # Other test exercises the index witness.
@@ -302,30 +304,69 @@ def test_manual_cli_publishes_only_audit_quota_and_checked_release_receipt(
         ],
     )
     uploads = {}
+    upload_tags = []
     release = Mock()
 
+    def select(base):
+        assert not http.calls
+        if failure == "selection":
+            raise RuntimeError("offline inventory failure")
+        tag = base + "-2"
+        return SimpleNamespace(tag=tag, usage=lambda: {"tag": tag, "used": len(uploads)})
+
+    release.select_monthly_release.side_effect = select
+    summary = work / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+
     def upload(tag, path):
+        upload_tags.append(tag)
+        if failure == "rejected" and path.name.startswith("SHA256SUMS"):
+            raise ReleaseRejectedError(422, "offline rejection")
         uploads[path.name] = path.read_bytes()
         return descriptor(tag, path)
 
     release.upload.side_effect = upload
     monkeypatch.setattr("zucai.cloud_people_probe.ReleaseStore", lambda: release)
     with responses.RequestsMock() as http:
-        register_status(http, 10)
-        end = register_people(http, range(102, 113))
-        register_status(http, end + 1)
+        if failure != "selection":
+            register_status(http, 10)
+            end = register_people(http, range(102, 113))
+            register_status(http, end + 1)
         main()
-        assert len(http.calls) == 35
+        assert len(http.calls) == (0 if failure == "selection" else 35)
+    release.select_monthly_release.assert_called_once()
+    assert release.session.close.called
     updated = archive_info(archive)
+    if failure == "selection":
+        assert updated == first
+        assert all((archive / key).read_bytes() == value for key, value in maintained.items())
+        assert not upload_tags
+        assert "RuntimeError" in summary.read_text()
+        assert "offline inventory failure" not in summary.read_text()
+        assert "原件保存在运行附件" not in summary.read_text()
+        return
+    (base_tag,), _ = release.select_monthly_release.call_args
+    tag = base_tag + "-2"
+    assert upload_tags == [tag, tag]
+    assert f"`{tag}` 已用 {len(uploads)} / 1000" in summary.read_text()
+    if failure == "rejected":
+        assert updated == first
+        assert all((archive / key).read_bytes() == value for key, value in maintained.items())
+        assert not (archive / ASSET_FILE).exists()
+        assert (work / "data" / AUDIT_FILE).is_file()
+        assert (work / "data" / QUOTA_FILE).is_file()
+        assert "release_rejected" in summary.read_text()
+        assert "原件保存在运行附件" in summary.read_text()
+        return
     assert set(updated["files"]) - set(maintained) == {AUDIT_FILE, ASSET_FILE, QUOTA_FILE}
     assert {k: v for k, v in updated.items() if k != "files"} == {
         k: v for k, v in first.items() if k != "files"
     }
     assert all((archive / key).read_bytes() == value for key, value in maintained.items())
     assert not (archive / "raw").exists()
-    assert release.session.close.called
     with (archive / ASSET_FILE).open(newline="", encoding="utf-8") as stream:
         (asset,) = csv.DictReader(stream)
+    assert asset["tag"] == tag
     assert asset["sha256"] == sha256(uploads[asset["name"]]).hexdigest()
     assert asset["checksums_sha256"] == sha256(uploads[asset["checksums_name"]]).hexdigest()
     with (archive / AUDIT_FILE).open(newline="", encoding="utf-8") as stream:
