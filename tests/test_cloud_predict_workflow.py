@@ -470,9 +470,10 @@ def test_optional_shell_keeps_production_and_confirms_only_published_evidence(
         dedent(f"""\
         #!/bin/bash
         set -eu
-            if [[ "$1" == -I && "$4" == */archive_originals.py ]]; then
-                exec {quote(sys.executable)} "$@"
-            fi
+        if [[ "$1" == -I && ( "$4" == */archive_originals.py || "$4" == */archive_sizes.py ) ]]
+        then
+            exec {quote(sys.executable)} "$@"
+        fi
         if [[ "$2" == zucai.formal_model ]]; then
             # This fixture has no prior model; match the real --previous CLI contract.
             if [[ "${{7:-}}" != --previous ]]; then printf 'dixon-coles\\n'; fi

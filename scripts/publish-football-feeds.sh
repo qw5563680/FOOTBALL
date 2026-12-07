@@ -2,10 +2,27 @@
 # Run from the data-branch checkout. Conflicts leave the remote untouched.
 set -euo pipefail
 
-archive_guard="$(cd "$(dirname "${BASH_SOURCE[0]}")/../src/zucai" && pwd -P)/archive_originals.py"
+guard_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../src/zucai" && pwd -P)"
+archive_guard="$guard_dir/archive_originals.py"
 logs=$(mktemp -d)
 trap 'rm -rf -- "$logs"' EXIT
 push_errors="$logs/publish.log"
+
+guard_changed_sizes() {
+  local base=$1 candidate=$2 status=0
+  local output="$logs/sizes.log" shown="$logs/sizes-shown.log"
+  python -I -X utf8 "$guard_dir/archive_sizes.py" --archive . --base "$base" \
+    --candidate "$candidate" > "$output" 2>&1 || status=$?
+  if [[ -s "$output" ]] && ! cmp -s "$output" "$shown"; then
+    cat "$output" >&2
+    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+      printf '\n' >> "$GITHUB_STEP_SUMMARY"
+      cat "$output" >> "$GITHUB_STEP_SUMMARY"
+    fi
+    cp "$output" "$shown"
+  fi
+  return "$status"
+}
 
 guard_archived_originals() {
   local base=$1 candidate=$2 phase=$3 status
@@ -88,6 +105,7 @@ for path in .gitattributes models forecasts forecast_manifest.json scoreboard da
   fi
 done
 if ! git diff --cached --quiet; then
+  guard_changed_sizes HEAD INDEX
   guard_archived_originals HEAD INDEX 暂存区
   git commit -m "Update football feeds from Actions run ${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}${STATS_TAIL_CHECKPOINT:+ (stats checkpoint $STATS_TAIL_CHECKPOINT)}"
 fi
@@ -166,7 +184,9 @@ for attempt in 1 2 3; do
   fi
   # Validate the resulting tree against the freshly fetched data before each push.
   candidate=$(git rev-parse --verify HEAD)
-  guard_archived_originals "$(git rev-parse --verify FETCH_HEAD)" "$candidate" 待推送提交
+  checked_base=$(git rev-parse --verify FETCH_HEAD)
+  guard_changed_sizes "$checked_base" "$candidate"
+  guard_archived_originals "$checked_base" "$candidate" 待推送提交
   if git push origin "$candidate:refs/heads/data/football-feeds" 2>"$push_errors"; then
     cat "$push_errors" >&2
     if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then

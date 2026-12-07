@@ -29,12 +29,14 @@ from zucai.db import get_engine, session_scope
 from zucai.forecast_archive import publish_forecasts
 from zucai.models import ApifFixtureIndex, Match
 from zucai.sources.api_football import API
-from zucai.stats_batch import collect_batch
+from zucai.stats_audit import AUDIT_FIELDS, audit_files
+from zucai.stats_batch import collect_batch, save_json
+from zucai.stats_cursor import cursor_files, load_cursor
 from zucai.stats_people_queue import AUDIT, TeamScope
 from zucai.stats_people_rows import PEOPLE_MANIFEST
 from zucai.stats_release import ReleaseHttpError
 from zucai.stats_rows import restore_rows
-from zucai.stats_schedule import plan
+from zucai.stats_schedule import empty_cursor, plan, record, unit
 from zucai.stats_scope import DETAILS
 from zucai.stats_storage import read_audit
 from zucai.stats_tail import CHECKPOINT_INTERVAL, TailBudget, publish_feed_checkpoint
@@ -129,7 +131,14 @@ def _publish(archive, receipt, *, pause_push=None):
 
 def _assert_snapshot(archive, release, database, fixtures, *, league_overrides=None):
     manifest = archive_info(archive)
-    cursor = json.loads((archive / CURSOR).read_bytes())["records"]
+    cursor_parts = cursor_files(archive / CURSOR)
+    assert cursor_parts and not (archive / CURSOR).exists()
+    for path in (*cursor_parts, *audit_files(archive / AUDIT)):
+        assert (
+            manifest["files"][path.relative_to(archive).as_posix()]
+            == hashlib.sha256(path.read_bytes()).hexdigest()
+        )
+    cursor = load_cursor(archive / CURSOR)["records"]
     for fixture in fixtures:
         league = (league_overrides or {}).get(fixture, 2)
         for endpoint in DETAILS:
@@ -185,13 +194,31 @@ def checkpoint_run(batch, tmp_path, monkeypatch):
     database, archive, release, client = batch
     monkeypatch.setattr("zucai.stats_tail.CHECKPOINT_REQUESTS", 1)
     monkeypatch.setattr("zucai.stats_batch.MAX_FIXTURES", 1)
+    legacy_cursor = empty_cursor()
+    record(legacy_cursor, unit("fd", "E0", 2024, league="英超"), "pending", NOW)
+    save_json(database.parent / CURSOR, legacy_cursor)
+    legacy_audit = database.parent / AUDIT
+    legacy_audit.parent.mkdir(parents=True, exist_ok=True)
+    original_audit = (",".join(AUDIT_FIELDS) + "\n").encode()
+    legacy_audit.write_bytes(original_audit)
+    initial = archive_info(archive)
+    export_feeds(database, archive, NOW.date(), "legacy-seed", collection=initial["collection"])
+    original_cursor = (archive / CURSOR).read_bytes()
     control_db = tmp_path / "control/data/feeds.db"
     shutil.copytree(database.parent, control_db.parent)
     control_archive = tmp_path / "control/archive"
     shutil.copytree(archive, control_archive)
     control = (control_db, control_archive, Release(tmp_path / "control/release"), client)
     remote, base = _seed_remote(tmp_path, archive)
-    return SimpleNamespace(batch=batch, control=control, remote=remote, base=base, path=tmp_path)
+    return SimpleNamespace(
+        batch=batch,
+        control=control,
+        remote=remote,
+        base=base,
+        path=tmp_path,
+        original_cursor=original_cursor,
+        original_audit=original_audit,
+    )
 
 
 def _hold(marker):
@@ -203,7 +230,7 @@ def _hold(marker):
 def _interrupt(run, boundary):
     root = run.path
     ready, calls, errors = (root / name for name in ("ready", "calls.txt", "child-errors.txt"))
-    if boundary == "during-push":
+    if boundary in {"during-first-push", "during-push"}:
         hook = run.remote / "hooks/pre-receive"
         hook.write_text(
             '#!/bin/sh\nif [ -n "$T164_TEST_PAUSE_PUSH" ]; then\n'
@@ -220,10 +247,15 @@ def _interrupt(run, boundary):
 
         def publisher(archive, receipt):
             second = receipt["requests"] > 0 and receipt["checkpoint"] == 2
+            before_migration = receipt["checkpoint"] == 1 and boundary == "during-first-push"
             if second and boundary == "after-upload":
                 _hold(ready)
             _publish(
-                archive, receipt, pause_push=ready if second and boundary == "during-push" else None
+                archive,
+                receipt,
+                pause_push=ready
+                if before_migration or (second and boundary == "during-push")
+                else None,
             )
             if second and boundary == "after-push":
                 _hold(ready)
@@ -253,13 +285,21 @@ def _interrupt(run, boundary):
                 process.kill()
         process.join(10)
     assert process.exitcode == -signal.SIGKILL
-    assert calls.read_text().splitlines() == list(PROVIDER_ORDER)
+    assert calls.read_text().splitlines() == list(
+        PROVIDER_ORDER[:1] if boundary == "during-first-push" else PROVIDER_ORDER
+    )
 
 
 @pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="needs SIGKILL")
 @pytest.mark.parametrize(
     ("boundary", "saved"),
-    [("during-collection", 1), ("after-upload", 1), ("during-push", 1), ("after-push", 2)],
+    [
+        ("during-first-push", 0),
+        ("during-collection", 1),
+        ("after-upload", 1),
+        ("during-push", 1),
+        ("after-push", 2),
+    ],
 )
 def test_killed_collector_leaves_only_complete_checkpoints_and_resumes(
     checkpoint_run, boundary, saved
@@ -285,7 +325,13 @@ def test_killed_collector_leaves_only_complete_checkpoints_and_resumes(
 
     remote = _clone(run.remote, run.path / "fresh")
     visible_db = run.path / "visible/feeds.db"
-    _assert_snapshot(remote, release, visible_db, PROVIDER_ORDER[:saved])
+    assert (remote / AUDIT).read_bytes() == run.original_audit
+    if saved:
+        _assert_snapshot(remote, release, visible_db, PROVIDER_ORDER[:saved])
+    else:
+        assert cursor_files(remote / CURSOR) == (remote / CURSOR,)
+        assert (remote / CURSOR).read_bytes() == run.original_cursor
+        assert audit_files(remote / AUDIT) == (remote / AUDIT,)
 
     resume_db = run.path / "resume/feeds.db"
     restore_feeds(remote, resume_db)
@@ -305,6 +351,21 @@ def test_killed_collector_leaves_only_complete_checkpoints_and_resumes(
     assert _assert_snapshot(final, release, final_db, PROVIDER_ORDER) == _rows_at(
         run.control[0], run.control[2]
     )
+    assert (final / AUDIT).read_bytes() == run.original_audit
+
+    def logical_receipt(row):
+        location = row.get("raw_location", "")
+        return {**row, "raw_location": location.rsplit("?fixture=", 1)[-1]}
+
+    assert [logical_receipt(row) for row in read_audit(final / AUDIT)] == [
+        logical_receipt(row) for row in read_audit(run.control[1] / AUDIT)
+    ]
+    assert {
+        key: logical_receipt(row) for key, row in load_cursor(final / CURSOR)["records"].items()
+    } == {
+        key: logical_receipt(row)
+        for key, row in load_cursor(run.control[1] / CURSOR)["records"].items()
+    }
 
 
 def test_checks_queue_once_per_checkpoint_and_stops_after_publication(checkpoint_run):

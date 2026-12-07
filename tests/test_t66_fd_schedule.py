@@ -22,6 +22,7 @@ from test_stats_batch import batch as batch
 from test_stats_workflow import captured_fd_argv
 from zucai.cloud_apis import collect_apis, fd_due
 from zucai.cloud_feeds import archive_info, digest, export_feeds, restore_feeds
+from zucai.stats_cursor import cursor_files
 
 STATE = "state/fd_collection.json"
 STARTED = "last_successful_run_started_utc"
@@ -509,8 +510,14 @@ def test_daily_apif_and_captured_fd_publish_independent_batches(
     assert len(apif_stats) == (0 if apif_failed else 36)
     assert len(apif_injuries) == (0 if apif_failed else 4)
     assert json.loads(apif_quota)["used"] == (0 if failure == "apif-select" else 2)
-    cursor = database.parent / "state/stats_backfill_cursor.json"
-    apif_cursor = cursor.read_bytes() if cursor.exists() else None
+
+    def cursor_bytes(root):
+        return {
+            path.relative_to(root): path.read_bytes()
+            for path in cursor_files(root / "state/stats_backfill_cursor.json")
+        }
+
+    apif_cursor = cursor_bytes(database.parent)
     apif_checksum = month / f"SHA256SUMS-{apif_run}"
     apif_checksum_before = apif_checksum.read_bytes() if apif_checksum.exists() else None
     apif_raw = {
@@ -558,8 +565,8 @@ def test_daily_apif_and_captured_fd_publish_independent_batches(
         code = "ARCHIVE_UPLOAD_FAILED" if failure == "fd-select" else "RELEASE_REJECTED"
         assert output.read_text().splitlines() == ["status=partial", f'reason_codes=["{code}"]']
         assert database.read_bytes() == apif_db
-        assert cursor.read_bytes() == apif_cursor
-        assert (archive / "state/stats_backfill_cursor.json").read_bytes() == apif_cursor
+        assert apif_cursor and cursor_bytes(database.parent) == apif_cursor
+        assert cursor_bytes(archive) == apif_cursor
         assert saved["technical_data"] == apif_archive["technical_data"]
         assert saved["files"] == apif_archive["files"]
         if failure == "fd-select":

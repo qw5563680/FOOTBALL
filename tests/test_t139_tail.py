@@ -15,6 +15,7 @@ from zucai.cloud_feeds import archive_info, export_feeds
 from zucai.db import get_engine, session_scope
 from zucai.models import ApifFixtureIndex, Match, Result
 from zucai.stats_batch import collect_batch
+from zucai.stats_cursor import load_cursor
 from zucai.stats_schedule import plan
 from zucai.stats_tail import TailBudget
 
@@ -62,7 +63,7 @@ def test_tail_stops_before_request_and_resumes_next_time(batch, expected):
     stopped_meta = archive_info(archive)
     assert stopped_meta["collection"]["jc"] == {"status": "complete"}
     assert stopped_meta["collection"]["stats_tail"]["tail_stop"] == expected
-    assert "state/stats_backfill_cursor.json" in stopped_meta["files"]
+    assert "state/stats_backfill_cursor/meta.json" in stopped_meta["files"]
     quota.write_bytes(original_quota)
     with responses.RequestsMock() as http:
         for fixture in (102, 103):
@@ -70,7 +71,7 @@ def test_tail_stops_before_request_and_resumes_next_time(batch, expected):
         report = _tail(batch, "resume", NOW, TailBudget(NOW, lambda: False))
         assert report["requests"] == 2 and set(_ids(http)) == {"102", "103"}, report
     resumed_meta = archive_info(archive)
-    assert "state/audit/stats_ingest_audit.csv" in resumed_meta["files"]
+    assert "state/audit/stats_ingest_audit/000001.csv" in resumed_meta["files"]
     assert resumed_meta["technical_data"]["counts"]["match_stats"] == 72
 
 
@@ -149,7 +150,7 @@ def test_tail_yields_on_fiftieth_request_and_archives_before_resuming(batch):
         assert first.get("tail_stop") == "queued" and first["requests"] == len(fetched) == 50, first
     meta = archive_info(batch[1])
     assert meta["technical_data"]["counts"]["match_stats"] == 50 * 36
-    cursor = json.loads((batch[1] / "state/stats_backfill_cursor.json").read_bytes())
+    cursor = load_cursor(batch[1] / "state/stats_backfill_cursor.json")
     assert sum(row["outcome"] == "ok" for row in cursor["records"].values()) == 50
     assert any(Path(name).name == "stats-raw-fifty.zip" for name in batch[2].uploads)
     with responses.RequestsMock() as http:

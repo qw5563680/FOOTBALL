@@ -16,6 +16,7 @@ from zucai.models import ApifFixtureIndex, Match
 from zucai.sources import api_football
 from zucai.sources.base import RawStore
 from zucai.stats_batch import collect_batch
+from zucai.stats_cursor import load_cursor, save_cursor
 from zucai.stats_schedule import empty_cursor, plan, record, unit
 
 
@@ -68,7 +69,7 @@ def test_daily_empty_remains_retryable_after_four_attempts_and_capture_is_real(b
         register(http, 103)
         final = collect(batch, "daily-complete", now)
     assert final["requests"] == 1 and final["status"] == "complete"
-    cursor = json.loads((batch[0].parent / "state/stats_backfill_cursor.json").read_bytes())
+    cursor = load_cursor(batch[0].parent / "state/stats_backfill_cursor.json")
     row = next(iter(cursor["records"].values()))
     assert row["attempts"] == 5 and row["outcome"] == "ok"
     assert row["last_attempt_utc"] == now.isoformat()
@@ -166,9 +167,9 @@ def test_daily_incomplete_xg_reopens_legacy_ok_cursor_and_zero_is_valid(batch):
     # An old deployment marked a partial statistics page ok. The next daily
     # collector must inspect the archived missing values and reopen that unit.
     cursor_path = batch[0].parent / "state/stats_backfill_cursor.json"
-    cursor = json.loads(cursor_path.read_bytes())
+    cursor = load_cursor(cursor_path)
     next(iter(cursor["records"].values()))["outcome"] = "ok"
-    cursor_path.write_text(json.dumps(cursor))
+    save_cursor(cursor_path, cursor)
     with responses.RequestsMock() as http:
         register(http, 103)
         second = collect(batch, "xg-recovered", NOW + timedelta(hours=1), league="39")

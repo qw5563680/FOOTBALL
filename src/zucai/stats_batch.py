@@ -7,6 +7,7 @@ import os
 import shutil
 import sqlite3
 from collections import Counter
+from contextlib import ExitStack
 from datetime import UTC, date
 from itertools import groupby
 from pathlib import Path
@@ -15,13 +16,14 @@ from time import monotonic
 
 from zucai import stats_tail
 from zucai.cloud_apis import failure_reason
-from zucai.cloud_feeds import MANIFEST, archive_info, daily_collection, export_feeds
+from zucai.cloud_feeds import MANIFEST, archive_info, daily_collection, digest, export_feeds
 from zucai.fixture_batch import MAX_FIXTURES
 from zucai.sources.apif_quota import QuotaExceeded
 from zucai.sources.apif_stats import instant, parse_endpoint
 from zucai.sources.base import RawStore, _atomic_write
 from zucai.sources.football_data import CONFIG_ROOT, FootballDataCoUk
 from zucai.sources.sporttery import BEIJING
+from zucai.stats_audit import AUDIT_FILE, audit_batch, audit_files
 from zucai.stats_client import (
     DETAILS,
     LineupWindowMissed,
@@ -29,6 +31,7 @@ from zucai.stats_client import (
     StatsStopped,
 )
 from zucai.stats_context import refresh_context
+from zucai.stats_cursor import CURSOR_FILE, cursor_files, save_cursor
 from zucai.stats_failures import add_issue, reason_code
 from zucai.stats_finished_fixtures import (
     already_observed,
@@ -120,17 +123,37 @@ def _copy_evidence(source, target):
 
 def _adopt(database, staged, archive, feed, meta, old, backups):
     updates = {database: staged}
+    staged_cursor = cursor_files(staged.parent / CURSOR_FILE)
+    managed = {*staged_cursor, *audit_files(staged.parent / AUDIT_FILE)}
     for source in (staged.parent / "state").rglob("*"):
         if source.is_file() and not source.name.endswith(".lock"):
-            updates[database.parent / "state" / source.relative_to(staged.parent / "state")] = (
-                source
-            )
+            key = source.relative_to(staged.parent).as_posix()
+            target = database.parent / key
+            if (
+                source in managed
+                and target.is_file()
+                and not target.is_symlink()
+                and meta["files"].get(key) == digest(target)
+            ):
+                continue
+            updates[target] = source
+    cursor_keys = {path.relative_to(staged.parent) for path in staged_cursor}
+    for path in cursor_files(database.parent / CURSOR_FILE):
+        if path.relative_to(database.parent) not in cursor_keys:
+            updates[path] = None
     updates.update(_feed_updates(archive, feed, meta, old))
     _adopt_files(updates, backups)
 
 
 def _feed_updates(archive, feed, meta, old):
-    updates = {archive / key: feed / key for key in [*meta["files"], MANIFEST]}
+    updates = {
+        archive / key: feed / key
+        for key, sha in meta["files"].items()
+        if old["files"].get(key) != sha
+        or not (archive / key).is_file()
+        or (archive / key).is_symlink()
+    }
+    updates[archive / MANIFEST] = feed / MANIFEST
     updates.update({archive / key: None for key in set(old["files"]) - set(meta["files"])})
     return updates
 
@@ -286,7 +309,10 @@ def collect_batch(
             write_daily_summary(report)
             return report
         report["release_tag"] = destination.tag
-    with TemporaryDirectory(prefix="stats-stage-", dir=database.parent.parent) as temp:
+    with (
+        TemporaryDirectory(prefix="stats-stage-", dir=database.parent.parent) as temp,
+        ExitStack() as contexts,
+    ):
         root = Path(temp)
         shard_cache = root / "history-shards"
         staged = root / "data" / database.name
@@ -296,7 +322,8 @@ def collect_batch(
         assets.mkdir()
         state = staged.parent / "state"
         state.mkdir(exist_ok=True)
-        cursor_path = state / "stats_backfill_cursor.json"
+        cursor_path = staged.parent / CURSOR_FILE
+        audit_path = staged.parent / AUDIT_FILE
         cursor = load_cursor(cursor_path)
         source = client_factory(
             store=RawStore(raw_root),
@@ -635,7 +662,7 @@ def collect_batch(
                         completed_single_fixtures.add(item["fixture_id"])
                     if entry and entry.get("circuit_opened"):
                         write_audit(
-                            state / "audit/stats_ingest_audit.csv",
+                            audit_path,
                             [
                                 dict(
                                     endpoint=endpoint,
@@ -1001,7 +1028,9 @@ def collect_batch(
             from zucai.stats_availability import annotate_coverage
 
             annotate_coverage(summary, staged)
-            save_json(cursor_path, cursor)
+            stage = "archive_validation"
+            audit.flush()
+            save_cursor(cursor_path, cursor)
             save_json(state / "stats_coverage.json", summary)
             prior_path = state / "stats_rows_manifest.json"
             previous = json.loads(prior_path.read_bytes()) if prior_path.exists() else None
@@ -1167,6 +1196,7 @@ def collect_batch(
                 )
                 prior_ingested = ingested_injuries()
             stage = "restore_rows"
+            audit = contexts.enter_context(audit_batch(audit_path))
             if original.get("technical_data", {}).get("version") in (2, 3):
                 restore_rows(
                     staged,
@@ -1176,9 +1206,7 @@ def collect_batch(
                     scoped_snapshot=restored_scoped_snapshot,
                 )
             if fixture_batch_charge is not None:
-                saved_observations = saved_endpoint_observations(
-                    state / "audit/stats_ingest_audit.csv", now
-                )
+                saved_observations = saved_endpoint_observations(audit_path, now)
             if xg_leagues:
                 complete_xg = _complete_xg(staged)
                 # Reopen old `ok` statistics before queue ordering, so missing
