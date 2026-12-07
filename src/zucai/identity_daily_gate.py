@@ -1397,7 +1397,7 @@ def _persistence(
             raise ValueError("snapshot differs from actual exported inventory")
         if not snapshot["immutable_sha256"]:
             raise ValueError("immutable artifact inventory missing")
-        from zucai.forecast_archive import verify_forecasts
+        from zucai.identity_gate_evidence_gen import _immutable_inventory
         from zucai.parlay import paper as parlay_paper
         from zucai.scoreboard.command import read_state
         from zucai.scoreboard.sfc import read_settled
@@ -1405,20 +1405,7 @@ def _persistence(
         _, _, summary, _ = read_state(state["folder"])
         read_settled(state["folder"], summary)
         parlay_paper.read_ledger(state["folder"], summary)
-        forecasts = verify_forecasts(state["folder"])
-        expected_immutable = dict(forecasts["files"]) if forecasts else {}
-        for candidate in [
-            state["folder"] / "ledger.jsonl",
-            *(state["folder"] / "data/runs").glob("**/*"),
-            *(state["folder"] / "scoreboard").glob("**/*"),
-            *(state["folder"] / "sfc").glob("**/*"),
-        ]:
-            if candidate.is_file():
-                if candidate.is_symlink() or any(p.is_symlink() for p in candidate.parents):
-                    raise ValueError("immutable inventory contains symlink")
-                expected_immutable[candidate.relative_to(state["folder"]).as_posix()] = sha256(
-                    candidate.read_bytes()
-                ).hexdigest()
+        expected_immutable = _immutable_inventory(state["folder"])
         if snapshot["immutable_sha256"] != expected_immutable:
             raise ValueError("immutable snapshot omits or substitutes actual frozen artifacts")
         for path, digest in snapshot["immutable_sha256"].items():

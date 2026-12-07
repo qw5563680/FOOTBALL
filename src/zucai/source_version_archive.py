@@ -300,22 +300,30 @@ def _validate_document(document, primary, outcomes, day, *, allow_unknown_odds_t
     _validate_targets(document, primary, outcomes)
 
 
-def verify_source_versions(archive, manifest, run, *, allow_unknown_odds_time=False):
-    """Verify candidate content as well as hashes, without deserializing any pickle."""
-    extension = run.get("source_versions")
-    if extension is None:
-        return
-    outcomes = extension["leagues"]
-    params_path = extension["params_path"]
-    if manifest["files"][params_path] != extension["params_sha256"]:
-        raise ValueError("来源候选参数快照 SHA256 与元数据不符")
-    params = _read(_path(archive, params_path))
-    if not isinstance(params.get("leagues"), dict) or set(params["leagues"]) != set(outcomes):
-        raise ValueError("来源候选参数范围与训练结果不符")
-    for league, result in outcomes.items():
-        if _sources(params["leagues"][league]) != _sources(result):
-            raise ValueError("来源候选参数来源与训练结果不符")
-        training = _read(_path(archive, result["training_json_path"]))
+def _source_model_path(archive, run, name, model_directory):
+    if model_directory is None:
+        return _path(Path(archive), name)
+    prefix = f"models/{run['run_id']}/"
+    if not name.startswith(prefix):
+        raise ValueError("来源候选模型路径与运行号不符")
+    return _path(Path(model_directory), name.removeprefix(prefix))
+
+
+def _verify_source_model_contents(archive, manifest, run, model_directory, missing_model_files):
+    extension = run["source_versions"]
+    outcomes, params_path = extension["leagues"], extension["params_path"]
+    if params_path not in missing_model_files:
+        params = _read(_source_model_path(archive, run, params_path, model_directory))
+        if not isinstance(params.get("leagues"), dict) or set(params["leagues"]) != set(outcomes):
+            raise ValueError("来源候选参数范围与训练结果不符")
+        for league, result in outcomes.items():
+            if _sources(params["leagues"][league]) != _sources(result):
+                raise ValueError("来源候选参数来源与训练结果不符")
+    for result in outcomes.values():
+        training_path = result["training_json_path"]
+        if training_path in missing_model_files:
+            continue
+        training = _read(_source_model_path(archive, run, training_path, model_directory))
         if training.get("training_database_sha256") != result["training_database_sha256"]:
             raise ValueError("来源候选训练 JSON 与本次训练库不符")
         for field in (
@@ -339,6 +347,31 @@ def verify_source_versions(archive, manifest, run, *, allow_unknown_odds_time=Fa
                 raise ValueError("来源候选模型元数据 SHA256 或训练 JSON 路径不符")
         elif training.get("status") != "failed" or training.get("reason") != result["reason"]:
             raise ValueError("来源候选失败训练 JSON 必须保留同一失败原因")
+
+
+def verify_source_versions(
+    archive,
+    manifest,
+    run,
+    *,
+    allow_unknown_odds_time=False,
+    model_directory=None,
+    missing_model_files=frozenset(),
+):
+    """Validate candidate reports; full audits also read the retained/restored model JSON."""
+    extension = run.get("source_versions")
+    if extension is None:
+        return
+    outcomes = extension["leagues"]
+    if manifest["files"][extension["params_path"]] != extension["params_sha256"]:
+        raise ValueError("来源候选参数快照 SHA256 与元数据不符")
+    for result in outcomes.values():
+        if (
+            result["status"] == "trained"
+            and manifest["files"][result["model_path"]] != result["sha256"]
+        ):
+            raise ValueError("来源候选模型元数据 SHA256 不符")
+    _verify_source_model_contents(archive, manifest, run, model_directory, missing_model_files)
     for day, forecast in run["forecasts"].items():
         primary = load_batch(
             _path(archive, forecast["path"] + "/forecast.json"),

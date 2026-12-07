@@ -289,6 +289,239 @@ def validate_previous_goal(document, batch, run_id):
     return document
 
 
+def validate_forecast_manifest(manifest):
+    """Validate the complete frozen layout without reading historical model bodies."""
+    try:
+        if manifest["version"] != 1 or manifest["algorithm"] != "sha256":
+            raise ValueError("不支持的预测清单版本")
+        expected = {LATEST}
+        for run_id, run in manifest["runs"].items():
+            expected.update(_run_files(run_id, run))
+        if set(manifest["files"]) != expected:
+            raise ValueError("预测清单文件列表不完整或有额外路径")
+        if any(
+            not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None
+            for value in manifest["files"].values()
+        ):
+            raise ValueError("预测清单 SHA256 无效")
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("预测清单结构不完整") from exc
+    return manifest
+
+
+def _verify_file(root, name, expected):
+    path = _path(Path(root), name)
+    if not path.is_file() or digest(path) != expected:
+        raise ValueError(f"预测归档 SHA256 不符：{name}")
+
+
+def _latest_model_runs(archive, manifest):
+    try:
+        known_models = {}
+        for run in manifest["runs"].values():
+            for league, result in run["leagues"].items():
+                if result["status"] == "trained":
+                    if manifest["files"][result["model_path"]] != result["sha256"]:
+                        raise ValueError("模型元数据 SHA256 不符")
+                    known_models[result["model_path"]] = (league, result)
+        latest = _read(_path(archive, LATEST))
+        runs = set()
+        for league, result in latest["models"].items():
+            if known_models.get(result["model_path"]) != (league, result):
+                raise ValueError("最新模型索引指向未知模型")
+            runs.add(result["model_path"].split("/")[1])
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("最新模型索引结构不完整") from exc
+    return runs
+
+
+def latest_model_runs(archive, manifest):
+    """Check the live latest pointer and its retained run bytes, without reading old models."""
+    from zucai.model_packages import model_file_groups
+
+    archive = Path(archive)
+    validate_forecast_manifest(manifest)
+    _verify_file(archive, LATEST, manifest["files"][LATEST])
+    runs = _latest_model_runs(archive, manifest)
+    groups = model_file_groups(manifest)
+    for run_id in runs:
+        for relative, expected in groups[run_id].items():
+            _verify_file(archive, f"models/{run_id}/{relative}", expected)
+    return runs
+
+
+def _verify_run_content(
+    archive,
+    manifest,
+    run,
+    *,
+    allow_unknown_odds_time=False,
+    require_web_facts_receipts=False,
+    require_goal_pricing_receipts=False,
+    require_dixon_coles_receipts=False,
+    require_previous_goal_receipts=False,
+    model_directory=None,
+    missing_model_files=frozenset(),
+):
+    formal = frozen_formal_model(run)
+    successes = {}
+    for league, result in run["leagues"].items():
+        if result["status"] == "trained":
+            if manifest["files"][result["model_path"]] != result["sha256"]:
+                raise ValueError("模型元数据 SHA256 不符")
+            successes[league] = result["sha256"]
+    for forecast in run["forecasts"].values():
+        batch = load_batch(
+            archive / forecast["path"] / "forecast.json",
+            allow_unknown_odds_time=allow_unknown_odds_time,
+        )
+        if (batch["batch_id"], batch["generated_utc"]) != (
+            forecast["batch_id"],
+            forecast["generated_utc"],
+        ):
+            raise ValueError("预测批次与清单不符")
+        if frozen_formal_model(batch) != formal:
+            raise ValueError("预测批次正式模型与运行清单不符")
+        if formal.name == GOAL_PRICING:
+            path = forecast["goal_pricing_path"]
+            _validate_formal_goal(_read(_path(archive, path)), batch, run)
+            if absence_path := forecast.get("absences_path"):
+                from zucai.absences import validate_apif_document
+
+                validate_apif_document(_read(_path(archive, absence_path)), batch, run["run_id"])
+            if require_goal_pricing_receipts:
+                from zucai.forecast_publication import _require_formal_goal_receipts
+
+                _require_formal_goal_receipts(archive, forecast, manifest["files"])
+        elif {m["league"]: m["model_version"] for m in batch["models"]} != successes:
+            raise ValueError("预测模型与本次训练结果不符")
+        if require_web_facts_receipts and "web_facts_path" in forecast:
+            from zucai.forecast_publication import _validated_receipt
+
+            path = forecast["web_facts_path"]
+            if (
+                _validated_receipt(archive, forecast, path, "web_facts_", manifest["files"][path])
+                is None
+            ):
+                raise ValueError(f"联网记录清单缺少有效发布回执：{path}")
+        if (
+            require_goal_pricing_receipts
+            and formal.name != GOAL_PRICING
+            and "goal_pricing_path" in forecast
+        ):
+            from zucai.forecast_publication import _validated_receipt
+
+            path = forecast["goal_pricing_path"]
+            if (
+                _validated_receipt(
+                    archive, forecast, path, "goal_pricing_", manifest["files"][path]
+                )
+                is None
+            ):
+                raise ValueError(f"进球定价后台附件缺少有效发布回执：{path}")
+        if "dixon_coles_path" in forecast:
+            path = forecast["dixon_coles_path"]
+            document = _read(_path(archive, path))
+            validate_dixon_coles(
+                document,
+                batch,
+                run["run_id"],
+                allow_unknown_odds_time=allow_unknown_odds_time,
+            )
+            _check_dixon_publication_order(document, forecast)
+            if require_dixon_coles_receipts:
+                from zucai.forecast_publication import _validated_receipt
+
+                if (
+                    _validated_receipt(
+                        archive, forecast, path, "dixon_coles_", manifest["files"][path]
+                    )
+                    is None
+                ):
+                    raise ValueError(f"旧模型后台附件缺少有效发布回执：{path}")
+        if "goal_pricing_previous_path" in forecast:
+            path = forecast["goal_pricing_previous_path"]
+            document = _read(_path(archive, path))
+            validate_previous_goal(document, batch, run["run_id"])
+            _check_dixon_publication_order(document, forecast)
+            if require_previous_goal_receipts:
+                from zucai.forecast_publication import _validated_receipt
+
+                if (
+                    _validated_receipt(
+                        archive,
+                        forecast,
+                        path,
+                        "goal_pricing_previous_",
+                        manifest["files"][path],
+                    )
+                    is None
+                ):
+                    raise ValueError(f"上一任模型附件缺少有效发布回执：{path}")
+    if "coverage_path" in run:
+        from zucai.forecast_coverage import read_coverage
+
+        read_coverage(archive, run)
+    if "source_versions" in run:
+        from zucai.source_version_archive import verify_source_versions
+
+        verify_source_versions(
+            archive,
+            manifest,
+            run,
+            allow_unknown_odds_time=allow_unknown_odds_time,
+            model_directory=model_directory,
+            missing_model_files=missing_model_files,
+        )
+    return run
+
+
+def verify_forecast_run(
+    archive,
+    manifest,
+    run_id,
+    *,
+    model_directory=None,
+    allow_unknown_odds_time=False,
+    require_web_facts_receipts=False,
+    require_goal_pricing_receipts=False,
+    require_dixon_coles_receipts=False,
+    require_previous_goal_receipts=False,
+):
+    """Fully check one run using local models or an extracted package's run directory.
+
+    Reports stay under ``archive``. When supplied, ``model_directory`` contains
+    the package members relative to ``models/<run_id>/``. No package index can
+    substitute for missing bytes in this full, offline audit.
+    """
+    archive = Path(archive)
+    try:
+        if manifest["version"] != 1 or manifest["algorithm"] != "sha256":
+            raise ValueError("不支持的预测清单版本")
+        run = manifest["runs"][run_id]
+        if model_directory is not None and Path(model_directory).is_symlink():
+            raise ValueError("模型恢复目录不接受符号链接")
+        prefix = f"models/{run_id}/"
+        for name in _run_files(run_id, run):
+            if model_directory is not None and name.startswith(prefix):
+                _verify_file(model_directory, name.removeprefix(prefix), manifest["files"][name])
+            else:
+                _verify_file(archive, name, manifest["files"][name])
+        return _verify_run_content(
+            archive,
+            manifest,
+            run,
+            allow_unknown_odds_time=allow_unknown_odds_time,
+            require_web_facts_receipts=require_web_facts_receipts,
+            require_goal_pricing_receipts=require_goal_pricing_receipts,
+            require_dixon_coles_receipts=require_dixon_coles_receipts,
+            require_previous_goal_receipts=require_previous_goal_receipts,
+            model_directory=model_directory,
+        )
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("预测运行清单结构不完整") from exc
+
+
 def verify_forecasts(
     archive: Path,
     *,
@@ -298,144 +531,47 @@ def verify_forecasts(
     require_dixon_coles_receipts: bool = False,
     require_previous_goal_receipts: bool = False,
 ) -> dict | None:
-    """Verify frozen evidence. Published-archive audits can additionally require receipts."""
+    """Verify local evidence and exact package-index coverage without network requests."""
+    from zucai.model_packages import model_file_groups, validate_packages
+
+    archive = Path(archive)
     manifest_path = _path(archive, MANIFEST)
     if not manifest_path.exists():
         if any((archive / name).exists() for name in ("models", "forecasts")):
             raise ValueError("预测归档缺少 forecast_manifest.json")
         return None
-    manifest = _read(manifest_path)
+    manifest = validate_forecast_manifest(_read(manifest_path))
     try:
-        if manifest["version"] != 1 or manifest["algorithm"] != "sha256":
-            raise ValueError("不支持的预测清单版本")
-        expected = {LATEST}
-        for run_id, run in manifest["runs"].items():
-            expected.update(_run_files(run_id, run))
-        if set(manifest["files"]) != expected:
-            raise ValueError("预测清单文件列表不完整或有额外路径")
-        for name, sha in manifest["files"].items():
+        packages = validate_packages(archive, manifest)
+        groups = model_file_groups(manifest)
+        model_files = {
+            f"models/{run_id}/{name}": run_id for run_id, files in groups.items() for name in files
+        }
+        missing_model_files = set()
+        for name, expected in manifest["files"].items():
             path = _path(archive, name)
-            if not path.is_file() or digest(path) != sha:
+            if path.exists():
+                _verify_file(archive, name, expected)
+            elif model_files.get(name) in packages:
+                missing_model_files.add(name)
+            else:
                 raise ValueError(f"预测归档 SHA256 不符：{name}")
-        known_models = {}
+        retained = _latest_model_runs(archive, manifest)
+        for name in sorted(missing_model_files):
+            if model_files[name] in retained:
+                raise ValueError(f"最新模型必须保留在数据分支：{name}")
         for run in manifest["runs"].values():
-            formal = frozen_formal_model(run)
-            successes = {}
-            for league, result in run["leagues"].items():
-                if result["status"] == "trained":
-                    if manifest["files"][result["model_path"]] != result["sha256"]:
-                        raise ValueError("模型元数据 SHA256 不符")
-                    known_models[result["model_path"]] = (league, result)
-                    successes[league] = result["sha256"]
-            for forecast in run["forecasts"].values():
-                batch = load_batch(
-                    archive / forecast["path"] / "forecast.json",
-                    allow_unknown_odds_time=allow_unknown_odds_time,
-                )
-                if (batch["batch_id"], batch["generated_utc"]) != (
-                    forecast["batch_id"],
-                    forecast["generated_utc"],
-                ):
-                    raise ValueError("预测批次与清单不符")
-                if frozen_formal_model(batch) != formal:
-                    raise ValueError("预测批次正式模型与运行清单不符")
-                if formal.name == GOAL_PRICING:
-                    path = forecast["goal_pricing_path"]
-                    _validate_formal_goal(_read(_path(archive, path)), batch, run)
-                    if absence_path := forecast.get("absences_path"):
-                        from zucai.absences import validate_apif_document
-
-                        validate_apif_document(
-                            _read(_path(archive, absence_path)), batch, run["run_id"]
-                        )
-                    if require_goal_pricing_receipts:
-                        from zucai.forecast_publication import _require_formal_goal_receipts
-
-                        _require_formal_goal_receipts(archive, forecast, manifest["files"])
-                elif {m["league"]: m["model_version"] for m in batch["models"]} != successes:
-                    raise ValueError("预测模型与本次训练结果不符")
-                if require_web_facts_receipts and "web_facts_path" in forecast:
-                    from zucai.forecast_publication import _validated_receipt
-
-                    path = forecast["web_facts_path"]
-                    if (
-                        _validated_receipt(
-                            archive, forecast, path, "web_facts_", manifest["files"][path]
-                        )
-                        is None
-                    ):
-                        raise ValueError(f"联网记录清单缺少有效发布回执：{path}")
-                if (
-                    require_goal_pricing_receipts
-                    and formal.name != GOAL_PRICING
-                    and "goal_pricing_path" in forecast
-                ):
-                    from zucai.forecast_publication import _validated_receipt
-
-                    path = forecast["goal_pricing_path"]
-                    if (
-                        _validated_receipt(
-                            archive, forecast, path, "goal_pricing_", manifest["files"][path]
-                        )
-                        is None
-                    ):
-                        raise ValueError(f"进球定价后台附件缺少有效发布回执：{path}")
-                if "dixon_coles_path" in forecast:
-                    path = forecast["dixon_coles_path"]
-                    document = _read(_path(archive, path))
-                    validate_dixon_coles(
-                        document,
-                        batch,
-                        run["run_id"],
-                        allow_unknown_odds_time=allow_unknown_odds_time,
-                    )
-                    _check_dixon_publication_order(document, forecast)
-                    if require_dixon_coles_receipts:
-                        from zucai.forecast_publication import _validated_receipt
-
-                        if (
-                            _validated_receipt(
-                                archive, forecast, path, "dixon_coles_", manifest["files"][path]
-                            )
-                            is None
-                        ):
-                            raise ValueError(f"旧模型后台附件缺少有效发布回执：{path}")
-                if "goal_pricing_previous_path" in forecast:
-                    path = forecast["goal_pricing_previous_path"]
-                    document = _read(_path(archive, path))
-                    validate_previous_goal(document, batch, run["run_id"])
-                    _check_dixon_publication_order(document, forecast)
-                    if require_previous_goal_receipts:
-                        from zucai.forecast_publication import _validated_receipt
-
-                        if (
-                            _validated_receipt(
-                                archive,
-                                forecast,
-                                path,
-                                "goal_pricing_previous_",
-                                manifest["files"][path],
-                            )
-                            is None
-                        ):
-                            raise ValueError(f"上一任模型附件缺少有效发布回执：{path}")
-            if "coverage_path" in run:
-                from zucai.forecast_coverage import read_coverage
-
-                read_coverage(archive, run)
-            if "source_versions" in run:
-                from zucai.source_version_archive import verify_source_versions
-
-                verify_source_versions(
-                    archive,
-                    manifest,
-                    run,
-                    allow_unknown_odds_time=allow_unknown_odds_time,
-                )
-        latest = _read(archive / LATEST)
-        for league, result in latest["models"].items():
-            if known_models.get(result["model_path"]) != (league, result):
-                raise ValueError("最新模型索引指向未知模型")
+            _verify_run_content(
+                archive,
+                manifest,
+                run,
+                allow_unknown_odds_time=allow_unknown_odds_time,
+                require_web_facts_receipts=require_web_facts_receipts,
+                require_goal_pricing_receipts=require_goal_pricing_receipts,
+                require_dixon_coles_receipts=require_dixon_coles_receipts,
+                require_previous_goal_receipts=require_previous_goal_receipts,
+                missing_model_files=missing_model_files,
+            )
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("预测清单结构不完整") from exc
     return manifest

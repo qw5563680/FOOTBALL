@@ -17,7 +17,7 @@ import requests
 from zucai.github_api import GitHubApi, GitHubRateLimited
 from zucai.sources.base import _atomic_write
 
-MONTH_TAG = r"(?:stats-raw|experiments)-[0-9]{4}(?:0[1-9]|1[0-2])"
+MONTH_TAG = r"(?:stats-raw|experiments|models)-[0-9]{4}(?:0[1-9]|1[0-2])"
 TAG = MONTH_TAG + r"(?:-(?:[2-9]|[1-9][0-9]))?"
 RELEASE_ASSET_LIMIT = 1000
 MIN_RELEASE_HEADROOM = 300
@@ -32,7 +32,9 @@ LOG = logging.getLogger(__name__)
 
 def validate_tag(tag):
     if not isinstance(tag, str) or not re.fullmatch(TAG, tag):
-        raise ValueError("Release tag 须为 stats-raw-YYYYMM 或 experiments-YYYYMM，可接 -2 至 -99")
+        raise ValueError(
+            "Release tag 须为 stats-raw、experiments 或 models 的月度库，可接 -2 至 -99"
+        )
 
 
 def write_release_summary(usage):
@@ -217,6 +219,46 @@ class ReleaseStore:
             f"Release 选库失败：{base_tag} 的 {MAX_RELEASE_NUMBER} 个库"
             f"均不足 {MIN_RELEASE_HEADROOM} 个名额"
         )
+
+    def has_asset(self, tag, name):
+        validate_name(name)
+        return name in self._assets(self._release(tag))
+
+    def asset_usage(self, tag):
+        assets = self._assets(self._release(tag))
+        return {"tag": tag, "used": len(assets)}
+
+    def model_package_locations(self, names):
+        """Locate every requested package in all model releases without creating one."""
+        wanted = set(names)
+        if not wanted:
+            return {}
+        for name in wanted:
+            validate_name(name)
+        found, checked = {}, set()
+        page = 1
+        while True:
+            response = self._request(
+                "GET", f"{self.base}/releases", params={"per_page": 100, "page": page}
+            )
+            self._raise_for_status(response)
+            batch = response.json()
+            if not isinstance(batch, list):
+                raise ValueError("Release 库清单页须为数组")
+            for release in batch:
+                tag = release.get("tag_name") if isinstance(release, dict) else None
+                if not isinstance(tag, str):
+                    raise ValueError("Release 库清单缺少标签")
+                if not tag.startswith("models-") or not re.fullmatch(TAG, tag) or tag in checked:
+                    continue
+                checked.add(tag)
+                self._releases[tag] = release
+                for name in wanted.intersection(self._assets(release)):
+                    found.setdefault(name, []).append(tag)
+            if len(batch) < 100:
+                break
+            page += 1
+        return {name: tuple(sorted(tags)) for name, tags in found.items()}
 
     def _assets(self, release, *, refresh=False):
         release_id = int(release["id"])
