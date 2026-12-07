@@ -15,7 +15,10 @@ def add_stats_parser(sub):
         "--db", type=Path, default=Path(os.environ.get("ZUCAI_DB", "data/zucai.db"))
     )
     restore.add_argument("--archive", type=Path, help="feeds 归档目录；默认读取数据库旁持久清单")
-    restore.add_argument("--release", help="仅恢复指定 stats-raw-YYYYMM 月份；默认恢复全部")
+    restore.add_argument(
+        "--release",
+        help="仅恢复指定库的行分片，如 stats-raw-202612-2；默认恢复所有库",
+    )
     restore.add_argument("--repository", help="GitHub owner/repo；默认 GITHUB_REPOSITORY")
     people = commands.add_parser("restore-people", help="单独恢复人员数据，供离线对照使用")
     people.add_argument("--db", type=Path, required=True, help="已经恢复的 feeds 数据库")

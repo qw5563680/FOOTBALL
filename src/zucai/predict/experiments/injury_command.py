@@ -331,8 +331,8 @@ def run(
         raise ValueError("--publish 需要 --repository、--release 与 --run-id")
     release = release or datetime.now(UTC).strftime("experiments-%Y%m")
     stats_release.validate_tag(release)
-    if not release.startswith("experiments-"):
-        raise ValueError("T38 全量产物只能放 experiments-YYYYMM Release")
+    if not release.startswith("experiments-") or release.count("-") != 1:
+        raise ValueError("T38 --release 须为月份基础标签 experiments-YYYYMM")
     run_id = run_id or datetime.now(UTC).strftime("local-%Y%m%dT%H%M%S%fZ")
     stats_release.validate_name(run_id)
     archive_name = f"t38-injuries-{run_id}.zip"
@@ -347,7 +347,12 @@ def run(
         creator=lambda: sqlite3.connect(uri, uri=True),
     )
     out.parent.mkdir(parents=True, exist_ok=True)
+    store = release_selection = None
     try:
+        if publish:
+            store = stats_release.ReleaseStore(repository=repository)
+            release_selection = store.select_monthly_release(release)
+            release = release_selection.tag
         with TemporaryDirectory(prefix=".t38-", dir=out.parent) as temporary:
             stage = Path(temporary)
             evidence = stage / "evidence"
@@ -519,9 +524,12 @@ def run(
                 os.rename(path, out / path.name)
             publication = None
             if publish:
-                store = stats_release.ReleaseStore(repository=repository)
-                asset = stats_release.upload_verified(store, release, out / archive_name)
-                checksum = stats_release.upload_checksums(store, release, out, run_id, [asset])
+                try:
+                    asset = stats_release.upload_verified(store, release, out / archive_name)
+                    checksum = stats_release.upload_checksums(store, release, out, run_id, [asset])
+                except stats_release.ReleaseRejectedError:
+                    LOG.error("T38 Release 上传失败（release_rejected），保留本机证据")
+                    raise
                 publication = dict(asset=asset, checksum_asset=checksum)
                 write_json(out / "publication.json", publication)
             LOG.info("T38 archived %s; database unchanged %s", out, before[database.name])
@@ -544,6 +552,10 @@ def run(
             )
     finally:
         engine.dispose()
+        if store is not None and hasattr(store, "session"):
+            store.session.close()
+        if release_selection is not None:
+            stats_release.write_release_summary(release_selection.usage())
 
 
 def main(argv=None):
@@ -554,7 +566,7 @@ def main(argv=None):
     parser.add_argument("--leagues", nargs="+")
     parser.add_argument("--publish", action="store_true")
     parser.add_argument("--repository")
-    parser.add_argument("--release")
+    parser.add_argument("--release", help="月份基础标签 experiments-YYYYMM，余量不足时自动选分库")
     parser.add_argument("--run-id")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

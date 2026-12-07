@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +23,30 @@ class LocalRelease:
     def __init__(self, root):
         self.root = root
         self.downloads = []
+        self.selections = []
+        self.resumptions = []
+        self.uploaded_tags = []
+
+    def select_monthly_release(self, base_tag):
+        for number in range(1, 100):
+            tag = base_tag if number == 1 else f"{base_tag}-{number}"
+            directory = self.root / tag
+            if not directory.exists() or len(list(directory.iterdir())) <= 700:
+                self.selections.append(tag)
+                directory.mkdir(parents=True, exist_ok=True)
+                return self._destination(tag)
+        raise RuntimeError("offline release destinations exhausted")
+
+    def resume_monthly_release(self, tag):
+        if not (self.root / tag).is_dir():
+            raise RuntimeError("offline pinned release missing")
+        self.resumptions.append(tag)
+        return self._destination(tag)
+
+    def _destination(self, tag):
+        return SimpleNamespace(
+            tag=tag, usage=lambda: {"tag": tag, "used": len(list((self.root / tag).iterdir()))}
+        )
 
     def upload(self, tag, path):
         data = path.read_bytes()
@@ -30,6 +55,7 @@ class LocalRelease:
         if target.exists() and target.read_bytes() != data:
             raise ValueError("collision")
         target.write_bytes(data)
+        self.uploaded_tags.append(tag)
         return dict(
             tag=tag, name=path.name, sha256=hashlib.sha256(data).hexdigest(), size=len(data)
         )

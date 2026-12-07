@@ -799,13 +799,15 @@ T32 引入的 `technical_data.version=2`（T38 扩展为 v3，见上节）仅保
 `match_stats` / `match_events` / `match_lineups` 按联赛×供应商赛季导出 JSONL.zst，文件名由
 `stats-rows-<league>-<season>` 基名、内容哈希后缀组成；同月新内容用新名字，不覆盖不可变资产。
 三个行表全部历史版本、身份和空值语义一起保存。原件与 sidecar 打包 `stats-raw-<run_id>.zip`；
-原件和行分片同在月度 Release `stats-raw-YYYYMM`。每批清单为 `SHA256SUMS-raw-<run_id>` / `SHA256SUMS-<run_id>`，
+原件和行分片同在本批选定的月度 Release（`stats-raw-YYYYMM` 或其序号库，选库规则见下文 T166）。
+每批清单为 `SHA256SUMS-raw-<run_id>` / `SHA256SUMS-<run_id>`，
 manifest 记录 release tag、文件名、SHA256、大小和行数，数据分支不承载大行表。
 只建索引且三张行表均为空时，不生成或上传行表校验清单，`checksum_asset` 省略（读取也接受空分片时为 null）；
 索引、游标、覆盖率和审计仍正常发布与恢复。原件目录为空时同样不生成或上传 ZIP 和原件校验清单。
 默认 `restore_feeds` 只恢复索引、清单、覆盖率和审计；`check_stats` 在这种模式只验索引。
 `zucai stats restore-rows --db data/zucai.db --archive ../cloud-data --release stats-raw-202611`
-按持久清单下载、解压、逐分片校验后原子替换数据库；省略 `--release` 恢复所有月份并核对完整快照。
+按持久清单下载、解压、逐分片校验后原子替换数据库；`--release` 也接受 `stats-raw-202612-2` 等序号库。
+省略 `--release` 时恢复清单中所有月份及其序号库，并核对完整快照。
 逐行校验仅在行表装回后执行，旧 version 1 归档仍支持。
 同一批次 restore 与 publish 共用临时的按 SHA256 命名的压缩分片缓存，历史分片只下载一次；
 发布前仍校验缓存大小、哈希、行数及历史行内容，批次结束即删除缓存，不增加数据分支文件。
@@ -826,6 +828,36 @@ manifest 记录 release tag、文件名、SHA256、大小和行数，数据分�
 Actions 保留 raw/state/stats_assets 90 天，整个工作流共用 `write-football-feed-data` 写锁；
 独立手动 stats-backfill job 超时 300 分钟，不触发其他 job。API key 和 Release token 仅注入技术采集步骤，
 沿用 contents:write；没有新增 cron 或权限。
+
+### T166 Release 附件库自动换库
+
+GitHub 每个 Release 最多容纳 1,000 个附件。每月第一个技术库仍叫 `stats-raw-YYYYMM`，实验库仍叫
+`experiments-YYYYMM`；后续库依次加 `-2` 至 `-99`。月份须为 01–12，`-0`、`-1`、`-02`、`-100` 均不合法。
+技术数据和人员探测沿用 UTC 月，实验各入口沿用原来的月份算法；已有库名、附件和历史记录保持原值。
+
+技术采集、人员探测和实验发布在一批开始时选一次库：从当月基名按序号检查，用每页 100 条的 Release 附件接口
+数全现有附件，选择第一个剩余名额不少于 300 的库；剩余名额按 `1000 − 已用数` 计算，恰好剩 300 时仍可选。
+此前各库均不足时创建下一个序号库。选库请求经过现有 `GitHubApi` 的额度记账和重试；没有可用序号或选库失败时，
+按归档失败处理。一批的原件包、校验单、行分片和伤停回执全部上传到选定的同一个库，中途不换库。
+日报班的 API-Football 步骤和本地 FD 文件导入步骤共用同一次选库。后一步按同一运行编号读取
+`collection.stats.release_tag`，重新核对用量后向这个库上传，即使库的余量已降到 300 以下。
+新增行的原件位置和新附件描述记录实际选中的库。大小、哈希、赛事赛季和行数均一致的分片沿用原描述，
+随清单保留各自原有的 tag；同一份清单可以引用多个库。新校验单列出该份清单的全部分片和伤停回执。
+
+上传最终被 Release 以 4xx 拒绝时，技术批次原因码为 `RELEASE_REJECTED`，实验记录使用 `release_rejected`。
+日报班有本地 FD 文件时，API-Football 步骤保留技术采集开始前的本地数据。若该步选库失败或上传被拒，跳过同班的 FD 步骤。
+若 FD 无法继续使用所选库或上传被拒，用这份本地数据恢复该班开始前的技术行、游标和清单，保留之前保存的赛程、赛果及已扣配额。
+下一批重新选库。已上传的不可变附件不删除、不搬移。原有连接失败核对、限流重试和哈希检查继续执行。
+恢复、试恢复、进球定价读取分片及伤停回执时，始终使用每个资产描述中记录的 tag，不根据月份反推库名。
+
+技术和实验发布的运行摘要均显示所选库名及已用数 `/ 1000`。计数以选库时完整分页得到的附件数为起点，
+加上本批核验成功的新附件；同名复用不重复计数，需要核对上传结果时重新读取附件清单。
+技术库的最近一次已知成功名额快照保存于数据分支 `feed_manifest.json` 的
+`collection.stats.release_usage={"tag":"stats-raw-202612-2","used":N}`。补采另在
+`collection.stats_tail.release_usage` 保留本班记录，同时更新前述公共名额快照，保留其他日常采集字段。
+失败批次沿用此前保存的快照；没有实际观测到本次库名和数量时，不推算新值。
+日报在「apif 配额剩余」之后照录「技术附件库：`<tag>` 已用 N / 1000。」；缺少名额记录时显示「缺失」，不写 0。
+该数字是归档时保存的快照，日报不为显示它额外查询 Release。
 
 ### T153 按赛事并队后的技术行恢复
 
@@ -2513,8 +2545,9 @@ load_experiments 按文件先完整校验再接纳行；JSON、身份、时间�
 同一比赛/模型重复、缺失原因缺漏、非法P2标签类型及夹带market对象也在该边界拒绝，避免进入下游后才失败。
 将相对路径、批次、invalid_experimental_file 与错误明细写入 summary.experimental_audit.invalid_files，
 不接纳该文件此前已解析的部分行。其他附件、正式评分和账本继续运行；归档 SHA256 校验不放宽。
-完整每日JSON副本及训练样本特征、系数、训练ID打包不可变ZIP到 Release experiments-YYYYMM，
-复用 stats_release.upload_verified/upload_checksums，不上传空校验清单。Release JSON与数据分支冻结副本
+完整每日JSON副本及训练样本特征、系数、训练ID打包不可变ZIP到本批按 T166 选定的 Release
+`experiments-YYYYMM` 或其序号库，复用 stats_release.upload_verified/upload_checksums，不上传空校验清单。
+Release JSON与数据分支冻结副本
 同字节；实际交付裁决以 forecast_manifest 时间为准，晚于开球则摘要记空缺且不评分。
 数据分支 experiments/<批次>/ 不新增全量文件（本任务无需建立该目录）；若后续加索引，只能README/SHA≤1MB。
 main无实验结果大文件，T33已入数据分支历史不重写。
@@ -2656,8 +2689,9 @@ missing_last_starters_n 原值作为双方阵容完整子集的附加分析列�
 协议先提交于 docs/experiments/T38-*，时间切分、六列与六组配对、自助和分组见协议。无共同候选样本时报告证据不足，
 不能把合成测试指标当精度结论，也不把回放训练当新增前瞻验证。选窗按共同候选场次，市场对照仅在全部拟合与选窗之后附加。
 `python -m zucai.predict.experiments.injury_command` 只读库，输出禁止覆盖，输入前后 SHA256 一致才归档；
-全量逐场证据/参数/指标/协议 ZIP 使用 stats_release.upload_verified/upload_checksums 上传 experiments-YYYYMM，
-不写数据分支；main reports 仅 README/SHA256SUMS≤200 KB。上传失败不得声称已发布，保持本地证据供审查者接续。
+全量逐场证据/参数/指标/协议 ZIP 使用 stats_release.upload_verified/upload_checksums 上传本批按 T166 选定的
+`experiments-YYYYMM` 或其序号库，不写数据分支；main reports 仅 README/SHA256SUMS≤200 KB。
+上传失败不得声称已发布，保持本地证据供审查者接续。
 
 ## T68 未结算补充页与留底
 

@@ -148,7 +148,11 @@ def test_recent_collects_nine_and_tail_starts_with_two_complete_old_fixtures(bat
         )
         assert not second.get("archive_failed"), second
         assert second["requests"] == 8 and _observed(http) == expected_tail
-    assert archive_info(archive)["collection"]["stats"] == daily_report
+    collection = archive_info(archive)["collection"]
+    assert collection["stats"] == {**daily_report, "release_usage": second["release_usage"]}
+    assert collection["stats_tail"]["release_usage"] == second["release_usage"]
+    assert first["release_usage"] == {"tag": "stats-raw-202611", "used": 5}
+    assert second["release_usage"] == {"tag": "stats-raw-202611", "used": 10}
 
 
 def test_empty_circuit_persists_one_audit_receipt_and_skips_the_next_fixture(batch):

@@ -416,9 +416,13 @@ def publish_rows(
         check_stats(db)
         redirects = _identity_redirects(db, previous or {})
         scoped = ScopedRedirects(db, database)
+        verified_shards = {}
         if previous and previous.get("row_shards"):
             prepared = _download_shards(previous, Path(temporary), release, shard_cache=shard_cache)
             _apply(db, prepared, database, scoped=scoped, verify_only=True, redirects=redirects)
+            for shard, _ in prepared:
+                scope = (shard["league"], shard["provider_season"])
+                verified_shards.setdefault(scope, []).append(shard)
         fd_seasons, cache, groups = _fd_seasons(database), {}, {}
         # One ordered pass through each table, writing directly into each scope's compressor.
         with ExitStack() as stack:
@@ -448,12 +452,25 @@ def publish_rows(
         for (league, season), (compressed, _stream, counts) in sorted(groups.items()):
             slug = re.sub(r"[^a-zA-Z0-9-]", "", league) or "league"
             slug += "-" + hashlib.sha256(league.encode()).hexdigest()[:8]
-            target = out / f"stats-rows-{slug}-{season}-{sha256(compressed)[:16]}.jsonl.zst"
-            os.replace(compressed, target)
-            asset = upload_verified(release, tag, target)
-            asset.update(
+            digest = sha256(compressed)
+            name = f"stats-rows-{slug}-{season}-{digest[:16]}.jsonl.zst"
+            metadata = dict(
                 league=league, provider_season=season, rows=sum(counts.values()), counts=counts
             )
+            expected = dict(name=name, size=compressed.stat().st_size, sha256=digest, **metadata)
+            asset = next(
+                (
+                    shard.copy()
+                    for shard in verified_shards.get((league, season), ())
+                    if all(shard[field] == value for field, value in expected.items())
+                ),
+                None,
+            )
+            if asset is None:
+                target = out / name
+                os.replace(compressed, target)
+                asset = upload_verified(release, tag, target)
+                asset.update(metadata)
             shards.append(asset)
         receipts = publish_receipts(database.parent, previous, release, tag)
         snapshot = row_snapshot(db)

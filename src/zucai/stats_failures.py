@@ -10,7 +10,7 @@ from zucai.request_budget import DeferredRequestBudget
 from zucai.sources.api_common import CredentialError
 from zucai.sources.apif_quota import QuotaExceeded, QuotaRecheckFailed
 from zucai.stats_client import StatsStopped
-from zucai.stats_release import ReleaseHttpError
+from zucai.stats_release import ReleaseHttpError, ReleaseRejectedError
 
 LOG = logging.getLogger(__name__)
 SCOPED_AUDIT = "state/audit/apif_scoped_identity_merges.csv"
@@ -36,6 +36,7 @@ REASON_CODES = frozenset(
         "CONTEXT_REFRESH_FAILED",
         "ARCHIVE_UPLOAD_FAILED",
         "ARCHIVE_VALIDATION_FAILED",
+        "RELEASE_REJECTED",
         "COLLECTION_FAILED",
         "REQUEST_LIMIT_REACHED",
         "QUOTA_UNAVAILABLE",
@@ -109,6 +110,8 @@ def reason_code(exc, stage="collection"):
     """
     if isinstance(exc, ScopedIdentityRedirectError):
         return SCOPED_IDENTITY_REDIRECT_REQUIRED
+    if stage == "archive_upload" and isinstance(exc, ReleaseRejectedError):
+        return "RELEASE_REJECTED"
     if stage in _STAGE_CODES:
         return _STAGE_CODES[stage]
     if stage in {"fd", "fd_raw"}:

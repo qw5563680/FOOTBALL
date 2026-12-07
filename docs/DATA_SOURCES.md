@@ -205,6 +205,13 @@ SHA256为 `ab410c4abdacfffc914d8833419a31c1d2ebbb22c4836ba79cbf61ae84da37e5`。
 每个Release最多1000个附件，单文件小于2GiB。FD正常采集成功后同周跳过且不复用旧raw，避免每班追加FD包；
 整联赛失败后的重试仍可能新增附件。该修复不宣称已经治理APIF统计、伤停回执等其他附件的总增长。
 
+T166 在每批开始前按 `stats-raw-YYYYMM` / `experiments-YYYYMM`、`-2` 至 `-99` 的顺序分页数全附件，
+选择首个至少剩余 300 个名额的库；此前各库均不足时创建下一个。整批使用同一个库，行和清单记录实际 tag，
+读取仍按每个资产原有 tag；已有附件不搬移。终止重试后上传仍被 4xx 拒绝时，技术批次记 `RELEASE_REJECTED`，本批数据不提交。
+技术库最近一次已知成功名额快照保存在 `feed_manifest.json` 的 `collection.stats.release_usage`（tag、used）；
+失败批次保留此前快照。运行摘要和日报显示库名与已用数 `/ 1000`，无记录写「缺失」；
+规则和状态位置见 [ARCHITECTURE.md 的 T166 节](ARCHITECTURE.md#t166-release-附件库自动换库)。
+
 ## T65 真实响应复核（2026-11-14）
 
 只读固定归档 `data/football-feeds@e5848e5d7de83a0cd024fa3e03e08cf6db6c7ee4`，
@@ -1146,13 +1153,14 @@ T32 后续修正：成功解析并完成拒绝审计的 index 页 / fd 文件记
 
 默认 feeds 改为 index-only；三个技术行表按联赛×供应商赛季压缩 JSONL.zst，基名
 `stats-rows-<league>-<season>` 加内容哈希后缀，和 `stats-raw-<run_id>.zip` 原件共同放月度 Release
-`stats-raw-YYYYMM`，分别有 `SHA256SUMS-<run_id>` 与 `SHA256SUMS-raw-<run_id>`。
+`stats-raw-YYYYMM` 或按 T166 选定的序号库，分别有 `SHA256SUMS-<run_id>` 与 `SHA256SUMS-raw-<run_id>`。
 manifest 记录 tag/文件名/哈希/大小/分片行数；分支仅保存索引、游标、覆盖率、审计和哈希清单。
 先验证 Release 再提交数据库；归档失败批次回滚但请求扣费不回滚。手动 collector 失败后仍发布
 quota-only 状态和错误记录，使下一次 runner 延续实际已扣额度；无变更启动失败不产生提交，取消/未执行不发布。
 artifact 副本保留 90 天。
 `zucai stats restore-rows --db data/zucai.db --archive ../cloud-data --release stats-raw-202611`
-按清单校验下载；省略 release 装回全部历史。行表只在装回后逐行校验，日常预测无需下载。
+按清单校验下载，也接受 `--release stats-raw-202612-2`；省略 release 装回清单中的全部月份及序号库。
+行表只在装回后逐行校验，日常预测无需下载。
 
 所有者已批准的 45 个七桥接 apif ID 按原 PR #49 证据使用，7 个无证据 ID 仍 proposed。
 Den Haag → 海牙 保留 PR #49 的批准；[PR #56 审批评论](https://github.com/qw5563680/FOOTBALL/pull/56#issuecomment-6633553662)

@@ -3,7 +3,6 @@
 import hashlib
 import json
 import logging
-import os
 import shutil
 import sqlite3
 from collections import Counter
@@ -11,6 +10,8 @@ from datetime import date
 from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+import requests
 
 from zucai.cloud_apis import failure_reason
 from zucai.cloud_feeds import MANIFEST, archive_info, daily_collection, export_feeds
@@ -27,6 +28,15 @@ from zucai.stats_client import (
     StatsStopped,
 )
 from zucai.stats_context import refresh_context
+from zucai.stats_daily_checkpoint import (
+    daily_checkpoint,
+    daily_workflow_run_id,
+    discard_checkpoint,
+    record_failed_selection,
+    replace_files,
+    restore_daily_checkpoint,
+    selection_failed,
+)
 from zucai.stats_failures import add_issue, reason_code
 from zucai.stats_finished_fixtures import (
     already_observed,
@@ -38,7 +48,7 @@ from zucai.stats_identity import reconcile_fd_aliases
 from zucai.stats_people_queue import collect_people
 from zucai.stats_people_rows import PEOPLE_MANIFEST, publish_people_rows, restore_people_rows
 from zucai.stats_probe import parse_response
-from zucai.stats_release import publish_raw
+from zucai.stats_release import ReleaseHttpError, publish_raw, validate_tag
 from zucai.stats_rows import publish_rows, restore_rows
 from zucai.stats_schedule import (
     coverage,
@@ -103,7 +113,7 @@ def _copy_evidence(source, target):
                 shutil.copyfile(path, dest)
 
 
-def _adopt(database, staged, archive, feed, meta, old, backups):
+def _adopt(database, staged, archive, feed, meta, old, backups, *, retain=False):
     updates = {database: staged}
     for source in (staged.parent / "state").rglob("*"):
         if source.is_file() and not source.name.endswith(".lock"):
@@ -113,28 +123,21 @@ def _adopt(database, staged, archive, feed, meta, old, backups):
     for key in [*meta["files"], MANIFEST]:
         updates[archive / key] = feed / key
     updates.update({archive / key: None for key in set(old["files"]) - set(meta["files"])})
-    completed = []
-    backups.mkdir()
-    try:
-        for i, (target, source) in enumerate(updates.items()):
-            target.parent.mkdir(parents=True, exist_ok=True)
-            backup = backups / str(i) if target.exists() else None
-            if backup:
-                os.replace(target, backup)
-            completed.append((target, backup))
-            if source is not None:
-                os.replace(source, target)
-    except BaseException:
-        for target, backup in reversed(completed):
-            target.unlink(missing_ok=True)
-            if backup:
-                os.replace(backup, target)
-        raise
+    replace_files(updates, backups, retain=retain)
 
 
 def _batch_collection(original, report, *, fd_only):
     collection = original.get("collection", {})
-    if report["mode"] == "tail":
+    tail = report["mode"] == "tail"
+    if report.get("archive_failed"):
+        # Show this attempt's measured count in its Actions summary. The
+        # saved capacity belongs to the last successfully archived batch.
+        namespace = "stats_tail" if tail else "stats"
+        previous = collection.get(namespace, {})
+        report = {key: value for key, value in report.items() if key != "release_usage"}
+        if isinstance(previous, dict) and "release_usage" in previous:
+            report["release_usage"] = previous["release_usage"]
+    if tail:
         previous = collection.get("stats_tail", {}).get("requests_by_beijing_day", {})
         counts = Counter(previous)
         counts.update(report["requests_by_beijing_day"])
@@ -145,6 +148,9 @@ def _batch_collection(original, report, *, fd_only):
             fixtures = Counter(collection.get("stats_tail", {}).get("fixtures_by_beijing_day", {}))
             fixtures.update(report["fixtures_by_beijing_day"])
             record["fixtures_by_beijing_day"] = dict(sorted(fixtures.items())[-8:])
+        if not report.get("archive_failed") and (usage := report.get("release_usage")):
+            stats = collection.get("stats", {})
+            collection = {**collection, "stats": {**stats, "release_usage": usage}}
         return {**collection, "stats_tail": record}
     if fd_only:
         # The same workflow can run an FD-only batch after the APIF batch.
@@ -156,6 +162,27 @@ def _batch_collection(original, report, *, fd_only):
         }
         report = {**carried, **report}
     return {**collection, "stats": report}
+
+
+def _paired_daily_release_tag(original, run_id):
+    if not run_id.endswith("-fd"):
+        return None
+    previous = original.get("collection", {}).get("stats")
+    if (
+        not isinstance(previous, dict)
+        or previous.get("mode") != "daily"
+        or previous.get("daily_pair") is not True
+        or previous.get("run_id") != run_id.removesuffix("-fd")
+    ):
+        return None
+    tag = previous.get("release_tag")
+    if not isinstance(tag, str) or not tag.startswith("stats-raw-"):
+        return None
+    try:
+        validate_tag(tag)
+    except ValueError:
+        return None
+    return tag
 
 
 def _quota_only(database, archive, original, report, *, fd_only):
@@ -171,6 +198,21 @@ def _quota_only(database, archive, original, report, *, fd_only):
     if report["mode"] != "tail":
         original["collection_status"] = "partial"
     save_json(archive / MANIFEST, original)
+
+
+def _rollback_paired_daily(checkpoint, database, archive, original, report, code):
+    if checkpoint is None or not checkpoint.is_dir():
+        return None
+    with TemporaryDirectory(prefix="stats-daily-rollback-", dir=checkpoint.parent) as temporary:
+        if not restore_daily_checkpoint(checkpoint, database, archive, Path(temporary)):
+            return None
+    predecessor = original["collection"]["stats"]
+    for name in ("daily_statistics", "daily_injuries"):
+        if step := predecessor.get(name):
+            report[name] = dict(step, reason_codes=sorted({code, *step.get("reason_codes", ())}))
+    if injury_report := report.get("daily_injuries"):
+        injury_report["ingested"] = predecessor.get("daily_pair_prior_injury_ingested", 0)
+    return archive_info(archive)
 
 
 def collect_batch(
@@ -202,7 +244,7 @@ def collect_batch(
     ):
         raise ValueError("批量技术请求须使用已核对的每日班或补采班计费")
     original = archive_info(archive)
-    tag = "stats-raw-" + now.strftime("%Y%m")
+    base_tag = "stats-raw-" + now.strftime("%Y%m")
     quota_path = database.parent / "state/api_football_quota.json"
     report = dict(
         status="complete",
@@ -232,6 +274,70 @@ def collect_batch(
         daily_injuries = None
     if daily and not tail and set(DETAILS).intersection(selection["endpoints"]):
         report["daily_statistics"] = dict(**observed, requests=0, reason_codes=[])
+    # Select before any provider requests or staged changes. Every asset and
+    # raw-location receipt for this batch uses this exact tag. The daily
+    # workflow's following FD-only pass is part of that same publication.
+    workflow_run = daily_workflow_run_id()
+    same_daily_job = (
+        fd_only and not tail and workflow_run is not None and run_id == f"{workflow_run}-fd"
+    )
+    pair_path = daily_checkpoint(database, workflow_run) if same_daily_job else None
+    if pair_path is not None and selection_failed(pair_path):
+        add_issue(report, "archive", "archive_upload", "ARCHIVE_UPLOAD_FAILED")
+        report.update(
+            archive_failed=True,
+            errors=["同班 API-Football 技术归档选库失败，FD 未采集。"],
+        )
+        return report
+    pinned = _paired_daily_release_tag(original, run_id) if same_daily_job else None
+    paired = pair_path if pinned is not None else None
+    if paired is not None:
+        predecessor = original["collection"]["stats"]
+        if predecessor.get("archive_failed") and "RELEASE_REJECTED" in predecessor.get(
+            "reason_codes", ()
+        ):
+            add_issue(report, "archive", "archive_upload", "RELEASE_REJECTED")
+            report.update(
+                archive_failed=True,
+                release_tag=pinned,
+                errors=["同班 API-Football 技术归档被 Release 拒绝，FD 未采集。"],
+            )
+            return report
+    retain = (
+        daily
+        and phase == "recent"
+        and not fd_only
+        and run_id == workflow_run
+        and (database.parent / "raw/football-data-co-uk").is_dir()
+    )
+    if retain:
+        report["daily_pair"] = True
+    try:
+        destination = (
+            release.resume_monthly_release(pinned)
+            if pinned is not None
+            else release.select_monthly_release(base_tag)
+        )
+    except (OSError, ValueError, RuntimeError, requests.RequestException) as exc:
+        code = reason_code(exc, "archive_upload")
+        add_issue(report, "archive", "archive_upload", code)
+        report.update(
+            archive_failed=True,
+            errors=["技术归档选库失败，该批未采集：" + failure_reason(exc)],
+        )
+        if tail:
+            report.update(tail_stop="archive_failed", requests_by_beijing_day={})
+        if retain:
+            record_failed_selection(daily_checkpoint(database, run_id))
+        for key in ("daily_injuries", "daily_statistics"):
+            if key in report:
+                report[key]["reason_codes"] = [code]
+        if restored := _rollback_paired_daily(paired, database, archive, original, report, code):
+            report["release_tag"] = pinned
+            _quota_only(database, archive, restored, report, fd_only=fd_only)
+        write_daily_summary(report)
+        return report
+    tag = report["release_tag"] = destination.tag
     with TemporaryDirectory(prefix="stats-stage-", dir=database.parent.parent) as temp:
         root = Path(temp)
         shard_cache = root / "history-shards"
@@ -1082,6 +1188,9 @@ def collect_batch(
                         raw_archives=raw_archives,
                         shard_cache=shard_cache,
                     )
+            report["release_usage"] = destination.usage()
+            if retain and daily_injuries is not None:
+                report["daily_pair_prior_injury_ingested"] = prior_ingested
             if quota_path.exists():
                 shutil.copyfile(quota_path, state / quota_path.name)
             feed = root / "feed"
@@ -1098,7 +1207,10 @@ def collect_batch(
             )
             _copy_evidence(raw_root, database.parent / "raw")
             _copy_evidence(assets, database.parent / "stats_assets")
-            _adopt(database, staged, archive, feed, meta, original, root / "backups")
+            backups = daily_checkpoint(database, run_id) if retain else root / "backups"
+            _adopt(database, staged, archive, feed, meta, original, backups, retain=retain)
+            if paired is not None:
+                discard_checkpoint(paired)
             report["coverage"] = summary
             write_daily_summary(report)
             return report
@@ -1107,11 +1219,12 @@ def collect_batch(
             # Name the kind of failure in the run log. Only the class name: the text of a
             # request error can carry a signed download address.
             LOG.warning("技术归档失败，错误类型：%s", type(exc).__name__)
-            if stage == "archive_upload" and isinstance(exc, ValueError):
-                from zucai.stats_release import ReleaseHttpError
-
-                if not isinstance(exc, ReleaseHttpError):
-                    stage = "archive_validation"
+            if (
+                stage == "archive_upload"
+                and isinstance(exc, ValueError)
+                and not isinstance(exc, ReleaseHttpError)
+            ):
+                stage = "archive_validation"
             code = reason_code(exc, stage)
             add_issue(report, "fd" if stage == "fd_raw" else "archive", stage, code)
             _copy_evidence(raw_root, database.parent / "raw")
@@ -1122,12 +1235,17 @@ def collect_batch(
                 inserted=0,
                 linked_existing=0,
                 archive_failed=True,
+                release_usage=destination.usage(),
                 errors=["技术归档失败，该批数据库/游标未提交：" + failure_reason(exc)],
             )
             if tail:
                 report.update(tail_stop="archive_failed", observed_utc=source.now().isoformat())
             report.pop("stats_progress", None)
             update_daily_report(failure=code)
+            if code == "RELEASE_REJECTED":
+                restored = _rollback_paired_daily(paired, database, archive, original, report, code)
+                if restored is not None:
+                    original = restored
             _quota_only(database, archive, original, report, fd_only=fd_only)
             write_daily_summary(report)
             return report
