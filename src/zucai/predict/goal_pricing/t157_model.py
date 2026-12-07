@@ -180,13 +180,27 @@ class _Fit:
         }
 
 
-def _fit_correction(features, truth, weights, offset, strength, shortage, *, variant, league):
+def _fit_correction(
+    features,
+    truth,
+    weights,
+    offset,
+    strength,
+    shortage,
+    *,
+    variant,
+    league,
+    ratio_columns=_RATIO_COLUMNS,
+    form_columns=_FORM_COLUMNS,
+    regularization=1,
+    positive_tail=0,
+):
     """Constrain A's full-window reference on the original feature scale."""
     old_weight = weights / weights.sum()
     scales = np.sqrt(np.average(features**2, axis=0, weights=old_weight))
     scales[scales < 1e-6] = 1.0
     scaled = features / scales
-    ratio_scale = 1 / scales[:_RATIO_COLUMNS]
+    ratio_scale = 1 / scales[:ratio_columns]
     ratios = scaled.shape[1]
     zero = np.zeros(ratios + 3)
     # The last coordinates are intercept, reference multiplier and shortage slope.
@@ -197,26 +211,30 @@ def _fit_correction(features, truth, weights, offset, strength, shortage, *, var
         extra_bounds = [(-3, 3), (0, 1), (0, 6)]
     else:
         extra_bounds = [(-3, 3), (0, 6), (0, 0)]
-    bounds = [(0, 6)] * _FORM_COLUMNS + [(-6, 6)] * (ratios - _FORM_COLUMNS)
+    bounds = [(0, 6)] * form_columns + [(-6, 6)] * (ratios - form_columns - positive_tail)
+    bounds.extend([(0, 6)] * positive_tail)
 
     def objective(theta):
         slopes = theta[:ratios]
         intercept, ref_parameter, bonus = theta[ratios:]
-        ratio_sum = slopes[:_RATIO_COLUMNS] @ ratio_scale
+        ratio_sum = slopes[:ratio_columns] @ ratio_scale
         ref = ref_parameter * ratio_sum if league and variant == "t157-a" else ref_parameter
         log_rates = offset + intercept + scaled @ slopes + strength * (ref + shortage * bonus)
         rates = np.exp(np.clip(log_rates, -40, 35))
         active = (-40 < log_rates) & (log_rates < 35)
         residual = old_weight * (rates - truth) * active
-        slope_gradient = scaled.T @ residual + slopes
+        slope_gradient = scaled.T @ residual + regularization * slopes
         ref_gradient = strength @ residual
         if league and variant == "t157-a":
-            slope_gradient[:_RATIO_COLUMNS] += ref_parameter * ratio_scale * ref_gradient
+            slope_gradient[:ratio_columns] += ref_parameter * ratio_scale * ref_gradient
             ref_gradient *= ratio_sum
-        penalty = 0.5 * (slopes @ slopes + bonus**2)
+        penalty = 0.5 * regularization * (slopes @ slopes + bonus**2)
         loss = old_weight @ (rates - truth * np.clip(log_rates, -40, 35)) + penalty
         return loss, np.r_[
-            slope_gradient, residual.sum(), ref_gradient, (strength * shortage) @ residual + bonus
+            slope_gradient,
+            residual.sum(),
+            ref_gradient,
+            (strength * shortage) @ residual + regularization * bonus,
         ]
 
     result = minimize(objective, zero, method="L-BFGS-B", jac=True, bounds=[*bounds, *extra_bounds])
@@ -225,14 +243,16 @@ def _fit_correction(features, truth, weights, offset, strength, shortage, *, var
     slopes = result.x[:ratios] / scales
     intercept, reference, bonus = result.x[ratios:]
     if league and variant == "t157-a":
-        reference *= slopes[:_RATIO_COLUMNS].sum()
+        reference *= slopes[:ratio_columns].sum()
     return _Fit(slopes, float(intercept), float(reference), float(bonus))
 
 
 class CandidateFold:
     """A cutoff's candidate feature arrays and the fits trained on them."""
 
-    def __init__(self, rows, baseline, cutoff, schedule, zones, *, feature_cache=None):
+    def __init__(
+        self, rows, baseline, cutoff, schedule, zones, *, feature_cache=None, form_history=None
+    ):
         self.cutoff = utc(cutoff)
         self.rows = sorted(
             _visible(rows, self.cutoff), key=lambda r: (r["kickoff_utc"], r["match_id"])
@@ -242,7 +262,7 @@ class CandidateFold:
         self.baseline = baseline
         self.schedule = schedule
         self.zones = zones
-        self.form = FormHistory(self.rows)
+        self.form = FormHistory(self.rows) if form_history is None else form_history
         self.feature_cache = feature_cache
         self._tables = None
         self._cup_history = None

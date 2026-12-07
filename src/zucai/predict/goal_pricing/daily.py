@@ -725,6 +725,10 @@ def _valid_document(document, batch, run_id):
 
 def validate_attachment(document, batch, run_id):
     """Reject out-of-batch rows, malformed distributions and unrecognized fields."""
+    if isinstance(document, dict) and document.get("schema_version") == 4:
+        from zucai.predict.goal_pricing.t164_daily import validate_attachment as validate_full
+
+        return validate_full(document, batch, run_id)
     try:
         valid = _valid_document(document, batch, run_id)
     except (AttributeError, KeyError, OverflowError, TypeError, ValueError):

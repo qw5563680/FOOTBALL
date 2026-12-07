@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 import pytest
 
 from test_scoreboard_command import scoreboard_archive  # noqa: F401
+from test_stats_rows import LocalRelease
 from zucai.cloud_feeds import digest
 from zucai.formal_model import DIXON_COLES, GOAL_PRICING
 from zucai.report.render import load_batch
@@ -331,8 +332,6 @@ def test_mixed_freeze_computes_only_verified_old_targets(tmp_path, monkeypatch):
 
     monkeypatch.setattr(experimental_archive, "compute", compute)
     monkeypatch.setattr(experimental_archive, "_rating_rows", rating)
-    monkeypatch.setattr(experimental_archive, "upload_verified", lambda *a: {})
-    monkeypatch.setattr(experimental_archive, "upload_checksums", lambda *a: {})
     monkeypatch.setattr(
         experimental_archive,
         "attach_experiments",
@@ -345,7 +344,7 @@ def test_mixed_freeze_computes_only_verified_old_targets(tmp_path, monkeypatch):
         [old],
         run,
         clock=lambda: datetime(2026, 12, 4, 13, tzinfo=UTC),
-        release_factory=object,
+        release_factory=lambda: LocalRelease(tmp_path / "release"),
         unavailable_batches=[(parent, "dixon_coles_timeout")],
     )
     assert len(calls) == 1

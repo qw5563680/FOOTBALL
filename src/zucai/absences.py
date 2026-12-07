@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from zucai.formal_model import frozen_formal_model, matches_formal_prediction
+from zucai.formal_model import frozen_formal_model, matches_formal_prediction, model_uses_absences
 
 LOG = logging.getLogger(__name__)
 _BEIJING = timezone(timedelta(hours=8))
@@ -481,7 +481,7 @@ def make_apif_document(
 def formal_used_roster(formal, prediction, roster):
     """Match the selected T148 row's model inputs to both sides of this API page."""
     if (
-        formal.version != "t148-v1"
+        not model_uses_absences(formal)
         or not prediction
         or prediction.get("status") != "predicted"
         or prediction["match_id"] != roster["match_id"]
@@ -603,7 +603,7 @@ def _valid_formal_usage(matches, batch):
         # In CLI match-list mode there is no parent forecast to check. Only the counts are inputs.
         return True
     formal = frozen_formal_model(batch)
-    if formal.version != "t148-v1":
+    if not model_uses_absences(formal):
         return False
     if "predictions" not in batch:
         # The digest validates the selected row separately after applying its display scope.

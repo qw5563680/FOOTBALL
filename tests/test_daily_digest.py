@@ -433,6 +433,36 @@ def test_unknown_collection_is_not_complete(digest_archive, tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("release_usage", "expected"),
+    [
+        ({"tag": "stats-raw-202611-2", "used": 808}, "`stats-raw-202611-2` 已用 808 / 1000。"),
+        ({"tag": "stats-raw-202611", "used": 0}, "`stats-raw-202611` 已用 0 / 1000。"),
+        (None, "缺失。"),
+        ({"tag": "stats-raw-202611", "used": True}, "缺失。"),
+        ({"tag": "stats-raw-202611-1", "used": 2}, "缺失。"),
+        ({"tag": "stats-raw-202611-2", "used": 1001}, "缺失。"),
+    ],
+)
+def test_digest_reports_recorded_release_usage_after_apif_quota(
+    digest_archive, tmp_path, release_usage, expected
+):
+    from zucai.daily_digest import generate
+
+    manifest_path = digest_archive / "feed_manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest["collection"]["stats"] = (
+        {"release_usage": release_usage} if release_usage is not None else {}
+    )
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False))
+    before = snapshot(digest_archive)
+    output = generate(digest_archive, tmp_path / "daily", now=NOW).read_text()
+    lines = output.splitlines()
+    index = next(i for i, line in enumerate(lines) if line.startswith("- apif 配额剩余："))
+    assert lines[index + 1] == f"- 技术附件库：{expected}"
+    assert snapshot(digest_archive) == before
+
+
+@pytest.mark.parametrize(
     "source, expected",
     [
         ("schedule", "自动保险检查：北京时间 2026-11-03 18:05:00，GitHub 定时触发。"),

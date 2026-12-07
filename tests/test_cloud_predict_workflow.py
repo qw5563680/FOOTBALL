@@ -474,7 +474,8 @@ def test_optional_shell_keeps_production_and_confirms_only_published_evidence(
                 exec {quote(sys.executable)} "$@"
             fi
         if [[ "$2" == zucai.formal_model ]]; then
-            printf 'dixon-coles\\n'
+            # This fixture has no prior model; match the real --previous CLI contract.
+            if [[ "${{7:-}}" != --previous ]]; then printf 'dixon-coles\\n'; fi
             exit 0
         fi
         if [[ "$2" == zucai.forecast_publication ]]; then

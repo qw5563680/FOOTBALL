@@ -78,6 +78,7 @@ from zucai.sfc_digest import section as sfc_section
 from zucai.sources.base import _atomic_write
 from zucai.stats_failures import REASON_CODES, reason_label
 from zucai.stats_progress import progress_line
+from zucai.stats_release import RELEASE_ASSET_LIMIT, validate_tag
 from zucai.stats_schedule import daily_summary_lines
 from zucai.upset_review import sfc_known_outcomes, sfc_prematch_rows
 from zucai.web_research_digest import section as web_research_section
@@ -406,6 +407,25 @@ def _paper_sections(ledger, summary, pending, previous, at, repository, *, pause
     return lines
 
 
+def _stats_release_usage_line(stats):
+    record = stats.get("release_usage") if isinstance(stats, dict) else None
+    if isinstance(record, dict):
+        tag, used = record.get("tag"), record.get("used")
+        if (
+            isinstance(tag, str)
+            and tag.startswith("stats-raw-")
+            and type(used) is int
+            and 0 <= used <= RELEASE_ASSET_LIMIT
+        ):
+            try:
+                validate_tag(tag)
+            except ValueError:
+                pass
+            else:
+                return f"- 技术附件库：`{tag}` 已用 {used} / {RELEASE_ASSET_LIMIT}。"
+    return "- 技术附件库：缺失。"
+
+
 def _anomaly_sections(
     feed, summary, quota, repository, coverage=None, *, goal_pricing=False, national=()
 ):
@@ -444,6 +464,7 @@ def _anomaly_sections(
         f"plan：{_text(apif.get('plan', quota.get('plan')))}；"
         f"limit_day：{_text(apif.get('limit_day', quota.get('limit_day')))}。"
     )
+    lines.append(_stats_release_usage_line(collection.get("stats")))
     if not summary:
         lines.append("- 尚无记分板；结算、账户与门槛数字未提供，证据不足。")
     elif summary.get("audit", {}).get("result_corrections") or summary.get("audit", {}).get(

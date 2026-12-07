@@ -111,6 +111,7 @@ def test_summary_reports_frozen_coverage_and_partial(tmp_path, monkeypatch):
             status="partial",
             requests=1,
             remaining_quota=7499,
+            release_usage={"tag": "stats-raw-202611-2", "used": 15},
             coverage=coverage(cursor, now),
             errors=["等待补抓"],
         )
@@ -118,3 +119,4 @@ def test_summary_reports_frozen_coverage_and_partial(tmp_path, monkeypatch):
     text = path.read_text()
     assert "| 英超 | 2024 | statistics | history | 1 | 1 | 0 | 1 | 0 | 0 |" in text
     assert "剩余配额 7499" in text and "等待补抓" in text
+    assert "附件库：`stats-raw-202611-2` 已用 15 / 1000。" in text

@@ -1,9 +1,7 @@
 """Run the real collector, parser, cursor and archive against offline HTTP/Release mocks."""
 
 import copy
-import hashlib
 import json
-import shutil
 import sqlite3
 import sys
 from datetime import date, datetime, timedelta
@@ -12,13 +10,15 @@ from pathlib import Path
 import pytest
 import responses
 
+from test_stats_rows import LocalRelease
 from zucai.cloud_feeds import archive_info, export_feeds, restore_feeds
 from zucai.db import get_engine, init_db, session_scope
 from zucai.models import Match, Result, Team
 from zucai.sources import api_football
 from zucai.sources.base import RawStore
-from zucai.stats_batch import collect_batch
+from zucai.stats_batch import collect_batch, save_json
 from zucai.stats_client import StatsClient
+from zucai.stats_release import ReleaseRejectedError
 from zucai.stats_schedule import plan
 from zucai.stats_storage import link_archive
 
@@ -28,32 +28,20 @@ DATA = json.loads((FIX / "t32/batch.json").read_text())
 NOW = datetime.fromisoformat(RUNTIME["now"])
 
 
-class Release:
+class Release(LocalRelease):
     def __init__(self, root, fail=None):
-        self.root, self.fail = root, fail
+        super().__init__(root)
+        self.fail = fail
         self.uploads = []
-        self.downloads = []
 
     def upload(self, tag, path):
         if self.fail and self.fail in path.name:
             raise OSError("offline archive failure")
-        data = path.read_bytes()
-        if not data:
+        if not path.stat().st_size:
             raise ValueError("HTTP 422: GitHub Release rejects empty assets")
-        dest = self.root / tag / path.name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists() and dest.read_bytes() != data:
-            raise ValueError("immutable collision")
-        dest.write_bytes(data)
+        written = super().upload(tag, path)
         self.uploads.append(path.name)
-        return dict(
-            tag=tag, name=path.name, sha256=hashlib.sha256(data).hexdigest(), size=len(data)
-        )
-
-    def download(self, tag, name, dest):
-        self.downloads.append((tag, name))
-        shutil.copyfile(self.root / tag / name, dest)
-        return dest
+        return written
 
 
 @pytest.fixture
@@ -297,7 +285,15 @@ def test_release_http_failure_is_persisted_with_status_and_safe_response(batch):
         http.get(root + "/1/assets", json=[])
         http.post(upload, status=case["status"], body=case["body"])
         result = run((database, archive, ReleaseStore("owner/repo", cases["token"]), client))
+        urls = [call.request.url for call in http.calls]
+    assert urls[:2] == [
+        root + "/tags/stats-raw-202611",
+        root + "/1/assets?per_page=100&page=1",
+    ]
+    assert len(urls) == 5 and urls[-1].startswith(upload)
     assert result["archive_failed"] and result["requests"] == 2, result
+    assert result["reason_codes"] == ["RELEASE_REJECTED"]
+    assert result["release_usage"] == {"tag": "stats-raw-202611", "used": 0}
     assert database.read_bytes() == before
     expected = case["body"].replace(cases["token"], "[REDACTED]")[:200]
     expected = expected.replace("\r", "\\r").replace("\n", "\\n")
@@ -306,6 +302,128 @@ def test_release_http_failure_is_persisted_with_status_and_safe_response(batch):
     ]
     assert archive_info(archive)["collection"]["stats"]["errors"] == result["errors"]
     assert cases["token"] not in (archive / "feed_manifest.json").read_text()
+
+
+def test_release_preflight_failure_does_not_collect_or_change_archive(batch, monkeypatch):
+    database, archive, release, _ = batch
+    before = database.read_bytes()
+    manifest = (archive / "feed_manifest.json").read_bytes()
+    quota = database.parent / "state/api_football_quota.json"
+    before_quota = quota.read_bytes()
+    calls = []
+
+    def unavailable(base_tag):
+        calls.append(base_tag)
+        raise RuntimeError("offline release destinations exhausted")
+
+    monkeypatch.setattr(release, "select_monthly_release", unavailable)
+    with responses.RequestsMock() as http:
+        result = run(batch, daily=True)
+        assert result["requests"] == len(http.calls) == 0
+    assert calls == ["stats-raw-202611"]
+    assert result["archive_failed"] and result["reason_codes"] == ["ARCHIVE_UPLOAD_FAILED"]
+    assert result["daily_statistics"]["reason_codes"] == result["reason_codes"]
+    assert "release_usage" not in result
+    assert database.read_bytes() == before and quota.read_bytes() == before_quota
+    assert (archive / "feed_manifest.json").read_bytes() == manifest
+    assert release.uploads == []
+
+
+def test_release_rejection_rolls_back_then_new_batch_uses_one_new_tag(batch, monkeypatch):
+    from zucai.stats_rows import restore_rows
+
+    database, archive, release, _ = batch
+    base = "stats-raw-202611"
+    directory = release.root / base
+    directory.mkdir(parents=True)
+    for number in range(700):
+        (directory / f"retained-{number}").touch()
+    original = archive_info(archive)
+    saved_usage = {"tag": base, "used": 700}
+    original["collection"]["stats"] = {"release_usage": saved_usage}
+    save_json(archive / "feed_manifest.json", original)
+    before = database.read_bytes()
+    upload = release.upload
+    attempted = []
+
+    def reject_checksum(tag, path):
+        attempted.append((tag, path.name))
+        if path.name == "SHA256SUMS-raw-one":
+            raise ReleaseRejectedError(422, "offline asset rejected")
+        return upload(tag, path)
+
+    monkeypatch.setattr(release, "upload", reject_checksum)
+    with responses.RequestsMock() as http:
+        register(http, 102)
+        register(http, 103)
+        failed = run(batch)
+    assert failed["archive_failed"] and failed["reason_codes"] == ["RELEASE_REJECTED"]
+    assert failed["requests"] == 2 and failed["inserted"] == 0
+    assert failed["release_usage"] == {"tag": base, "used": 701}
+    assert release.selections == [base]
+    assert attempted == [(base, "stats-raw-one.zip"), (base, "SHA256SUMS-raw-one")]
+    assert database.read_bytes() == before
+    assert not (database.parent / "state/stats_backfill_cursor.json").exists()
+    quota = json.loads((database.parent / "state/api_football_quota.json").read_bytes())
+    assert quota["used"] == 2
+    stored_failure = archive_info(archive)["collection"]["stats"]
+    assert stored_failure["release_usage"] == saved_usage
+    assert stored_failure["release_tag"] == base
+
+    with responses.RequestsMock() as http:
+        register(http, 102)
+        register(http, 103)
+        later = run(batch, "two")
+    suffix_tag = base + "-2"
+    assert later["status"] == "complete" and later["requests"] == 2 and later["inserted"] == 72
+    assert release.selections == [base, suffix_tag]
+    assert {tag for tag, _ in attempted[2:]} == {suffix_tag}
+    assert later["release_usage"] == {"tag": suffix_tag, "used": len(attempted[2:])}
+
+    saved = archive_info(archive)
+    assert saved["collection"]["stats"]["release_usage"] == later["release_usage"]
+    assets = saved["technical_data"]
+    (raw,) = assets["raw_archives"]
+    assert {raw["tag"], raw["checksum_asset"]["tag"]} == {suffix_tag}
+    assert {item["tag"] for item in assets["row_shards"]} == {suffix_tag}
+    with sqlite3.connect(database) as db:
+        locations = [row[0] for row in db.execute("SELECT DISTINCT raw_location FROM match_stats")]
+    assert locations and all(
+        path.startswith(f"release:{suffix_tag}/stats-raw-two.zip#") for path in locations
+    )
+    restored = database.parent.parent / "restored" / "feeds.db"
+    restore_feeds(archive, restored)
+    restore_rows(restored, archive, release=release)
+    assert table(restored, "match_stats") == table(database, "match_stats")
+
+
+def test_fd_daily_step_selects_its_own_utc_month(batch, monkeypatch):
+    database, archive, release, client = batch
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_RUN_ID", "one")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    (database.parent / "raw/football-data-co-uk").mkdir(parents=True)
+    with responses.RequestsMock() as http:
+        apif = run(batch, "one-1", daily=True, phase="recent")
+        assert apif["requests"] == len(http.calls) == 0
+    assert apif["release_tag"] == "stats-raw-202611"
+
+    now = NOW.replace(month=12, day=1, hour=0)
+    client.clock[0] = now
+    with responses.RequestsMock() as http:
+        fd = collect_batch(
+            database,
+            archive,
+            plan("E0", "2024", "fd", now),
+            release=release,
+            run_id="one-1-fd",
+            now=now,
+            daily=True,
+            client_factory=client,
+        )
+        assert fd["requests"] == len(http.calls) == 0
+    assert fd["release_tag"] == "stats-raw-202612"
+    assert release.selections == ["stats-raw-202611", "stats-raw-202612"]
 
 
 def test_permission_error_marks_scope_unsupported_and_never_retries(batch):

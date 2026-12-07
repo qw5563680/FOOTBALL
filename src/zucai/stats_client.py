@@ -52,6 +52,8 @@ class MinutePacer:
         self.last = self.now()
         if self.preflight is not None:
             self.preflight(self.last)
+            # Preflight may list Release assets before a checkpoint's first request.
+            self.last = self.now()
 
     def observe(self, headers):
         for key in ("x-ratelimit-limit", "x-ratelimit-remaining"):

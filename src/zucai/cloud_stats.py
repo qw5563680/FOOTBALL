@@ -11,7 +11,7 @@ from zucai.cloud_feeds import restore_feeds
 from zucai.stats_batch import collect_batch
 from zucai.stats_batch_policy import confirmed_fixture_charge
 from zucai.stats_failures import REASON_CODES, reason_code
-from zucai.stats_release import ReleaseStore, validate_name
+from zucai.stats_release import ReleaseStore, validate_name, write_release_summary
 from zucai.stats_schedule import plan
 from zucai.stats_scope import DETAILS
 from zucai.stats_tail import (
@@ -136,6 +136,7 @@ def write_summary(report):
         )
         for error in errors:
             output.write("\n- " + cell(error) + "\n")
+    write_release_summary(report.get("release_usage"))
 
 
 def main(argv=None):

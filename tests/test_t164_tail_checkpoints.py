@@ -24,12 +24,15 @@ from test_stats_batch import batch as batch
 from test_t141_people_tail import people_response
 from test_t164_batch_backfill import CONSTRUCTED
 from zucai import stats_people_queue
-from zucai.cloud_feeds import archive_info, restore_feeds
+from zucai.cloud_feeds import archive_info, export_feeds, restore_feeds
+from zucai.db import get_engine, session_scope
 from zucai.forecast_archive import publish_forecasts
+from zucai.models import ApifFixtureIndex, Match
 from zucai.sources.api_football import API
 from zucai.stats_batch import collect_batch
 from zucai.stats_people_queue import AUDIT, TeamScope
 from zucai.stats_people_rows import PEOPLE_MANIFEST
+from zucai.stats_release import ReleaseHttpError
 from zucai.stats_rows import restore_rows
 from zucai.stats_schedule import plan
 from zucai.stats_scope import DETAILS
@@ -68,7 +71,7 @@ def _clone(remote, destination):
     return destination
 
 
-def _register(http, fixture_ids, *, log=None, before_response=None):
+def _register(http, fixture_ids, *, log=None, before_response=None, league_overrides=None):
     sample = json.loads(CONSTRUCTED.read_bytes())
     members = {str(row["fixture"]["id"]): row for row in sample["response"]}
 
@@ -84,9 +87,10 @@ def _register(http, fixture_ids, *, log=None, before_response=None):
         return callback
 
     for fixture_id in fixture_ids:
-        payload = dict(
-            sample, parameters={"ids": fixture_id}, results=1, response=[members[fixture_id]]
-        )
+        member = members[fixture_id]
+        if (league_overrides or {}).get(fixture_id) is not None:
+            member = dict(member, league=dict(member["league"], id=league_overrides[fixture_id]))
+        payload = dict(sample, parameters={"ids": fixture_id}, results=1, response=[member])
         http.add_callback(
             responses.GET,
             f"{API}/fixtures?ids={fixture_id}",
@@ -94,12 +98,12 @@ def _register(http, fixture_ids, *, log=None, before_response=None):
         )
 
 
-def _collect(batch, run_id, waiting, publisher=None, *, include_people=False):
+def _collect(batch, run_id, waiting, publisher=None, *, include_people=False, leagues="2"):
     database, archive, release, client = batch
     return collect_batch(
         database,
         archive,
-        plan("2", "2024", ",".join(DETAILS), NOW),
+        plan(leagues, "2024", ",".join(DETAILS), NOW),
         release=release,
         run_id=run_id,
         now=NOW,
@@ -123,12 +127,13 @@ def _publish(archive, receipt, *, pause_push=None):
         publish_feed_checkpoint(archive, receipt, publisher=SCRIPT)
 
 
-def _assert_snapshot(archive, release, database, fixtures):
+def _assert_snapshot(archive, release, database, fixtures, *, league_overrides=None):
     manifest = archive_info(archive)
     cursor = json.loads((archive / CURSOR).read_bytes())["records"]
     for fixture in fixtures:
+        league = (league_overrides or {}).get(fixture, 2)
         for endpoint in DETAILS:
-            entry = cursor[f"apif:2:2024:{endpoint}:{fixture}:history"]
+            entry = cursor[f"apif:{league}:2024:{endpoint}:{fixture}:history"]
             assert entry["attempts"] == entry["batch_attempts"] == 1
             assert entry["outcome"] in {"ok", "empty"}
     assert {row["unit"]["fixture_id"] for row in cursor.values() if row["attempts"]} == set(
@@ -366,6 +371,146 @@ def test_elapsed_checkpoint_starts_another_batch_below_the_request_limit(
     assert events == ["queue", "103", (1, 1, False), "queue", "102", (2, 1, True)]
     assert report["checkpoints_committed"] == 2
     _assert_snapshot(archive, release, run.path / "elapsed/feeds.db", PROVIDER_ORDER)
+
+
+@pytest.mark.parametrize(
+    "selection_error",
+    [None, ReleaseHttpError(403, "synthetic Release listing denied"), KeyError("id")],
+    ids=["rollover", "denied", "invalid-response"],
+)
+def test_each_checkpoint_selects_before_collecting_and_keeps_old_release_assets(
+    batch,
+    tmp_path,
+    monkeypatch,
+    selection_error,
+):
+    database, archive, release, _ = batch
+    cannot_select_second = selection_error is not None
+    monkeypatch.setattr("zucai.stats_tail.CHECKPOINT_REQUESTS", 1)
+    monkeypatch.setattr("zucai.stats_batch.MAX_FIXTURES", 1)
+    # The two synthetic fixtures belong to different leagues so the second
+    # checkpoint keeps the first unchanged shard and restores across both tags.
+    league_overrides = {PROVIDER_ORDER[0]: 61}
+    engine = get_engine(database)
+    with session_scope(engine) as session:
+        index = session.get(ApifFixtureIndex, PROVIDER_ORDER[0])
+        index.league, index.provider_league_id = "法甲", 61
+        fixture = dict(index.evidence["fixture"], league={"id": 61, "season": 2024})
+        index.evidence = dict(index.evidence, fixture=fixture)
+        session.get(Match, index.match_id).league = "法甲"
+    engine.dispose()
+    export_feeds(database, archive, NOW.date(), "separate-checkpoint-scopes")
+    remote, base_commit = _seed_remote(tmp_path, archive)
+
+    base_tag = "stats-raw-" + NOW.strftime("%Y%m")
+    rollover = base_tag + "-2"
+    month = release.root / base_tag
+    month.mkdir(parents=True)
+    for number in range(700):
+        (month / f"retained-{number}").touch()
+    observed, published, upload_calls, receipts = [], [], [], []
+    original_assets = {}
+    select, upload = release.select_monthly_release, release.upload
+
+    def select_for_checkpoint(base):
+        assert base == base_tag
+        if published and selection_error is not None:
+            observed.append(("denied", base))
+            raise selection_error
+        selected = select(base)
+        observed.append(("select", selected.tag, selected.usage()["used"]))
+        return selected
+
+    def upload_asset(tag, path):
+        upload_calls.append((tag, path.name))
+        return upload(tag, path)
+
+    def publisher(directory, receipt):
+        _publish(directory, receipt)
+        receipts.append((receipt["checkpoint"], receipt["requests"], receipt["final"]))
+        if not receipt["requests"]:
+            return
+        expected_tag = base_tag if receipt["checkpoint"] == 1 else rollover
+        checkpoint = archive_info(directory)
+        for namespace in ("stats", "stats_tail"):
+            assert checkpoint["collection"][namespace]["release_usage"] == {
+                "tag": expected_tag,
+                "used": len(list((release.root / expected_tag).iterdir())),
+            }
+        published.append(checkpoint)
+        observed.append(("publish", receipt["checkpoint"]))
+        if receipt["checkpoint"] == 1:
+            assert len(list(month.iterdir())) > 700
+            for tag, name in upload_calls:
+                original_assets[tag, name] = (release.root / tag / name).read_bytes()
+
+    monkeypatch.setattr(release, "select_monthly_release", select_for_checkpoint)
+    monkeypatch.setattr(release, "upload", upload_asset)
+    ids = PROVIDER_ORDER[:1] if cannot_select_second else PROVIDER_ORDER
+    with responses.RequestsMock() as http:
+        _register(
+            http,
+            ids,
+            before_response=lambda fixture: observed.append(("request", fixture)),
+            league_overrides=league_overrides,
+        )
+        result = _collect(batch, "rollover-checkpoints", lambda: False, publisher, leagues="2,61")
+        assert result["requests"] == len(http.calls) == len(ids), result
+
+    prefix = [("select", base_tag, 700), ("request", PROVIDER_ORDER[0]), ("publish", 1)]
+    if cannot_select_second:
+        assert observed == [*prefix, ("denied", base_tag)]
+        assert result["archive_failed"] and result["saved_requests"] == 1
+        assert result["reason_codes"] == ["ARCHIVE_UPLOAD_FAILED"]
+        assert receipts == [(1, 1, False)]
+    else:
+        assert not result.get("archive_failed") and result["saved_requests"] == 2
+        assert receipts == [(1, 1, False), (2, 1, False), (3, 0, True)]
+        assert observed == [
+            *prefix,
+            ("select", rollover, 0),
+            ("request", PROVIDER_ORDER[1]),
+            ("publish", 2),
+        ]
+    assert release.selections == ([base_tag] if cannot_select_second else [base_tag, rollover])
+    assert original_assets and all(tag == base_tag for tag, _ in original_assets)
+    assert all(
+        (release.root / tag / name).read_bytes() == original
+        for (tag, name), original in original_assets.items()
+    )
+    assert {tag for tag, name in upload_calls if (tag, name) not in original_assets} == (
+        set() if cannot_select_second else {rollover}
+    )
+
+    archived = _clone(remote, tmp_path / "published-rollover")
+    manifest = archive_info(archived)
+    if cannot_select_second:
+        assert git(remote, "rev-list", "--count", f"{base_commit}..{BRANCH}") == "1"
+        assert manifest == published[0]
+    last_tag = release.selections[-1]
+    for namespace in ("stats", "stats_tail"):
+        assert manifest["collection"][namespace]["release_usage"] == {
+            "tag": last_tag,
+            "used": len(list((release.root / last_tag).iterdir())),
+        }
+    first = published[0]["technical_data"]
+    final = manifest["technical_data"]
+    assert all(shard in final["row_shards"] for shard in first["row_shards"])
+    assert final["raw_archives"][:1] == first["raw_archives"]
+    assert {shard["tag"] for shard in final["row_shards"]} == set(release.selections)
+    for raw in final["raw_archives"]:
+        assert raw["checksum_asset"]["tag"] == raw["tag"]
+    assert final["checksum_asset"]["tag"] == release.selections[-1]
+    restored = tmp_path / "rollover-restored" / "feeds.db"
+    _assert_snapshot(archived, release, restored, ids, league_overrides=league_overrides)
+    for fixture, tag in zip(ids, release.selections, strict=True):
+        with sqlite3.connect(restored) as db:
+            for table in ROW_TABLES:
+                paths = db.execute(
+                    f"SELECT DISTINCT raw_location FROM {table} WHERE provider_fixture_id=?",
+                    (fixture,),
+                ).fetchall()
+                assert paths and all(path.startswith(f"release:{tag}/") for (path,) in paths)
 
 
 def test_failed_release_integrity_check_keeps_last_published_checkpoint(
