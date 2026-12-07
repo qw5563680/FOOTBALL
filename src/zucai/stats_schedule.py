@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -44,6 +45,14 @@ FD_CODES = ("E0", "E1", "SP1", "I1", "D1", "F1", "F2", "N1", "P1")
 ORDER = ("index", "fd", *DETAILS, "injuries")
 RECENT_WINDOW = timedelta(days=3)
 EMPTY_CIRCUIT_REASON = "实测为空"
+_ERROR_REVIEW_LIMIT = 3
+_ERROR_REVIEW_INTERVAL = timedelta(days=7)
+_ERROR_REVIEW_MIGRATED = "fixture_error_review_migrated"
+_LEGACY_RESPONSE_REJECTIONS = {
+    "端点响应结构或所属联赛季不符；保留原件待核",
+    "技术行解析或身份校验拒绝，详见审计",
+    "批量回答的比赛编号、状态、开球或主客联赛季与已存记录不符",
+}
 LOG = logging.getLogger(__name__)
 
 
@@ -219,12 +228,79 @@ def resume_units(items, cursor, enabled, *, daily=False, fixture_ordered=False):
         yield from pairs
 
 
-def due(row, cursor, now, *, daily=False):
+def _error_review_unit(row):
+    return (
+        row.get("endpoint") in DETAILS
+        and row.get("provider") == "apif"
+        and row.get("phase") == "history"
+        and bool(row.get("fixture_id"))
+    )
+
+
+def _has_error_receipt(entry):
+    sha = entry.get("raw_sha256")
+    location = entry.get("raw_location")
+    return (
+        isinstance(location, str)
+        and bool(location)
+        and isinstance(sha, str)
+        and re.fullmatch(r"[0-9a-f]{64}", sha) is not None
+    )
+
+
+def _response_error_count(entry, cursor):
+    if "response_errors" in entry:
+        return entry["response_errors"]
+    if cursor.get(_ERROR_REVIEW_MIGRATED):
+        return 0
+    # For the three established legacy cohorts, the retained answer and rejection
+    # reason document the old counter. Attempts without that evidence cannot seed it.
+    reason = entry.get("reason")
+    if (
+        entry.get("outcome") == "error"
+        and isinstance(reason, str)
+        and reason in _LEGACY_RESPONSE_REJECTIONS
+        and entry.get("received") is True
+        and entry.get("last_attempt_utc")
+        and _error_review_unit(entry["unit"])
+        and _has_error_receipt(entry)
+    ):
+        return entry["attempts"]
+    return 0
+
+
+def migrate_review_errors(cursor):
+    """Materialize the counters supported by legacy retained replies before a tail run."""
+    if not cursor.get(_ERROR_REVIEW_MIGRATED):
+        for entry in cursor["records"].values():
+            if "response_errors" not in entry and (count := _response_error_count(entry, cursor)):
+                entry["response_errors"] = count
+                entry["last_response_error_utc"] = entry["last_attempt_utc"]
+        cursor[_ERROR_REVIEW_MIGRATED] = True
+
+
+def _awaiting_error_review(entry, cursor):
+    return (
+        entry.get("outcome") == "error"
+        and _response_error_count(entry, cursor) >= _ERROR_REVIEW_LIMIT
+    )
+
+
+def is_error_review(row, cursor):
+    """Return whether a fixture is held for review, including when its retry is due."""
+    return _error_review_unit(row) and _awaiting_error_review(
+        cursor["records"].get(row["key"], {}), cursor
+    )
+
+
+def due(row, cursor, now, *, daily=False, review_errors=False):
     old = cursor["records"].get(row["key"], {})
     if row["phase"] == "pregame" and old.get("attempts", 0) > 0:
         return False
     if old.get("batch_empty") or old.get("outcome") in {"ok", "unsupported", "missed"}:
         return False
+    if review_errors and _error_review_unit(row) and _awaiting_error_review(old, cursor):
+        return now >= instant(old["last_attempt_utc"]) + _ERROR_REVIEW_INTERVAL
     if old.get("empty_attempts", 0):
         if daily and row["phase"] == "history":
             return now > instant(old["last_empty_utc"])
@@ -255,6 +331,27 @@ def _observe_empty_scope(cursor, row, now, response_empty):
     return False
 
 
+def _record_response_error(entry, old, now, count, *, counted):
+    if entry["outcome"] != "error":
+        entry.pop("response_errors", None)
+        entry.pop("last_response_error_utc", None)
+        return
+    entry["response_errors"] = count + int(counted)
+    if counted:
+        entry["last_response_error_utc"] = now.isoformat()
+    elif count:
+        entry["last_response_error_utc"] = old.get(
+            "last_response_error_utc", old["last_attempt_utc"]
+        )
+        # Keep the last verified error and original, even if this attempt never
+        # got an answer. The attempt timestamp still schedules the next retry.
+        for key in ("reason", "raw_sha256", "raw_location", "http"):
+            if key in old:
+                entry[key] = old[key]
+            else:
+                entry.pop(key, None)
+
+
 def record(
     cursor,
     row,
@@ -266,6 +363,8 @@ def record(
     reason="",
     response_empty=None,
     batched=False,
+    review_errors=False,
+    response_error=False,
     **extra,
 ):
     old = cursor["records"].get(row["key"], {})
@@ -287,6 +386,19 @@ def record(
         entry.update(
             empty_attempts=old.get("empty_attempts", 0) + 1, last_empty_utc=now.isoformat()
         )
+    if _error_review_unit(row) and (
+        review_errors or "response_errors" in old or _response_error_count(old, cursor)
+    ):
+        count = _response_error_count(old, cursor)
+        counted = (
+            review_errors
+            and response_error
+            and requested
+            and received
+            and extra.get("http") in (None, 200)
+            and _has_error_receipt(extra)
+        )
+        _record_response_error(entry, old, now, count, counted=counted)
     entry.pop("circuit_opened", None)
     if (
         requested
@@ -588,6 +700,9 @@ def coverage(cursor, now):
             group["batch_observations"] = group.get("batch_observations", 0) + batch_attempts
         group["null_fields"] += entry.get("null_fields", 0)
         group["rejected_rows"] += entry.get("rejected_rows", 0)
+        if _error_review_unit(row) and _awaiting_error_review(entry, cursor):
+            group["error_review"] = group.get("error_review", 0) + 1
+            continue
         for status, field in (
             ("ok", "valid"),
             ("empty", "null"),

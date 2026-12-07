@@ -18,6 +18,7 @@ from zucai import stats_tail
 from zucai.cloud_apis import failure_reason
 from zucai.cloud_feeds import MANIFEST, archive_info, daily_collection, digest, export_feeds
 from zucai.fixture_batch import MAX_FIXTURES
+from zucai.sources.api_common import LocalValidationError
 from zucai.sources.apif_quota import QuotaExceeded
 from zucai.sources.apif_stats import instant, parse_endpoint
 from zucai.sources.base import RawStore, _atomic_write
@@ -52,8 +53,10 @@ from zucai.stats_schedule import (
     fixture_season_region,
     index_units,
     injury_units,
+    is_error_review,
     load_cursor,
     match_units,
+    migrate_review_errors,
     record,
     resume_units,
     unsupported,
@@ -82,6 +85,18 @@ def _select_release(release, at):
         raise _ReleaseSelectionError(
             "技术归档选库失败，该批未采集：" + failure_reason(exc)
         ) from exc
+
+
+def _supplier_rate_error(raw):
+    try:
+        document = json.loads(raw)
+    except (TypeError, ValueError, UnicodeError):
+        return False
+    errors = document.get("errors") if isinstance(document, dict) else None
+    return isinstance(errors, dict) and any(
+        key.replace("_", "").replace("-", "").lower() in {"ratelimit", "requests", "quota"}
+        for key in errors
+    )
 
 
 def _complete_xg(database):
@@ -429,11 +444,11 @@ def collect_batch(
                 return False
             if item["key"] not in cursor["records"]:
                 record(cursor, item, "pending", now)
-            if not due(item, cursor, now, daily=daily):
+            if not due(item, cursor, now, daily=daily, review_errors=tail):
                 return False
             reason = unsupported(item, cursor, context)
             if reason:
-                record(cursor, item, "unsupported", now, reason=reason)
+                record(cursor, item, "unsupported", now, reason=reason, review_errors=tail)
                 if (
                     f"{item['league_id']}:{item['season']}:*" in cursor["unsupported"]
                     or f"{item['league_id']}:{item['season']}:{item['endpoint']}"
@@ -449,7 +464,12 @@ def collect_batch(
             endpoint = item["endpoint"]
             if endpoint in ("statistics", "events", "lineups", "players") and not context:
                 record(
-                    cursor, item, "error", now, reason="索引缺少已归档 fixture 上下文；先运行 index"
+                    cursor,
+                    item,
+                    "error",
+                    now,
+                    reason="索引缺少已归档 fixture 上下文；先运行 index",
+                    review_errors=tail,
                 )
                 add_issue(report, item["provider"], endpoint, "FIXTURE_CONTEXT_MISSING")
                 return False
@@ -459,7 +479,14 @@ def collect_batch(
                 and context["fixture"]["status"]["short"] not in {"FT", "AET", "PEN"}
                 and not context.get("direct")
             ):
-                record(cursor, item, "error", now, reason="完赛 fixture 状态尚未取得，不推断 FT")
+                record(
+                    cursor,
+                    item,
+                    "error",
+                    now,
+                    reason="完赛 fixture 状态尚未取得，不推断 FT",
+                    review_errors=tail,
+                )
                 add_issue(report, item["provider"], endpoint, "FIXTURE_NOT_FINISHED")
                 return False
             return True
@@ -471,7 +498,7 @@ def collect_batch(
             endpoint = item["endpoint"]
             count, page_count = source.request_count, len(source.pages)
             drop_count = source.drop_status_requests
-            path, metadata = None, {}
+            path, raw, raw_location, metadata = None, None, None, {}
             try:
                 if tail and bundled is None:
                     if endpoint in DETAILS:
@@ -524,6 +551,7 @@ def collect_batch(
                     else:
                         raw, provenance, block = bundled
                         metadata = {
+                            "status_code": 200,
                             "fetched_at_utc": provenance["captured_utc"],
                             "sha256": provenance["raw_sha256"],
                         }
@@ -644,6 +672,10 @@ def collect_batch(
                         raw_location=raw_location,
                         rejected_rows=result.get("rejected", 0),
                         response_empty=response_empty,
+                        review_errors=tail,
+                        response_error=(
+                            tail and parsed["outcome"] == "error" and not _supplier_rate_error(raw)
+                        ),
                         **(
                             {
                                 "batch_empty": parsed["outcome"] == "empty"
@@ -695,6 +727,7 @@ def collect_batch(
                         requested=True,
                         received=len(source.pages) > page_count,
                         reason=str(exc),
+                        review_errors=tail,
                     )
             except OSError:
                 raise  # Failure to archive originals cannot commit the staged batch.
@@ -726,6 +759,15 @@ def collect_batch(
                     received=bool(metadata),
                     reason=failure_reason(exc),
                     batched=bundled is not None,
+                    review_errors=tail,
+                    response_error=(
+                        tail
+                        and outcome == "error"
+                        and http == 200
+                        and raw is not None
+                        and isinstance(exc, (ValueError, TypeError, KeyError))
+                        and not _supplier_rate_error(raw)
+                    ),
                     http=http,
                     raw_sha256=metadata.get("sha256"),
                     raw_location=raw_location
@@ -751,7 +793,7 @@ def collect_batch(
                     day = source.now().astimezone(BEIJING).date().isoformat()
                     tail_requests[day] += source.request_count - count
 
-        def failed_member(item, reason, provenance=None, *, requested=True):
+        def failed_member(item, reason, provenance=None, *, requested=True, response_error=False):
             stamp = instant(provenance["captured_utc"]) if provenance else now
             fields = {}
             if provenance:
@@ -770,6 +812,8 @@ def collect_batch(
                 received=bool(provenance),
                 reason=reason,
                 batched=True,
+                review_errors=tail,
+                response_error=response_error,
                 **fields,
             )
             report["status"] = "partial"
@@ -781,10 +825,12 @@ def collect_batch(
             ids = [fixture for fixture, _ in groups]
             items = [pair for _, pairs in groups for pair in pairs]
             started, pages = source.request_count, len(source.pages)
-            provenance = None
+            path = provenance = None
+            rejected_response = False
             try:
                 path = source.fetch_finished_fixtures(ids, confirmed_charge=fixture_batch_charge)
                 members, problems, provenance = read_batch(path, ids, location(path))
+                rejected_response = True
             except TailPaused as exc:
                 stopped = report["tail_stop"] = str(exc)
                 return
@@ -795,9 +841,18 @@ def collect_batch(
                 members, problems = {}, dict.fromkeys(ids, str(exc))
             except (ValueError, TypeError) as exc:
                 members, problems = {}, dict.fromkeys(ids, failure_reason(exc))
-                stopped = "RESPONSE_INVALID"
-                if tail:
-                    report["tail_stop"] = "collection_failed"
+                # read_batch only raises LocalValidationError after validating the
+                # archived HTTP 200 original and its request scope.
+                rejected_response = (
+                    tail
+                    and path is not None
+                    and isinstance(exc, LocalValidationError)
+                    and not _supplier_rate_error(path.read_bytes())
+                )
+                if not rejected_response:
+                    stopped = "RESPONSE_INVALID"
+                    if tail:
+                        report["tail_stop"] = "collection_failed"
             finally:
                 charged = source.request_count - started
                 report["fixture_batch"]["requests"] += charged
@@ -815,14 +870,20 @@ def collect_batch(
             for item, context in items:
                 fixture_id, endpoint = item["fixture_id"], item["endpoint"]
                 if fixture_id in problems:
-                    failed_member(item, problems[fixture_id], provenance, requested=bool(charged))
+                    failed_member(
+                        item,
+                        problems[fixture_id],
+                        provenance,
+                        requested=bool(charged),
+                        response_error=rejected_response,
+                    )
                     continue
                 try:
                     bundled = endpoint_view(
                         members[fixture_id], fixture_id, endpoint, context, provenance
                     )
                 except (ValueError, TypeError, KeyError) as exc:
-                    failed_member(item, failure_reason(exc), provenance)
+                    failed_member(item, failure_reason(exc), provenance, response_error=True)
                     continue
                 handle(item, context, bundled=bundled)
             if tail:
@@ -854,7 +915,12 @@ def collect_batch(
                 save_completed()
 
         def fixture_work_left(item, context):
-            if not context or item.get("missed") or unsupported(item, cursor, context):
+            if (
+                not context
+                or item.get("missed")
+                or is_error_review(item, cursor)
+                or unsupported(item, cursor, context)
+            ):
                 return False
             if item["phase"] != "pregame" and (
                 context["fixture"]["status"]["short"] not in {"FT", "AET", "PEN"}
@@ -1023,7 +1089,7 @@ def collect_batch(
                 if not report.get("reason_codes"):
                     add_issue(report, "all", "all", "COLLECTION_FAILED")
             summary = coverage(cursor, now)
-            if fixture_batch_charge is not None:
+            if tail or fixture_batch_charge is not None:
                 summary["fixture_progress"] = report["stats_progress"]
             from zucai.stats_availability import annotate_coverage
 
@@ -1184,6 +1250,8 @@ def collect_batch(
             save_archive(final=False)
 
         try:
+            if tail:
+                migrate_review_errors(cursor)
             if daily_injuries is not None:
                 # Keep the existing one-unit-per-Beijing-day cursor keys.
                 day = daily_injuries["date_beijing"]
@@ -1245,7 +1313,9 @@ def collect_batch(
                 ):
                     handle(item)
             stage = "context_refresh"
-            report["context_updates"] = 0 if tail else refresh_context(staged, raw_root, location)
+            report["context_updates"], report["context_batch_pages_skipped"] = (
+                (0, 0) if tail else refresh_context(staged, raw_root, location)
+            )
             stage = "collection"
             injuries_waiting = daily_injuries is not None and phase == "recent"
             if daily_injuries is not None and not injuries_waiting:

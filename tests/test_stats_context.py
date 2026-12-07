@@ -18,6 +18,7 @@ from zucai.stats_storage import ingest_apif, read_audit
 FIX = Path(__file__).parents[1] / "data/fixtures"
 DOCUMENT = json.loads((FIX / "t32/daily_context.json").read_text())
 ALIASES = json.loads((FIX / "t31/aliases.json").read_text())
+OBSERVED_BATCH = FIX / "t164-backfill/47639144775-1.observed.json"
 
 
 def page():
@@ -82,7 +83,11 @@ def save(tmp_path, doc=None, *, url=None, captured="2024-10-02T20:00:00Z"):
 
 
 def refresh(database, tmp_path):
-    return refresh_context(database, tmp_path / "raw", lambda path: "fixture://" + path.name)
+    updated, skipped = refresh_context(
+        database, tmp_path / "raw", lambda path: "fixture://" + path.name
+    )
+    assert skipped == 0
+    return updated
 
 
 def evidence(database):
@@ -116,6 +121,58 @@ def test_date_page_can_link_existing_match_and_reports_change(database, tmp_path
     save(tmp_path)
     assert refresh(database, tmp_path) == 1
     assert evidence(database)["fixture"] == page()["response"][0]
+
+
+def test_only_schedule_pages_refresh_context_alongside_an_observed_batch(database, tmp_path):
+    api = "https://v3.football.api-sports.io/fixtures?"
+    save(tmp_path)
+    season = page()
+    season["parameters"] = {"league": "2", "season": "2024", "page": "1"}
+    league_page = save(
+        tmp_path, season, url=api + "league=2&season=2024&page=1", captured="2024-10-02T20:10:00Z"
+    )
+    batch = json.loads(OBSERVED_BATCH.read_bytes())["batch"]
+    path = save(
+        tmp_path,
+        batch,
+        url=api + "ids=" + batch["parameters"]["ids"],
+        captured="2026-12-06T10:36:11Z",
+    )
+    raw_before = path.read_bytes()
+    assert refresh_context(database, tmp_path / "raw", str) == (2, 1)
+    assert evidence(database)["fixture_raw_location"] == str(league_page)
+    assert evidence(database)["fixture"] == season["response"][0]
+    assert path.read_bytes() == raw_before
+    assert refresh_context(database, tmp_path / "raw", str) == (0, 1)
+
+
+@pytest.mark.parametrize("case", ["url", "parameters", "query_page", "duplicate", "sha", "paging"])
+def test_batch_scope_does_not_bypass_archive_validation(database, tmp_path, case):
+    api = "https://v3.football.api-sports.io/fixtures?"
+    doc = json.loads(OBSERVED_BATCH.read_bytes())["batch"]
+    url = api + "ids=" + doc["parameters"]["ids"]
+    if case == "url":
+        url = url.replace("https://", "http://")
+    elif case == "parameters":
+        doc["parameters"]["ids"] = "102"
+    elif case == "query_page":
+        doc["parameters"]["page"] = "2"
+        url += "&page=2"
+    elif case == "duplicate":
+        doc["parameters"]["ids"] = "102-102"
+        url = api + "ids=102-102"
+    elif case == "paging":
+        doc["paging"] = {"current": 2, "total": 2}
+    path = save(tmp_path, doc, url=url)
+    if case == "sha":
+        path.write_bytes(path.read_bytes() + b"\n")
+    before = database.read_bytes()
+    if case == "paging":
+        assert refresh_context(database, tmp_path / "raw", str) == (0, 0)
+    else:
+        with pytest.raises(ValueError):
+            refresh_context(database, tmp_path / "raw", str)
+    assert database.read_bytes() == before
 
 
 @pytest.mark.parametrize(
