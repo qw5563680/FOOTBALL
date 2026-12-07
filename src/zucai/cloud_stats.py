@@ -72,6 +72,8 @@ def write_summary(report):
             f"fd 文件 {report.get('downloaded_files', 0)}；新增行 {report.get('inserted', 0)}；"
             f"剩余配额 {report.get('remaining_quota', '未知')}。\n\n"
         )
+        if skipped := report.get("context_batch_pages_skipped"):
+            output.write(f"比赛信息刷新跳过 API-Football 批量原件 {skipped} 页。\n\n")
         if report.get("mode") == "tail":
             stopped = STOP_LABELS.get(report.get("tail_stop"), "本轮已结束")
             output.write(

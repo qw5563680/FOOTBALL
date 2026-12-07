@@ -15,6 +15,7 @@ from zucai.stats_match_identity import verified_match_groups
 from zucai.stats_schedule import (
     EMPTY_CIRCUIT_REASON,
     fixture_season_region,
+    is_error_review,
     match_units,
     unsupported,
 )
@@ -91,6 +92,7 @@ def progress(database, selection, cursor, now, *, batch_order=False, saved=None)
     fixtures = {key: set() for key in ("current", "history")}
     collected = {key: {endpoint: set() for endpoint in DETAILS} for key in fixtures}
     pending = {key: {endpoint: set() for endpoint in DETAILS} for key in fixtures}
+    review_pending = {key: {endpoint: set() for endpoint in DETAILS} for key in fixtures}
     unavailable = {key: {endpoint: set() for endpoint in DETAILS} for key in fixtures}
     stocked_apif = set()
     for match_id, provider, fixture, endpoint, league, kickoff in stored:
@@ -121,7 +123,9 @@ def progress(database, selection, cursor, now, *, batch_order=False, saved=None)
         if batch_order:
             if old.get("outcome") == "ok" or (saved is not None and saved(row)):
                 continue
-            if old.get("batch_empty") or reason in _UNAVAILABLE:
+            if is_error_review(row, cursor):
+                review_pending[region][row["endpoint"]].add(identity)
+            elif old.get("batch_empty") or reason in _UNAVAILABLE:
                 unavailable[region][row["endpoint"]].add(identity)
             else:
                 pending[region][row["endpoint"]].add(identity)
@@ -132,12 +136,21 @@ def progress(database, selection, cursor, now, *, batch_order=False, saved=None)
             or (not old and (row["fixture_id"], row["endpoint"]) in stocked_apif)
         ):
             continue
+        if is_error_review(row, cursor):
+            review_pending[region][row["endpoint"]].add(identity)
+            continue
         report[region]["pending"] += 1
     for region in report.keys() & fixtures.keys():
         report[region]["fixtures"] = len(fixtures[region])
         report[region]["collected"] = {
             endpoint: len(matches) for endpoint, matches in collected[region].items()
         }
+        held = len(set.union(*review_pending[region].values()))
+        if held:
+            report[region]["review_pending"] = held
+            report[region]["review_pending_by_endpoint"] = {
+                endpoint: len(matches) for endpoint, matches in review_pending[region].items()
+            }
         if batch_order:
             report[region]["pending"] = len(set.union(*pending[region].values()))
             report[region]["pending_by_endpoint"] = {
@@ -186,11 +199,18 @@ def progress_line(summary, tail_report, at):
     period = "更早历史" if group is history else "本赛季"
     columns = "、".join(f"{label} {counts[endpoint]:,} 场" for endpoint, label in _LABELS.items())
     line = f"技术数据补采：{prefix}{period} {group['fixtures']:,} 场里，{columns}"
+    review = [scope.get("review_pending", 0) for scope in (current, history)]
+    review_text = (
+        f"；出错待核：本赛季 {review[0]:,} 场、往年 {review[1]:,} 场"
+        if all(type(count) is int and count >= 0 for count in review) and any(review)
+        else ""
+    )
     yesterday = (at.astimezone(BEIJING).date() - timedelta(days=1)).isoformat()
     if snapshot.get("pending_unit") == "fixture" and all(
         type(scope.get("pending")) is int and scope["pending"] >= 0 for scope in (current, history)
     ):
         line += f"；本赛季还差 {current['pending']:,} 场，往年还差 {history['pending']:,} 场"
+        line += review_text
         unavailable = group.get("unavailable")
         if isinstance(unavailable, dict) and all(
             type(unavailable.get(endpoint)) is int and unavailable[endpoint] >= 0
@@ -217,6 +237,7 @@ def progress_line(summary, tail_report, at):
             line += f"；昨天补采 {requests:,} 次"
             if requests and group["pending"]:
                 line += f"，按这个速度约 {ceil(group['pending'] / requests)} 天采完"
+        line += review_text
     stop = STOP_LABELS.get(tail.get("tail_stop"))
     if stop:
         line += f"；上一次补采提前结束（{stop}）"
