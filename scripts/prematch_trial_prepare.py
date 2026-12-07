@@ -1,6 +1,7 @@
 """Prepare a private trial database using the reviewed app and the project's data checkout."""
 
 import argparse
+import hashlib
 import json
 import os
 import sqlite3
@@ -48,25 +49,40 @@ def checked_fixture(database, match_id):
     return match
 
 
-def frozen_model(archive, match):
-    def frozen_json(name):
-        raw = subprocess.check_output(["git", "-C", archive, "show", f"{MODEL_SNAPSHOT}:{name}"])
-        return json.loads(raw)
+def frozen_model(archive, match, *, work=None):
+    def frozen_bytes(name):
+        return subprocess.check_output(["git", "-C", archive, "show", f"{MODEL_SNAPSHOT}:{name}"])
 
-    entry = frozen_json(LATEST)["models"].get(match["league"])
+    entry = json.loads(frozen_bytes(LATEST))["models"].get(match["league"])
     if not entry or entry["status"] != "trained":
         raise ValueError("审查过的数据快照没有该联赛的冻结模型")
-    manifest = frozen_json(MANIFEST)
+    manifest = json.loads(frozen_bytes(MANIFEST))
     model_name = entry["model_path"]
     run_id = model_name.split("/")[1]
     if manifest["runs"][run_id]["leagues"][match["league"]] != entry:
         raise ValueError("冻结模型与该次训练归档不符")
-    for name in (model_name, entry["training_json_path"]):
-        if digest(_path(archive, name)) != manifest["files"][name]:
-            raise ValueError(f"冻结文件哈希不符：{name}")
     if manifest["files"][model_name] != entry["sha256"]:
         raise ValueError("冻结模型哈希与训练记录不符")
     model = _path(archive, model_name)
+    model_bytes = None
+    for name in (model_name, entry["training_json_path"]):
+        path = _path(archive, name)
+        if path.exists():
+            checked = digest(path)
+        else:
+            original = frozen_bytes(name)
+            checked = hashlib.sha256(original).hexdigest()
+            if name == model_name:
+                model_bytes = original
+        if checked != manifest["files"][name]:
+            raise ValueError(f"冻结文件哈希不符：{name}")
+    if model_bytes is not None:
+        if work is None or work.resolve().is_relative_to(archive.resolve()):
+            raise ValueError("恢复冻结模型需要位于数据归档之外的试跑目录")
+        model = _path(work, model_name)
+        model.parent.mkdir(parents=True, exist_ok=True)
+        with model.open("xb") as output:
+            output.write(model_bytes)
     registry = _models([model], utc(datetime.now(UTC)), sfc_only=True)
     selected = registry.get((match["source"], match["league"]))
     if selected is None or selected[2]:
@@ -141,7 +157,7 @@ def main():
     database = work / "facts.db"
     meta = restore_feeds(archive, database)
     match = checked_fixture(database, args.match_id)
-    model, checksum = frozen_model(archive, match)
+    model, checksum = frozen_model(archive, match, work=work)
     stats = restore_league(database, meta.get("technical_data"), match["league"])
     checked_fixture(database, args.match_id)
     database.chmod(0o444)
@@ -153,7 +169,9 @@ def main():
         "archive_created_utc": meta.get("created_utc"),
         "database_sha256": digest(database),
         "model_snapshot": MODEL_SNAPSHOT,
-        "model_path": model.relative_to(archive).as_posix(),
+        "model_path": model.relative_to(
+            archive if model.is_relative_to(archive) else work
+        ).as_posix(),
         "model_sha256": checksum,
         "technical_data": stats,
     }

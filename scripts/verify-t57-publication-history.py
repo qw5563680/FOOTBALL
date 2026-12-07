@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from zucai.forecast_archive import _path, verify_forecasts
+
 COMMIT = "b492f4d7c501fd8cdbd2694d760f2f13892f796c"
 REF = "refs/remotes/origin/data/football-feeds"
 HISTORY = "state/publication/forecast_history.json"
@@ -40,10 +42,25 @@ def hashes(root):
     }
 
 
-def git(root, *args):
-    return subprocess.check_output(
-        ["git", "-C", str(root), *args], stderr=subprocess.PIPE, text=True
-    ).strip()
+def git(root, *args, binary=False):
+    raw = subprocess.check_output(
+        ["git", "-C", str(root), *args],
+        stderr=subprocess.PIPE,
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+    )
+    return raw if binary else raw.decode().strip()
+
+
+def restore_legacy_models(archive, work, models):
+    """Supply only the historical comparison code with its checked local model files."""
+    for name, digest in models.items():
+        raw = git(archive, "show", f"{COMMIT}:{name}", binary=True)
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError(f"冻结模型哈希不符：{name}")
+        target = _path(work, name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as stream:
+            stream.write(raw)
 
 
 def dump(path, obj):
@@ -61,6 +78,12 @@ def main():
     output.mkdir(parents=True, exist_ok=False)
     assert git(archive, "rev-parse", "HEAD") == COMMIT
     initial = hashes(archive)
+    manifest = verify_forecasts(archive)
+    missing_models = {
+        path: sha
+        for path, sha in (manifest or {}).get("files", {}).items()
+        if path.startswith("models/") and path not in initial
+    }
     summary = json.loads((archive / "scoreboard/summary.json").read_bytes())
     at = summary["as_of_utc"]
     # All comparisons use the same clock/run id/input bytes in separate copies.
@@ -68,10 +91,18 @@ def main():
     source = Path(__file__).resolve().parents[1]
     records = []
 
-    def copy(name, origin=archive):
+    def copy(name, origin=archive, *, legacy=False):
         dest = output / "work" / name
         shutil.copytree(origin, dest)
+        if legacy:
+            restore_legacy_models(archive, dest, missing_models)
         return dest
+
+    def baseline_hashes(root):
+        result = hashes(root)
+        for name, sha in missing_models.items():
+            assert result.pop(name) == sha
+        return result
 
     def execute(root, kind, label, code=source, ok=True, reason=None):
         before = hashes(root)
@@ -137,11 +168,11 @@ def main():
             execute(root, kind, "empty-" + case + "-" + kind, ok=False, reason=reason)
             shutil.rmtree(root)
 
-    baseline, current = copy("baseline"), copy("current")
+    baseline, current = copy("baseline", legacy=True), copy("current")
     for kind in ("scoreboard", "digest"):
         execute(baseline, kind, "baseline-" + kind, code=args.baseline_code)
         execute(current, kind, "normal-" + kind)
-    base_hash, new_hash = hashes(baseline), hashes(current)
+    base_hash, new_hash = baseline_hashes(baseline), hashes(current)
     added = set(new_hash) - set(base_hash)
     assert added == {HISTORY, "state/publication/sfc_history.json"}, added
     assert all(new_hash[k] == v for k, v in base_hash.items())
@@ -177,7 +208,7 @@ def main():
         execute(baseline, kind, "baseline-repeat-" + kind, code=args.baseline_code)
         execute(current, kind, "repeat-" + kind)
     repeated = hashes(current)
-    assert all(repeated[k] == v for k, v in hashes(baseline).items())
+    assert all(repeated[k] == v for k, v in baseline_hashes(baseline).items())
     assert all(repeated[k] == new_hash[k] for k in added)
     new_hash = repeated
     for case, reason in [
@@ -201,7 +232,7 @@ def main():
     # Same T55 isolated per-batch unknown injection in old and new code.
     unknown_roots = []
     for label, code in [("old", args.baseline_code), ("new", source)]:
-        root = copy("unknown-" + label)
+        root = copy("unknown-" + label, legacy=label == "old")
         manifest = json.loads((root / "forecast_manifest.json").read_bytes())
         for run in manifest["runs"].values():
             for entry in run["forecasts"].values():
@@ -214,14 +245,13 @@ def main():
         for kind in ("scoreboard", "digest"):
             execute(root, kind, "unknown-" + label + "-" + kind, code=code)
         unknown_roots.append(root)
-    old, new = map(hashes, unknown_roots)
+    old, new = baseline_hashes(unknown_roots[0]), hashes(unknown_roots[1])
     assert all(new[k] == v for k, v in old.items())
     unknown_summary = json.loads((unknown_roots[1] / "scoreboard/summary.json").read_bytes())
 
     from datetime import date
 
     from zucai.cloud_feeds import export_feeds, restore_feeds
-    from zucai.forecast_archive import verify_forecasts
     from zucai.forecast_publication import publication_times
     from zucai.sfc_publication import resolve_publications
     from zucai.sfc_reports import read_reports

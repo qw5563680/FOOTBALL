@@ -167,6 +167,21 @@ python -m zucai.predict.experiments.shots_replay --db work/feeds.db \
 
 存档原件只读核查使用 `python -m zucai.archive_originals scan --archive <数据归档目录>`。历史恢复由审查者在 Football cloud feeds 手动选择 `repair-originals`。
 
+### 核对与恢复模型副本（T168）
+
+从数据归档副本读取 `models/packages.json` 核对 Release 附件。省略 `--run-id` 会核对索引里的全部包，
+重复传入该参数可核对若干指定运行。
+
+```bash
+python -m zucai.model_package_command verify-download --archive work/feeds --run-id 47512992994-1
+python -m zucai.model_package_command restore --archive work/feeds --run-id 47512992994-1 \
+  --destination work/model-replay
+```
+
+恢复命令在指定的临时工作目录生成 `models/<运行号>/`。核对与恢复都验证包的大小、SHA256、
+包内文件及对应的冻结预测证据。本地运行时把 `GITHUB_REPOSITORY` 设为 `qw5563680/FOOTBALL`，
+通过现有的 `GITHUB_TOKEN` 环境变量授权读取 Release。
+
 ### 赛前联网事实（T109）
 
 由 DeepSeek 审查者在 `main` 的 Football cloud feeds 手动试跑。选择 `operation=web-research`，在

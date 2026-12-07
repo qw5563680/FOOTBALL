@@ -967,6 +967,7 @@ jobs:
     timeout-minutes: 130
     outputs:
       publication_confirmed: ${{ steps.publish_confirmed_forecasts.outcome }}
+      model_packaging: ${{ steps.model_packaging_ready.outputs.publication }}
     env:
       ZUCAI_GITHUB_RESERVE: '25'
       WORK_DIR: work-predict-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1061,6 +1062,11 @@ jobs:
             cloud-data/sfc
           retention-days: 90
           if-no-files-found: ignore
+      - name: Mark published forecasts ready for model packaging
+        id: model_packaging_ready
+        if: ${{ success() && steps.publish_confirmed_forecasts.outcome == 'success' }}
+        continue-on-error: true
+        run: printf 'publication=success\n' >> "$GITHUB_OUTPUT"
       - name: Summarize GitHub API calls
         if: ${{ always() }}
         continue-on-error: true
@@ -1140,6 +1146,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       weekly_scorecard: ${{ steps.publish.outcome == 'success' && (steps.weekly.outputs.weekly_scorecard || steps.score.outputs.weekly_scorecard) || '' }}
+      forecast_publication: ${{ needs.predict.outputs.model_packaging }}
     steps:
       - name: Identify manual daily chain
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'daily' }}
@@ -1269,6 +1276,87 @@ jobs:
           path: cloud-data/daily
           retention-days: 90
           if-no-files-found: ignore
+      - name: Package frozen model copies after the digest
+        id: package_models
+        if: ${{ !cancelled() && needs.scoreboard.outputs.forecast_publication == 'success' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily')) }}
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The workflow still holds the daily writer lock. Isolate the model save so it
+          # cannot publish another job's unconfirmed changes or leave a partially edited tip.
+          wall_budget=895
+          if [[ "${ZUCAI_GITHUB_DEADLINE:-}" =~ ^[0-9]+$ ]]; then
+            remaining_job=$((ZUCAI_GITHUB_DEADLINE - $(date -u +%s)))
+            if (( remaining_job < wall_budget )); then
+              wall_budget=$remaining_job
+            fi
+          fi
+          if (( wall_budget <= 90 )); then
+            printf '\n模型副本：日报任务剩余时间不足，本班未开始归档。\n' | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          finish_by=$((SECONDS + wall_budget))
+          collect_by=$((finish_by - 90))
+          source="$GITHUB_WORKSPACE/cloud-data"
+          scratch=$(mktemp -d "$RUNNER_TEMP/football-model-packages.XXXXXX")
+          archive="$scratch/data"
+          within_budget() {
+            local remaining=$(($1 - SECONDS))
+            shift
+            (( remaining > 0 )) || return 124
+            timeout --signal=TERM --kill-after=2s "${remaining}s" "$@"
+          }
+          cleanup() {
+            if [[ -e "$archive/.git" ]]; then
+              within_budget "$finish_by" git -C "$source" worktree remove --force "$archive" || true
+            fi
+          }
+          trap cleanup EXIT
+          within_budget "$collect_by" git -C "$source" fetch origin data/football-feeds
+          base=$(git -C "$source" rev-parse --verify FETCH_HEAD)
+          within_budget "$collect_by" git -C "$source" worktree add --detach "$archive" "$base"
+          remaining=$((collect_by - SECONDS - 5))
+          (( remaining > 0 )) || exit 124
+          api_deadline=$(($(date -u +%s) + remaining - 125))
+          if [[ -z "${ZUCAI_GITHUB_DEADLINE:-}" ]] || (( api_deadline < ZUCAI_GITHUB_DEADLINE )); then
+            export ZUCAI_GITHUB_DEADLINE="$api_deadline"
+          fi
+          collect_summary="$scratch/collect.md"
+          status=0
+          GITHUB_STEP_SUMMARY="$collect_summary" within_budget "$collect_by" \
+            python -m zucai.model_package_command collect --archive "$archive" \
+            --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --max-seconds "$remaining" || status=$?
+          if (( status != 0 )); then
+            if [[ -s "$collect_summary" ]]; then
+              cat "$collect_summary" >> "$GITHUB_STEP_SUMMARY"
+              printf 'reported=true\n' >> "$GITHUB_OUTPUT"
+            fi
+            exit "$status"
+          fi
+          unexpected=$(git -C "$archive" status --porcelain -- . ':(exclude)models/**')
+          if [[ -n "$unexpected" ]]; then
+            printf '模型副本归档出现 models/ 目录之外的改动。\n' >&2
+            exit 1
+          fi
+          changes=$(git -C "$archive" status --porcelain -- models)
+          if [[ -n "$changes" ]]; then
+            (
+              cd "$archive"
+              GITHUB_STEP_SUMMARY="$scratch/publish.md" PUBLISH_EXPECTED_BASE="$base" \
+                within_budget "$finish_by" bash "$GITHUB_WORKSPACE/app/scripts/publish-football-feeds.sh"
+            )
+          fi
+          if [[ -s "$collect_summary" ]]; then
+            cat "$collect_summary" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Record optional model packaging failure
+        if: ${{ !cancelled() && steps.package_models.outcome == 'failure' && steps.package_models.outputs.reported != 'true' }}
+        continue-on-error: true
+        run: |
+          printf '\n模型副本：本班归档未完成，已保存的副本以数据分支为准。\n' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Summarize GitHub API calls
         if: ${{ always() }}
         continue-on-error: true

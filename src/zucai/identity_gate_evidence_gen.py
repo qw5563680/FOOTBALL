@@ -215,10 +215,21 @@ def _prefix(item, code):
 
 
 def _immutable_inventory(folder):
-    from zucai.forecast_archive import verify_forecasts
+    from zucai.forecast_archive import _path, verify_forecasts
+    from zucai.model_packages import INDEX, validate_packages
 
     forecasts = verify_forecasts(folder)
     expected_immutable = dict(forecasts["files"]) if forecasts else {}
+    index = _path(folder, INDEX)
+    if index.is_file():
+        # The checked index stands in for pruned model bytes. Keep every retained
+        # file in the snapshot so a replay cannot drop local evidence unnoticed.
+        for run_id, entry in validate_packages(folder, forecasts).items():
+            for relative in entry["files"]:
+                path = f"models/{run_id}/{relative}"
+                if not _path(folder, path).exists():
+                    del expected_immutable[path]
+        expected_immutable[INDEX] = digest(index)
     for candidate in [
         folder / "ledger.jsonl",
         *(folder / "data/runs").glob("**/*"),
@@ -226,9 +237,9 @@ def _immutable_inventory(folder):
         *(folder / "sfc").glob("**/*"),
     ]:
         if candidate.is_file():
-            expected_immutable[candidate.relative_to(folder).as_posix()] = hashlib.sha256(
-                candidate.read_bytes()
-            ).hexdigest()
+            if candidate.is_symlink() or any(path.is_symlink() for path in candidate.parents):
+                raise ValueError("immutable inventory contains symlink")
+            expected_immutable[candidate.relative_to(folder).as_posix()] = digest(candidate)
     return expected_immutable
 
 
