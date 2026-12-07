@@ -18,7 +18,7 @@ from zucai.db import session_scope
 from zucai.formal_model import DIXON_COLES, GOAL_PRICING, FormalModel
 from zucai.models import Match
 from zucai.report.render import _json_bytes, load_batch, write_report
-from zucai.report.sfc import pick_nine_lines, pick_nine_multi_plan
+from zucai.report.sfc import pick_nine_multi_lines, pick_nine_multi_plan
 from zucai.scoreboard.score import read_results
 from zucai.scoreboard.sfc import _formal_statistics, render_diagnostics, settle
 from zucai.sfc_digest import section
@@ -133,7 +133,7 @@ def test_published_issue_pick_nine_and_upset_use_the_formal_file(
         assert leg["p2_label"] == "实验" and leg["paper_eligible"] is False
         assert assess(leg, sfc=True)["probability"] == 0
     assert pick_nine_multi_plan(report)["coverage_probability"] == 1
-    assert "九场全中概率 100.00%" in "\n".join(pick_nine_lines(report))
+    assert "九场全中概率 100.00%" in "\n".join(pick_nine_multi_lines(report))
     assert "进球定价（实验，版本 t142-v1）" in (archive / path / "report.md").read_text()
     [missing] = [r for r in report["rows"] if r["probabilities"] is None]
     assert missing["probabilities"] is None and missing["selection"] == list("hda")
@@ -202,7 +202,7 @@ def test_open_issue_waits_for_the_selected_family_and_version(
     assert "尚无当前正式模型版本" in display([old_published], selected)
     assert "九场全中概率 100.00%" in display([old_published, new_published], selected)
     # A closed historical issue still shows the choices that were actually published for it.
-    assert "九场全中概率 0.20%" in display([old_published], selected, NOW + timedelta(days=2))
+    assert "复式九场全中概率 16.78%" in display([old_published], selected, NOW + timedelta(days=2))
 
 
 @pytest.mark.parametrize(

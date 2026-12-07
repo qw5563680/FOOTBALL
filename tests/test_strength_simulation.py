@@ -12,7 +12,7 @@ from test_prediction_batch import setup_batch  # noqa: F401
 from zucai.digest_views import strength_lines
 from zucai.predict.derive import had
 from zucai.predict.dixon_coles import DixonColes
-from zucai.report.sfc import hit_line, pick_nine_lines
+from zucai.report.sfc import hit_line, pick_nine_diagnostics
 from zucai.simulate import (
     RUNS,
     exact_hit_distribution,
@@ -130,15 +130,9 @@ def _report(count=14):
     )
 
 
-def test_pick_nine_adds_one_simulated_line_that_agrees_with_the_product():
+def test_pick_nine_diagnostics_do_not_render_a_single_or_simulation():
     report = _report()
-    lines = pick_nine_lines(report)
-    simulated = [line for line in lines if line.startswith("模拟 10,000 次")]
-    assert len(simulated) == 1 and "九场全中" in simulated[0] and "错 3 场及以上" in simulated[0]
-    exact = float(np.prod([0.85 - n / 50 for n in range(1, 10)]))
-    shown = float(simulated[0].split("九场全中 ")[1].split("%")[0]) / 100
-    assert abs(shown - exact) < 0.015
-    assert pick_nine_lines(report) == lines
+    assert pick_nine_diagnostics(report) == []
 
 
 def test_hit_line_names_every_bucket_and_sums_to_one():

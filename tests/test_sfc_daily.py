@@ -92,8 +92,8 @@ def test_missing_models_keep_null_probability_and_force_three(complete_issue, mi
     for row in report["rows"][:missing]:
         assert row["probabilities"] is None and row["top_outcome"] is None
         assert row["selection"] == list("hda") and "无模型" in row["reason"]
-    if missing < 4:
-        assert report["combo"]["lines"] <= 64
+    if 3**missing <= 864:
+        assert report["combo"]["lines"] <= 864
     else:
         assert report["combo"] is None
 
@@ -109,7 +109,7 @@ def test_report_two_batches_history_idempotency_and_latest(sfc_archive, tmp_path
     report = json.loads((archive / f"sfc/{issue.issue_no}/sfc.json").read_bytes())
     assert len(report["rows"]) == 14 and len(report["forecast_sources"]) == 2
     assert all(row["probabilities"] == {"h": 0.5, "d": 0.3, "a": 0.2} for row in report["rows"])
-    assert report["combo"]["lines"] == 64
+    assert report["combo"]["lines"] == 768
     later = NOW + timedelta(minutes=15)
     freeze(archive, tmp_path / "later", batch, "late", later)
     publish_reports(archive, now=later)
@@ -177,7 +177,7 @@ def test_all_results_required_settlement_idempotent_and_digest(sfc_archive, tmp_
     markdown = (archive / "scoreboard/scoreboard.md").read_text()
     assert "## 14 场胜负彩诊断" in markdown and "平均单选命中：10" in markdown
     text = generate(archive, tmp_path / "daily", now=at).read_text()
-    assert "## 14 场胜负彩" in text and "期号：26156" in text and "复式 64 注" in text
+    assert "## 14 场胜负彩" in text and "期号：26156" in text and "复式 768 注" in text
     assert text.split("## 14 场胜负彩", 1)[1].split("## 昨日结算", 1)[0].count("| 模型诊断 |") == 14
     # Next synthetic issue lets the digest quote the previous settlement without rescoring.
     source = archive / "state/sfc/26156.json"
@@ -219,7 +219,7 @@ def test_unknown_mapping_generates_fourteen_missing_rows(sfc_archive, tmp_path):
     confirm_report(archive)
     report = read_reports(archive)[0][1]
     assert report["missing_models"] == 14 and report["combo"] is None
-    assert "超过 64 注上限" in (archive / "sfc/26156/report.md").read_text()
+    assert "超过 864 注上限" in (archive / "sfc/26156/report.md").read_text()
 
 
 def test_settlement_failure_rolls_back_board_and_sfc_log(sfc_archive, monkeypatch):

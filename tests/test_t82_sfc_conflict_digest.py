@@ -144,7 +144,7 @@ def _check_team_lines(check, text):
             for line in rendered
         ), difference
     assert text.count(CONSEQUENCE) == 2
-    assert CONSEQUENCE in text.split("### 任九 · 模型单选", 1)[1]
+    assert CONSEQUENCE in text.split("### 任九 · 模型复式", 1)[1]
     assert LATE_REASON not in text
     assert "各取模型最高项" not in text and "复式 64 注" not in text
     assert "| 原场号 | 对阵 | 单选 | 模型概率 |" not in text
@@ -183,8 +183,9 @@ def test_sales_deadline_conflict_keeps_existing_eligibility(replay, tmp_path):
 
 def _assert_choices(text):
     assert "各取模型最高项" in text
-    assert "复式 64 注" in text
-    assert "| 原场号 | 对阵 | 单选 | 模型概率 |" in text
+    assert "复式 768 注" in text
+    assert "| 原场号 | 对阵 | 复式选项 | 本场覆盖概率 |" in text
+    assert "| 原场号 | 对阵 | 单选 | 模型概率 |" not in text
 
 
 def test_pending_differences_keep_existing_display(replay, tmp_path):
