@@ -21,7 +21,7 @@ from zucai.frozen_models import frozen_batch_path, load_frozen_batch
 from zucai.models import SfcIssue
 from zucai.pick_nine import DEFAULT_PICK_NINE_MAX_LINES, validate_pick_nine_budget
 from zucai.report.render import _json_bytes, _timestamp
-from zucai.report.sfc import build_sfc_report, write_sfc_report
+from zucai.report.sfc import DEFAULT_SFC_MAX_LINES, build_sfc_report, write_sfc_report
 from zucai.sfc_publication import (
     PUBLICATION_FIELDS,
     PUBLISHED_REF,
@@ -198,7 +198,7 @@ def publish_reports(archive, *, now=None, pick_nine_max_lines=DEFAULT_PICK_NINE_
                             issue,
                             batch,
                             generated=at,
-                            max_lines=64,
+                            max_lines=DEFAULT_SFC_MAX_LINES,
                             pick_nine_max_lines=pick_nine_max_lines,
                             allow_missing=True,
                             forecast_sha256=hashlib.sha256(_json_bytes(batch)).hexdigest(),
@@ -224,7 +224,8 @@ def publish_reports(archive, *, now=None, pick_nine_max_lines=DEFAULT_PICK_NINE_
                         report["generated_utc"] = (at if now else datetime.now(UTC)).isoformat()
                         report = with_publication(report)
                         inputs = {
-                            key: report[key] for key in ("rows", "source", "pick_nine_max_lines")
+                            key: report[key]
+                            for key in ("rows", "source", "pick_nine_max_lines", "max_lines")
                         }
                         if any(
                             old.get("run_id") == run["run_id"]

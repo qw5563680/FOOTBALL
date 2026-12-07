@@ -69,8 +69,8 @@ def test_default_budget_uses_only_highest_probability_outcomes_and_is_replayable
     rows = _rows([(23, 43, 34), (38, 24, 38), (34, 33, 33)] * 4 + [(44, 18, 38)] * 2)
     result = optimize_pick_nine(rows)
     assert result == optimize_pick_nine(list(reversed(rows)))
-    assert result["max_lines"] == 64
-    assert 1 < result["lines"] <= 64
+    assert result["max_lines"] == 864
+    assert 1 < result["lines"] <= 864
     choices = result["selections"]
     assert len(choices) == 9
     assert result["lines"] == prod(len(selection["outcomes"]) for selection in choices)

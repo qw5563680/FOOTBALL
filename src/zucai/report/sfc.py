@@ -6,7 +6,6 @@ import hashlib
 import io
 import json
 import logging
-import math
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -27,6 +26,7 @@ from zucai.identity_pending import (
 from zucai.models import Match, SfcIssue, Team
 from zucai.pick_nine import (
     DEFAULT_PICK_NINE_MAX_LINES,
+    DEFAULT_SFC_MAX_LINES,
     PICK_NINE_RULE_VERSION,
     optimize_match_coverage,
     optimize_pick_nine,
@@ -228,7 +228,7 @@ def _budget(max_lines):
         raise ValueError("注数上限须为1至4782969的整数")
 
 
-def optimize_cover(probabilities: list[dict], max_lines: int = 64) -> dict:
+def optimize_cover(probabilities: list[dict], max_lines: int = DEFAULT_SFC_MAX_LINES) -> dict:
     """Exact optimum over rectangular 1/2/3-option tickets, under independence."""
     _budget(max_lines)
     if not 1 <= len(probabilities) <= 14:
@@ -250,7 +250,7 @@ def build_sfc_report(
     *,
     forecast_sha256,
     generated,
-    max_lines=64,
+    max_lines=DEFAULT_SFC_MAX_LINES,
     allow_missing=False,
     pick_nine_max_lines=DEFAULT_PICK_NINE_MAX_LINES,
 ):
@@ -609,48 +609,15 @@ def _pick_nine_eligible(rows, published_utc):
     ]
 
 
-def _pick_nine_singles(eligible):
-    ranked = sorted(eligible, key=lambda r: (-max(r["probabilities"].values()), r["seq"]))
-    return sorted(ranked[:9], key=lambda row: row["seq"])
-
-
-def pick_nine_lines(report, *, prior_explained=False, unavailable_reason=None):
-    """Render one single-choice ticket from verified, frozen match probabilities."""
-    lines = ["### 任九 · 模型单选", ""]
-    if unavailable_reason is not None:
-        return lines + [unavailable_reason, ""]
+def pick_nine_diagnostics(report, *, prior_explained=False):
+    """Keep the prior and identity disclosures that precede the pick-nine cover."""
     rows = disclosed_rows(report) if report else []
-    lines += _prior_diagnostics(rows, explain=not prior_explained)
+    lines = _prior_diagnostics(rows, explain=not prior_explained)
     if waiting := [row for row in rows if identity_pending(row)]:
         lines += ["### 身份待核", ""]
         lines += [f"- 第 {row['seq']} 场：{_md(pending_label(row))}。" for row in waiting]
         lines += ["", _md(pending_footnote(waiting)), ""]
-    if not report or report.get("sale_state") != "published_before_deadline":
-        return lines + ["未确认报告在截止前发布，本期不展示任九方案。", ""]
-    if report.get("mode") != "prematch":
-        return lines + ["没有赛前冻结预测，本期不展示任九方案。", ""]
-    eligible = _pick_nine_eligible(rows, report["published_utc"])
-    if len(eligible) < 9:
-        return lines + [f"只有 {len(eligible)} 场有可用赛前概率，不足 9 场。", ""]
-    chosen = _pick_nine_singles(eligible)
-    lines += ["| 原场号 | 对阵 | 单选 | 模型概率 |", "|---|---|---|---|"]
-    combined = 1.0
-    for row in chosen:
-        probs = row["probabilities"]
-        pick = max("hda", key=probs.__getitem__)
-        combined *= probs[pick]
-        lines.append(
-            f"| {row['seq']} | {_md(row['home'])} VS {_md(row['away'])} | "
-            f"{PICK_NINE_OUTCOMES[pick]} | {_percent(probs[pick])} |"
-        )
-    return lines + [
-        "",
-        f"按各场相互独立估算，九场全中概率 {_percent(combined)}。"
-        "这是模型估算，实际命中率待赛后检验。",
-        "",
-        hit_line(chosen, report, "任九", "九场全中"),
-        "",
-    ]
+    return lines
 
 
 def _pick_nine_multi_candidates(report):
@@ -692,8 +659,10 @@ def pick_nine_multi_plan(report):
     )
 
 
-def pick_nine_multi_lines(report):
+def pick_nine_multi_lines(report, *, unavailable_reason=None):
     lines = ["### 任九 · 模型复式", ""]
+    if unavailable_reason is not None:
+        return lines + [unavailable_reason, ""]
     eligible, reason = _pick_nine_multi_candidates(report)
     if reason:
         return lines + [reason, ""]
@@ -708,20 +677,11 @@ def pick_nine_multi_lines(report):
             f"| {row['seq']} | {_md(row['home'])} VS {_md(row['away'])} | "
             f"{options} | {_percent(selection['probability'])} |"
         )
-    if rule_version == PICK_NINE_RULE_VERSION:
-        single = optimize_pick_nine(eligible, 1)["coverage_probability"]
-        single_label = "按相同精度计算的一注方案"
-    else:
-        single = math.prod(
-            max(row["probabilities"].values()) for row in _pick_nine_singles(eligible)
-        )
-        single_label = "同一期单选"
     lines += [
         "",
         f"合计 {plan['lines']} 注（上限 {plan['max_lines']} 注），按每注 2 元为 "
         f"{2 * plan['lines']} 元。",
-        f"按各场相互独立估算，复式九场全中概率 {_percent(plan['coverage_probability'])}，"
-        f"{single_label}九场全中概率 {_percent(single)}。",
+        f"按各场相互独立估算，复式九场全中概率 {_percent(plan['coverage_probability'])}。",
     ]
     if rule_version == PICK_NINE_RULE_VERSION:
         lines.append(
@@ -830,9 +790,8 @@ def _markdown(report):
         + "。",
         "",
     ]
-    lines += pick_nine_lines(report, prior_explained=True)
-    if "pick_nine_max_lines" in report and report.get("publication_schema"):
-        lines += pick_nine_multi_lines(report)
+    lines += pick_nine_diagnostics(report, prior_explained=True)
+    lines += pick_nine_multi_lines(report)
     combo = report["combo"]
     if combo:
         lines += [
@@ -909,6 +868,7 @@ def _unconfirmed_markdown(report):
         f"期次原件 SHA256：`{source['raw_sha256']}`。",
         "",
     ]
+    lines += pick_nine_multi_lines(report)
     return "\n".join(lines).encode("utf-8")
 
 

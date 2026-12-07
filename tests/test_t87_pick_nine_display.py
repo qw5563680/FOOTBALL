@@ -34,21 +34,21 @@ def test_verified_frozen_report_replays_nine_choices_cost_and_probability(sfc_ar
     again = generate(archive, tmp_path / "second", now=NOW + timedelta(minutes=2)).read_text()
     assert text == again
     assert files(archive / "sfc") == originals
-    assert text.index("### 任九 · 模型单选") < text.index(HEADING)
+    assert "### 任九 · 模型单选" not in text
     section = _multi(text)
     assert COLUMNS in section
     assert "建议购买" not in text and "推荐" not in text
 
     [(path, report)] = read_reports(archive)
-    assert report["pick_nine_max_lines"] == 64
+    assert report["pick_nine_max_lines"] == 864
     plan = sfc.pick_nine_multi_plan(report)
     assert len(plan["selections"]) == 9
     assert len([line for line in section.splitlines() if line[2:3].isdigit()]) == 9
-    assert plan["lines"] == prod(len(row["outcomes"]) for row in plan["selections"]) <= 64
-    assert f"合计 {plan['lines']} 注（上限 64 注）" in section
+    assert plan["lines"] == prod(len(row["outcomes"]) for row in plan["selections"]) <= 864
+    assert f"合计 {plan['lines']} 注（上限 864 注）" in section
     assert f"按每注 2 元为 {2 * plan['lines']} 元" in section
     assert f"复式九场全中概率 {plan['coverage_probability']:.2%}" in section
-    assert f"按相同精度计算的一注方案九场全中概率 {0.5**9:.2%}" in section
+    assert "按相同精度计算的一注方案" not in section
     assert "各场相互独立" in section
     assert "全包优先放在最没把握的场次上" in section
     assert COLUMNS in (archive / path / "report.md").read_text()
@@ -76,7 +76,7 @@ def test_no_multi_when_shared_eligibility_or_frozen_budget_is_missing(sfc_archiv
         report["rows"][3]["kickoff_basis"] = "placeholder"
         report["rows"][4]["kickoff_utc"] = report["published_utc"]
         report["rows"][5]["probabilities"] = None
-        assert reason in "\n".join(sfc.pick_nine_lines(report))
+        assert reason in "\n".join(sfc.pick_nine_multi_lines(report))
     elif case == "late":
         report["published_utc"] = report["source"]["sale_end_utc"]
         report["sale_state"] = "missed_deadline"
@@ -100,7 +100,7 @@ def test_t82_official_lineup_conflict_blocks_multi(replay, tmp_path):
     assert check["status"] == "conflict"
     assert "场序或主客队不一致" in text
     assert "本期不展示单选、复式和任九" in text
-    assert HEADING not in text and COLUMNS not in text
+    assert HEADING in text and COLUMNS not in text
 
 
 def test_multi_review_line_requires_current_report_version_and_result_cutoff():

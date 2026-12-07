@@ -56,10 +56,8 @@ def _prior_groups(rows):
     return groups
 
 
-def _disclosed_settlement(archive, record):
-    """Recover exact old-report evidence in memory; never rewrite settled JSONL rows."""
-    original = {}
-    model_fields = {}
+def _referenced_report(archive, record):
+    """Read only the report whose bytes were recorded by settlement."""
     name = record.get("report_path")
     if name and record.get("report_sha256"):
         path = _path(archive, name)
@@ -68,10 +66,19 @@ def _disclosed_settlement(archive, record):
                 raise ValueError("SFC 结算引用报告 SHA256 不符")
             report = json.loads(path.read_bytes())
             if report.get("issue_no") == record["issue_no"]:
-                original = {(row["seq"], row["match_id"]): row for row in disclosed_rows(report)}
-                formal = frozen_formal_model(report.get("forecast_batch", {}))
-                if formal.name == GOAL_PRICING:
-                    model_fields = formal.fields()
+                return report
+    return None
+
+
+def _disclosed_settlement(archive, record):
+    """Recover exact old-report evidence in memory; never rewrite settled JSONL rows."""
+    original = {}
+    model_fields = {}
+    if report := _referenced_report(archive, record):
+        original = {(row["seq"], row["match_id"]): row for row in disclosed_rows(report)}
+        formal = frozen_formal_model(report.get("forecast_batch", {}))
+        if formal.name == GOAL_PRICING:
+            model_fields = formal.fields()
     rows = []
     for row in record["rows"]:
         source = original.get((row["seq"], row["match_id"]))
@@ -258,8 +265,10 @@ def settle(archive, results, existing, at, *, feed=None, model_periods=None):
         "diagnostic": True,
         "bet_allowed": False,
     }
-    if pick_nine := _settle_pick_nine(archive, reports, results, at, feed):
+    pick_nine = _settle_pick_nine(archive, reports, results, at, feed)
+    if pick_nine:
         summary["pick_nine_multi"] = pick_nine
+    _add_multi_statistics(summary, archive, visible, pick_nine)
     return added, summary
 
 
@@ -291,6 +300,92 @@ def _formal_statistics(records, periods):
     return {"by_formal_model": groups}
 
 
+def _add_multi_statistics(summary, archive, records, pick_nine):
+    """Group each settled issue by its own frozen cap, separately for each model."""
+    groups = {}
+    dates = {}
+    for kind, cap_field, candidates in (
+        ("sfc", "max_lines", records),
+        (
+            "pick_nine",
+            "pick_nine_max_lines",
+            [{"issue_no": issue, **record} for issue, record in pick_nine.items()],
+        ),
+    ):
+        for record in candidates:
+            report = _referenced_report(archive, record)
+            model = frozen_formal_model(
+                report.get("forecast_batch", {}) if report is not None else record
+            ).name
+            cap = report.get(cap_field) if report is not None else None
+            if type(cap) is not int or cap < 1:
+                cap = None
+            by_kind = groups.setdefault(model, {"sfc": {}, "pick_nine": {}})
+            group = by_kind[kind].setdefault(
+                cap, {"max_lines": cap, "issues": 0, "all_hit": 0, "not_generated": 0}
+            )
+            hit = record.get("combo_all_hit" if kind == "sfc" else "all_hit")
+            group["issues"] += 1
+            group["all_hit"] += hit is True
+            group["not_generated"] += hit is None
+            stamp = (report or {}).get("generated_utc") or record.get("report_generated_utc")
+            if stamp:
+                dates.setdefault(model, []).append(
+                    instant(stamp).astimezone(BEIJING).date().isoformat()
+                )
+
+    def statistics(model):
+        return {
+            kind: sorted(
+                values.values(), key=lambda row: (row["max_lines"] is None, row["max_lines"] or 0)
+            )
+            for kind, values in groups.get(model, {"sfc": {}, "pick_nine": {}}).items()
+        }
+
+    formal_groups = summary.get("by_formal_model")
+    if formal_groups is None and GOAL_PRICING not in groups:
+        summary["multi_by_max_lines"] = statistics(DIXON_COLES)
+        return
+    if formal_groups is None:
+        # Preserve existing flat single-pick statistics if only the nine-leg
+        # settlement introduces a second formal-model observation.
+        formal_groups = summary["by_formal_model"] = {}
+        if records:
+            formal_groups[DIXON_COLES] = _statistics(records)
+    for model in (DIXON_COLES, GOAL_PRICING):
+        if model not in formal_groups and model not in groups:
+            continue
+        section = formal_groups.setdefault(model, _statistics([]))
+        if "period" not in section:
+            observed = dates.get(model, [])
+            section["period"] = {
+                "first_date": min(observed) if observed else None,
+                "last_date": max(observed) if observed else None,
+            }
+        section["multi_by_max_lines"] = statistics(model)
+
+
+def _render_multi_statistics(section):
+    statistics = section.get("multi_by_max_lines", {})
+    lines = []
+    for kind, label, hit_label in (
+        ("sfc", "14 场复式", "全中"),
+        ("pick_nine", "任九复式", "九场全中"),
+    ):
+        groups = statistics.get(kind, [])
+        if not groups:
+            lines.append(f"{label}：还没有已结的期。")
+        for group in groups:
+            cap = group["max_lines"]
+            limit = f"上限 {cap} 注" if cap is not None else "上限未记录"
+            missing = f"，复式未生成 {group['not_generated']} 期" if group["not_generated"] else ""
+            lines.append(
+                f"{label} · {limit}：已结 {group['issues']} 期，"
+                f"{hit_label} {group['all_hit']} 期{missing}。"
+            )
+    return "\n\n".join(lines) + "\n\n"
+
+
 def _render_statistics(section):
     avg = section["average_single_hits"]
     average = avg if avg is not None else "未提供"
@@ -300,6 +395,7 @@ def _render_statistics(section):
         f"命中数分布（命中场数:期数）：{distribution}。\n\n"
         + prior_group_text(section.get("prior_groups"))
         + "\n\n"
+        + _render_multi_statistics(section)
     )
 
 
