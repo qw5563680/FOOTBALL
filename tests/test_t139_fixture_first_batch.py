@@ -1,6 +1,5 @@
 """T139 acceptance with real batch entry points and offline original pages only."""
 
-import csv
 import json
 from copy import deepcopy
 from datetime import timedelta
@@ -14,9 +13,12 @@ from zucai.cloud_feeds import archive_info, export_feeds
 from zucai.db import get_engine, session_scope
 from zucai.models import ApifFixtureIndex, Match, Odds, Result
 from zucai.sources.api_football import API
+from zucai.stats_audit import audit_files
 from zucai.stats_batch import collect_batch
+from zucai.stats_cursor import load_cursor
 from zucai.stats_schedule import plan
 from zucai.stats_scope import DETAILS
+from zucai.stats_storage import read_audit
 from zucai.stats_tail import TailBudget
 
 
@@ -183,20 +185,21 @@ def test_empty_circuit_persists_one_audit_receipt_and_skips_the_next_fixture(bat
         assert report["requests"] == 20
         assert [key for _, key in _observed(http)] == keys[:20]
     cursor_file = archive / "state/stats_backfill_cursor.json"
-    cursor = json.loads(cursor_file.read_bytes())
+    cursor = load_cursor(cursor_file)
     circuit = cursor["empty_circuits"]["2:2026:statistics"]
     assert circuit["fixture_ids"] == [str(key) for key in keys[10:20]]
     skipped = cursor["records"][f"apif:2:2026:statistics:{keys[20]}:history"]
     assert skipped["attempts"] == 0 and skipped["reason"] == "实测为空"
     audit_file = archive / "state/audit/stats_ingest_audit.csv"
-    with audit_file.open(newline="", encoding="utf-8") as stream:
-        receipts = [row for row in csv.DictReader(stream) if row["outcome"] == "circuit_open"]
+    receipts = [row for row in read_audit(audit_file) if row["outcome"] == "circuit_open"]
     assert [(row["provider_fixture_id"], row["reason"]) for row in receipts] == [
         (str(keys[19]), "实测为空")
     ]
-    old_audit = audit_file.read_bytes()
+    (part,) = audit_files(audit_file)
+    old_audit = part.read_bytes()
     with responses.RequestsMock() as http:
         report = collect("t139-circuit-resume")
         assert not report.get("archive_failed"), report
         assert report["requests"] == len(http.calls) == 0
-    assert audit_file.read_bytes() == old_audit
+    assert audit_files(audit_file) == (part,)
+    assert part.read_bytes() == old_audit

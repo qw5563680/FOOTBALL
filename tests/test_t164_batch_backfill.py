@@ -24,6 +24,7 @@ from zucai.sources.apif_stats import fixture_identity, instant
 from zucai.sources.base import RawStore
 from zucai.stats_batch import collect_batch
 from zucai.stats_batch_policy import POLICY, confirmed_fixture_charge
+from zucai.stats_cursor import load_cursor
 from zucai.stats_finished_fixtures import endpoint_view, read_batch
 from zucai.stats_progress import progress_line
 from zucai.stats_rows import publish_rows, restore_rows
@@ -132,7 +133,7 @@ def test_missing_endpoint_counts_as_empty_once(batch):
         http.get(API + "/fixtures?ids=103-102", json=body)
         report = _collect(batch, "t164-batch-empty", 1, endpoints="events")
         assert report["requests"] == len(http.calls) == 1
-    state = json.loads((archive / "state/stats_backfill_cursor.json").read_bytes())
+    state = load_cursor(archive / "state/stats_backfill_cursor.json")
     assert state["empty_circuits"]["2:2024:events"]["fixture_ids"] == ["103", "102"]
     assert {entry["outcome"] for entry in state["records"].values()} == {"empty"}
     assert len({entry["reason"] for entry in state["records"].values()}) == 2
@@ -164,7 +165,7 @@ def test_wrong_team_identity_keeps_valid_member_only_and_reports_pending(batch):
     assert report["requests"] == 1
     assert report["reason_codes"] == ["RESPONSE_INVALID"]
     assert {row["provider_fixture_id"] for row in table(database, "match_events")} == {right_id}
-    state = json.loads((archive / "state/stats_backfill_cursor.json").read_bytes())
+    state = load_cursor(archive / "state/stats_backfill_cursor.json")
     entry = state["records"][f"apif:2:2024:events:{wrong_id}:history"]
     assert "与已存记录不符" in entry["reason"]
     assert entry["raw_location"].endswith(f"?fixture={wrong_id}/events")
@@ -281,7 +282,7 @@ def test_catalogue_unavailable_endpoint_never_sends_a_batch(batch):
         assert report["requests"] == len(http.calls) == 0
     assert report["stats_progress"]["history"]["pending"] == 0
     assert report["stats_progress"]["history"]["unavailable"]["statistics"] == 2
-    state = json.loads((archive / "state/stats_backfill_cursor.json").read_bytes())
+    state = load_cursor(archive / "state/stats_backfill_cursor.json")
     assert {entry["reason"] for entry in state["records"].values()} == {"目录标注不提供"}
 
 

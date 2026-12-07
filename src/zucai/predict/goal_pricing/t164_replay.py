@@ -57,6 +57,7 @@ from zucai.predict.goal_pricing.t164_selection import (
     choose_candidate,
     tune_trials,
 )
+from zucai.stats_audit import audit_files
 
 LOG = logging.getLogger(__name__)
 T157_SELECTION_SHA = "867e9503ac019029ebee67b8334bed313dab1747e054f06e62d124bace094f33"
@@ -634,11 +635,14 @@ def _snapshot(database, archive, t157_selection, reconstruction):
         coverage_sha256=_digest(archive / "state/stats_coverage.json"),
         database_sha256=_digest(database),
         restored_state_sha256={
-            name: _digest(database.parent / name)
-            for name in (
-                "state/stats_rows_manifest.json",
-                "state/audit/injuries_ingest_audit.csv",
-                "state/audit/stats_ingest_audit.csv",
+            path.relative_to(database.parent).as_posix(): _digest(path)
+            for path in (
+                database.parent / "state/stats_rows_manifest.json",
+                database.parent / "state/audit/injuries_ingest_audit.csv",
+                *(
+                    audit_files(database.parent / "state/audit/stats_ingest_audit.csv")
+                    or [database.parent / "state/audit/stats_ingest_audit.csv"]
+                ),
             )
         },
         reconstruction_receipt_sha256=_digest(reconstruction),

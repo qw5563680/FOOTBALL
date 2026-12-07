@@ -18,6 +18,7 @@ from zucai.stats_archive import (
     row_snapshot,
     validate_stats_manifest,
 )
+from zucai.stats_audit import audit_files
 from zucai.stats_failures import SCOPED_AUDIT
 from zucai.stats_release import ReleaseStore, sha256
 from zucai.stats_rows import restore_rows
@@ -229,9 +230,9 @@ def main(argv=None):
         stage = Path(temp) / "complete"
         stage.mkdir()
         for name in _AUDITS:
-            source = args.manifest.parent / "audit" / name
-            if source.is_file():
-                audit = stage / "state/audit" / name
+            directory = args.manifest.parent / "audit"
+            for source in audit_files(directory / name):
+                audit = stage / "state/audit" / source.relative_to(directory)
                 audit.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, audit)
         restore_technical_database(

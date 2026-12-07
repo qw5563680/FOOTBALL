@@ -15,6 +15,7 @@ from zucai.db import get_engine, session_scope
 from zucai.models import Match, Result, Team
 from zucai.sources.api_football import API
 from zucai.stats_batch import collect_batch
+from zucai.stats_cursor import load_cursor, save_cursor
 from zucai.stats_people_queue import AUDIT, TeamScope, people_teams
 from zucai.stats_people_rows import PEOPLE_MANIFEST, restore_people_rows
 from zucai.stats_schedule import fixture_season_region, plan
@@ -212,14 +213,14 @@ def test_rate_limited_team_capture_does_not_start_the_earlier_backlog(batch, two
 
 def reopen_fixture(database, fixture):
     path = database.parent / "state/stats_backfill_cursor.json"
-    cursor = json.loads(path.read_bytes())
+    cursor = load_cursor(path)
     changed = False
     for record in cursor["records"].values():
         if record["unit"]["fixture_id"] == fixture:
             record["outcome"] = "pending"
             changed = True
     assert changed
-    path.write_text(json.dumps(cursor), encoding="utf-8")
+    save_cursor(path, cursor)
 
 
 @pytest.mark.parametrize(

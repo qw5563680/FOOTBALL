@@ -26,6 +26,7 @@ from zucai.predict.goal_pricing.t164_players import (
 )
 from zucai.sources.apif_stats import instant
 from zucai.sources.base import RawStore
+from zucai.stats_audit import audit_files
 from zucai.stats_storage import ingest_apif
 
 _AT = "2024-09-10T11:00:00Z"
@@ -297,7 +298,8 @@ def test_lineup_revision_uses_receipt_to_identify_unchanged_starters(injury_data
 
     # A restored old archive without the complete ingest audit cannot stitch
     # an official XI from the sparse revision and rows from an older snapshot.
-    (database.parent / "state/audit/stats_ingest_audit.csv").unlink()
+    for audit in audit_files(database.parent / "state/audit/stats_ingest_audit.csv"):
+        audit.unlink()
     restored, target, rows = _load(database)
     assert restored.features(target, _AT, rows)["home"]["lineup_official"]
     later = restored.features(target, "2024-09-10T11:10:00Z", rows)

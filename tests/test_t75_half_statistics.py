@@ -13,6 +13,7 @@ from zucai.db import get_engine, init_db, session_scope
 from zucai.models import ApifFixtureIndex, Match, MatchHalfStat, MatchStat, Team
 from zucai.sources.apif_stats import instant, parse_endpoint, parse_half_statistics
 from zucai.sources.base import RawStore
+from zucai.stats_audit import audit_files
 from zucai.stats_schema import migrate_stats
 from zucai.stats_storage import ingest_apif, read_audit
 
@@ -208,7 +209,7 @@ def test_ingest_is_separate_from_full_time_rows_and_repeatable(database):
     assert ingest_apif(database, half, endpoint="statistics_half")["inserted"] == 72
     assert counts(database) == (72, 0)
     before = database.read_bytes()
-    audit = database.parent / "state/audit/stats_ingest_audit.csv"
+    (audit,) = audit_files(database.parent / "state/audit/stats_ingest_audit.csv")
     audit_before = audit.read_bytes()
     assert ingest_apif(database, half, endpoint="statistics_half")["inserted"] == 0
     assert database.read_bytes() == before and audit.read_bytes() == audit_before

@@ -14,6 +14,7 @@ from zucai.db import get_engine, init_db, session_scope
 from zucai.models import ApifFixtureIndex, Match, MatchLineup, Result, Team
 from zucai.sources.apif_stats import fixture_identity, instant, parse_endpoint
 from zucai.sources.base import RawStore
+from zucai.stats_audit import audit_files
 from zucai.stats_direct import direct_context
 from zucai.stats_rows import publish_rows, restore_rows
 from zucai.stats_storage import ingest_apif, read_audit, store_rows, transaction, write_audit
@@ -135,9 +136,10 @@ def test_archived_lineups_keep_37_players_and_record_missing_bench_id(lineup_dat
         "name": "Chris Pondy",
         "number": 27,
     }
-    before = _audit(lineup_database).read_bytes()
+    (part,) = audit_files(_audit(lineup_database))
+    before = part.read_bytes()
     assert ingest_apif(lineup_database, saved, endpoint="lineups")["duplicate"]
-    assert _audit(lineup_database).read_bytes() == before
+    assert part.read_bytes() == before
 
 
 def test_corrected_complete_lineup_does_not_inherit_old_skip_count(lineup_database, tmp_path):
@@ -182,10 +184,11 @@ def test_same_original_recovers_home_side_after_legacy_partial_receipt(lineup_da
                 )
             ],
         )
-    before = _audit(lineup_database).read_bytes()
+    (part,) = audit_files(_audit(lineup_database))
+    before = part.read_bytes()
     assert ingest_apif(lineup_database, saved, endpoint="lineups")["inserted"] == 19
     assert len(_lineup_rows(lineup_database)) == 39
-    assert _audit(lineup_database).read_bytes().startswith(before)
+    assert part.read_bytes().startswith(before)
     assert ingest_apif(lineup_database, saved, endpoint="lineups")["duplicate"]
 
 
@@ -240,7 +243,9 @@ def test_direct_apif_ingest_and_restore_keep_provenance_without_inventing_index(
         assert row.period_basis == "unknown" and not row.eligible_90
         assert row.parser_version.endswith("+t139-direct:2026")
         assert row.raw_sha256 == RAW_SHA256
-    assert _audit(restored).read_bytes() == _audit(lineup_database).read_bytes()
+    (source_part,) = audit_files(_audit(lineup_database))
+    (restored_part,) = audit_files(_audit(restored))
+    assert restored_part.read_bytes() == source_part.read_bytes()
 
 
 def test_missing_starter_updates_team_count_without_inventing_identity(lineup_database, tmp_path):

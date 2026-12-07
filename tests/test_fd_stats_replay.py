@@ -13,6 +13,7 @@ from zucai.db import get_engine, init_db, session_scope
 from zucai.models import Match, Team
 from zucai.sources.apif_stats import instant
 from zucai.sources.base import RawStore
+from zucai.stats_audit import audit_files
 
 FIX = Path(__file__).parents[1] / "data/fixtures/t31"
 
@@ -88,7 +89,7 @@ def test_replay_command_preserves_null_clocks_and_is_repeatable(tmp_path):
             "SELECT DISTINCT availability_basis,available_utc,captured_utc FROM match_stats"
         ).fetchall() == [("backfilled", None, "2026-11-04T12:00:00.000000Z")]
     before = database.read_bytes()
-    audit = database.parent / "state/audit/stats_ingest_audit.csv"
+    (audit,) = audit_files(database.parent / "state/audit/stats_ingest_audit.csv")
     audit_before = audit.read_bytes()
     assert run_replay(database, plan).returncode == 0
     assert database.read_bytes() == before
@@ -111,7 +112,7 @@ def test_replay_rejects_bad_later_entry_before_writing_earlier_file(tmp_path, da
     before = database.read_bytes()
     assert run_replay(database, plan).returncode != 0
     assert database.read_bytes() == before
-    assert not (database.parent / "state/audit/stats_ingest_audit.csv").exists()
+    assert not audit_files(database.parent / "state/audit/stats_ingest_audit.csv")
 
 
 @pytest.mark.parametrize("invalid_kind", ["header", "division"])

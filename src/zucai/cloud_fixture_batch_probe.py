@@ -20,6 +20,7 @@ from zucai.sources.apif_quota import QuotaExceeded
 from zucai.sources.apif_stats import fixture_identity, instant, parse_endpoint
 from zucai.sources.base import RawStore, _atomic_write
 from zucai.sources.fd_audit import append_unique
+from zucai.stats_audit import iter_audit
 from zucai.stats_direct import technical_competitions
 from zucai.stats_schedule import fixture_season_region, match_units, plan
 from zucai.stats_scope import DETAILS, catalogue_supports
@@ -66,27 +67,24 @@ def _individual_coverage(database, cutoff):
     """Require successful, nonempty, post-kickoff single-endpoint receipts."""
     path = Path(database).parent / "state/audit/stats_ingest_audit.csv"
     observations = defaultdict(dict)
-    if not path.exists():
-        return observations
-    with path.open(encoding="utf-8", newline="") as file:
-        for row in csv.DictReader(file):
-            endpoint = row["endpoint"]
-            if endpoint not in DETAILS or row["outcome"] != "ingested":
-                continue
-            detail = json.loads(row["detail"])
-            if not detail.get("valid_keys") or detail.get("rejected"):
-                continue
-            value = row["provider_fixture_id"]
-            if not re.fullmatch(r"[1-9][0-9]*", value):
-                continue
-            raw_name = row["raw_location"].rsplit("/", 1)[-1]
-            if not raw_name.startswith(f"stats-{endpoint}_"):
-                continue
-            at = instant(row["captured_utc"])
-            if at > cutoff:
-                continue
-            previous = observations[value].get(endpoint)
-            observations[value][endpoint] = at if previous is None else max(previous, at)
+    for row in iter_audit(path):
+        endpoint = row["endpoint"]
+        if endpoint not in DETAILS or row["outcome"] != "ingested":
+            continue
+        detail = json.loads(row["detail"])
+        if not detail.get("valid_keys") or detail.get("rejected"):
+            continue
+        value = row["provider_fixture_id"]
+        if not re.fullmatch(r"[1-9][0-9]*", value):
+            continue
+        raw_name = row["raw_location"].rsplit("/", 1)[-1]
+        if not raw_name.startswith(f"stats-{endpoint}_"):
+            continue
+        at = instant(row["captured_utc"])
+        if at > cutoff:
+            continue
+        previous = observations[value].get(endpoint)
+        observations[value][endpoint] = at if previous is None else max(previous, at)
     return observations
 
 

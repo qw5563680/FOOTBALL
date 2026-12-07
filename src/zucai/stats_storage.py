@@ -1,11 +1,9 @@
 """Replay archived technical data into attached tables, with atomic audit receipts."""
 
-import csv
 import hashlib
-import io
 import json
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -49,6 +47,11 @@ from zucai.sources.football_data import (
     read_json,
 )
 from zucai.sources.teams import normalize_team
+from zucai.stats_audit import AUDIT_FIELDS as AUDIT_FIELDS
+from zucai.stats_audit import AUDIT_KEY as AUDIT_KEY
+from zucai.stats_audit import active_audit, audit_batch, is_stats_audit
+from zucai.stats_audit import read_audit as read_audit
+from zucai.stats_audit import write_audit as write_audit
 from zucai.stats_direct import (
     direct_parser_version,
     direct_row_season,
@@ -57,21 +60,6 @@ from zucai.stats_direct import (
 )
 from zucai.stats_schema import migrate_stats
 
-AUDIT_FIELDS = (
-    "provider_fixture_id",
-    "endpoint",
-    "record_key",
-    "league",
-    "season",
-    "outcome",
-    "reason",
-    "detail",
-    "candidates",
-    "captured_utc",
-    "raw_sha256",
-    "raw_location",
-)
-AUDIT_KEY = ("provider_fixture_id", "endpoint", "record_key", "raw_sha256", "outcome", "reason")
 MODELS = {
     "csv": MatchStat,
     "statistics": MatchStat,
@@ -114,46 +102,6 @@ def load_raw(path, *, endpoint, parameters, location=None):
     )
 
 
-def read_audit(path):
-    if not path.exists():
-        return []
-    with path.open(encoding="utf-8", newline="") as stream:
-        reader = csv.DictReader(stream, strict=True)
-        if reader.fieldnames != list(AUDIT_FIELDS):
-            raise ValueError("技术数据审计列头不符")
-        rows = list(reader)
-    if any(None in row or any(value is None for value in row.values()) for row in rows):
-        raise ValueError("技术数据审计行不完整")
-    return rows
-
-
-def write_audit(path, rows):
-    previous = read_audit(path)
-    seen = {tuple(row[key] for key in AUDIT_KEY) for row in previous}
-    records = previous.copy()
-    for row in rows:
-        normalized = {}
-        for key in AUDIT_FIELDS:
-            value = row.get(key, "")
-            normalized[key] = (
-                json.dumps(value, ensure_ascii=False, sort_keys=True)
-                if isinstance(value, (dict, list))
-                else str(value)
-            )
-        key = tuple(normalized[field] for field in AUDIT_KEY)
-        if key not in seen:
-            seen.add(key)
-            records.append(normalized)
-    if records == previous:
-        return
-    stream = io.StringIO(newline="")
-    writer = csv.DictWriter(stream, AUDIT_FIELDS, lineterminator="\n")
-    writer.writeheader()
-    writer.writerows(records)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write(path, stream.getvalue().encode())
-
-
 @contextmanager
 def transaction(database, audit_name):
     """Match reconcile's DB/CSV rollback boundary, including commit-time failures."""
@@ -161,6 +109,24 @@ def transaction(database, audit_name):
     if not database.is_file():
         raise ValueError("技术数据需要已有数据库")
     audit = database.parent / "state/audit" / audit_name
+    if is_stats_audit(audit):
+        engine = get_engine(database)
+        try:
+            migrate_stats(engine)
+            with ExitStack() as checks, session_scope(engine) as session:
+                session.execute(text("BEGIN IMMEDIATE"))
+                batch = active_audit(audit)
+                standalone = batch is None
+                if standalone:
+                    batch = checks.enter_context(audit_batch(audit))
+                checks.enter_context(batch.change())
+                yield session, audit
+                session.flush()
+                if standalone:
+                    checks.enter_context(batch.persistence())
+        finally:
+            engine.dispose()
+        return
     previous = audit.read_bytes() if audit.exists() else None
     engine = get_engine(database)
     try:
@@ -196,6 +162,8 @@ def _preserve(new, old):
 
 def observation_clocks(audit, *, records=None):
     """Unchanged valid observations advance freshness without inventing a new value version."""
+    if records is None and (batch := active_audit(audit)) is not None:
+        return batch.clocks
     clocks = {}
     for receipt in read_audit(audit) if records is None else records:
         if receipt["outcome"] != "ingested":
@@ -354,19 +322,25 @@ def link_archive(database, raw_file, *, league_id, season, aliases_path, raw_loc
 
 
 def _record_duplicate(audit, provider_fixture_id, endpoint, metadata, *, records=None):
-    previous = [
-        row
-        for row in (read_audit(audit) if records is None else records)
-        if row["provider_fixture_id"] == str(provider_fixture_id)
-        and row["endpoint"] == endpoint
-        and row["raw_sha256"] == metadata["raw_sha256"]
-        and row["outcome"] == "ingested"
-        # Older roster receipts could accept the other side and reject this side's player ID.
-        and not (endpoint in {"lineups", "players"} and json.loads(row["detail"]).get("rejected"))
-    ]
-    if not previous:
+    batch = active_audit(audit)
+    if records is None and batch is not None:
+        latest = batch.latest(provider_fixture_id, endpoint, metadata["raw_sha256"])
+    else:
+        previous = [
+            row
+            for row in (read_audit(audit) if records is None else records)
+            if row["provider_fixture_id"] == str(provider_fixture_id)
+            and row["endpoint"] == endpoint
+            and row["raw_sha256"] == metadata["raw_sha256"]
+            and row["outcome"] == "ingested"
+            # Older roster receipts could accept the other side and reject this side's player ID.
+            and not (
+                endpoint in {"lineups", "players"} and json.loads(row["detail"]).get("rejected")
+            )
+        ]
+        latest = max(previous, key=lambda row: instant(row["captured_utc"]), default=None)
+    if latest is None:
         return False
-    latest = max(previous, key=lambda row: instant(row["captured_utc"]))
     if instant(metadata["captured_utc"]) > instant(latest["captured_utc"]):
         # A fresh capture of identical bytes is no new data row, but is new clock evidence.
         # Replaying that same capture again leaves both database and audit bytes unchanged.
