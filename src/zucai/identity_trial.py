@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from zucai.stats_archive import check_stats, write_rows_manifest
+from zucai.stats_audit import audit_files
 from zucai.stats_failures import SCOPED_AUDIT
 from zucai.stats_release import ReleaseStore
 from zucai.stats_rows import restore_rows
@@ -64,8 +65,13 @@ def verify_merge_restore(database, block):
             if block["version"] != 1:
                 for key in (
                     SCOPED_AUDIT,
-                    "state/audit/stats_ingest_audit.csv",
                     "state/audit/injuries_ingest_audit.csv",
+                    *(
+                        path.relative_to(database.parent).as_posix()
+                        for path in audit_files(
+                            database.parent / "state/audit/stats_ingest_audit.csv"
+                        )
+                    ),
                     *(asset["relative_path"] for asset in block.get("injury_receipts", [])),
                 ):
                     path = database.parent / key

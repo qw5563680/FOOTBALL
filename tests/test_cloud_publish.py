@@ -87,6 +87,7 @@ def test_writeback_publishes_forecasts_with_exact_bytes_on_windows_checkouts(tmp
     git(run, "config", "user.name", "Test")
     git(run, "config", "user.email", "test@example.invalid")
     git(run, "config", "core.autocrlf", "true")
+    (run / ".gitattributes").write_text("state/** -text whitespace=cr-at-eol\n")
     for name in ("state/teams.jsonl", "matches/2026-11.csv", "feed_manifest.json"):
         path = run / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -95,6 +96,9 @@ def test_writeback_publishes_forecasts_with_exact_bytes_on_windows_checkouts(tmp
     git(run, "commit", "-m", "seed")
     git(run, "push", "origin", "HEAD")
     artifacts = {
+        "state/audit/stats_ingest_audit/000001.csv": b"record_key\r\nkept\r\n",
+        "state/stats_backfill_cursor/meta.json": b'{"version":1}\n',
+        "state/stats_backfill_cursor/apif-45-2026.json": b"{}\n",
         "forecasts/2026-11-03/offline/report.csv": b"match_id,p\r\njc:1,0.4\r\n",
         "models/offline/model.pkl": b"opaque\x00model\r\n",
         "models/latest.json": b"{}\n",

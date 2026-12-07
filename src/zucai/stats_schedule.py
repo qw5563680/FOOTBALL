@@ -1,6 +1,5 @@
 """Deterministic technical-data units, persisted retries, and snapshot coverage."""
 
-import json
 import logging
 import os
 from collections import defaultdict
@@ -19,6 +18,11 @@ from zucai.sources.apif_stats import instant
 from zucai.sources.football_data import LEAGUES_PATH, read_json
 from zucai.sources.sporttery import BEIJING
 from zucai.stats_client import DETAILS
+from zucai.stats_cursor import EMPTY_CIRCUIT_LIMIT as _EMPTY_CIRCUIT_LIMIT
+from zucai.stats_cursor import cursor_files as cursor_files
+from zucai.stats_cursor import empty_cursor as empty_cursor
+from zucai.stats_cursor import load_cursor as load_cursor
+from zucai.stats_cursor import save_cursor as save_cursor
 from zucai.stats_direct import (
     direct_context,
     direct_league_id,
@@ -40,7 +44,6 @@ FD_CODES = ("E0", "E1", "SP1", "I1", "D1", "F1", "F2", "N1", "P1")
 ORDER = ("index", "fd", *DETAILS, "injuries")
 RECENT_WINDOW = timedelta(days=3)
 EMPTY_CIRCUIT_REASON = "实测为空"
-_EMPTY_CIRCUIT_LIMIT = 10
 LOG = logging.getLogger(__name__)
 
 
@@ -182,10 +185,6 @@ def scope_key(row):
     return f"{row['league_id']}:{row['season']}:{row['endpoint']}"
 
 
-def empty_cursor():
-    return dict(version=1, records={}, unsupported={})
-
-
 def resume_units(items, cursor, enabled, *, daily=False, fixture_ordered=False):
     """Continue unfinished observations first without changing endpoint priority."""
     if fixture_ordered:
@@ -218,47 +217,6 @@ def resume_units(items, cursor, enabled, *, daily=False, fixture_ordered=False):
 
             pairs.sort(key=lambda pair: not pending(pair))
         yield from pairs
-
-
-def load_cursor(path):
-    cursor = json.loads(Path(path).read_bytes()) if Path(path).exists() else empty_cursor()
-    if (
-        cursor.get("version") != 1
-        or not isinstance(cursor.get("records"), dict)
-        or not isinstance(cursor.get("unsupported"), dict)
-        or not isinstance(cursor.get("empty_circuits", {}), dict)
-    ):
-        raise ValueError("技术数据游标格式无效")
-    for key, record in cursor["records"].items():
-        if (
-            record.get("unit", {}).get("key") != key
-            or type(record.get("attempts")) is not int
-            or record["attempts"] < 0
-            or type(record.get("batch_attempts", 0)) is not int
-            or not 0 <= record.get("batch_attempts", 0) <= record["attempts"]
-            or type(record.get("batch_empty", False)) is not bool
-            or type(record.get("rejected_rows", 0)) is not int
-            or record.get("rejected_rows", 0) < 0
-        ):
-            raise ValueError("技术数据游标记录无效")
-        if record.get("last_attempt_utc"):
-            instant(record["last_attempt_utc"])
-    for circuit in cursor.get("empty_circuits", {}).values():
-        if not isinstance(circuit, dict):
-            raise ValueError("技术数据熔断记录无效")
-        ids = circuit.get("fixture_ids")
-        tripped = circuit.get("tripped_utc")
-        if (
-            not isinstance(ids, list)
-            or any(not isinstance(value, str) or not value for value in ids)
-            or len(set(ids)) != len(ids)
-            or len(ids) > _EMPTY_CIRCUIT_LIMIT
-            or (len(ids) == _EMPTY_CIRCUIT_LIMIT) != bool(tripped)
-        ):
-            raise ValueError("技术数据熔断比赛清单无效")
-        if tripped:
-            instant(tripped)
-    return cursor
 
 
 def due(row, cursor, now, *, daily=False):

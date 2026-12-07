@@ -12,6 +12,7 @@ from zucai.db import get_engine, init_db, session_scope
 from zucai.models import ApifFixtureIndex, Match, MatchEvent, MatchLineup, MatchStat, Team
 from zucai.sources.apif_stats import instant
 from zucai.sources.base import RawStore
+from zucai.stats_audit import audit_files
 from zucai.stats_storage import ingest_apif, ingest_fd, link_archive
 
 FIX = Path(__file__).parents[1] / "data/fixtures"
@@ -82,7 +83,7 @@ def test_duplicate_null_correction_and_old_replay(database, tmp_path):
     raw = save(tmp_path, "statistics")
     assert ingest_apif(database, raw, fixture_file=fixture, endpoint="statistics")["inserted"] == 36
     before = database.read_bytes()
-    audit = database.parent / "state/audit/stats_ingest_audit.csv"
+    (audit,) = audit_files(database.parent / "state/audit/stats_ingest_audit.csv")
     audit_before = audit.read_bytes()
     assert ingest_apif(database, raw, fixture_file=fixture, endpoint="statistics")["inserted"] == 0
     assert database.read_bytes() == before and audit.read_bytes() == audit_before
@@ -168,7 +169,7 @@ def test_failure_rolls_back_rows_and_audit(database, tmp_path, monkeypatch):
     with pytest.raises(OSError, match="synthetic"):
         ingest_apif(database, raw, fixture_file=fixture, endpoint="statistics")
     assert stats(database) == []
-    assert not (database.parent / "state/audit/stats_ingest_audit.csv").exists()
+    assert not audit_files(database.parent / "state/audit/stats_ingest_audit.csv")
 
 
 def test_error_response_audited_but_no_observations(database, tmp_path):
@@ -179,7 +180,8 @@ def test_error_response_audited_but_no_observations(database, tmp_path):
     result = ingest_apif(database, raw, fixture_file=fixture, endpoint="statistics")
     assert result["inserted"] == 0 and result["rejected"] == 1
     assert stats(database) == []
-    assert "errors" in (database.parent / "state/audit/stats_ingest_audit.csv").read_text()
+    (audit,) = audit_files(database.parent / "state/audit/stats_ingest_audit.csv")
+    assert "errors" in audit.read_text()
 
 
 def test_original_required_and_sidecar_hash_verified(database, tmp_path):
@@ -229,7 +231,7 @@ def test_empty_response_receipt_and_no_change_snapshot_are_idempotent(database, 
     data.update(results=0, response=[])
     empty = save(tmp_path, "events", data)
     assert ingest_apif(database, empty, fixture_file=fixture, endpoint="events")["empty"]
-    audit = database.parent / "state/audit/stats_ingest_audit.csv"
+    (audit,) = audit_files(database.parent / "state/audit/stats_ingest_audit.csv")
     before = audit.read_bytes()
     ingest_apif(database, empty, fixture_file=fixture, endpoint="events")
     assert audit.read_bytes() == before
@@ -258,7 +260,7 @@ def test_commit_failure_restores_existing_audit(database, tmp_path, monkeypatch)
     fixture = setup_link(database, tmp_path)
     raw = save(tmp_path, "statistics")
     ingest_apif(database, raw, fixture_file=fixture, endpoint="statistics")
-    audit = database.parent / "state/audit/stats_ingest_audit.csv"
+    (audit,) = audit_files(database.parent / "state/audit/stats_ingest_audit.csv")
     before = audit.read_bytes()
     values = stats(database)
     data = json.loads((FIX / "t30/statistics.json").read_text())
@@ -327,7 +329,7 @@ def test_restore_older_snapshot_removes_later_receipts(database, tmp_path):
     raw = save(tmp_path, "events")
     ingest_apif(database, raw, fixture_file=fixture, endpoint="events")
     restore_feeds(archive, database)
-    assert not (database.parent / "state/audit/stats_ingest_audit.csv").exists()
+    assert not audit_files(database.parent / "state/audit/stats_ingest_audit.csv")
     assert ingest_apif(database, raw, fixture_file=fixture, endpoint="events")["inserted"] == 1
 
 

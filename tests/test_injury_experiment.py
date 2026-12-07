@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from zucai.predict.base import utc
+from zucai.stats_audit import audit_files
 
 ROOT = Path(__file__).parents[1]
 DESIGN = json.loads((ROOT / "data/fixtures/t38/experiment-design.json").read_bytes())
@@ -833,7 +834,12 @@ def test_readonly_url_preserves_real_fixture_receipts_and_blocks_writes(tmp_path
     assert observations[0]["home"]["missing_n"]["value"] == 2
     assert observations[0]["home"]["missing_last_starters_n"]["value"] == 1
     assert "state/audit/injuries_ingest_audit.csv" in before
-    assert "state/audit/stats_ingest_audit.csv" in before
+    audit_keys = {
+        path.relative_to(database.parent).as_posix()
+        for path in audit_files(database.parent / "state/audit/stats_ingest_audit.csv")
+    }
+    assert audit_keys
+    assert audit_keys <= before.keys()
 
 
 @pytest.mark.parametrize(

@@ -16,8 +16,10 @@ from zucai.db import get_engine, init_db, session_scope
 from zucai.models import Match, Result, Team
 from zucai.sources import api_football
 from zucai.sources.base import RawStore
+from zucai.stats_audit import audit_files
 from zucai.stats_batch import collect_batch, save_json
 from zucai.stats_client import StatsClient
+from zucai.stats_cursor import cursor_files, load_cursor
 from zucai.stats_release import ReleaseRejectedError
 from zucai.stats_schedule import plan
 from zucai.stats_storage import link_archive
@@ -258,8 +260,8 @@ def test_archive_failure_rolls_back_database_audits_cursor_but_preserves_quota(
     assert result.get("archive_failed") and result["inserted"] == 0, result
     assert database.read_bytes() == before
     assert (audit_path.read_bytes() if audit_path.exists() else None) == audit
-    assert not (database.parent / "state/stats_backfill_cursor.json").exists()
-    assert not (database.parent / "state/audit/stats_ingest_audit.csv").exists()
+    assert not cursor_files(database.parent / "state/stats_backfill_cursor.json")
+    assert not audit_files(database.parent / "state/audit/stats_ingest_audit.csv")
     assert json.loads((database.parent / "state/api_football_quota.json").read_bytes())["used"] == 2
     assert archive_info(archive)["collection"]["stats"]["archive_failed"]
     assert list((database.parent / "raw").rglob("*.meta.json"))
@@ -363,7 +365,7 @@ def test_release_rejection_rolls_back_then_new_batch_uses_one_new_tag(batch, mon
     assert release.selections == [base]
     assert attempted == [(base, "stats-raw-one.zip"), (base, "SHA256SUMS-raw-one")]
     assert database.read_bytes() == before
-    assert not (database.parent / "state/stats_backfill_cursor.json").exists()
+    assert not cursor_files(database.parent / "state/stats_backfill_cursor.json")
     quota = json.loads((database.parent / "state/api_football_quota.json").read_bytes())
     assert quota["used"] == 2
     stored_failure = archive_info(archive)["collection"]["stats"]
@@ -658,9 +660,7 @@ def test_index_with_audited_rejection_is_complete_and_resume_does_not_request_ag
         assert len(http.calls) == 1
     assert first["status"] == "complete" and first["linked_existing"] == first["rejected_rows"] == 1
     assert archive_info(archive)["collection_status"] == "complete"
-    records = json.loads((database.parent / "state/stats_backfill_cursor.json").read_text())[
-        "records"
-    ]
+    records = load_cursor(database.parent / "state/stats_backfill_cursor.json")["records"]
     row = next(iter(records.values()))
     assert row["outcome"] == "ok" and row["rejected_rows"] == row["attempts"] == 1
     coverage = first["coverage"]["rows"][0]

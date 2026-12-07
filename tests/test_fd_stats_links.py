@@ -11,6 +11,7 @@ from zucai.db import get_engine, init_db, session_scope
 from zucai.models import Match, Team
 from zucai.sources.apif_stats import instant
 from zucai.sources.base import RawStore
+from zucai.stats_audit import audit_files
 from zucai.stats_storage import ingest_fd
 
 FIX = Path(__file__).parents[1] / "data/fixtures/t31"
@@ -116,7 +117,7 @@ def test_exact_alias_link_preserves_pointer_and_replay_is_zero(setup, pointer):
     assert sql(database, "SELECT provider_fixture_id,match_id FROM fd_stats_links") == [
         (FD_ID, "jc:1")
     ]
-    audit = database.parent / "state/audit/stats_ingest_audit.csv"
+    (audit,) = audit_files(database.parent / "state/audit/stats_ingest_audit.csv")
     old_audit = audit.read_bytes()
     assert ingest(setup) == {"inserted": 0, "rejected": 0}
     assert audit.read_bytes() == old_audit
@@ -194,7 +195,7 @@ def test_atomic_audit_failure_removes_rows_and_new_link(setup, monkeypatch):
         ingest(setup)
     assert sql(setup[0], "SELECT COUNT(*) FROM fd_stats_links") == [(0,)]
     assert sql(setup[0], "SELECT COUNT(*) FROM match_stats") == [(0,)]
-    assert not (setup[0].parent / "state/audit/stats_ingest_audit.csv").exists()
+    assert not audit_files(setup[0].parent / "state/audit/stats_ingest_audit.csv")
 
 
 def test_conflicting_cross_raw_identity_cannot_reuse_link(setup, tmp_path):
@@ -465,9 +466,10 @@ def test_fd_identical_bytes_fresh_capture_advances_receipt_once(setup, tmp_path)
         instant(CAPTURE),
         instant("2026-11-05T12:00:00Z"),
     }
-    before_audit = audit.read_bytes()
+    (part,) = audit_files(audit)
+    before_audit = part.read_bytes()
     assert ingest((database, fresh, path)) == {"inserted": 0, "rejected": 0}
-    assert audit.read_bytes() == before_audit
+    assert part.read_bytes() == before_audit
 
 
 @pytest.mark.parametrize("pointer", [None, FD_ID])
@@ -530,6 +532,7 @@ def test_new_linkage_rejection_retains_distinct_reason_without_rewriting_old_aud
     assert len(receipts) == 2
     assert receipts[0] == first
     assert receipts[1]["detail"] != first["detail"]
-    before = audit.read_bytes()
+    (part,) = audit_files(audit)
+    before = part.read_bytes()
     assert ingest(setup) == {"inserted": 0, "rejected": 1}
-    assert audit.read_bytes() == before
+    assert part.read_bytes() == before

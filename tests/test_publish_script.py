@@ -22,7 +22,7 @@ def git(path, *args):
 
 
 @pytest.fixture
-def publication(tmp_path):
+def publication(tmp_path, request):
     remote, seed, run = (tmp_path / name for name in ("remote.git", "seed", "run"))
     git(tmp_path, "init", "--bare", str(remote))
     git(tmp_path, "clone", str(remote), str(seed))
@@ -33,6 +33,8 @@ def publication(tmp_path):
         path = seed / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("original\n")
+    if getattr(request, "param", False):
+        _sized_file(seed, "state/audit/stats_ingest_audit.csv", 59_000_000)
     git(seed, "add", ".")
     git(seed, "commit", "-m", "seed")
     git(seed, "push", "origin", "HEAD")
@@ -69,6 +71,57 @@ def execute(publication):
     return subprocess.run(
         ["bash", str(SCRIPT)], cwd=run, env=env, capture_output=True, text=True, timeout=20
     )
+
+
+def _sized_file(root, key, count):
+    path = root / key
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as stream:
+        stream.truncate(count)
+
+
+@pytest.mark.parametrize("publication", [True], indirect=True)
+def test_size_warning_checks_changed_blob_and_ignores_frozen_legacy(publication):
+    remote, _, run, summary, _ = publication
+    legacy = "state/audit/stats_ingest_audit.csv"
+    old_blob = git(run, "rev-parse", f"HEAD:{legacy}")
+    warning = "state/audit/stats_ingest_audit/000001.csv"
+    _sized_file(run, warning, 50_000_001)
+    _sized_file(run, "state/at-limit.csv", 50_000_000)
+    result = execute(publication)
+    assert result.returncode == 0, result.stderr
+    text = summary.read_text()
+    assert text.count(f"<code>{warning}</code>，50,000,001 字节") == 1
+    assert legacy not in text and "state/at-limit.csv" not in text
+    assert git(remote, "rev-parse", f"data/football-feeds:{legacy}") == old_blob
+
+
+@pytest.mark.parametrize("already_committed", [False, True])
+def test_size_refusal_blocks_index_and_unpushed_commit(publication, already_committed):
+    remote, _, run, summary, _ = publication
+    before = git(remote, "rev-parse", "data/football-feeds")
+    oversized = "state/stats_backfill_cursor/apif-45-2026.json"
+    _sized_file(run, oversized, 95_000_001)
+    if already_committed:
+        git(run, "add", "state")
+        git(
+            run,
+            "-c",
+            "user.name=Offline",
+            "-c",
+            "user.email=offline@example.invalid",
+            "commit",
+            "-m",
+            "unpublished local commit",
+        )
+    local_before = git(run, "rev-parse", "HEAD")
+    result = execute(publication)
+    assert result.returncode != 0
+    assert git(run, "rev-parse", "HEAD") == local_before
+    assert git(remote, "rev-parse", "data/football-feeds") == before
+    assert not (remote / "test-push-attempts").exists()
+    text = summary.read_text()
+    assert "超过 95 MB" in text and f"<code>{oversized}</code>，95,000,001 字节" in text
 
 
 @pytest.mark.parametrize("message", ERRORS["transient"])

@@ -1,6 +1,5 @@
 """Stream immutable compressed row snapshots, then restore atomically with original IDs."""
 
-import csv
 import hashlib
 import io
 import json
@@ -24,6 +23,7 @@ from zucai.stats_archive import (
     validate_stats_manifest,
     write_rows_manifest,
 )
+from zucai.stats_audit import iter_audit
 from zucai.stats_direct import direct_row_season
 from zucai.stats_failures import SCOPED_AUDIT, ScopedIdentityRedirectError
 from zucai.stats_identity import approved_fd_merges
@@ -59,13 +59,9 @@ def _manifest(database, archive):
 def _fd_seasons(database):
     result = {}
     path = Path(database).parent / "state/audit/stats_ingest_audit.csv"
-    if path.exists():
-        with path.open(encoding="utf-8", newline="") as stream:
-            for row in csv.DictReader(stream):
-                if row.get("endpoint") == "csv" and re.fullmatch(
-                    r"[0-9]{4}", row.get("season", "")
-                ):
-                    result[row["raw_sha256"]] = row["season"]
+    for row in iter_audit(path):
+        if row.get("endpoint") == "csv" and re.fullmatch(r"[0-9]{4}", row.get("season", "")):
+            result[row["raw_sha256"]] = row["season"]
     return result
 
 

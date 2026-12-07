@@ -32,6 +32,7 @@ from zucai.predict.experiments.injury_evaluate import (
     group_summary,
     load_protocol,
 )
+from zucai.stats_audit import audit_files
 
 LOG = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[4]
@@ -294,7 +295,7 @@ def _input_hashes(database):
         database,
         Path(str(database) + "-wal"),
         database.parent / "state/audit" / AUDIT_NAME,
-        database.parent / "state/audit/stats_ingest_audit.csv",
+        *audit_files(database.parent / "state/audit/stats_ingest_audit.csv"),
         *sorted((database.parent / "state/injuries_captures").glob("*.json.gz")),
     ]
     return {

@@ -52,6 +52,9 @@ from zucai.stats_archive import (
     validate_stats_manifest,
     write_rows_manifest,
 )
+from zucai.stats_audit import AUDIT_FILE as TECHNICAL_AUDIT
+from zucai.stats_audit import audit_files, is_audit_file
+from zucai.stats_cursor import CURSOR_FILE, cursor_files, is_cursor_file, load_cursor
 from zucai.stats_people_rows import PEOPLE_MANIFEST, read_people_manifest, verify_people_export
 
 LOG = logging.getLogger(__name__)
@@ -147,6 +150,52 @@ ORDER BY m.kickoff_utc,m.match_id
 def digest(path: Path) -> str:
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def _technical_state_key(key):
+    audit_prefix = TECHNICAL_AUDIT.removesuffix(".csv") + "/"
+    return is_cursor_file(key) or (
+        (key == TECHNICAL_AUDIT or (key.startswith(audit_prefix) and key.count("/") == 3))
+        and is_audit_file(key)
+    )
+
+
+def _technical_state_files(root):
+    if (root / "state/audit").is_symlink():
+        raise ValueError("技术审计目录不允许符号链接")
+    audit = audit_files(root / TECHNICAL_AUDIT)
+    cursor = cursor_files(root / CURSOR_FILE)
+    if cursor and cursor[0] != root / CURSOR_FILE:
+        load_cursor(root / CURSOR_FILE)
+    return {path.relative_to(root).as_posix(): path for path in (*audit, *cursor)}
+
+
+def _previous_technical_state(root):
+    """Find stale working state even if the destination has an interrupted copy."""
+    if (root / "state/audit").is_symlink():
+        raise ValueError("技术审计目录不允许符号链接")
+    files = {}
+    for key in (TECHNICAL_AUDIT, CURSOR_FILE):
+        legacy = root / key
+        folder = legacy.with_suffix("")
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+            raise ValueError("技术状态分片目录无效")
+        for path in (legacy, *folder.glob("*")):
+            name = path.relative_to(root).as_posix()
+            if not _technical_state_key(name):
+                raise ValueError(f"未知技术状态文件 {name}")
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                raise ValueError(f"技术状态文件无效 {name}")
+            if path.exists():
+                files[name] = path
+    return files
+
+
+def _remove_empty_technical_folders(root):
+    for key in (TECHNICAL_AUDIT, CURSOR_FILE):
+        folder = (root / key).with_suffix("")
+        if folder.is_dir() and not any(folder.iterdir()):
+            folder.rmdir()
 
 
 def _candidate_review_files(root: Path) -> list[Path]:
@@ -348,7 +397,19 @@ def export_feeds(
     read_receipts(source.parent / RECEIPT_FILE)
     pending = pending_results(source)
     archive.mkdir(parents=True, exist_ok=True)
-    previous = set(archive_info(archive)["files"]) if (archive / MANIFEST).is_file() else set()
+    if (archive / MANIFEST).is_file():
+        known = archive_info(archive)["files"]
+    else:
+        if _previous_technical_state(archive):
+            raise ValueError("已有技术状态缺少归档清单")
+        known = {}
+    previous = set(known)
+    technical = _technical_state_files(source.parent)
+    technical_hashes = {key: digest(path) for key, path in technical.items()}
+    if any(is_audit_file(key) and key not in technical for key in previous):
+        raise ValueError("本批导出缺少已存档的技术审计文件")
+    if TECHNICAL_AUDIT in known and technical_hashes[TECHNICAL_AUDIT] != known[TECHNICAL_AUDIT]:
+        raise ValueError("旧版技术审计原件不得改写")
     files = []
     totals = {}
     with sqlite3.connect(source) as db:
@@ -442,18 +503,26 @@ def export_feeds(
             path.is_file()
             and key not in (ROWS_MANIFEST, *HISTORY_FILES)
             and re.fullmatch(STATE_FILE, key)
+            and not _technical_state_key(key)
         ):
             if path.is_symlink():
                 raise ValueError("持久状态不允许符号链接")
             (archive / key).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, archive / key)
             files.append(key)
+    for key, path in technical.items():
+        if technical_hashes[key] != known.get(key):
+            target = archive / key
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+        files.append(key)
     # Only remove obsolete files owned and checked by the previous archive.
     for key in previous.difference(files):
         target = (archive / key).resolve()
         if not target.is_relative_to(archive.resolve()):
             raise ValueError("旧档路径超出归档目录")
         target.unlink()
+    _remove_empty_technical_folders(archive)
     manifest = {
         "version": 2,
         "columns": {name: list(cols) for name, cols in TABLES.items()},
@@ -477,7 +546,10 @@ def export_feeds(
         else "complete",
         "pending_result_count": len(pending),
         "pending_result_dates": sorted({row["date"] for row in pending}),
-        "files": {k: digest(archive / k) for k in sorted(files)},
+        "files": {
+            key: technical_hashes[key] if key in technical_hashes else digest(archive / key)
+            for key in sorted(files)
+        },
     }
     if fd_links is not None:
         manifest["fd_stats_links"] = fd_links
@@ -498,13 +570,19 @@ def archive_info(archive: Path) -> dict:
     _candidate_review_files(archive)
     _catalogue_files(archive)
     for key, want in meta["files"].items():
-        if key not in STATS_FILES | {
-            FD_LINK_FILE,
-            RESULT_LINK_FILE,
-            RESULT_IDENTITY_FILE,
-        } and not re.fullmatch(
-            rf"state/(?:teams|matches|results|closing_odds)\.jsonl|state/(?:unmatched_teams|rejected_results)\.csv|state/odds/{MONTH}\.jsonl|matches/{MONTH}\.csv|state/sfc/[0-9]{{5}}\.json|{STATE_FILE}",
-            key,
+        if (
+            key
+            not in STATS_FILES
+            | {
+                FD_LINK_FILE,
+                RESULT_LINK_FILE,
+                RESULT_IDENTITY_FILE,
+            }
+            and not _technical_state_key(key)
+            and not re.fullmatch(
+                rf"state/(?:teams|matches|results|closing_odds)\.jsonl|state/(?:unmatched_teams|rejected_results)\.csv|state/odds/{MONTH}\.jsonl|matches/{MONTH}\.csv|state/sfc/[0-9]{{5}}\.json|{STATE_FILE}",
+                key,
+            )
         ):
             raise ValueError(f"未知归档文件 {key}")
         target = archive / key
@@ -515,6 +593,10 @@ def archive_info(archive: Path) -> dict:
             or digest(target) != want
         ):
             raise ValueError(f"云端数据校验失败 {key}")
+    if _technical_state_files(archive).keys() != {
+        key for key in meta["files"] if _technical_state_key(key)
+    }:
+        raise ValueError("技术审计或游标文件与归档清单不一致")
     for key in ("state/teams.jsonl", "state/matches.jsonl", "state/results.jsonl"):
         if key not in meta["files"]:
             raise ValueError(f"云端数据校验失败：缺少 {key}")
@@ -602,9 +684,18 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
     meta = archive_info(archive)
     previous_reviews = _candidate_review_files(dest.parent)
     previous_catalogues = _catalogue_files(dest.parent)
+    previous_technical = _previous_technical_state(dest.parent)
+    technical = {key: sha for key, sha in meta["files"].items() if _technical_state_key(key)}
     dest.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=dest.parent) as temporary:
-        dbfile = Path(temporary) / "feeds.db"
+        staged = Path(temporary)
+        for key, expected in technical.items():
+            target = staged / key
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(archive / key, target)
+            if digest(target) != expected:
+                raise ValueError(f"还原技术状态校验失败 {key}")
+        dbfile = staged / "feeds.db"
         engine = get_engine(dbfile)
         try:
             init_db(engine)
@@ -667,13 +758,11 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             "state/audit/jc_identity_merges.csv",
             "state/audit/fdorg_relink.csv",
             "state/audit/archive_originals_repairs.csv",
-            "state/audit/stats_ingest_audit.csv",
             "state/audit/injuries_ingest_audit.csv",
             "state/audit/stats_link_audit.csv",
             "state/audit/apif_people_probes.csv",
             "state/audit/apif_people_probe_assets.csv",
             PEOPLE_MANIFEST,
-            "state/stats_backfill_cursor.json",
             "state/stats_coverage.json",
             "state/nations_league.json",
             FD_COLLECTION_FILE,
@@ -699,10 +788,18 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             if f"state/{name}" in meta["files"]:
                 (dest.parent / name).write_bytes((archive / f"state/{name}").read_bytes())
         for key in meta["files"]:
-            if key != ROWS_MANIFEST and re.fullmatch(STATE_FILE, key):
+            if key != ROWS_MANIFEST and key not in technical and re.fullmatch(STATE_FILE, key):
                 target = dest.parent / key
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(archive / key, target)
+        for key, path in previous_technical.items():
+            if key not in technical:
+                path.unlink()
+        for key in technical:
+            target = dest.parent / key
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(staged / key, target)
+        _remove_empty_technical_folders(dest.parent)
     return meta
 
 

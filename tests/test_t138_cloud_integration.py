@@ -20,6 +20,7 @@ from zucai.cloud_feeds import archive_info, digest
 from zucai.sources.api_common import LocalValidationError
 from zucai.sources.api_football import API
 from zucai.stats_client import LineupWindowMissed
+from zucai.stats_cursor import load_cursor
 
 QUOTA = "state/api_football_quota.json"
 
@@ -99,7 +100,7 @@ def test_stats_shares_the_hosted_attempt_and_preserves_request_cap(
         assert apif_calls(api) == ["/status"]
     assert capped["requests"] == 1
     assert capped["daily_statistics"]["reason_codes"] == ["REQUEST_LIMIT_REACHED"]
-    cursor = json.loads((database.parent / "state/stats_backfill_cursor.json").read_bytes())
+    cursor = load_cursor(database.parent / "state/stats_backfill_cursor.json")
     assert cursor["records"]
     assert {row["attempts"] for row in cursor["records"].values()} == {0}
     state = json.loads(path.read_bytes())["quota_drop_recheck"]
@@ -126,7 +127,7 @@ def test_failed_status_during_stats_preserves_received_fixture(batch):
         assert apif_calls(api) == ["/fixtures/statistics?fixture=102", "/status"]
     assert report["requests"] == 2
     assert report["reason_codes"] == ["QUOTA_RECHECK_FAILED"]
-    cursor = json.loads((database.parent / "state/stats_backfill_cursor.json").read_bytes())
+    cursor = load_cursor(database.parent / "state/stats_backfill_cursor.json")
     received = [row for row in cursor["records"].values() if row["received"]]
     assert [(row["outcome"], row["attempts"]) for row in received] == [("ok", 1)]
     assert report["inserted"] > 0

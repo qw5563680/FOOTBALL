@@ -1,6 +1,5 @@
 """Cutoff-scoped API-Football player strengths, official XI and absence effects."""
 
-import csv
 import json
 import sqlite3
 from collections import Counter, defaultdict
@@ -24,6 +23,7 @@ from zucai.predict.goal_pricing.history import (
     effective_technical_time,
 )
 from zucai.predict.goal_pricing.model import _visible
+from zucai.stats_audit import iter_audit
 from zucai.stats_match_identity import matches_provider_fixture
 
 # Order is part of the coefficient diagnostics. Only these documented inputs
@@ -283,65 +283,62 @@ class _LineupCapture:
 
 def _read_lineup_captures(path, records, fixtures):
     captures = defaultdict(list)
-    if not path.is_file():
-        return captures
     clocks, kickoffs = defaultdict(list), defaultdict(set)
     for (match, side), rows in records.items():
         for row in rows:
             if row.role != "player_stats":
                 clocks[row.fixture, side, row.captured, row.sha256].append(row.effective)
                 kickoffs[row.fixture].add(fixtures[match]["kickoff_utc"])
-    with path.open(encoding="utf-8", newline="") as stream:
-        for row in csv.DictReader(stream, strict=True):
-            if row.get("endpoint") != "lineups" or row.get("outcome") != "ingested":
+    for row in iter_audit(path):
+        if row.get("endpoint") != "lineups" or row.get("outcome") != "ingested":
+            continue
+        try:
+            detail = json.loads(row["detail"])
+            captured = utc(row["captured_utc"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        keys = detail.get("valid_keys") if isinstance(detail, dict) else None
+        if (
+            not isinstance(keys, list)
+            or not all(isinstance(key, str) for key in keys)
+            or detail.get("rejected")
+        ):
+            continue
+        for side in SIDES:
+            if f"{side}:team" not in keys:
                 continue
-            try:
-                detail = json.loads(row["detail"])
-                captured = utc(row["captured_utc"])
-            except (KeyError, TypeError, ValueError):
+            prefix = f"{side}:start:"
+            ids = [key.removeprefix(prefix) for key in keys if key.startswith(prefix)]
+            if any(not player.isascii() or not player.isdecimal() for player in ids):
                 continue
-            keys = detail.get("valid_keys") if isinstance(detail, dict) else None
-            if (
-                not isinstance(keys, list)
-                or not all(isinstance(key, str) for key in keys)
-                or detail.get("rejected")
-            ):
-                continue
-            for side in SIDES:
-                if f"{side}:team" not in keys:
-                    continue
-                prefix = f"{side}:start:"
-                ids = [key.removeprefix(prefix) for key in keys if key.startswith(prefix)]
-                if any(not player.isascii() or not player.isdecimal() for player in ids):
-                    continue
-                fixture, sha256 = row["provider_fixture_id"], row["raw_sha256"]
-                starts = kickoffs[fixture]
-                kickoff = next(iter(starts)) if len(starts) == 1 else None
-                clocks_for_capture = clocks.get((fixture, side, captured, sha256))
-                if clocks_for_capture is not None:
-                    effective = max(
-                        (time for time in clocks_for_capture if time is not None), default=None
-                    )
-                elif kickoff is not None:
-                    # A receipt for an unchanged roster may have no new row
-                    # identifying the collection basis. Wait until both clock
-                    # interpretations permit its use in historical lineups.
-                    effective = max(
-                        _historical_time(kickoff, captured, captured, "captured"),
-                        _historical_time(kickoff, captured, None, "backfilled"),
-                    )
-                else:
-                    effective = None
-                captures[fixture, side].append(
-                    _LineupCapture(
-                        captured,
-                        effective,
-                        kickoff,
-                        sha256,
-                        row["raw_location"],
-                        tuple(sorted(int(player) for player in ids)),
-                    )
+            fixture, sha256 = row["provider_fixture_id"], row["raw_sha256"]
+            starts = kickoffs[fixture]
+            kickoff = next(iter(starts)) if len(starts) == 1 else None
+            clocks_for_capture = clocks.get((fixture, side, captured, sha256))
+            if clocks_for_capture is not None:
+                effective = max(
+                    (time for time in clocks_for_capture if time is not None), default=None
                 )
+            elif kickoff is not None:
+                # A receipt for an unchanged roster may have no new row
+                # identifying the collection basis. Wait until both clock
+                # interpretations permit its use in historical lineups.
+                effective = max(
+                    _historical_time(kickoff, captured, captured, "captured"),
+                    _historical_time(kickoff, captured, None, "backfilled"),
+                )
+            else:
+                effective = None
+            captures[fixture, side].append(
+                _LineupCapture(
+                    captured,
+                    effective,
+                    kickoff,
+                    sha256,
+                    row["raw_location"],
+                    tuple(sorted(int(player) for player in ids)),
+                )
+            )
     return captures
 
 

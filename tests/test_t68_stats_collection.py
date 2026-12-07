@@ -10,6 +10,7 @@ from test_stats_batch import batch as batch
 from test_stats_batch import run as run_stats
 from zucai.cloud_feeds import archive_info
 from zucai.stats_batch import collect_batch
+from zucai.stats_cursor import load_cursor
 from zucai.stats_schedule import plan
 
 
@@ -63,7 +64,7 @@ def test_late_stats_export_keeps_current_failures_and_excludes_history(batch, ca
             )
             assert result["requests"] == len(http.calls) == 1
             assert result["status"] == "partial"
-            cursor = json.loads((database.parent / "state/stats_backfill_cursor.json").read_bytes())
+            cursor = load_cursor(database.parent / "state/stats_backfill_cursor.json")
             assert {row["outcome"] for row in cursor["records"].values()} == {"error"}
         else:
             # T107 daily also collects unfinished historical statistics work.
