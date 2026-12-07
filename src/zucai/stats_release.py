@@ -209,22 +209,14 @@ class ReleaseStore:
             raise ValueError("Release 选库需要不带序号的月度库名")
         for number in range(1, MAX_RELEASE_NUMBER + 1):
             tag = base_tag if number == 1 else f"{base_tag}-{number}"
-            selection = self._observe_release(tag, create=True)
-            if RELEASE_ASSET_LIMIT - selection.usage()["used"] >= MIN_RELEASE_HEADROOM:
-                return selection
+            release = self._release(tag, create=True)
+            assets = self._assets(release, refresh=True)
+            if RELEASE_ASSET_LIMIT - len(assets) >= MIN_RELEASE_HEADROOM:
+                return ReleaseSelection(tag, self, int(release["id"]), assets)
         raise RuntimeError(
             f"Release 选库失败：{base_tag} 的 {MAX_RELEASE_NUMBER} 个库"
             f"均不足 {MIN_RELEASE_HEADROOM} 个名额"
         )
-
-    def resume_monthly_release(self, tag: str) -> ReleaseSelection:
-        """Refresh usage for another step of the same batch without changing its tag."""
-        return self._observe_release(tag, create=False)
-
-    def _observe_release(self, tag, *, create):
-        release = self._release(tag, create=create)
-        assets = self._assets(release, refresh=True)
-        return ReleaseSelection(tag, self, int(release["id"]), assets)
 
     def _assets(self, release, *, refresh=False):
         release_id = int(release["id"])

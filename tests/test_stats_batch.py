@@ -18,7 +18,7 @@ from zucai.sources import api_football
 from zucai.sources.base import RawStore
 from zucai.stats_batch import collect_batch, save_json
 from zucai.stats_client import StatsClient
-from zucai.stats_release import ReleaseHttpError, ReleaseRejectedError
+from zucai.stats_release import ReleaseRejectedError
 from zucai.stats_schedule import plan
 from zucai.stats_storage import link_archive
 
@@ -329,54 +329,6 @@ def test_release_preflight_failure_does_not_collect_or_change_archive(batch, mon
     assert release.uploads == []
 
 
-def test_daily_release_preflight_failure_blocks_only_the_same_workflow_fd(batch, monkeypatch):
-    database, archive, release, client = batch
-    before = database.read_bytes()
-    manifest = (archive / "feed_manifest.json").read_bytes()
-    quota_path = database.parent / "state/api_football_quota.json"
-    quota = quota_path.read_bytes()
-    (database.parent / "raw/football-data-co-uk").mkdir(parents=True)
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    monkeypatch.setenv("GITHUB_RUN_ID", "one")
-    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
-    select = release.select_monthly_release
-
-    def deny_first_selection(base):
-        raise ReleaseHttpError(403, "offline repository cannot select a Release")
-
-    monkeypatch.setattr(release, "select_monthly_release", deny_first_selection)
-    with responses.RequestsMock() as http:
-        apif = run(batch, "one-2", daily=True, phase="recent")
-        assert apif["requests"] == len(http.calls) == 0
-    assert apif["archive_failed"] and "release_tag" not in apif
-    monkeypatch.setattr(release, "select_monthly_release", select)
-
-    def collect_fd():
-        with responses.RequestsMock() as http:
-            report = collect_batch(
-                database,
-                archive,
-                plan("E0", "2024", "fd", NOW),
-                release=release,
-                run_id="one-2-fd",
-                now=NOW,
-                daily=True,
-                client_factory=client,
-            )
-            assert report["requests"] == len(http.calls) == 0
-        return report
-
-    fd = collect_fd()
-    assert fd["archive_failed"] and fd["reason_codes"] == ["ARCHIVE_UPLOAD_FAILED"]
-    assert release.selections == release.resumptions == []
-    assert database.read_bytes() == before and quota_path.read_bytes() == quota
-    assert (archive / "feed_manifest.json").read_bytes() == manifest
-
-    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "3")
-    fd = collect_fd()
-    assert fd["status"] == "complete" and release.selections == ["stats-raw-202611"]
-
-
 def test_release_rejection_rolls_back_then_new_batch_uses_one_new_tag(batch, monkeypatch):
     from zucai.stats_rows import restore_rows
 
@@ -445,13 +397,7 @@ def test_release_rejection_rolls_back_then_new_batch_uses_one_new_tag(batch, mon
     assert table(restored, "match_stats") == table(database, "match_stats")
 
 
-@pytest.mark.parametrize(
-    ("fd_run", "same_job", "paired"),
-    [("one-1-fd", True, True), ("another-fd", True, False), ("one-1-fd", False, False)],
-)
-def test_fd_only_step_crosses_utc_month_using_only_its_own_daily_tag(
-    batch, monkeypatch, fd_run, same_job, paired
-):
+def test_fd_daily_step_selects_its_own_utc_month(batch, monkeypatch):
     database, archive, release, client = batch
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITHUB_RUN_ID", "one")
@@ -459,10 +405,9 @@ def test_fd_only_step_crosses_utc_month_using_only_its_own_daily_tag(
     (database.parent / "raw/football-data-co-uk").mkdir(parents=True)
     with responses.RequestsMock() as http:
         apif = run(batch, "one-1", daily=True, phase="recent")
-        assert apif["requests"] == len(http.calls) == 0 and apif["daily_pair"] is True
-    original_tag = apif["release_tag"]
-    if not same_job:
-        monkeypatch.setenv("GITHUB_RUN_ID", "other")
+        assert apif["requests"] == len(http.calls) == 0
+    assert apif["release_tag"] == "stats-raw-202611"
+
     now = NOW.replace(month=12, day=1, hour=0)
     client.clock[0] = now
     with responses.RequestsMock() as http:
@@ -471,16 +416,14 @@ def test_fd_only_step_crosses_utc_month_using_only_its_own_daily_tag(
             archive,
             plan("E0", "2024", "fd", now),
             release=release,
-            run_id=fd_run,
+            run_id="one-1-fd",
             now=now,
             daily=True,
             client_factory=client,
         )
         assert fd["requests"] == len(http.calls) == 0
-    december_tag = "stats-raw-202612"
-    assert fd["release_tag"] == (original_tag if paired else december_tag)
-    assert release.selections == ([original_tag] if paired else [original_tag, december_tag])
-    assert release.resumptions == ([original_tag] if paired else [])
+    assert fd["release_tag"] == "stats-raw-202612"
+    assert release.selections == ["stats-raw-202611", "stats-raw-202612"]
 
 
 def test_permission_error_marks_scope_unsupported_and_never_retries(batch):

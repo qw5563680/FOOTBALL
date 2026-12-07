@@ -632,16 +632,3 @@ def test_monthly_release_selection_stops_at_99(monkeypatch):
     with pytest.raises(RuntimeError, match="99.*300"):
         store.select_monthly_release(MONTH)
     assert examined == [MONTH, *(f"{MONTH}-{n}" for n in range(2, 100))]
-
-
-@responses.activate
-def test_resume_inventory_reuses_the_pinned_release_below_the_selection_threshold():
-    from zucai.stats_release import ReleaseStore
-
-    _monthly_inventory(MONTH, 1, 700, 701)
-    store = ReleaseStore("owner/repo", "mock-token")
-    selected = store.select_monthly_release(MONTH)
-    resumed = store.resume_monthly_release(selected.tag)
-    assert resumed.usage() == {"tag": MONTH, "used": 701}
-    assert {call.request.method for call in responses.calls} == {"GET"}
-    assert all(f"{MONTH}-2" not in call.request.url for call in responses.calls)

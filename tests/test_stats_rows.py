@@ -24,7 +24,6 @@ class LocalRelease:
         self.root = root
         self.downloads = []
         self.selections = []
-        self.resumptions = []
         self.uploaded_tags = []
 
     def select_monthly_release(self, base_tag):
@@ -36,12 +35,6 @@ class LocalRelease:
                 directory.mkdir(parents=True, exist_ok=True)
                 return self._destination(tag)
         raise RuntimeError("offline release destinations exhausted")
-
-    def resume_monthly_release(self, tag):
-        if not (self.root / tag).is_dir():
-            raise RuntimeError("offline pinned release missing")
-        self.resumptions.append(tag)
-        return self._destination(tag)
 
     def _destination(self, tag):
         return SimpleNamespace(
