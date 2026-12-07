@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from zucai.fixture_batch import batch_parameters
 from zucai.models import ApifFixtureIndex, Match
 from zucai.sources.api_football import LEAGUES
 from zucai.sources.apif_stats import envelope, fixture_identity, instant
@@ -50,8 +51,10 @@ def _scope(doc, meta):
             for value in scope.values()
         ):
             raise ValueError("fixture 上下文联赛季参数无效")
+    elif set(parameters) == {"ids"}:
+        batch_parameters(scope["ids"].split("-"))
     else:
-        raise ValueError("fixture 上下文请求范围须为 date 或 league + season")
+        raise ValueError("fixture 上下文请求范围须为 date、league + season 或技术批量 ids")
     if "page" in parameters:
         paging = doc.get("paging")
         if not isinstance(paging, dict) or parameters["page"] != str(paging.get("current")):
@@ -59,8 +62,10 @@ def _scope(doc, meta):
     return scope
 
 
-def refresh_context(database, raw_root, location):
+def refresh_context(database, raw_root, location) -> tuple[int, int]:
+    """Return context updates and skipped technical batch pages, in that order."""
     count = 0
+    batch_pages_skipped = 0
     aliases = read_json(CONFIG_ROOT / "team_aliases/api_football.json")
     config = read_json(LEAGUES)
     paths = sorted((Path(raw_root) / "api-football").rglob("*.json"))
@@ -78,7 +83,12 @@ def refresh_context(database, raw_root, location):
         if meta.get("sha256") != hashlib.sha256(raw).hexdigest():
             raise ValueError("fixture 上下文原件哈希不符")
         scope = _scope(doc, meta)
-        if doc.get("errors") not in ([], {}) or doc.get("paging") != {"current": 1, "total": 1}:
+        if doc.get("paging") != {"current": 1, "total": 1}:
+            continue
+        if "ids" in scope:
+            batch_pages_skipped += 1
+            continue
+        if doc.get("errors") not in ([], {}):
             continue
         envelope(doc, "fixtures", scope)
         pages.append((instant(meta["fetched_at_utc"]), path, doc, meta, scope))
@@ -222,4 +232,4 @@ def refresh_context(database, raw_root, location):
                     }
                     count += 1
             write_audit(audit, rejected)
-    return count
+    return count, batch_pages_skipped

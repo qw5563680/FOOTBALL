@@ -96,6 +96,17 @@ def _validate_cursor(cursor):
             or record.get("rejected_rows", 0) < 0
         ):
             raise ValueError("技术数据游标记录无效")
+        response_errors = record.get("response_errors", 0)
+        last_response_error = record.get("last_response_error_utc")
+        if (
+            type(response_errors) is not int
+            or not 0 <= response_errors <= record["attempts"]
+            or bool(response_errors) != bool(last_response_error)
+            or (response_errors and not record.get("last_attempt_utc"))
+        ):
+            raise ValueError("技术数据游标的回答出错计数无效")
+        if last_response_error:
+            instant(last_response_error)
         _scope_file(key, unit)
         if record.get("last_attempt_utc"):
             instant(record["last_attempt_utc"])
