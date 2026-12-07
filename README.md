@@ -122,6 +122,7 @@ T157 第一段离线回放用 `PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_T
 判定只看至少一侧有真实赛前名单的比赛。加 `--reference` 可另算使用事后名单的参考表，其结果偏乐观。
 
 T164 完整版用 `python -m zucai.predict.goal_pricing.t164_replay --help` 查看固定归档的离线回放参数。
+T170 转会用 `python -m zucai.predict.goal_pricing.t170_replay --help` 查看固定数据及本地人员分片的离线回放参数。
 赛季选参锁定两个候选及最终选中的版本后再算留出和新一块。输出包含逐场比较、输入证据、参数哈希以及数据覆盖。
 球队模型读取赛果、技术统计和人员证据，竞彩赔率单放在比较文件里。
 历史统计、球员明细及往期首发沿用 t148-v1 的保守可知时间。补采或赛后超过七天才取得的资料，

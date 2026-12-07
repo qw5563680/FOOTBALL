@@ -311,16 +311,46 @@ def _weight_inputs(rows, cutoff, coach_changes):
     return days, older, changes
 
 
-def _weights(days, older, changes, parameters):
-    return (
+def turnover_change_counts(rows, cutoff, changes):
+    known = {team: utc(day) for team, day in changes.items() if utc(day) < cutoff}
+    return np.array(
+        [
+            sum(
+                team in known and utc(row["kickoff_utc"]) < known[team]
+                for team in (row["home_id"], row["away_id"])
+            )
+            for row in rows
+        ],
+        dtype=int,
+    )
+
+
+def _weights(days, older, changes, parameters, *, turnover=None, turnover_discount=1.0):
+    weights = (
         np.exp2(-days / parameters.half_life_days)
         * np.where(older, parameters.season_discount, 1.0)
         * np.power(parameters.coach_discount, changes)
     )
+    if turnover is not None:
+        if not np.isfinite(turnover_discount) or not 0 < turnover_discount <= 1:
+            raise ValueError("长期实力转会折扣无效")
+        weights *= np.power(turnover_discount, turnover)
+    return weights
 
 
-def training_weights(rows, cutoff, parameters, coach_changes):
-    return _weights(*_weight_inputs(list(rows), utc(cutoff), coach_changes), parameters)
+def training_weights(
+    rows, cutoff, parameters, coach_changes, *, turnover_changes=None, turnover_discount=1.0
+):
+    rows, cutoff = list(rows), utc(cutoff)
+    turnover = (
+        None if turnover_changes is None else turnover_change_counts(rows, cutoff, turnover_changes)
+    )
+    return _weights(
+        *_weight_inputs(rows, cutoff, coach_changes),
+        parameters,
+        turnover=turnover,
+        turnover_discount=turnover_discount,
+    )
 
 
 def _context_values(fixture):
@@ -374,13 +404,14 @@ class PreparedHistory:
     all_half_sample: dict | None
     absence_context: np.ndarray | None = None
     absence_roster_rows: int = 0
+    turnover: np.ndarray | None = None
 
 
 def _valid_share(report):
     return report if report and 0 < report["share"] < 1 else None
 
 
-def prepare(rows, cutoff, *, earned=None, coach_changes=None):
+def prepare(rows, cutoff, *, earned=None, coach_changes=None, turnover_changes=None):
     """Materialize compact numerical arrays once for a weekly cutoff."""
     cutoff = utc(cutoff)
     rows = _visible(rows, cutoff)
@@ -433,6 +464,9 @@ def prepare(rows, cutoff, *, earned=None, coach_changes=None):
         _valid_share(share_from_rows(rows)),
         absences,
         sum(row.get("absence_roster_rows", 0) for row in rows),
+        None
+        if turnover_changes is None
+        else turnover_change_counts(rows, cutoff, turnover_changes),
     )
 
 
@@ -733,14 +767,34 @@ class AbsenceFitError(ValueError):
         self.baseline = baseline
 
 
-def _fit(rows, cutoff, parameters, *, earned, coach_changes, with_absences):
+def _fit(
+    rows,
+    cutoff,
+    parameters,
+    *,
+    earned,
+    coach_changes,
+    with_absences,
+    turnover_changes=None,
+    turnover_discount=1.0,
+):
     if isinstance(rows, PreparedHistory):
         data = rows
         if data.cutoff != utc(cutoff):
             raise ValueError("预处理记录的截点不符")
+        if turnover_changes is not None:
+            raise ValueError("转会变动日应在训练权重预处理时加入")
     else:
-        data = prepare(rows, cutoff, earned=earned, coach_changes=coach_changes)
-    match_weights = _weights(*data.weight_inputs, parameters)
+        data = prepare(
+            rows,
+            cutoff,
+            earned=earned,
+            coach_changes=coach_changes,
+            turnover_changes=turnover_changes,
+        )
+    match_weights = _weights(
+        *data.weight_inputs, parameters, turnover=data.turnover, turnover_discount=turnover_discount
+    )
     weights = np.tile(match_weights, 2)
     attack, defense, league, advantage, logs = _fit_strength(data, parameters, weights)
     targets = data.actual.T.ravel()
@@ -793,7 +847,16 @@ def fit(rows, cutoff, parameters, *, earned=None, coach_changes=None):
     return baseline
 
 
-def fit_pair(rows, cutoff, parameters, *, earned=None, coach_changes=None):
+def fit_pair(
+    rows,
+    cutoff,
+    parameters,
+    *,
+    earned=None,
+    coach_changes=None,
+    turnover_changes=None,
+    turnover_discount=1.0,
+):
     """Fit T142 and the fixed-penalty absence candidate with shared team strength."""
     baseline, absences = _fit(
         rows,
@@ -802,5 +865,7 @@ def fit_pair(rows, cutoff, parameters, *, earned=None, coach_changes=None):
         earned=earned,
         coach_changes=coach_changes,
         with_absences=True,
+        turnover_changes=turnover_changes,
+        turnover_discount=turnover_discount,
     )
     return baseline, replace(baseline, absence_factors=absences)

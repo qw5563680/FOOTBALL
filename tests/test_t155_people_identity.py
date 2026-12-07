@@ -1,5 +1,6 @@
 """Read the same personnel Release files around three offline identity operations."""
 
+import ast
 import hashlib
 import json
 import re
@@ -620,7 +621,80 @@ def test_predictions_do_not_read_people_projections():
         for path in source.joinpath(name).rglob("*.py")
     )
     banned = re.compile(
-        r"\b(?:people_as_of|PlayerTransfer|TeamSquadSnapshot|CoachTenure|PeopleBase|"
-        r"player_transfers|team_squad_snapshots|coach_tenures|stats_people_\w+)\b"
+        r"\b(?:people_as_of|restore_people_rows|PlayerTransfer|TeamSquadSnapshot|CoachTenure|"
+        r"PeopleBase|player_transfers|team_squad_snapshots|coach_tenures|stats_people_\w+|"
+        r"players/squads|coachs)\b"
     )
-    assert paths and not [path for path in paths if banned.search(path.read_text(encoding="utf-8"))]
+    allowed = {
+        "predict/goal_pricing/t170_transfers.py": {
+            "people_as_of",
+            "stats_people_store",
+            "stats_people_identity",
+            "stats_people_queue",
+        },
+        "predict/goal_pricing/t170_snapshot.py": {
+            "restore_people_rows",
+            "stats_people_rows",
+            "stats_people_identity",
+            "player_transfers",
+        },
+    }
+    violations = {
+        path.relative_to(source).as_posix(): forbidden
+        for path in paths
+        if (
+            forbidden := set(banned.findall(path.read_text(encoding="utf-8")))
+            - allowed.get(path.relative_to(source).as_posix(), set())
+        )
+    }
+    assert paths and not violations
+
+
+def test_t170_uses_only_the_transfer_projection():
+    source = Path(__file__).resolve().parents[1] / "src/zucai/predict/goal_pricing"
+    allowed_imports = {
+        "t170_transfers.py": {
+            "zucai.stats_people_store": {"people_as_of"},
+            "zucai.stats_people_identity": {"PeopleIdentity"},
+            "zucai.stats_people_queue": {"people_teams"},
+        },
+        "t170_snapshot.py": {
+            "zucai.stats_people_identity": {
+                "APPROVAL_SNAPSHOT",
+                "ORDINARY_AUDIT",
+                "RECEIPTS",
+                "SCOPED_AUDIT",
+            },
+            "zucai.stats_people_rows": {
+                "PEOPLE_MANIFEST",
+                "PeopleCaptureCutoffError",
+                "read_people_manifest",
+                "restore_people_rows",
+            },
+        },
+    }
+    for path, allowed in allowed_imports.items():
+        tree = ast.parse((source / path).read_text(encoding="utf-8"))
+        seen = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                assert all("stats_people_" not in alias.name for alias in node.names)
+            if isinstance(node, ast.ImportFrom) and node.module and "stats_people_" in node.module:
+                assert all(alias.asname is None for alias in node.names)
+                seen.setdefault(node.module, set()).update(alias.name for alias in node.names)
+        assert seen == allowed
+    text = (source / "t170_transfers.py").read_text(encoding="utf-8")
+    assert not re.search(r"\b(?:TeamSquadSnapshot|CoachTenure|players/squads|coachs)\b", text)
+    calls = [
+        node
+        for node in ast.walk(ast.parse(text))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "people_as_of"
+    ]
+    assert len(calls) == 1
+    assert [
+        keyword.value.value
+        for keyword in calls[0].keywords
+        if keyword.arg == "endpoint" and isinstance(keyword.value, ast.Constant)
+    ] == ["transfers"]

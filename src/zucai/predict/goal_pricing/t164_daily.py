@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from zucai.absences import validate_apif_document
@@ -17,11 +18,13 @@ from zucai.predict.goal_pricing.replay import _read_session
 from zucai.predict.goal_pricing.t164_context import DailySchedule, prepare_fold
 from zucai.predict.goal_pricing.version_parameters import (
     VersionParameters,
+    is_turnover_version,
     read_version_parameters,
     validate_version_parameters,
 )
 
 _EVIDENCE = {"t164_inputs", "t164_fit"}
+_TURNOVER_DOCUMENT = {"people_manifest_sha256", "turnover_timings_seconds"}
 
 
 def _absences(target, without, with_absences):
@@ -47,6 +50,7 @@ def _absences(target, without, with_absences):
 
 
 def _rows(context, batch, trial, version, frozen, exclusions):
+    turnover = is_turnover_version(version)
     rows, _ = daily._prediction_rows(
         context.corpus,
         batch,
@@ -71,6 +75,8 @@ def _rows(context, batch, trial, version, frozen, exclusions):
     actual_rows = []
     for row in rows:
         row.update(model_version=version, t164_inputs=None, t164_fit=None)
+        if turnover:
+            row["t170_inputs"] = None
         if row["status"] == "predicted":
             target, base, actual = by_id[row["match_id"]]
             for forecast in (base, actual):
@@ -84,6 +90,8 @@ def _rows(context, batch, trial, version, frozen, exclusions):
                 "half_share_reason_code",
                 *_EVIDENCE,
             }
+            if turnover:
+                fields.add("t170_inputs")
             row.update({key: base.get(key) for key in fields})
             variant = dict(row, **{key: actual.get(key) for key in fields})
             variant["absences"] = _absences(target, row, variant)
@@ -110,6 +118,7 @@ def build_attachments(
     absences=None,
     on_fitted=None,
     exclusions=None,
+    people_snapshot=None,
 ):
     from zucai.predict.goal_pricing.t164_model import Trial
 
@@ -122,6 +131,28 @@ def build_attachments(
         else read_version_parameters(requested_version, path=params_path)
     )
     trial = Trial(**config.trial)
+    turnover = is_turnover_version(requested_version)
+    extras = {}
+    if turnover:
+        from zucai.predict.goal_pricing.t170_snapshot import PeopleSnapshotError
+        from zucai.predict.goal_pricing.t170_transfers import TransferHistory
+
+        if people_snapshot is None:
+            raise PeopleSnapshotError("turnover_manifest_missing")
+        started = perf_counter()
+        try:
+            history = TransferHistory.read(
+                database,
+                max(utc(batch["as_of_utc"]) for batch in batches),
+                manifest_sha256=people_snapshot.manifest_sha256,
+                daily=True,
+            )
+        except (OSError, SQLAlchemyError, ValueError) as exc:
+            raise PeopleSnapshotError("turnover_data_invalid") from exc
+        if history.provenance["identity"]["sha256"] != people_snapshot.approval_sha256:
+            raise PeopleSnapshotError("turnover_data_invalid")
+        read_transfers = perf_counter() - started if measure else None
+        extras = dict(turnover_history=history, turnover=config.document["turnover"], trial=trial)
     started = perf_counter()
     corpus = load_corpus(Path(database), with_absences=True)
     zones = read_league_zones()
@@ -145,6 +176,7 @@ def build_attachments(
                 zones=zones,
                 database=database,
                 component_cache=cache,
+                **extras,
             )
             if on_fitted is not None:
                 on_fitted(cutoff, context.history, context.baseline)
@@ -201,6 +233,15 @@ def build_attachments(
                 predictions=actual,
             ),
         )
+        if turnover:
+            document.update(
+                people_manifest_sha256=people_snapshot.manifest_sha256,
+                turnover_timings_seconds=dict(
+                    restore_people=people_snapshot.restore_seconds if measure else None,
+                    read_transfers=read_transfers,
+                    **(context.turnover_timings if measure else {}),
+                ),
+            )
         documents[batch["batch_id"]] = validate_attachment(document, batch, run_id)
     return documents
 
@@ -212,7 +253,20 @@ def validate_attachment(document, batch, run_id):
     version = document.get("model_version")
     if document.get("status") != "unavailable":
         validate_version_parameters(document.get("version_parameters"), version)
-    legacy = {key: value for key, value in document.items() if key != "version_parameters"}
+    turnover = is_turnover_version(version)
+    evidence = _EVIDENCE | {"t170_inputs"} if turnover else _EVIDENCE
+    if turnover and document["status"] == "complete":
+        if not daily._hex(document.get("people_manifest_sha256"), 64) or not isinstance(
+            document.get("turnover_timings_seconds"), dict
+        ):
+            raise ValueError("转会模型须冻结人员表清单哈希和分项用时")
+    elif _TURNOVER_DOCUMENT & document.keys():
+        raise ValueError("只有已完成的转会模型可保留人员表证据")
+    legacy = {
+        key: value
+        for key, value in document.items()
+        if key not in {"version_parameters", *_TURNOVER_DOCUMENT}
+    }
     legacy.update(schema_version=2, model_version=daily.MODEL_VERSION)
     variant = document.get("absence_variant")
     if not isinstance(variant, dict) or variant.get("model_version") != version:
@@ -221,13 +275,23 @@ def validate_attachment(document, batch, run_id):
         if not isinstance(rows, list):
             raise ValueError("完整版逐场记录无效")
         for row in rows:
-            if row.get("model_version") != version or not _EVIDENCE <= row.keys():
+            if row.get("model_version") != version or not evidence <= row.keys():
                 raise ValueError("完整版逐场版本或当时输入缺失")
             if row.get("status") == "predicted" and not isinstance(row["t164_inputs"], dict):
                 raise ValueError("完整版预测须冻结当时输入")
+            if (
+                turnover
+                and row.get("status") == "predicted"
+                and (
+                    not isinstance(row["t170_inputs"], dict)
+                    or row["t170_inputs"].get("people_manifest_sha256")
+                    != document["people_manifest_sha256"]
+                )
+            ):
+                raise ValueError("转会模型的逐场输入与人员表清单不符")
     legacy["predictions"] = [
         {
-            **{key: value for key, value in row.items() if key not in _EVIDENCE},
+            **{key: value for key, value in row.items() if key not in evidence},
             "model_version": daily.MODEL_VERSION,
         }
         for row in document["predictions"]
@@ -237,7 +301,7 @@ def validate_attachment(document, batch, run_id):
         model_version=daily.ABSENCE_VERSION,
         predictions=[
             {
-                **{key: value for key, value in row.items() if key not in _EVIDENCE},
+                **{key: value for key, value in row.items() if key not in evidence},
                 "model_version": daily.ABSENCE_VERSION,
             }
             for row in variant["predictions"]

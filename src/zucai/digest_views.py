@@ -308,6 +308,10 @@ def formal_fallback_lines(run):
         "goal_pricing_parameters_missing": "新版本参数文件缺失",
         "goal_pricing_parameters_invalid": "新版本参数文件校验失败",
     }
+    if reason.startswith("turnover_"):
+        from zucai.predict.goal_pricing.t170_snapshot import PERSONNEL_RESTORE_REASONS
+
+        messages.update(PERSONNEL_RESTORE_REASONS)
     label = f"{messages[reason]}，`{reason}`" if reason in messages else "计算失败"
     if previous := run.get("previous_model_version"):
         if (

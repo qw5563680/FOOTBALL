@@ -174,6 +174,7 @@ def _validate_formal_goal(document, batch, run):
         or models[0].get("params_sha256") != document["params_sha256"]
         or models[0].get("technical_manifest_sha256") != document.get("technical_manifest_sha256")
         or models[0].get("technical_training_matches") != document.get("technical_training_matches")
+        or models[0].get("people_manifest_sha256") != document.get("people_manifest_sha256")
     ):
         raise ValueError("进球定价正式模型版本、状态或数据快照与附件不符")
     evidence = {row["match_id"]: row for row in selected["predictions"]}
@@ -199,6 +200,7 @@ def _validate_formal_goal(document, batch, run):
             != source["probabilities"]["hafu"]
             or (version != "t142-v1" and prediction.get("absences") != source.get("absences"))
             or prediction.get("t164_inputs") != source.get("t164_inputs")
+            or prediction.get("t170_inputs") != source.get("t170_inputs")
         ):
             raise ValueError("进球定价正式预测概率与附件不符")
 

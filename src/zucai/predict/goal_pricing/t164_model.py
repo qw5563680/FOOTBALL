@@ -1,6 +1,7 @@
 """Full, point-in-time goal-pricing candidates shared by replay and daily inference."""
 
 from dataclasses import dataclass, replace
+from time import perf_counter
 
 import numpy as np
 
@@ -28,6 +29,12 @@ _FORM_FIELDS = {
     "goals": ("attack_ratio", "defense_ratio", "count"),
     "earned": ("earned_attack_ratio", "earned_defense_ratio", "technical_count"),
 }
+TURNOVER_FIELDS = (
+    "loss_own_attack",
+    "loss_other_defense",
+    "gain_own_attack",
+    "gain_other_defense",
+)
 _PERSONNEL_FIELDS = {
     "count": ("count_own_attack", "count_other_defense"),
     "weighted": ("weighted_own_attack", "weighted_other_defense"),
@@ -113,10 +120,11 @@ def _form_columns(values, families):
     return np.column_stack((*ratios, *counts))
 
 
-def _personnel_columns(mode, counts, evidence, *, use_absences):
-    def known(value):
-        return 0.0 if value is None or not np.isfinite(value) else float(value)
+def _known(value):
+    return 0.0 if value is None or not np.isfinite(value) else float(value)
 
+
+def _personnel_columns(mode, counts, evidence, *, use_absences):
     output = []
     for index, own in enumerate(SIDES):
         other = SIDES[1 - index]
@@ -126,17 +134,32 @@ def _personnel_columns(mode, counts, evidence, *, use_absences):
             absence = (0.0, 0.0)
         elif mode == "count":
             missed, opponent_missed = counts[index]
-            absence = (-known(missed), known(opponent_missed))
+            absence = (-_known(missed), _known(opponent_missed))
         else:
             absence = (
-                -known(own_evidence.get("absence_attack")),
-                known(other_evidence.get("absence_defense")),
+                -_known(own_evidence.get("absence_attack")),
+                _known(other_evidence.get("absence_defense")),
             )
         lineup = (
-            known(own_evidence.get("lineup_attack_delta")),
-            -known(other_evidence.get("lineup_defense_delta")),
+            _known(own_evidence.get("lineup_attack_delta")),
+            -_known(other_evidence.get("lineup_defense_delta")),
         )
         output.append([*absence, *lineup] if mode == "lineup" else list(absence))
+    return output
+
+
+def _turnover_columns(evidence):
+    output = []
+    for own, other in (("home", "away"), ("away", "home")):
+        own_values, other_values = evidence[own], evidence[other]
+        output.append(
+            [
+                -_known(own_values["loss"]["attack"]),
+                _known(other_values["loss"]["defense"]),
+                _known(own_values["gain"]["attack"]),
+                -_known(other_values["gain"]["defense"]),
+            ]
+        )
     return output
 
 
@@ -154,6 +177,10 @@ class CandidateFold(FormCandidateFold):
         technical,
         personnel,
         feature_cache=None,
+        turnover=None,
+        turnover_config=None,
+        turnover_cache_key=None,
+        turnover_timings=None,
     ):
         super().__init__(
             rows,
@@ -168,6 +195,15 @@ class CandidateFold(FormCandidateFold):
         self._personnel_arrays = {}
         self._target_batch_full = None
         self._target_inputs = {}
+        self.turnover = turnover
+        self.turnover_config = turnover_config
+        self._turnover_cache_key = turnover_cache_key
+        self.turnover_timings = {} if turnover_timings is None else turnover_timings
+        self._turnover_array = None
+        self._use_turnover_strength = turnover is not None and turnover_config["mode"] in (
+            "b",
+            "ab",
+        )
 
     def _training_form(self, trial):
         key = (trial.shrinkage, trial.opponent_adjusted)
@@ -265,16 +301,43 @@ class CandidateFold(FormCandidateFold):
             self._personnel_arrays[key] = np.asarray(values)
         return self._personnel_arrays[key]
 
+    def _training_turnover(self):
+        if self._turnover_array is None:
+            started = perf_counter()
+            values = []
+            for row in self.rows:
+                at = utc(row["kickoff_utc"])
+                key = (
+                    "turnover_strength",
+                    self._turnover_cache_key,
+                    row["match_id"],
+                    row["home_id"],
+                    row["away_id"],
+                    at,
+                )
+                columns = self.feature_cache.get(key) if self.feature_cache is not None else None
+                if columns is None:
+                    columns = _turnover_columns(self.turnover.features(row, at, evidence=False))
+                    if self.feature_cache is not None:
+                        self.feature_cache[key] = columns
+                values.extend(columns)
+            self._turnover_array = np.asarray(values)
+            self.turnover_timings["training_transfers"] = perf_counter() - started
+        return self._turnover_array
+
     def fit(self, trial):
         if trial not in self._fit:
             form, shortages, league, references = self._training_form(trial)
-            features = np.column_stack(
-                (
-                    form,
-                    self._training_context(trial.motivation, references),
-                    self._training_personnel(trial),
-                )
-            )
+            columns = [
+                form,
+                self._training_context(trial.motivation, references),
+                self._training_personnel(trial),
+            ]
+            positive = len(_PERSONNEL_FIELDS[trial.personnel_mode])
+            if self._use_turnover_strength:
+                columns.append(self._training_turnover())
+                positive += len(TURNOVER_FIELDS)
+            features = np.column_stack(columns)
             base, strength, offset, weights, truth = self._training_baseline()
             if trial.variant == "t164-a":
                 offset = base
@@ -290,7 +353,7 @@ class CandidateFold(FormCandidateFold):
                     league=domestic,
                     ratio_columns=2 * len(WINDOWS) * len(trial.families),
                     form_columns=form.shape[1],
-                    positive_tail=len(_PERSONNEL_FIELDS[trial.personnel_mode]),
+                    positive_tail=positive,
                 )
                 for domestic, pick in ((True, league), (False, ~league))
                 if pick.any()
@@ -302,7 +365,10 @@ class CandidateFold(FormCandidateFold):
             return {"fallback": "no_training_for_scope"}
         width = 2 * len(WINDOWS)
         counts_start = width * len(trial.families)
-        return {
+        personnel_fields = _PERSONNEL_FIELDS[trial.personnel_mode]
+        turnover_width = len(TURNOVER_FIELDS) if self._use_turnover_strength else 0
+        personnel_end = len(part.slopes) - turnover_width
+        result = {
             "baseline_offset_coefficient": int(trial.variant == "t164-b"),
             "form_ratios": {
                 name: part.slopes[width * i : width * (i + 1)].tolist()
@@ -318,12 +384,17 @@ class CandidateFold(FormCandidateFold):
             "reference_shortage_coefficient": part.shortage_bonus,
             "personnel": dict(
                 zip(
-                    _PERSONNEL_FIELDS[trial.personnel_mode],
-                    part.slopes[-len(_PERSONNEL_FIELDS[trial.personnel_mode]) :].tolist(),
+                    personnel_fields,
+                    part.slopes[personnel_end - len(personnel_fields) : personnel_end].tolist(),
                     strict=True,
                 )
             ),
         }
+        if self._use_turnover_strength:
+            result["turnover"] = dict(
+                zip(TURNOVER_FIELDS, part.slopes[personnel_end:].tolist(), strict=True)
+            )
+        return result
 
     def coefficients(self, trial):
         return {
@@ -341,6 +412,7 @@ class CandidateFold(FormCandidateFold):
             trial.player_parameters,
             3 if all_evidence else trial.motivation,
             all_evidence or trial.personnel_mode != "count",
+            self.turnover is not None and all_evidence,
         )
         if key not in self._target_inputs:
             rows = []
@@ -349,7 +421,18 @@ class CandidateFold(FormCandidateFold):
                 form = self._form_for(trial, row, at)
                 motive = self._motivation(row, at, key[3], form)
                 people = self._personnel(row, at, trial) if key[4] else {}
-                rows.append({"form": form, "motivation": motive, "personnel": people})
+                entry = {"form": form, "motivation": motive, "personnel": people}
+                if self.turnover is not None and (all_evidence or self._use_turnover_strength):
+                    threshold = self.turnover_config["threshold"] if all_evidence else None
+                    discount = (
+                        self.turnover_config["discount"]
+                        if all_evidence and self.turnover_config["mode"] in ("a", "ab")
+                        else 1
+                    )
+                    entry["turnover"] = self.turnover.features(
+                        row, at, threshold=threshold, discount=discount, evidence=all_evidence
+                    )
+                rows.append(entry)
             self._target_inputs[key] = rows
         return self._target_inputs[key]
 
@@ -362,18 +445,19 @@ class CandidateFold(FormCandidateFold):
         for row, entry in zip(targets, inputs, strict=True):
             at = min(self.cutoff, utc(row["kickoff_utc"]))
             form, shortage, domestic, reference = _form_values(entry["form"])
-            features = np.column_stack(
-                (
-                    _form_columns(form, trial.families),
-                    _context_features(row, entry["motivation"], trial.motivation, reference),
-                    _personnel_columns(
-                        trial.personnel_mode,
-                        _absence_values(row, at),
-                        entry["personnel"],
-                        use_absences=use_absences,
-                    ),
-                )
-            )
+            columns = [
+                _form_columns(form, trial.families),
+                _context_features(row, entry["motivation"], trial.motivation, reference),
+                _personnel_columns(
+                    trial.personnel_mode,
+                    _absence_values(row, at),
+                    entry["personnel"],
+                    use_absences=use_absences,
+                ),
+            ]
+            if self._use_turnover_strength:
+                columns.append(_turnover_columns(entry["turnover"]))
+            features = np.column_stack(columns)
             level, base, strength, offset = _current_baseline(self.baseline, row)
             part = fitted.get(domestic)
             if part is None:
@@ -397,6 +481,9 @@ class CandidateFold(FormCandidateFold):
         output = []
         for row, (matrix, domestic, entry, part) in zip(targets, matrices, strict=True):
             share, probabilities = self._probabilities(matrix, row)
+            turnover = entry.get("turnover")
+            if turnover is not None:
+                entry = {key: value for key, value in entry.items() if key != "turnover"}
             output.append(
                 {
                     "score_matrix": matrix.tolist(),
@@ -408,6 +495,7 @@ class CandidateFold(FormCandidateFold):
                     "level_change": entry["form"]["promoted_or_relegated"],
                     "t164_inputs": entry,
                     "t164_fit": self._trial_receipt(trial, part),
+                    **({"t170_inputs": turnover} if turnover is not None else {}),
                 }
             )
         return output
