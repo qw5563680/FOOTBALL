@@ -79,7 +79,12 @@ def test_explicit_override_is_versioned_and_only_available_offline(tmp_path, mon
 
 @pytest.mark.parametrize(
     ("mode", "expected"),
-    [("success", "complete"), ("error", "failed"), ("timeout", "timeout")],
+    [
+        ("success", "complete"),
+        ("error", "failed"),
+        ("timeout", "timeout"),
+        ("previous", "complete"),
+    ],
 )
 def test_shell_publishes_old_model_after_official_receipt_and_before_experiments(
     tmp_path, mode, expected
@@ -95,6 +100,10 @@ def test_shell_publishes_old_model_after_official_receipt_and_before_experiments
             RUN: {"formal_model": GOAL_PRICING, "formal_model_version": "t142-v1"},
         },
     }
+    if mode == "previous":
+        manifest["runs"][RUN].update(
+            formal_model_version="t164-pre", previous_model_version="t148-v1"
+        )
     (archive / "forecast_manifest.json").write_text(json.dumps(manifest))
     for name in ("state", "matches"):
         (archive / name).mkdir()
@@ -119,6 +128,9 @@ def test_shell_publishes_old_model_after_official_receipt_and_before_experiments
           if [[ "${{7:-}}" == --dixon-coles-run ]]; then
             name=dixon_coles
             [[ "$8" == {RUN} ]]
+          elif [[ "${{7:-}}" == --previous-goal-run ]]; then
+            name=goal_pricing_previous
+            [[ "$8" == {RUN} ]]
           else
             name=experimental
           fi
@@ -130,13 +142,23 @@ def test_shell_publishes_old_model_after_official_receipt_and_before_experiments
         [[ "$archive" != "$ORIGINAL_ARCHIVE" ]]
         [[ -f "$archive/$batch/forecast.receipt" ]]
         case "$3" in
+          previous-goal-pricing)
+            [[ "$MODE" == previous ]]
+            printf 'previous-goal-pricing %s %s %s\\n' \
+              "$PYTHONHASHSEED" "$OPENBLAS_NUM_THREADS" "$OMP_NUM_THREADS" >> "$EVENTS"
+            printf 'complete\\n' > "$archive/$batch/goal_pricing_previous.json" ;;
           dixon-coles)
             [[ ! -e "$archive/$batch/dixon_coles.json" ]]
             if [[ "${{10:-}}" == --reason ]]; then
               printf '%s\\n' "${{11}}" > "$archive/$batch/dixon_coles.json"
               printf '%s\\n' "dixon-coles ${{11}}" >> "$EVENTS"
             else
-              [[ "$(git -C "$archive" rev-parse origin/data/football-feeds)" == "$FORMAL_HEAD" ]]
+              if [[ "$MODE" == previous ]]; then
+                previous_receipt="origin/data/football-feeds:$batch/goal_pricing_previous.receipt"
+                [[ "$(git -C "$archive" show "$previous_receipt")" == complete ]]
+              else
+                [[ "$(git -C "$archive" rev-parse origin/data/football-feeds)" == "$FORMAL_HEAD" ]]
+              fi
               printf '%s\\n' 'dixon-coles attempt' >> "$EVENTS"
               printf '%s\\n' 'partial' > "$archive/$batch/dixon_coles.json"
               case "$MODE" in
@@ -189,6 +211,10 @@ def test_shell_publishes_old_model_after_official_receipt_and_before_experiments
             "EVENTS": str(events),
             "GITHUB_RUN_ID": "149",
             "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_SHA": "a" * 40,
+            "PYTHONHASHSEED": "23",
+            "OPENBLAS_NUM_THREADS": "2",
+            "OMP_NUM_THREADS": "3",
             "GITHUB_STEP_SUMMARY": str(summary),
             "PREDICT_OPTIONAL_DEADLINE": "",
         },
@@ -196,9 +222,15 @@ def test_shell_publishes_old_model_after_official_receipt_and_before_experiments
         capture_output=True,
         timeout=30,
     )
+    previous_events = (
+        ["previous-goal-pricing 0 1 1", "goal_pricing_previous receipt"]
+        if mode == "previous"
+        else []
+    )
     assert events.read_text().splitlines() == [
+        *previous_events,
         "dixon-coles attempt",
-        *([] if mode == "success" else [f"dixon-coles {expected}"]),
+        *([] if expected == "complete" else [f"dixon-coles {expected}"]),
         "dixon_coles receipt",
         "experiments",
         "experimental receipt",
@@ -214,6 +246,11 @@ def test_shell_publishes_old_model_after_official_receipt_and_before_experiments
         git(remote, "show", f"{PUBLISHED_REF}:{batch}/forecast.receipt")
         == "confirmed official receipt"
     )
+    if mode == "previous":
+        assert (
+            git(remote, "show", f"{PUBLISHED_REF}:{batch}/goal_pricing_previous.receipt")
+            == "complete"
+        )
     assert git(remote, "show", f"{PUBLISHED_REF}:{batch}/dixon_coles.receipt") == expected
     assert git(remote, "show", f"{PUBLISHED_REF}:{batch}/experimental.receipt") == expected
     shown = summary.read_text()

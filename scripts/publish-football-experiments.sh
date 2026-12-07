@@ -181,9 +181,10 @@ run_previous_goal_stage() (
   if (( budget > 1495 )); then budget=1495; fi
   if (( budget <= 0 )); then
     reason=timeout
-  elif new_worktree "$base" t164-previous-goal && within_budget "$budget" \
-    python -m zucai.cloud_predict previous-goal-pricing --archive "$scratch" \
-      --run-id "$run_id" --production-state "$state" --code-sha "$GITHUB_SHA"; then
+  elif new_worktree "$base" t164-previous-goal &&
+    PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+      within_budget "$budget" python -m zucai.cloud_predict previous-goal-pricing \
+        --archive "$scratch" --run-id "$run_id" --production-state "$state" --code-sha "$GITHUB_SHA"; then
     if publish_with_receipts "$base" --previous-goal-run "$run_id"; then
       printf '\n上一任模型后台附件及发布回执已确认。\n' >> "$GITHUB_STEP_SUMMARY"
       return 0
