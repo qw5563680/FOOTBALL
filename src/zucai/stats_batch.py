@@ -491,7 +491,7 @@ def collect_batch(
                 return False
             return True
 
-        def handle(item, context=None, *, bundled=None):
+        def handle(item, context=None, *, bundled=None, attempted_keys=None):
             nonlocal stopped
             if bundled is None and not prepare(item, context):
                 return
@@ -789,6 +789,11 @@ def collect_batch(
                     except QuotaExceeded as exc:
                         stop(item, exc)
             finally:
+                if (
+                    attempted_keys is not None
+                    and source.request_count - count > source.drop_status_requests - drop_count
+                ):
+                    attempted_keys.add(item["key"])
                 if tail and source.request_count > count:
                     day = source.now().astimezone(BEIJING).date().isoformat()
                     tail_requests[day] += source.request_count - count
@@ -820,11 +825,12 @@ def collect_batch(
             code = "AUTHORIZATION_DENIED" if source.last_http in {401, 403} else "RESPONSE_INVALID"
             add_issue(report, "apif", item["endpoint"], code)
 
-        def fetch_fixture_batch(groups):
+        def fetch_fixture_batch(groups, *, attempted_keys=None):
             nonlocal stopped
             ids = [fixture for fixture, _ in groups]
             items = [pair for _, pairs in groups for pair in pairs]
             started, pages = source.request_count, len(source.pages)
+            drop_count = source.drop_status_requests
             path = provenance = None
             rejected_response = False
             try:
@@ -855,6 +861,11 @@ def collect_batch(
                         report["tail_stop"] = "collection_failed"
             finally:
                 charged = source.request_count - started
+                if (
+                    attempted_keys is not None
+                    and charged > source.drop_status_requests - drop_count
+                ):
+                    attempted_keys.update(item["key"] for item, _ in items)
                 report["fixture_batch"]["requests"] += charged
                 day_key = source.now().astimezone(BEIJING).date().isoformat()
                 if tail and charged:
@@ -896,7 +907,7 @@ def collect_batch(
                     for _, pairs in groups
                 )
 
-        def collect_finished(pairs):
+        def collect_finished(pairs, *, attempted_keys=None):
             groups = []
             for fixture_id, same_fixture in groupby(pairs, key=lambda pair: pair[0]["fixture_id"]):
                 available = [
@@ -905,13 +916,13 @@ def collect_batch(
                 if available:
                     groups.append((fixture_id, available))
                 if len(groups) == MAX_FIXTURES:
-                    fetch_fixture_batch(groups)
+                    fetch_fixture_batch(groups, attempted_keys=attempted_keys)
                     save_completed()
                     if stopped:
                         return
                     groups.clear()
             if groups:
-                fetch_fixture_batch(groups)
+                fetch_fixture_batch(groups, attempted_keys=attempted_keys)
                 save_completed()
 
         def fixture_work_left(item, context):
@@ -941,13 +952,6 @@ def collect_batch(
 
         def collect_tail_people():
             nonlocal stopped, people_in_progress
-            if any(
-                item["phase"] == "history"
-                and season_group((item, context)) == "current"
-                and fixture_work_left(item, context)
-                for item, context in match_units(staged, selection, now, daily=True, phase="recent")
-            ):
-                return False
             try:
                 tail_checkpoint(source.now())
                 if (archive / PEOPLE_MANIFEST).is_file():
@@ -1000,24 +1004,25 @@ def collect_batch(
                     if not collect_tail_people():
                         return
                     people_done = True
-                unfinished = False
+                # The tail queue already excludes the fixtures assigned to daily collection.
+                # Recheck its current-season items once, using only requests sent in this run.
+                attempted_keys = set() if region == "current" else None
+                units = list(group)
                 if fixture_batch_charge is not None:
-                    units = list(group)
-                    collect_finished(units)
-                    if stopped:
-                        return
-                    unfinished = region == "current" and any(
-                        fixture_work_left(item, context) for item, context in units
-                    )
+                    collect_finished(units, attempted_keys=attempted_keys)
                 else:
-                    for item, context in group:
-                        handle(item, context)
+                    for item, context in units:
+                        handle(item, context, attempted_keys=attempted_keys)
                         save_completed()
                         if stopped:
                             return
-                        if region == "current" and fixture_work_left(item, context):
-                            unfinished = True
-                if unfinished:
+                if stopped or (
+                    attempted_keys is not None
+                    and any(
+                        item["key"] not in attempted_keys and fixture_work_left(item, context)
+                        for item, context in units
+                    )
+                ):
                     return
             if not people_done:
                 collect_tail_people()
