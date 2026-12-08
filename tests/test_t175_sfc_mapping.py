@@ -12,10 +12,11 @@ from zucai.db import get_engine, session_scope
 from zucai.identity_sfc_notice import propose
 from zucai.models import Match, Team
 from zucai.sources import apif_scoped_reconcile, sfc
-from zucai.sources.apif_command import ALIASES
 from zucai.sources.c500 import SfcFixture
 
 FIXTURE = Path(__file__).resolve().parents[1] / "data/fixtures/t175"
+# Frozen with the archive: the checked-in table changes each time the owner approves a name.
+ALIASES = FIXTURE / "api_football_aliases.json"
 
 
 class ApprovalClock(datetime):
@@ -36,7 +37,7 @@ def test_real_notice_proposals_enable_both_sfc_slots_only_after_scoped_rename(
     plan = propose(
         FIXTURE,
         data_commit=provenance["data_commit"],
-        aliases=json.loads(Path(ALIASES).read_bytes()),
+        aliases=json.loads(ALIASES.read_bytes()),
     )
     metadata = {
         "status": "approved",

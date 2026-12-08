@@ -10,9 +10,10 @@ import pytest
 
 from zucai.identity_sfc_notice import MATCH_FILE, TEAM_FILE, main, propose
 from zucai.sfc_notice_approvals import evidence_digest
-from zucai.sources.apif_command import ALIASES
 
 ROOT = Path(__file__).resolve().parents[1] / "data/fixtures/t175"
+# Frozen with the archive: the checked-in table changes each time the owner approves a name.
+ALIASES = ROOT / "api_football_aliases.json"
 TARGET, WITNESS = "state/sfc/26181.json", "state/sfc/26171.json"
 PROVENANCE = json.loads((ROOT / "provenance.json").read_bytes())
 DATA_COMMIT = PROVENANCE["data_commit"]
@@ -56,7 +57,18 @@ def archive(tmp_path):
 
 def test_t175_real_26181_archive_to_cli(tmp_path):
     out = tmp_path / "proposal"
-    main(["--archive", str(ROOT), "--data-commit", DATA_COMMIT, "--out", str(out)])
+    main(
+        [
+            "--archive",
+            str(ROOT),
+            "--data-commit",
+            DATA_COMMIT,
+            "--aliases",
+            str(ALIASES),
+            "--out",
+            str(out),
+        ]
+    )
     result = json.loads((out / "proposals.json").read_bytes())
     proposals = result["proposals"]
     assert [row["canonical"] for row in proposals] == ["亚拉腊", "索菲亚列夫斯基"]

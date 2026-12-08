@@ -2,6 +2,7 @@
 stored fixture, and that fixture becomes a forecast target for the period whose turn it is."""
 
 import json
+import re
 from datetime import UTC, date, datetime
 
 import pytest
@@ -33,8 +34,13 @@ def test_repository_table_is_valid():
     assert table, "the checked-in table must hold at least one approved name"
     for (league, provider_id), entry in table.items():
         assert league and provider_id.isdecimal()
-        assert normalize_team(entry["canonical"]) == entry["canonical"]
-        assert entry["label"] != entry["canonical"] and entry["evidence"]
+        if "t175_evidence_sha256" in entry:
+            # T175 notice names: load() has checked the entry against its approval record,
+            # which holds the evidence; the printed label may equal the notice name.
+            assert re.fullmatch(r"[0-9a-f]{64}", entry["t175_evidence_sha256"])
+        else:
+            assert normalize_team(entry["canonical"]) == entry["canonical"]
+            assert entry["label"] != entry["canonical"] and entry["evidence"]
         assert sfc_club_names.club_name(league, provider_id, entry["label"]) == entry["canonical"]
 
 
