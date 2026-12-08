@@ -1367,6 +1367,56 @@ jobs:
             printf '%s\n' 'GitHub 接口调用 0 次，余量未知，恢复时间未知。' >> "$GITHUB_STEP_SUMMARY"
           fi
 
+  dispatch-stats-tail:
+    needs: [digest]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.ref_name == 'main' && github.ref_type == 'branch' && inputs.operation == 'daily' && inputs.gate == false && (needs.digest.result == 'success' || needs.digest.result == 'failure') }}
+    permissions:
+      actions: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - name: Dispatch technical data tail
+        id: handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          request=$(jq -cn --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            '{ref: "main", return_run_details: true, inputs: {source_run_id: $run, source_run_attempt: $attempt}}')
+          diagnostics=$(mktemp)
+          trap 'rm -f -- "$diagnostics"' EXIT
+          printf 'requests=1\n' >> "$GITHUB_OUTPUT"
+          if response=$(timeout 60s gh api --method POST -H 'X-GitHub-Api-Version: 2022-11-28' \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/football-stats-tail.yml/dispatches" --input - <<< "$request" 2>"$diagnostics"); then
+            if run_id=$(jq -er '.workflow_run_id | select(type == "number" and . > 0 and floor == .)' <<< "$response"); then
+              printf '已提交[技术数据补采 %s](%s/%s/actions/runs/%s)，来自本班 %s 第 %s 次运行。\n' \
+                "$run_id" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$run_id" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+            else
+              printf 'GitHub 已接收技术数据补采请求，但未返回可核实的运行号。\n' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            status=$?
+            error_text=$(<"$diagnostics")
+            reason="退出码 $status"
+            if [[ "$error_text" =~ HTTP[[:space:]]+([1-5][0-9][0-9]) ]]; then
+              reason="HTTP ${BASH_REMATCH[1]}，退出码 $status"
+            elif [[ "$status" == 124 ]]; then
+              reason="GitHub 请求超时"
+            fi
+            printf '技术数据补采启动未确认，GitHub 派发请求失败，原因是 %s。\n' "$reason" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Summarize GitHub API calls
+        if: ${{ always() }}
+        continue-on-error: true
+        env:
+          DISPATCH_REQUESTS: ${{ steps.handoff.outputs.requests }}
+        run: |
+          if [[ "$DISPATCH_REQUESTS" == 1 ]]; then
+            printf '%s\n' 'GitHub 接口调用 1 次，余量未知，恢复时间未知。' >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '%s\n' 'GitHub 接口调用 0 次，余量未知，恢复时间未知。' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   sporttery:
     outputs:
       publish_status: ${{ steps.publish_jc.outcome }}

@@ -47,6 +47,7 @@ def script(value):
 def evaluate(expression, **overrides):
     context = {
         "github.event_name": "workflow_dispatch",
+        "github.actor": "owner",
         "github.event.schedule": "",
         "inputs.operation": "stats-backfill",
         "inputs.gate": False,
@@ -63,6 +64,7 @@ def evaluate(expression, **overrides):
         "needs.apis.result": "success",
         "needs.predict.outputs.publication_confirmed": "",
         "needs.predict.result": "skipped",
+        "needs.digest.result": "skipped",
         "needs.schedule-gate.outputs.run_early": "",
         "needs.schedule-gate.result": "skipped",
         "env.FEED_MODE": "apis",
@@ -116,6 +118,7 @@ def test_all_dispatch_operation_job_conditions(operation):
     expected = {
         "schedule-gate": False,
         "dispatch-gated-daily": False,
+        "dispatch-stats-tail": False,
         "apis": operation
         in {
             "apis",
