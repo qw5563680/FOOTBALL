@@ -10,6 +10,12 @@ from sqlalchemy.exc import IntegrityError
 from zucai.db import upsert_match
 from zucai.models import Match, Result, Team
 from zucai.national_team_scope import RENAMED_NATIONAL_PREFIX, classified_senior_leagues
+from zucai.sfc_notice_approvals import (
+    RENAMED_PREFIX,
+    approved_binding,
+    load_approvals,
+    national_league,
+)
 from zucai.sources.api_common import LocalValidationError
 from zucai.sources.apif_aliases import binding_scope_allows
 from zucai.sources.apif_identity_guard import (
@@ -81,6 +87,7 @@ class _Teams:
             self.remember(team)
         self.aliases = aliases
         self.collisions = set()
+        self.notice_approvals = None
         if not isinstance(aliases, dict):
             raise LocalValidationError("别名配置必须按联赛和数字ID组织")
         from zucai.sources.apif_aliases import validate_approvals
@@ -134,24 +141,46 @@ class _Teams:
         previous = self.one(binding)
         independent = self.one(provisional)
         renamed = self.one(f"{RENAMED_NATIONAL_PREFIX}{provider_id}")
+        notice_team = self.one(f"{RENAMED_PREFIX}{provider_id}")
         if independent and independent.name != provisional:
             raise ValueError(f"来源保留队名已被用作别名：{provisional}")
+        if notice_team and (independent is not None or renamed is not None):
+            raise LocalValidationError("体彩通知定名的接口编号出现多个既有身份")
         if renamed is not None and (
             independent is not None or league not in classified_senior_leagues()
         ):
             raise LocalValidationError("已定名国家队的接口编号或赛事类别冲突")
         if canonical is None:
+            if "t175_evidence_sha256" in entry:
+                raise LocalValidationError("体彩通知定名须有生效的接口绑定")
             if previous:
                 raise ValueError(f"已有生效的球队ID关联，新别名未获核准：{binding}")
-            if renamed is not None:
-                # Preserve the old APIF row outside the approval without claiming a new link.
-                return _Side(renamed.name, renamed, None)
+            if retained := renamed or notice_team:
+                # Keep the provider row outside the approval, without asserting a binding.
+                return _Side(retained.name, retained, None)
             return _Side(provisional, independent, None)
         if canonical.casefold().startswith("apif:"):
             raise ValueError(f"规范队名使用了来源ID保留前缀：{canonical}")
         team = self.one(canonical)
+        if "t175_evidence_sha256" in entry:
+            if self.notice_approvals is None:
+                self.notice_approvals = load_approvals()
+            approval = approved_binding(self.notice_approvals, league, str(provider_id), entry)
+            evidence = approval["evidence"]
+            approved_row = evidence[f"{evidence['side']}_team_id"]
+            if (
+                team is None
+                or team is not notice_team
+                or team.id != approved_row
+                or team != previous
+            ):
+                raise LocalValidationError("体彩通知定名须先通过范围合并")
+        elif team is None and "binding_scope" in entry and not national_league(league):
+            raise LocalValidationError("俱乐部规范身份缺失，须先建档或完成体彩通知定名")
         if renamed is not None and renamed != team:
             raise LocalValidationError("已定名国家队的获批规范行不一致")
+        if notice_team is not None and notice_team != team:
+            raise LocalValidationError("体彩通知定名的既有规范行不一致")
         if previous and team != previous:
             raise ValueError(f"来源球队ID的规范身份发生变化：{binding}")
         if team and any(a.startswith(prefix) and a != binding for a in team.aliases):
@@ -178,6 +207,8 @@ class _Teams:
                 name = f"apif:team:{provider_id}"
                 if self.one(f"{RENAMED_NATIONAL_PREFIX}{provider_id}") is not None:
                     raise LocalValidationError("已定名国家队的本次观察未通过身份核验")
+                if self.one(f"{RENAMED_PREFIX}{provider_id}") is not None:
+                    raise LocalValidationError("体彩通知定名球队的本次观察未通过身份核验")
                 team = self.one(name)
                 if team and team.name != name:
                     raise ValueError(f"来源保留队名已被用作别名：{name}")
@@ -306,6 +337,28 @@ def _link_target(session, key, game, sides, existing, per_team, *, retain=False)
     _check_claims(game, per_team)
     pair = tuple(side.team.id if side.team else None for side in sides)
     known = all(side.binding is not None for side in sides)
+    prefix = f"apif:{game.league}:team:"
+    observed = {
+        f"{prefix}{provider_id}" for provider_id in (game.home_provider_id, game.away_provider_id)
+    }
+
+    def other_binding(team_id):
+        bindings = {
+            alias
+            for alias in (session.get(Team, team_id).aliases or [])
+            if alias.startswith(prefix)
+        }
+        if len(bindings) != 1:
+            return False
+        binding = next(iter(bindings))
+        number = binding[len(prefix) :]
+        return (
+            number.isascii()
+            and number.isdecimal()
+            and not number.startswith("0")
+            and binding not in observed
+        )
+
     linked_fd = None
     if existing and (existing.counterpart_id or "").startswith("fd:"):
         from zucai.sources.fd_apif_counterpart import check_linked_observation
@@ -334,7 +387,7 @@ def _link_target(session, key, game, sides, existing, per_team, *, retain=False)
         elif source != "apif" and known and pair == oriented:
             exact[source].append(candidate)
         elif (
-            (source != "apif" and not known)
+            (source != "apif" and not known and not any(other_binding(t) for t in oriented))
             or source == "fdorg"
             and any(session.get(Team, t).name.startswith("fdorg:team:") for t in oriented)
             or any(t in pair for t in oriented)
