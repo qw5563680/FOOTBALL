@@ -20,6 +20,7 @@ from zucai.nations import UnknownSfcTeam, sfc_team
 from zucai.sfc_club_names import club_name
 from zucai.sfc_league_names import checks_bridge_identity, registered_leagues, stored_league_key
 from zucai.sfc_league_names import league_key as _league_key
+from zucai.sfc_notice_approvals import RENAMED_PREFIX
 from zucai.sfc_okooo_names import PROVIDER as OKOOO_PROVIDER
 from zucai.sfc_okooo_names import approved_name, is_okooo, name_evidence
 from zucai.sfc_sequence import known_official, period_windows, sequence, verification_at
@@ -46,7 +47,12 @@ def _find_team(session, name):
     candidates = [
         t
         for t in session.scalars(select(Team))
-        if t.name.casefold() == key or any(normalize_team(a).casefold() == key for a in t.aliases)
+        if t.name.casefold() == key
+        or any(normalize_team(a).casefold() == key for a in t.aliases)
+        or (
+            any(a.startswith(RENAMED_PREFIX) for a in t.aliases)
+            and normalize_team(t.name).casefold() == key
+        )
     ]
     if len(candidates) > 1:
         raise ValueError(f"球队别名存在歧义：{name}")
