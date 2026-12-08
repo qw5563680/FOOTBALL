@@ -45,6 +45,7 @@ def run_job_conditions(
         "web-research",
         "scoreboard",
         "digest",
+        "dispatch-stats-tail",
     ):
         job = jobs()[name]
         expression = condition(job)
@@ -342,3 +343,159 @@ def test_digest_shell_passes_the_actual_jc_job_status_and_run(tmp_path, status):
     assert args[args.index("--jc-sync-status") + 1] == status
     assert args[args.index("--jc-sync-run-id") + 1] == "offline"
     assert "--require-notified-history" in args
+
+
+@pytest.mark.parametrize("actor", ["github-actions[bot]", "owner"])
+@pytest.mark.parametrize("cron", [EARLY, "40 2 * * *", "40 9 * * *"])
+def test_scheduled_chains_never_dispatch_tail_even_with_bot_actor(actor, cron):
+    results = run_job_conditions(cron=cron, **{"github.actor": actor})
+    assert results["dispatch-stats-tail"] == "skipped"
+
+
+@pytest.mark.parametrize("actor", ["github-actions[bot]", "owner", "another-user"])
+@pytest.mark.parametrize("gate", [False, True])
+def test_tail_handoff_is_only_for_bot_full_daily_not_owner_or_gate(actor, gate):
+    results = run_job_conditions(
+        cron="", **early_continuation(**{"github.actor": actor, "inputs.gate": gate})
+    )
+    assert results["dispatch-stats-tail"] == (
+        "success" if actor == "github-actions[bot]" and not gate else "skipped"
+    )
+
+
+@pytest.mark.parametrize("operation", OPERATIONS)
+def test_bot_predict_and_other_partial_operations_do_not_dispatch_tail(operation):
+    results = run_job_conditions(
+        cron="",
+        **{
+            "github.event_name": "workflow_dispatch",
+            "github.actor": "github-actions[bot]",
+            "inputs.operation": operation,
+        },
+    )
+    assert results["dispatch-stats-tail"] == "skipped"
+
+
+@pytest.mark.parametrize("predict", ["success", "failure"])
+@pytest.mark.parametrize("digest", ["success", "failure", "skipped", "cancelled"])
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_bot_tail_waits_for_digest_and_accepts_prediction_failure(predict, digest, cancelled):
+    results = run_job_conditions(
+        outcomes={"predict": predict, "digest": digest},
+        cancelled=cancelled,
+        **early_continuation(**{"github.actor": "github-actions[bot]"}),
+    )
+    assert results["dispatch-stats-tail"] == (
+        "success" if not cancelled and digest in {"success", "failure"} else "skipped"
+    )
+
+
+@pytest.mark.parametrize(
+    ("branch", "ref_type"), [("main", "branch"), ("feature", "branch"), ("main", "tag")]
+)
+def test_bot_tail_handoff_requires_the_main_branch(branch, ref_type):
+    results = run_job_conditions(
+        **early_continuation(
+            **{
+                "github.actor": "github-actions[bot]",
+                "github.ref_name": branch,
+                "github.ref_type": ref_type,
+            }
+        )
+    )
+    assert results["dispatch-stats-tail"] == (
+        "success" if (branch, ref_type) == ("main", "branch") else "skipped"
+    )
+
+
+def test_tail_dispatch_is_after_all_digest_work_with_scoped_action_permission():
+    workflow = WORKFLOW.read_text()
+    all_jobs = jobs()
+    handoff = all_jobs["dispatch-stats-tail"]
+    assert "needs: [digest]" in handoff
+    assert workflow.index("  digest:\n") < workflow.index("  dispatch-stats-tail:\n")
+    assert "Package frozen model copies after the digest" in all_jobs["digest"]
+    assert "permissions:\n      actions: write" in handoff
+    assert "contents:" not in handoff and "checkout@" not in handoff and "secrets." not in handoff
+    assert "continue-on-error: true" in handoff
+    assert {name for name, job in all_jobs.items() if "actions: write" in job} == {
+        "dispatch-gated-daily",
+        "dispatch-stats-tail",
+    }
+    group = re.search(r"^  group: \$\{\{ (.*?) \}\}$", workflow, re.M)[1]
+    assert evaluate(group, **early_continuation(**{"github.actor": "github-actions[bot]"})) == (
+        "write-football-feed-data"
+    )
+    assert "concurrency:" not in handoff
+    assert "cancel-in-progress: false" in workflow
+
+
+@pytest.mark.parametrize("api_fails", [False, True])
+def test_tail_handoff_uses_builtin_token_and_exact_current_run_attempt(tmp_path, api_fails):
+    job = jobs()["dispatch-stats-tail"]
+    dispatch = step("Dispatch technical data tail", job)
+    assert "GH_TOKEN: ${{ github.token }}" in dispatch
+    assert "id: handoff" in dispatch
+    gh = tmp_path / "gh"
+    gh.write_text(
+        '#!/bin/bash\nprintf "%s\\n" "$@" > gh-args\ncat > dispatch.json\n'
+        'if [[ "$API_FAILS" == true ]]; then echo "HTTP 403: offline denied" >&2; exit 1; fi\n'
+        "printf '%s\\n' '{\"workflow_run_id\":901}'\n"
+    )
+    gh.chmod(0o755)
+    environment = os.environ | {
+        "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+        "GITHUB_REPOSITORY": "offline/football",
+        "GITHUB_SERVER_URL": "https://github.com",
+        "GITHUB_RUN_ID": "12345",
+        "GITHUB_RUN_ATTEMPT": "3",
+        "GITHUB_REF_NAME": "feature/$(touch should-not-exist)",
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
+        "API_FAILS": str(api_fails).lower(),
+    }
+    result = subprocess.run(
+        ["/bin/bash", "-euo", "pipefail", "-c", script(dispatch)],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads((tmp_path / "dispatch.json").read_text()) == {
+        "ref": "main",
+        "return_run_details": True,
+        "inputs": {"source_run_id": "12345", "source_run_attempt": "3"},
+    }
+    arguments = (tmp_path / "gh-args").read_text().splitlines()
+    assert arguments[0] == "api" and "POST" in arguments
+    assert (
+        "repos/offline/football/actions/workflows/football-stats-tail.yml/dispatches" in arguments
+    )
+    assert "--input" in arguments and arguments[-1] == "-"
+    assert (tmp_path / "output").read_text() == "requests=1\n"
+    summary = (tmp_path / "summary").read_text()
+    if api_fails:
+        assert "失败" in summary and "退出码 1" in summary
+    else:
+        assert "https://github.com/offline/football/actions/runs/901" in summary
+    assert not (tmp_path / "should-not-exist").exists()
+
+
+@pytest.mark.parametrize("requests", ["", "1"])
+def test_tail_dispatch_summary_always_records_actual_github_request_count(tmp_path, requests):
+    summary = step("Summarize GitHub API calls", jobs()["dispatch-stats-tail"])
+    assert "if: ${{ always() }}" in summary and "continue-on-error: true" in summary
+    subprocess.run(
+        ["/bin/bash", "-euo", "pipefail", "-c", script(summary)],
+        cwd=tmp_path,
+        env=os.environ
+        | {
+            "DISPATCH_REQUESTS": requests,
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        },
+        check=True,
+        capture_output=True,
+    )
+    expected = int(requests or "0")
+    assert f"GitHub 接口调用 {expected} 次" in (tmp_path / "summary").read_text()

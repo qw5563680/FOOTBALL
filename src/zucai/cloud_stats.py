@@ -51,7 +51,7 @@ def require_actions(mode):
     allowed = {
         "daily": {"workflow_dispatch", "schedule"},
         "backfill": {"workflow_dispatch"},
-        "tail": {"workflow_run"},
+        "tail": {"workflow_run", "workflow_dispatch"},
     }
     if os.environ.get("GITHUB_ACTIONS") != "true" or event not in allowed[mode]:
         raise ValueError("技术采集仅允许 Actions；历史回填只允许 workflow_dispatch")
