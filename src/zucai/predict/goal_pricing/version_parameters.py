@@ -7,7 +7,11 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from zucai.predict.goal_pricing.model import Parameters
+from zucai.predict.goal_pricing.model import (
+    LEGACY_METRIC_PROFILE,
+    METRIC_PROFILES,
+    Parameters,
+)
 
 DIRECTORY = Path(__file__).resolve().parents[4] / "data/model"
 VERSION = re.compile(r"t164-(?:pre|v[1-9][0-9]*)")
@@ -61,8 +65,14 @@ def _safe(value):
 
 def validate_version_parameters(document, expected_version=None):
     """Validate only the preselected choices/provenance; never choose parameters."""
-    if not isinstance(document, dict) or document.keys() != FIELDS or not _safe(document):
+    if (
+        not isinstance(document, dict)
+        or document.keys() - {"metric_profile"} != FIELDS
+        or not _safe(document)
+    ):
         raise ValueError("版本参数字段无效或含市场输入")
+    if document.get("metric_profile", LEGACY_METRIC_PROFILE) not in METRIC_PROFILES:
+        raise ValueError("未知的版本指标清单")
     trial, params = document["selected_configuration"], document["parameters"]
     if (
         type(document["schema_version"]) is not int
@@ -119,6 +129,10 @@ class VersionParameters:
     @property
     def parameters(self):
         return Parameters(**self.document["parameters"])
+
+    @property
+    def metric_profile(self):
+        return self.document.get("metric_profile", LEGACY_METRIC_PROFILE)
 
     @property
     def weights(self):

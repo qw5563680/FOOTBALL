@@ -36,7 +36,13 @@ from zucai.predict.goal_pricing.known_schedule import (
     read_schedule_rounds,
 )
 from zucai.predict.goal_pricing.league_standings import ZONES_PATH, read_league_zones
-from zucai.predict.goal_pricing.model import Parameters, fit_pair, prepare
+from zucai.predict.goal_pricing.model import (
+    FULL_METRIC_PROFILE,
+    LEGACY_METRIC_PROFILE,
+    Parameters,
+    fit_pair,
+    prepare,
+)
 from zucai.predict.goal_pricing.replay import AUDIT_SIZE, _digest, _folds, _json, _read_session
 from zucai.predict.goal_pricing.selection import TOLERANCE, select_parameters
 from zucai.predict.goal_pricing.t157_model import CandidateFold as T157Fold
@@ -174,12 +180,23 @@ def freeze_then_replay(replay, directory, end, *, publish_version=None):
         candidate_losses={name: losses[trial] for name, trial in selected.items()},
         primary=primary,
     )
+    profile = (
+        {"metric_profile": replay.metric_profile}
+        if replay.metric_profile == FULL_METRIC_PROFILE
+        else {}
+    )
+    choice.update(profile)
     path = directory / "selection.json"
     _save(path, choice)
     digest = _digest(path)
     _save(
         directory / "t164-base.json",
-        dict(model_version="t164-base", parameters=asdict(parameters), selection_sha256=digest),
+        dict(
+            model_version="t164-base",
+            parameters=asdict(parameters),
+            selection_sha256=digest,
+            **profile,
+        ),
     )
     with (directory / "selection.sha256").open("x", encoding="utf-8", newline="\n") as f:
         f.write(f"{digest}  selection.json\n")
@@ -272,13 +289,16 @@ def _player_trial(trial, first_observation, cutoff):
 
 
 class Replay:
-    def __init__(self, corpus, database, schedule, zones, t157_trial):
+    def __init__(
+        self, corpus, database, schedule, zones, t157_trial, *, metric_profile=LEGACY_METRIC_PROFILE
+    ):
         from zucai.predict.goal_pricing.t164_model import Trial
 
         self.trial_type = Trial
         self.corpus, self.database = corpus, database
         self.schedule, self.zones = schedule, zones
         self.t157_trial = t157_trial
+        self.metric_profile = metric_profile
         self.legacy = AbsenceReplay(corpus)
         self.component_cache = {}
         self.feature_cache = {}
@@ -292,13 +312,20 @@ class Replay:
     def fixtures(self, start, end):
         return self.corpus.matches(start, end)
 
-    def prepare_technical(self):
+    def _technical_history(self):
         from zucai.predict.goal_pricing.technical_form import TechnicalFormHistory
 
-        cache = self.component_cache.setdefault(("components", id(self.corpus), ()), {})
-        technical = TechnicalFormHistory(
-            (), self.corpus, earned_models=cache.setdefault("earned", {})
+        key = ("components", id(self.corpus), (), self.metric_profile)
+        cache = self.component_cache.setdefault(key, {})
+        return TechnicalFormHistory(
+            (),
+            self.corpus,
+            earned_models=cache.setdefault("earned", {}),
+            metric_profile=self.metric_profile,
         )
+
+    def prepare_technical(self):
+        technical = self._technical_history()
         first = fold_cutoff(SELECTION_START, "weekly").normalize().replace(day=1)
         receipts = {}
         for month in pd.date_range(first, HOLDOUT_START, freq="MS"):
@@ -322,7 +349,11 @@ class Replay:
         from zucai.predict.goal_pricing.t164_players import PlayerHistory
 
         if self._players is None:
-            self._players = PlayerHistory.read(self.database, with_absences=True)
+            self._players = PlayerHistory.read(
+                self.database,
+                with_absences=True,
+                full_metrics=self.metric_profile == FULL_METRIC_PROFILE,
+            )
         return self._players
 
     def _new_fold(
@@ -353,6 +384,7 @@ class Replay:
             feature_cache=features,
             component_cache=self.component_cache if cache is None else cache,
             excluded_team_features=excluded_team_features,
+            metric_profile=self.metric_profile,
         )
 
     def _weeks(self, method, folds, *args):
@@ -381,7 +413,12 @@ class Replay:
 
     def _base_week(self, week, params):
         cutoff, batch = week
-        _, targets, inputs = self._old_fold(cutoff, batch)
+        if self.metric_profile == FULL_METRIC_PROFILE:
+            rows = self.corpus.view(cutoff, extended_technical=True)
+            targets = _ordered_targets(self.corpus, cutoff, batch, rows)
+            inputs = prepare(rows, cutoff, earned=self._technical_history().earned_at(cutoff))
+        else:
+            _, targets, inputs = self._old_fold(cutoff, batch)
         realized = _known_picks(batch)
         scores = []
         for configuration in params:
@@ -476,17 +513,21 @@ class Replay:
         cutoff, batch, checked = week
         rows, targets, prepared = self._old_fold(cutoff, batch)
         _, old = fit_pair(prepared, cutoff, BASELINE)
-        _, base = fit_pair(prepared, cutoff, parameters)
         t157 = T157Fold(
             rows, old, cutoff, self.schedule, self.zones, feature_cache=self.legacy_feature_cache
         )
         predictions = {
             "t148-v1": [old.predict(t) for t in targets],
             "t157-b": t157.predict(self.t157_trial, targets),
-            "t164-base": [base.predict(t) for t in targets],
         }
         context = self._new_fold(cutoff, parameters)
-        targets = context.targets(batch)
+        current_targets = context.targets(batch)
+        if self.metric_profile == FULL_METRIC_PROFILE:
+            predictions["t164-base"] = [context.baseline.predict(t) for t in current_targets]
+        else:
+            _, base = fit_pair(prepared, cutoff, parameters)
+            predictions["t164-base"] = [base.predict(t) for t in targets]
+        targets = current_targets
         coefficients = []
         for name, trial in variants.items():
             predictions[name] = context.fold.predict(trial, targets)
@@ -772,7 +813,12 @@ def run(
     checkpoint=None,
 ):
     """Use one frozen static database and publish into a new directory atomically."""
-    from zucai.predict.goal_pricing.version_parameters import VERSION, write_version_parameters
+    from zucai.predict.goal_pricing.t178_coefficients import render_coefficients
+    from zucai.predict.goal_pricing.version_parameters import (
+        VERSION,
+        read_version_parameters,
+        write_version_parameters,
+    )
 
     started = monotonic()
     database, archive, t157_selection, reconstruction = (
@@ -807,7 +853,8 @@ def run(
             schedule = MotivationSchedule(corpus._fixtures, zones, read_schedule_rounds(session))
     finally:
         engine.dispose()
-    worker = Replay(corpus, database, schedule, zones, t157)
+    metric_profile = LEGACY_METRIC_PROFILE if version == "t164-pre" else FULL_METRIC_PROFILE
+    worker = Replay(corpus, database, schedule, zones, t157, metric_profile=metric_profile)
     resume = (
         Checkpoint(
             Path(checkpoint),
@@ -824,23 +871,22 @@ def run(
 
         def publish(choice, digest):
             selected = choice["candidates"][choice["primary"]]
-            weights = worker.version_weights(
-                Parameters(**choice["parameters"]), worker.trial_type(**selected)
-            )
-            write_version_parameters(
-                version_file,
-                dict(
-                    schema_version=1,
-                    algorithm_family="goal-pricing",
-                    model_version=version,
-                    selected_configuration=selected,
-                    parameters=choice["parameters"],
-                    weights=weights,
-                    data_commit=data_commit,
-                    source_pr=source_pr,
-                    selection_sha256=digest,
+            document = dict(
+                schema_version=1,
+                algorithm_family="goal-pricing",
+                model_version=version,
+                selected_configuration=selected,
+                parameters=choice["parameters"],
+                weights=worker.version_weights(
+                    Parameters(**choice["parameters"]), worker.trial_type(**selected)
                 ),
+                data_commit=data_commit,
+                source_pr=source_pr,
+                selection_sha256=digest,
             )
+            if "metric_profile" in choice:
+                document["metric_profile"] = choice["metric_profile"]
+            write_version_parameters(version_file, document)
 
         with threadpool_limits(limits=1):
             # Fork the frozen read-only corpus once and share its unchanged pages.
@@ -881,8 +927,14 @@ def run(
             audit=audit,
             artifacts_sha256={path.name: _digest(path) for path in sorted(stage.iterdir())},
         )
+        if "metric_profile" in choice:
+            receipt["metric_profile"] = choice["metric_profile"]
         _save(stage / "manifest.json", receipt)
-        (stage / "README.md").write_text(render(summary, receipt), encoding="utf-8", newline="\n")
+        config = read_version_parameters(version, path=version_file)
+        report = render(summary, receipt) + render_coefficients(
+            config.weights, metric_profile=config.metric_profile
+        )
+        (stage / "README.md").write_text(report, encoding="utf-8", newline="\n")
         (stage / "SHA256SUMS").write_text(
             "".join(f"{_digest(path)}  {path.name}\n" for path in sorted(stage.iterdir())),
             encoding="utf-8",

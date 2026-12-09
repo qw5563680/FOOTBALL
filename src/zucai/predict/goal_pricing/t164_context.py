@@ -9,7 +9,13 @@ import numpy as np
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.daily import _target_absences
 from zucai.predict.goal_pricing.known_schedule import MotivationSchedule
-from zucai.predict.goal_pricing.model import _EXTRA_TEAM_FEATURES, AbsenceFitError, fit_pair
+from zucai.predict.goal_pricing.model import (
+    _EXTRA_TEAM_FEATURES,
+    FULL_METRIC_PROFILE,
+    LEGACY_METRIC_PROFILE,
+    AbsenceFitError,
+    fit_pair,
+)
 
 
 class MaskedTechnicalCorpus:
@@ -146,6 +152,7 @@ def prepare_fold(
     feature_cache=None,
     component_cache=None,
     excluded_team_features=(),
+    metric_profile=LEGACY_METRIC_PROFILE,
 ):
     from zucai.predict.goal_pricing.t164_model import CandidateFold
     from zucai.predict.goal_pricing.t164_players import PlayerHistory
@@ -158,22 +165,28 @@ def prepare_fold(
     source_identity = id(corpus)
     if excluded:
         corpus = MaskedTechnicalCorpus(corpus, excluded)
+    key = ("components", source_identity, excluded, metric_profile)
     shared = {} if component_cache is None else component_cache
-    cache = shared.setdefault(("components", source_identity, excluded), {})
+    cache = shared.setdefault(key, {})
     if feature_cache is not None:
-        feature_cache = feature_cache.setdefault(("components", source_identity, excluded), {})
+        feature_cache = feature_cache.setdefault(key, {})
     history = corpus.view(cutoff, extended_technical=True)
-    technical = TechnicalFormHistory(history, corpus, earned_models=cache.setdefault("earned", {}))
+    technical = TechnicalFormHistory(
+        history, corpus, earned_models=cache.setdefault("earned", {}), metric_profile=metric_profile
+    )
     earned = technical.earned_at(cutoff)
     try:
         without_absences, with_absences = fit_pair(history, cutoff, parameters, earned=earned)
     except AbsenceFitError as exc:
         without_absences, with_absences = exc.baseline, None
     baseline = with_absences or without_absences
+    full_metrics = metric_profile == FULL_METRIC_PROFILE
     if players is None:
         if database is None:
             raise ValueError("T164 准备截点需要只读球员数据来源")
-        players = PlayerHistory.read(database, with_absences=True)
+        players = PlayerHistory.read(database, with_absences=True, full_metrics=full_metrics)
+    elif players.full_metrics != full_metrics:
+        raise ValueError("球员历史的指标清单与版本配置不一致")
     personnel = PersonnelAdapter(corpus, players, technical, cache)
     fold = CandidateFold(
         history,

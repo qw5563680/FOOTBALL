@@ -145,6 +145,7 @@ def build_attachments(
                 zones=zones,
                 database=database,
                 component_cache=cache,
+                metric_profile=config.metric_profile,
             )
             if on_fitted is not None:
                 on_fitted(cutoff, context.history, context.baseline)
