@@ -236,6 +236,12 @@ def test_invalid_or_noncanonical_input_is_rejected_before_api_calls(value):
 
 
 def test_admission_cli_reports_poll_count_and_preserves_safe_output(tmp_path, monkeypatch):
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz) if tz is not None else NOW.replace(tzinfo=None)
+
+    monkeypatch.setattr(stats_tail, "datetime", FixedDatetime)
     event, output, summary = [tmp_path / name for name in ("event.json", "output", "summary")]
     event.write_text(json.dumps(_inputs()))
     for key, value in {
