@@ -11,11 +11,10 @@ from pathlib import Path
 from sqlalchemy import select
 
 from zucai.models import ApifFixtureIndex, Match, MatchInjury
-from zucai.sources.api_football import LEAGUES
 from zucai.sources.apif_injuries import INJURY_TYPES, parse_injuries
 from zucai.sources.apif_stats import identifier, instant
 from zucai.sources.base import _atomic_write
-from zucai.sources.football_data import read_json
+from zucai.stats_direct import technical_competitions
 from zucai.stats_storage import load_raw, read_audit, transaction, write_audit
 
 AUDIT_NAME = "injuries_ingest_audit.csv"
@@ -142,7 +141,7 @@ def ingest_injuries(database, raw_file, *, league_id, season, daily=False, raw_l
     """Replay one verified capture; unchanged later content only extends its last clock."""
     identifier(league_id)
     identifier(season)
-    config = read_json(LEAGUES).get(str(league_id))
+    config = technical_competitions().get(league_id)
     if not config:
         raise ValueError("伤停联赛不在既有 API-Football 配置中")
     league = config["league"]

@@ -738,6 +738,7 @@ captured_utc 是该内容版本首次捕获，last_captured_utc 是末次观察�
 唯一键为 (provider, provider_fixture_id, record_key, version)；内容改变（含 A→B→A）保留新版本，首次来源不覆盖。
 缺球员 ID 仍保留 NULL 并审计，不按名字绑定；关联仍核验索引联赛季、主客 ID 与开球±3h。
 
+伤停入库与采集计划共用 `technical_competitions()` 的联赛配置和名称，计划范围外的编号仍拒收，表结构不变。
 `injuries_storage` 与审计在同一事务写入。完整页快照（成员、空页、删除、冲突与拒绝明细）保存为
 `state/injuries_captures/<sha256>.json.gz`，这是本地外部行表缓存，不进入 git 数据分支。
 `state/audit/injuries_ingest_audit.csv` 每页只追加一条计数与压缩回执路径/哈希/字节数；无索引联赛同样仅每页计数。
@@ -2313,6 +2314,7 @@ SFC 失败不撤销已采集竞彩，collection.sfc 标 partial 并保存安全�
 
 日常采集完成后复核当前队列。只有项目已批准的接口编号实际在球队行生效，或项目已批准的精确队名对照
 已经完成归并并由原候选场次指到同一行时，才标为 `resolved`。原因、核对时间、运行编号和批准依据随队列归档。
+既有依据均不满足时，还可使用经 `nations.py` 校验的国家队所有者批准，须与原队号、精确名称、唯一同编号绑定、成年国家队赛事及批准时点和范围一致；仅改队列，表结构不变。
 `cleared` 继续表示人工核对的独立身份。日报按截点和运行编号显示当前待核及当班自动出队。
 
 `jc_candidate_review plan` 从人工核对的草稿生成 `version=2` 计划，为每条决定保存 `scope_sha256`。

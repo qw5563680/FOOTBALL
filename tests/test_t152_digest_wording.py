@@ -102,13 +102,20 @@ def test_coverage_compacts_only_identical_missing_rows_in_new_reports():
 def test_market_gap_wording_keeps_the_directions_and_percentage_points():
     rows = [
         {
+            "match_id": "jc:t177-gap",
+            "jc_num": "周三004",
+            "home": "埃因霍温",
+            "away": "马竞",
             "status": "predicted",
             "model_probabilities": {"h": 0.545, "d": 0.230, "a": 0.225},
             "market": {"probabilities": {"h": 0.4, "d": 0.3, "a": 0.3}},
         }
     ]
     [line, _] = _market_gap_line(rows, model_label="正式模型")
-    assert line == "正式模型与市场参考差距最大的方向：主胜，正式模型高 14.5 个百分点。"
+    assert line == (
+        "正式模型与市场参考差距最大的方向：周三004 埃因霍温 VS 马竞，"
+        "主胜，正式模型高 14.5 个百分点。"
+    )
     assert line.replace("正式模型", "球队模型") == _market_gap_line(rows)[0]
 
 
