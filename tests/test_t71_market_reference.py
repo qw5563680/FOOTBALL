@@ -223,7 +223,9 @@ def test_digest_three_columns_and_status_table():
     assert FUSION_UNAVAILABLE in text
     assert "球队模型未生成（缺少该联赛模型）" in text
     assert "市场参考未生成（没有采集到胜平负报价（未开售或未采集））" in text
-    assert "差距最大" in text
+    assert (
+        "球队模型与市场参考差距最大的方向：周日001 A VS B，平局，球队模型高 3.0 个百分点。" in text
+    )
     status = market_status_section(rows)
     status_text = "\n".join(status)
     assert "市场信息状态" in status_text
