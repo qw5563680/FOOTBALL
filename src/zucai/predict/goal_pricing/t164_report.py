@@ -6,6 +6,7 @@ from datetime import timedelta
 
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.evaluation import BOOTSTRAP, BUCKETS, actual_buckets
+from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE
 from zucai.predict.goal_pricing.t157_replay import MARKET_NAMES, _comparison, _measure
 from zucai.predict.goal_pricing.t164_selection import FRESH_START, HOLDOUT_START, VARIANTS
 
@@ -188,7 +189,12 @@ def render(summary, manifest):
         "当时实际发出的预测需查对应的冻结回执。",
         "",
         f"只用选参窗口挑出 `{primary}`。选定文件 SHA256 `{manifest['selection_sha256']}`。",
-        "`t164-base` 沿用 t148-v1 的计算，只重新选长期实力的五个参数。",
+        (
+            "`t164-base` 用完整球队指标计算应得进球，并重新选长期实力的五个参数。"
+            "近况窗口与球员分量从两个完整版候选开始计入。"
+            if manifest.get("metric_profile") == FULL_METRIC_PROFILE
+            else "`t164-base` 沿用 t148-v1 的计算，只重新选长期实力的五个参数。"
+        ),
         "球员三项选参在月初还无可用强度或使用人数模式时，同组候选共用相同输入。",
         "四种玩法按同场配对。Log Loss 差为左侧减右侧，负数表示左侧损失更低。",
         "95% 区间以 UTC 周整块重抽样 2,000 次，种子 3301。",

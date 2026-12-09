@@ -8,7 +8,12 @@ import numpy as np
 import pandas as pd
 
 from zucai.predict.base import utc
-from zucai.predict.goal_pricing.model import STAT_TIERS, fit_earned_goals
+from zucai.predict.goal_pricing.model import (
+    LEGACY_METRIC_PROFILE,
+    STAT_TIERS,
+    earned_feature_names,
+    fit_earned_goals,
+)
 from zucai.predict.goal_pricing.same_level_form import WINDOWS, FormHistory, _ratio
 
 
@@ -86,10 +91,12 @@ def _empty_windows():
 class TechnicalFormHistory(FormHistory):
     """Preserve goals-only windows and add earned ratios without imputing missing games."""
 
-    def __init__(self, rows, corpus, *, earned_models=None):
+    def __init__(self, rows, corpus, *, earned_models=None, metric_profile=LEGACY_METRIC_PROFILE):
+        earned_feature_names(extended=True, metric_profile=metric_profile)
         rows = tuple(rows)
         super().__init__(rows)
         self.corpus = corpus
+        self.metric_profile = metric_profile
         self.earned_models = {} if earned_models is None else earned_models
         # In-memory corpora used by callers can omit this optimization hint.
         first = getattr(corpus, "first_team_technical_utc", pd.Timestamp.min)
@@ -114,7 +121,9 @@ class TechnicalFormHistory(FormHistory):
                 if self._has_possible_technical(month.value)
                 else ()
             )
-            self.earned_models[month] = fit_earned_goals(rows, cutoff=month, extended=True)
+            self.earned_models[month] = fit_earned_goals(
+                rows, cutoff=month, extended=True, metric_profile=self.metric_profile
+            )
         return self.earned_models[month]
 
     def _has_possible_technical(self, cutoff):

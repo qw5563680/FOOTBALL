@@ -3,6 +3,7 @@ from copy import deepcopy
 
 import pytest
 
+from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE, LEGACY_METRIC_PROFILE
 from zucai.predict.goal_pricing.version_parameters import (
     read_version_parameters,
     validate_version_parameters,
@@ -42,9 +43,26 @@ def test_selected_parameter_file_roundtrip_is_immutable(tmp_path):
     sha = write_version_parameters(path, doc)
     loaded = read_version_parameters("t164-pre", path=path)
     assert loaded.document == doc and loaded.sha256 == sha
+    assert loaded.metric_profile == LEGACY_METRIC_PROFILE
     assert loaded.trial["variant"] == "t164-b" and loaded.parameters.half_life_days == 730
     with pytest.raises(FileExistsError):
         write_version_parameters(path, doc)
+
+
+@pytest.mark.parametrize("profile", [FULL_METRIC_PROFILE, LEGACY_METRIC_PROFILE])
+def test_explicit_metric_profile_roundtrips(tmp_path, profile):
+    doc = dict(selected_document(), model_version="t164-v1", metric_profile=profile)
+    path = tmp_path / "goal_pricing_t164-v1.json"
+    digest = write_version_parameters(path, doc)
+    config = read_version_parameters("t164-v1", path=path)
+    assert config.metric_profile == profile
+    assert config.sha256 == digest and config.document == doc
+
+
+@pytest.mark.parametrize("profile", ["unknown", None, False, ["full-v1"]])
+def test_unknown_metric_profiles_are_configuration_errors(profile):
+    with pytest.raises(ValueError, match="未知的版本指标清单"):
+        validate_version_parameters(dict(selected_document(), metric_profile=profile))
 
 
 @pytest.mark.parametrize(
