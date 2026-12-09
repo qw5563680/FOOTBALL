@@ -4,13 +4,95 @@ on:
     branches: [main]
   pull_request:
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[dev]"
+      - run: pip install "ruff>=0.4"
       - run: ruff check src tests examples
-      - run: pytest -q
+
+  test-shard:
+    name: Test shard ${{ matrix.shard }} / 6
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    env:
+      SHARD_INDEX: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - name: Select test files
+        shell: bash
+        run: |
+          mkdir -p "ci-output/shard-$SHARD_INDEX"
+          python scripts/ci_test_shard.py --total 6 --index "$SHARD_INDEX" > "ci-output/shard-$SHARD_INDEX/files.txt"
+          cat "ci-output/shard-$SHARD_INDEX/files.txt"
+      - name: Run test shard
+        id: pytest
+        shell: bash
+        run: |
+          mapfile -t files < "ci-output/shard-$SHARD_INDEX/files.txt"
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No test files selected for shard $SHARD_INDEX" >&2
+            exit 1
+          fi
+          started=$SECONDS
+          set +e
+          pytest -o addopts= -q --durations=20 --junitxml="ci-output/shard-$SHARD_INDEX/junit.xml" "${files[@]}"
+          status=$?
+          printf 'exit_code=%s\nelapsed=%s\n' "$status" "$((SECONDS - started))" >> "$GITHUB_OUTPUT"
+          exit "$status"
+      - name: Summarize test shard
+        if: ${{ always() }}
+        env:
+          PYTEST_EXIT_CODE: ${{ steps.pytest.outputs.exit_code || '1' }}
+          PYTEST_ELAPSED: ${{ steps.pytest.outputs.elapsed || '0' }}
+        run: >-
+          python scripts/ci_test_summary.py shard
+          --index "$SHARD_INDEX" --total 6
+          --files "ci-output/shard-$SHARD_INDEX/files.txt"
+          --junit "ci-output/shard-$SHARD_INDEX/junit.xml"
+          --exit-code "$PYTEST_EXIT_CODE" --elapsed "$PYTEST_ELAPSED"
+          --output "ci-output/shard-$SHARD_INDEX/summary.json"
+      - name: Preserve shard counts and JUnit evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-test-shard-${{ matrix.shard }}
+          path: ci-output/shard-${{ matrix.shard }}/
+          if-no-files-found: error
+          retention-days: 7
+
+  test:
+    name: test
+    if: ${{ always() }}
+    needs: [lint, test-shard]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download shard reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ci-test-shard-*
+          path: ci-artifacts
+      - name: Require all six shards and Ruff
+        if: ${{ always() }}
+        env:
+          LINT_RESULT: ${{ needs.lint.result }}
+          MATRIX_RESULT: ${{ needs.test-shard.result }}
+        run: >-
+          python scripts/ci_test_summary.py aggregate
+          --reports ci-artifacts --total 6
+          --lint-result "$LINT_RESULT" --matrix-result "$MATRIX_RESULT"
+          --output ci-output/aggregate.json
