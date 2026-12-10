@@ -187,53 +187,6 @@ def test_people_release_corrupt_asset_does_not_change_database(tmp_path):
     assert rows(restored) == {table: [] for table in PEOPLE_TABLES}
 
 
-@pytest.mark.parametrize("corrupt", [False, True])
-def test_people_restore_from_separate_frozen_database_is_atomic(tmp_path, corrupt):
-    from zucai.models import Team
-
-    original = tmp_path / "people-source/feeds.db"
-    seed(original)
-    release = LocalRelease(tmp_path / "release")
-    document = publish_people_rows(
-        original, tmp_path / "assets", release=release, tag=TAG, run_id="staged"
-    )
-    archive = tmp_path / "archive"
-    export_feeds(original, archive, DAY, "archive")
-    frozen = tmp_path / "frozen/feeds.db"
-    restore_feeds(archive, frozen)
-    engine = get_engine(frozen)
-    with session_scope(engine) as session:
-        session.add(Team(name="Frozen technical input"))
-    engine.dispose()
-    before = frozen.read_bytes()
-
-    database = tmp_path / "working/feeds.db"
-    manifest = database.parent / PEOPLE_MANIFEST
-    manifest.parent.mkdir(parents=True)
-    manifest.write_bytes((archive / PEOPLE_MANIFEST).read_bytes())
-    assert not database.exists()
-
-    if corrupt:
-        shard = document["shards"]["team_squad_snapshots"]
-        (release.root / shard["tag"] / shard["name"]).write_bytes(b"bad shard")
-        with pytest.raises(ValueError, match="SHA256"):
-            restore_people_rows(database, archive, release=release, source_database=frozen)
-        assert not database.exists()
-    else:
-        assert restore_people_rows(
-            database, archive, release=release, source_database=frozen
-        ) == dict.fromkeys(PEOPLE_TABLES, 1)
-        assert rows(database) == rows(original)
-        with sqlite3.connect(database) as db:
-            assert db.execute("SELECT name FROM teams").fetchall() == [("Frozen technical input",)]
-        after = database.read_bytes()
-        with pytest.raises(ValueError, match="新路径"):
-            restore_people_rows(database, archive, release=release, source_database=frozen)
-        assert database.read_bytes() == after
-    assert frozen.read_bytes() == before
-    assert list(database.parent.glob("stats-people-restore-*")) == []
-
-
 def test_people_release_can_hold_an_empty_observation_raw_archive(tmp_path):
     database = tmp_path / "source/feeds.db"
     engine = get_engine(database)

@@ -87,22 +87,12 @@ def restore_people_snapshot(
     expected_feed_sha256=None,
     daily_cutoff=None,
     replay_aliases=None,
-    source_database=None,
 ):
-    """Materialize checked sidecars and personnel rows in a private technical DB."""
+    """Materialize only checked sidecars from one feed into a restored technical DB copy."""
     started = perf_counter()
     root = Path(archive).resolve()
-    destination = Path(database)
-    directory = destination.resolve().parent
+    directory = Path(database).resolve().parent
     try:
-        if source_database is not None and (
-            daily_cutoff is not None
-            or directory.is_relative_to(root)
-            or directory == Path(source_database).resolve().parent
-            or destination.exists()
-            or destination.is_symlink()
-        ):
-            raise ValueError("人员表独立恢复需要新的离线回放数据库路径")
         raw = _pinned_bytes(root, FEED_MANIFEST, expected_feed_sha256)
         feed_sha = hashlib.sha256(raw).hexdigest()
         files = json.loads(raw)["files"]
@@ -146,7 +136,6 @@ def restore_people_snapshot(
             release=_ReleaseReader(release) if release is not None else None,
             shard_cache=shard_cache,
             captured_before=daily_cutoff,
-            source_database=source_database,
         )
         # restore_people_rows also compares full hashes. A fresh technical copy has no prior rows.
         if {table: count for table, count in restored.items() if count} != expected:

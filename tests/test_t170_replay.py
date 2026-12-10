@@ -1,6 +1,7 @@
 """Synthetic, offline checks for the T170 experiment protocol and report."""
 
 import json
+import shutil
 from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -15,7 +16,7 @@ from test_t147_goal_pricing_publication import _add_release_technical_rows
 from test_t155_people_identity import APPROVAL
 from test_t170_daily import _add_people
 from zucai.cloud_feeds import restore_feeds
-from zucai.db import get_engine, session_scope
+from zucai.db import get_engine, init_db, session_scope
 from zucai.models import Match, Result, Team
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE, LEGACY_METRIC_PROFILE
@@ -26,19 +27,25 @@ from zucai.predict.goal_pricing.t170_replay import (
     INJURIES_AUDIT,
     _source_snapshot,
     _transfer_future_use,
+    _verify_people_core,
     _write_version,
     freeze_then_replay,
     run,
 )
 from zucai.predict.goal_pricing.t170_report import render, summarize
 from zucai.predict.goal_pricing.t170_selection import DISCOUNTS, MODES, THRESHOLDS, tune_turnover
-from zucai.predict.goal_pricing.t170_snapshot import APPROVAL_SNAPSHOT, PeopleSnapshotError
+from zucai.predict.goal_pricing.t170_snapshot import (
+    APPROVAL_SNAPSHOT,
+    PeopleSnapshotError,
+    restore_people_snapshot,
+)
 from zucai.predict.goal_pricing.technical import restore_technical_database
 from zucai.predict.goal_pricing.version_parameters import (
     read_version_parameters,
     write_version_parameters,
 )
 from zucai.stats_archive import ROWS_MANIFEST
+from zucai.stats_audit import AUDIT_FILE, audit_files
 
 
 def _base():
@@ -238,7 +245,25 @@ def test_transfer_audit_rejects_available_at_cutoff_even_if_actual_capture_is_op
     assert _transfer_future_use([{"t170_inputs": inputs}], [{"kickoff_utc": cutoff}], cutoff) == 1
 
 
-def test_frozen_source_rejects_modified_injury_capture(tmp_path, monkeypatch):
+def test_people_core_requires_exact_frozen_identity_tables(tmp_path):
+    frozen, core = tmp_path / "technical.db", tmp_path / "people.db"
+    engine = get_engine(frozen)
+    init_db(engine)
+    with session_scope(engine) as session:
+        session.add(Team(name="Frozen owner", aliases=["apif:英超:team:47"]))
+    engine.dispose()
+    shutil.copyfile(frozen, core)
+    _verify_people_core(frozen, core)
+    engine = get_engine(core)
+    with session_scope(engine) as session:
+        session.get(Team, 1).aliases = ["apif:英超:team:48"]
+    engine.dispose()
+    with pytest.raises(ValueError, match="归属核心库与冻结技术库不符：teams"):
+        _verify_people_core(frozen, core)
+
+
+@pytest.mark.parametrize("tamper", ["injury_capture", "stats_audit", "extra_audit"])
+def test_frozen_source_rejects_modified_capture_or_audit(tmp_path, monkeypatch, tamper):
     from zucai.predict.goal_pricing import t170_replay as replay
 
     root, archive = tmp_path / "source", tmp_path / "archive"
@@ -252,12 +277,14 @@ def test_frozen_source_rejects_modified_injury_capture(tmp_path, monkeypatch):
     key = f"{CAPTURE_FOLDER}/{sha256(raw).hexdigest()}.json.gz"
     (root / key).write_bytes(raw)
     (root / INJURIES_AUDIT).write_text("fixture audit\n")
+    (root / AUDIT_FILE).write_text("fixture stats audit\n")
     technical = {"injury_receipts": [{"relative_path": key, "sha256": _digest(root / key)}]}
     (root / ROWS_MANIFEST).write_text(json.dumps(technical))
     feed = {
         "files": {
             ROWS_MANIFEST: _digest(root / ROWS_MANIFEST),
             INJURIES_AUDIT: _digest(root / INJURIES_AUDIT),
+            AUDIT_FILE: _digest(root / AUDIT_FILE),
         },
         "technical_data": technical,
     }
@@ -281,8 +308,15 @@ def test_frozen_source_rejects_modified_injury_capture(tmp_path, monkeypatch):
     assert _source_snapshot(db, archive, base, reconstruction, "a" * 40)["restored_files_sha256"][
         key
     ] == _digest(root / key)
-    (root / key).write_bytes(b"tampered")
-    with pytest.raises(ValueError, match="已恢复输入哈希不符"):
+    if tamper == "extra_audit":
+        extra = (root / AUDIT_FILE).with_suffix("") / "000001.csv"
+        extra.parent.mkdir()
+        extra.write_text("unrecorded shard")
+        reason = "技术审计分片与冻结清单不符"
+    else:
+        (root / (key if tamper == "injury_capture" else AUDIT_FILE)).write_bytes(b"tampered")
+        reason = "已恢复输入哈希不符"
+    with pytest.raises(ValueError, match=reason):
         _source_snapshot(db, archive, base, reconstruction, "a" * 40)
 
 
@@ -295,6 +329,7 @@ def test_t170_replay_uses_local_restores_and_actual_fold_pipeline(
     tmp_path,
     explicit_approval,
     base_version,
+    monkeypatch,
 ):
     archive, _ = scheduled_archive
     seed = get_engine(tmp_path / "seed.db")
@@ -343,6 +378,10 @@ def test_t170_replay_uses_local_restores_and_actual_fold_pipeline(
     restore_technical_database(
         raw_database, database, archive / ROWS_MANIFEST, release=release, shard_cache=release.root
     )
+    for audit in audit_files(archive / AUDIT_FILE):
+        checked = database.parent / audit.relative_to(archive)
+        checked.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(audit, checked)
     reconstruction = tmp_path / "reconstruction.json"
     data_commit = "a" * 40
     reconstruction.write_text(
@@ -405,6 +444,40 @@ def test_t170_replay_uses_local_restores_and_actual_fold_pipeline(
     selection = _digest(out / "selection.json")
     model = read_version_parameters("t170-v1", path=out / "goal_pricing_t170-v1.json")
     assert model.document["selection_sha256"] == receipt["selection_sha256"] == selection
+
+    if not explicit_approval:
+        from zucai.predict.goal_pricing import t170_replay
+
+        # Rebuild the old single database with both kinds of rows to prove
+        # the split reads the same evidence and produces identical predictions.
+        combined = tmp_path / "combined/feeds.db"
+        combined.parent.mkdir()
+        shutil.copyfile(database, combined)
+        injury_audit = database.parent / INJURIES_AUDIT
+        if injury_audit.is_file():
+            destination = combined.parent / INJURIES_AUDIT
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(injury_audit, destination)
+        captures = database.parent / CAPTURE_FOLDER
+        if captures.is_dir():
+            shutil.copytree(captures, combined.parent / CAPTURE_FOLDER)
+        restore_people_snapshot(combined, archive, release=release)
+        runtime = t170_replay._runtime
+
+        def single_database(_, *args, people_database):
+            return runtime(combined, *args, people_database=combined)
+
+        monkeypatch.setattr(t170_replay, "_runtime", single_database)
+        reference = tmp_path / "combined-output"
+        assert run(database, archive, reference, **options) == output
+        for filename in (
+            "selection.json",
+            "goal_pricing_t170-v1.json",
+            "predictions.jsonl",
+            "references.jsonl",
+            "folds.jsonl",
+        ):
+            assert (reference / filename).read_bytes() == (out / filename).read_bytes()
     expected_profile = FULL_METRIC_PROFILE if base_version == "t164-v1" else LEGACY_METRIC_PROFILE
     assert model.metric_profile == expected_profile
     assert ("metric_profile" in model.document) is (base_version == "t164-v1")

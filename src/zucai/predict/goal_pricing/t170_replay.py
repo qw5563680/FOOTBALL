@@ -5,15 +5,16 @@ import json
 import logging
 import os
 import re
-import shutil
+import sqlite3
 import subprocess
 import sys
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from dataclasses import replace
 from datetime import timedelta
 from importlib.metadata import version as package_version
+from itertools import zip_longest
 from math import fsum, log
 from multiprocessing import get_context
 from pathlib import Path
@@ -24,6 +25,7 @@ import numpy as np
 from sqlalchemy.orm import Session
 from threadpoolctl import threadpool_limits
 
+from zucai.cloud_feeds import restore_feeds
 from zucai.league_registry import REGISTRY_PATH
 from zucai.national_team_scope import SCOPE_PATH
 from zucai.predict.base import utc
@@ -71,6 +73,7 @@ from zucai.predict.goal_pricing.version_parameters import (
     write_version_parameters,
 )
 from zucai.stats_archive import ROWS_MANIFEST
+from zucai.stats_audit import AUDIT_FILE, audit_files, is_audit_file
 
 LOG = logging.getLogger(__name__)
 AUDIT_SEED = 170
@@ -486,6 +489,16 @@ def _source_snapshot(database, archive, base_path, reconstruction, data_commit):
     if json.loads((database.parent / ROWS_MANIFEST).read_bytes()) != feed["technical_data"]:
         raise ValueError("T170 已还原技术行清单与采集清单不符")
     pinned = {key: item["sha256"] for key, item in receipt["sidecars"].items()}
+    audits = {key: want for key, want in recorded.items() if is_audit_file(key)}
+    actual_audits = {
+        item.relative_to(database.parent).as_posix()
+        for item in audit_files(database.parent / AUDIT_FILE)
+    }
+    if actual_audits != audits.keys() or any(
+        pinned.get(key, want) != want for key, want in audits.items()
+    ):
+        raise ValueError("T170 技术审计分片与冻结清单不符")
+    pinned.update(audits)
     if INJURIES_AUDIT in recorded:
         if pinned.get(INJURIES_AUDIT, recorded[INJURIES_AUDIT]) != recorded[INJURIES_AUDIT]:
             raise ValueError("T170 伤停审计与恢复回执不符")
@@ -540,11 +553,30 @@ def _source_snapshot(database, archive, base_path, reconstruction, data_commit):
     }
 
 
-def _runtime(database, end, base, snapshot, aliases, captured_at):
+def _verify_people_core(database, core):
+    """Compare the exact ownership inputs before using the smaller archive restore."""
+    with (
+        closing(sqlite3.connect(database.as_uri() + "?mode=ro&immutable=1", uri=True)) as frozen,
+        closing(sqlite3.connect(core.as_uri() + "?mode=ro&immutable=1", uri=True)) as private,
+    ):
+        for table, key in (
+            ("teams", "id"),
+            ("matches", "match_id"),
+            ("apif_fixture_index", "provider_fixture_id"),
+        ):
+            query = f"SELECT * FROM {table} ORDER BY {key}"
+            left, right = frozen.execute(query), private.execute(query)
+            if left.description != right.description or any(
+                original != copy for original, copy in zip_longest(left, right)
+            ):
+                raise ValueError(f"T170 人员归属核心库与冻结技术库不符：{table}")
+
+
+def _runtime(database, end, base, snapshot, aliases, captured_at, *, people_database):
     from zucai.predict.goal_pricing.t170_transfers import TransferHistory, transfer_capture_scope
 
     transfers = TransferHistory.read(
-        database, end, manifest_sha256=snapshot.manifest_sha256, aliases_path=aliases
+        people_database, end, manifest_sha256=snapshot.manifest_sha256, aliases_path=aliases
     )
     corpus = load_corpus(database, with_absences=True)
     zones = read_league_zones()
@@ -552,9 +584,14 @@ def _runtime(database, end, base, snapshot, aliases, captured_at):
     try:
         with Session(engine) as session:
             schedule = MotivationSchedule(corpus._fixtures, zones, read_schedule_rounds(session))
-            allowed = transfer_capture_scope(session, captured_at, json.loads(aliases.read_bytes()))
     finally:
         engine.dispose()
+    people_engine = _read_session(people_database)
+    try:
+        with Session(people_engine) as session:
+            allowed = transfer_capture_scope(session, captured_at, json.loads(aliases.read_bytes()))
+    finally:
+        people_engine.dispose()
     placeholders = {
         row[f"{side}_id"]
         for row in corpus._fixtures.values()
@@ -646,15 +683,9 @@ def run(
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="t170-replay-", dir=out.parent) as staging:
         staging = Path(staging)
-        working = staging / "input/feeds.db"
-        working.parent.mkdir()
-        if (database.parent / INJURIES_AUDIT).exists():
-            destination = working.parent / INJURIES_AUDIT
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(database.parent / INJURIES_AUDIT, destination)
-        captures = database.parent / CAPTURE_FOLDER
-        if captures.is_dir():
-            shutil.copytree(captures, working.parent / CAPTURE_FOLDER)
+        working = staging / "people/feeds.db"
+        restore_feeds(archive, working)
+        _verify_people_core(database, working)
         snapshot = restore_people_snapshot(
             working,
             archive,
@@ -662,7 +693,6 @@ def run(
             shard_cache=shard_cache,
             expected_feed_sha256=source["data_manifest_sha256"],
             replay_aliases=aliases,
-            source_database=database,
         )
         approved = working.parent / APPROVAL_SNAPSHOT
         if _digest(approved) != snapshot.approval_sha256 or (
@@ -676,7 +706,9 @@ def run(
             approval_source.update(origin="explicit_replay_snapshot", file=aliases.name)
         stage = staging / "out"
         stage.mkdir()
-        replay = _runtime(working, end, base, snapshot, approved, archive_cutoff)
+        replay = _runtime(
+            database, end, base, snapshot, approved, archive_cutoff, people_database=working
+        )
         frozen = dict(
             source,
             people_manifest_sha256=snapshot.manifest_sha256,

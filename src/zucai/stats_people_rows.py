@@ -250,22 +250,9 @@ class PeopleCaptureCutoffError(ValueError):
     """A shard contains a capture at or after the frozen prediction cutoff."""
 
 
-def restore_people_rows(
-    database,
-    archive=None,
-    *,
-    release,
-    shard_cache=None,
-    captured_before=None,
-    source_database=None,
-):
-    """Install a verified snapshot atomically, optionally from a separate frozen source."""
+def restore_people_rows(database, archive=None, *, release, shard_cache=None, captured_before=None):
+    """Install a verified snapshot atomically, optionally enforcing the capture cutoff."""
     database = Path(database).absolute()
-    source_path = database
-    if source_database is not None:
-        if database.exists() or database.is_symlink():
-            raise ValueError("人员技术档案的独立恢复目标必须是新路径")
-        source_path = Path(source_database).absolute()
     block = read_people_manifest(database.parent)
     if archive is not None:
         from zucai.cloud_feeds import archive_info
@@ -277,7 +264,7 @@ def restore_people_rows(
     result = dict.fromkeys(PEOPLE_TABLES, 0)
     if block is None:
         return result
-    if not source_path.is_file():
+    if not database.is_file():
         raise ValueError("人员技术档案需要已有数据库")
     cutoff = instant(captured_before) if captured_before is not None else None
     from zucai.db import get_engine
@@ -286,7 +273,7 @@ def restore_people_rows(
         working = Path(temp)
         stage = working / "people.db"
         with (
-            closing(sqlite3.connect(source_path.as_uri() + "?mode=ro", uri=True)) as source,
+            closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as source,
             closing(sqlite3.connect(stage)) as copy,
         ):
             source.backup(copy)
@@ -328,6 +315,6 @@ def restore_people_rows(
                     shard["content_sha256"],
                 ):
                     raise ValueError("人员技术档案恢复快照行数或哈希不符")
-        if source_database is not None or any(result.values()):
+        if any(result.values()):
             stage.replace(database)
     return result
