@@ -4,6 +4,7 @@ import json
 import re
 from collections import defaultdict
 from functools import cache
+from types import SimpleNamespace
 
 from sqlalchemy import select
 
@@ -129,9 +130,12 @@ def direct_context(session, match, *, teams=None):
     }
 
 
-def validate_direct_context(session, fixture_id, context):
+def validate_direct_context(session, fixture_id, context, *, verified_batch=False):
     match = session.get(Match, f"apif:{fixture_id}")
-    if match is None or direct_context(session, match) != context:
+    expected = direct_context(session, match) if match is not None else None
+    if expected and verified_batch:
+        expected["fixture"]["status"]["short"] = context["fixture"]["status"]["short"]
+    if expected is None or expected != context:
         raise ValueError("直连 fixture 缺少一致的已完赛身份、联赛季或主客编号")
     return match
 
@@ -158,12 +162,13 @@ def _check_row(row, fixture, match, team_ids, sides):
     ):
         raise ValueError("直连技术数据缺少一致的供应商身份")
     pos = int(row["side"] == "away")
+    period = row["period_basis"]
     if (
         row["team_id"] != team_ids[pos]
         or row["provider_team_id"] != sides[pos]
-        or row["period_basis"] != "unknown"
-        or row["eligible_90"]
-        or row["extra_time_included"]
+        or period not in ("90", "incl_extra_time", "unknown")
+        or row["eligible_90"] != (period == "90")
+        or row["extra_time_included"] != (period == "incl_extra_time")
     ):
         raise ValueError("直连技术数据的主客身份或统计时段未核实")
 
@@ -186,6 +191,8 @@ def validate_direct_row(session, row, *, match=None, teams=None):
 class DirectArchiveIdentity:
     """Validate direct attachments during checked export and restore."""
 
+    _MATCH_FIELDS = ("source", "league", "home_team_id", "away_team_id", "kickoff_utc", "status")
+
     def __init__(self, database):
         self.database = database
         self.teams = _ProviderTeams(
@@ -193,37 +200,55 @@ class DirectArchiveIdentity:
             for team_id, name, aliases in database.execute("SELECT id,name,aliases FROM teams")
         )
         self.matches = {}
+        self.indexes = {}
+        self.periods = {}
+
+    def _match(self, match_id):
+        if match_id not in self.matches:
+            values = self.database.execute(
+                f"SELECT {','.join(self._MATCH_FIELDS)} FROM matches WHERE match_id=?",
+                (match_id,),
+            ).fetchone()
+            self.matches[match_id] = (
+                SimpleNamespace(
+                    match_id=match_id, **dict(zip(self._MATCH_FIELDS, values, strict=True))
+                )
+                if values is not None
+                else None
+            )
+        return self.matches[match_id]
+
+    def context(self, fixture_id):
+        match = self._match(f"apif:{fixture_id}")
+        return direct_context(None, match, teams=self.teams) if match is not None else None
 
     def validate(self, row):
         match_id = row["match_id"]
-        if match_id not in self.matches:
-            self.matches[match_id] = self.database.execute(
-                "SELECT source,league,home_team_id,away_team_id,kickoff_utc "
-                "FROM matches WHERE match_id=?",
-                (match_id,),
-            ).fetchone()
-        match = self.matches[match_id]
-        if match is None or match[0] != "apif":
-            raise ValueError("直连技术数据分片缺少接口来源比赛")
-        _source, league, home, away, kickoff = match
-        sides = self.teams.sides(home, away, league)
+        match = self._match(match_id)
+        if match is None or match.source != "apif" or match.status != "finished":
+            raise ValueError("直连技术数据分片缺少接口来源的已完赛比赛")
+        team_ids = match.home_team_id, match.away_team_id
+        sides = self.teams.sides(*team_ids, match.league)
         _check_row(
             row,
             _DIRECT_FIXTURE.fullmatch(match_id),
             match_id,
-            (home, away),
+            team_ids,
             sides,
         )
-        key = "index:" + row["provider_fixture_id"]
-        if key not in self.matches:
-            self.matches[key] = self.database.execute(
+        key = row["provider_fixture_id"]
+        if key not in self.indexes:
+            self.indexes[key] = self.database.execute(
                 "SELECT league,season,home_provider_id,away_provider_id,kickoff_utc "
                 "FROM apif_fixture_index WHERE provider_fixture_id=?",
-                (row["provider_fixture_id"],),
+                (key,),
             ).fetchone()
-        index = self.matches[key]
+        index = self.indexes[key]
         if index is not None and (
-            index[:4] != (league, direct_row_season(row), *sides)
-            or abs(instant(index[4]) - instant(kickoff)).total_seconds() > 10800
+            index[:4] != (match.league, direct_row_season(row), *sides)
+            or abs(instant(index[4]) - instant(match.kickoff_utc)).total_seconds() > 10800
         ):
             raise ValueError("直连技术数据与后续 fixture 索引身份冲突")
+        period = row["period_basis"]
+        if self.periods.setdefault((match_id, row["raw_sha256"]), period) != period:
+            raise ValueError("同一场直连技术数据原件的统计时段矛盾")

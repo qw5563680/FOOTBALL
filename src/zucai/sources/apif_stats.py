@@ -113,22 +113,27 @@ def fixture_identity(fixture):
         raise ValueError("fixture 身份字段不完整") from exc
 
 
-def _common(identity, side, endpoint):
-    status = identity["status"]
+def period_for_status(status):
     period = (
-        "90" if status == "FT" else "incl_extra_time" if status in {"AET", "PEN"} else "unknown"
+        "90" if status == "FT" else "incl_extra_time" if status in ("AET", "PEN") else "unknown"
     )
+    return dict(
+        period_basis=period,
+        extra_time_included=period == "incl_extra_time",
+        eligible_90=period == "90",
+    )
+
+
+def _common(identity, side, endpoint):
     return dict(
         provider="apif",
         provider_fixture_id=identity["provider_fixture_id"],
         endpoint=endpoint,
         provider_team_id=identity[f"{side}_provider_id"],
         side=side,
-        period_basis=period,
-        extra_time_included=period == "incl_extra_time",
-        eligible_90=period == "90",
         parser_version=PARSER_VERSION,
         missing_reason=None,
+        **period_for_status(identity["status"]),
     )
 
 

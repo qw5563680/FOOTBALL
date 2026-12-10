@@ -11,12 +11,14 @@ from zucai.stats_scope import DETAILS
 from zucai.stats_storage import load_raw, read_audit
 
 
-def read_batch(path, fixture_ids, location):
+def read_batch(path, fixture_ids, location, *, direct_fixture_ids=()):
     raw, provenance = load_raw(
         path, endpoint="fixtures", parameters=batch_parameters(fixture_ids), location=location
     )
     try:
-        members, problems, unexpected = unpack_batch(raw, fixture_ids)
+        members, problems, unexpected = unpack_batch(
+            raw, fixture_ids, direct_fixture_ids=direct_fixture_ids
+        )
     except (ValueError, TypeError) as exc:
         raise LocalValidationError("批量回答外层结构或请求范围无效") from exc
     if unexpected:
@@ -40,15 +42,22 @@ def _single_substitution_details(events):
     return numbered
 
 
-def endpoint_view(member, fixture_id, endpoint, context, provenance):
+def batch_fixture_context(member, fixture_id, context):
+    """Bind a verified batch member to the indexed or retained fixture identity."""
     identity = fixture_identity(member)
     expected = fixture_identity(context)
-    if context.get("direct"):
-        # The original direct technical path deliberately retains unknown period.
-        # A finished batch member verifies eligibility to run, not the stored period.
-        identity["status"] = expected["status"]
+    direct = context.get("direct")
+    if direct and isinstance(identity["status"], str) and identity["status"]:
+        expected["status"] = identity["status"]
     if identity != expected or identity["provider_fixture_id"] != fixture_id:
         raise LocalValidationError("批量回答的比赛编号、状态、开球或主客联赛季与已存记录不符")
+    if direct:
+        return dict(context, fixture=dict(context["fixture"], status={"short": identity["status"]}))
+    return context
+
+
+def endpoint_view(member, fixture_id, endpoint, context, provenance):
+    context = batch_fixture_context(member, fixture_id, context)
     outcome, payload, _ = split_block(member, fixture_id, endpoint)
     metadata = dict(
         provenance, raw_location=f"{provenance['raw_location']}?fixture={fixture_id}/{endpoint}"
@@ -66,7 +75,7 @@ def endpoint_view(member, fixture_id, endpoint, context, provenance):
         raise LocalValidationError(f"批量回答的 {endpoint} 区块结构无效")
     if endpoint == "events" and outcome == "ok":
         payload["response"] = _single_substitution_details(payload["response"])
-    return json.dumps(payload).encode(), metadata, outcome
+    return json.dumps(payload).encode(), metadata, outcome, context
 
 
 def saved_endpoint_observations(audit, now):

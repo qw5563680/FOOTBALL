@@ -43,6 +43,7 @@ from zucai.stats_finished_fixtures import (
 from zucai.stats_identity import reconcile_fd_aliases
 from zucai.stats_people_queue import collect_people
 from zucai.stats_people_rows import PEOPLE_MANIFEST, publish_people_rows, restore_people_rows
+from zucai.stats_period_queue import standalone_period_fixtures, unknown_direct_periods
 from zucai.stats_probe import parse_response
 from zucai.stats_release import ReleaseHttpError, publish_raw
 from zucai.stats_rows import publish_rows, restore_rows
@@ -389,6 +390,8 @@ def collect_batch(
         stopped = None
         restored_scoped_snapshot = {}
         saved_observations = {}
+        period_relabel = None
+        period_rechecks = set()
         complete_xg = set()
         injuries = []
         prior_ingested = 0
@@ -418,6 +421,7 @@ def collect_batch(
         def needs_xg(item):
             return (
                 daily
+                and not item.get("period_recheck")
                 and item["endpoint"] == "statistics"
                 and item["league"] in xg_leagues
                 and item["season"] >= 2024
@@ -426,6 +430,7 @@ def collect_batch(
         def previously_collected(item):
             return (
                 item["phase"] == "history"
+                and not item.get("period_recheck")
                 and already_observed(item, saved_observations)
                 and (not needs_xg(item) or item["fixture_id"] in complete_xg)
             )
@@ -442,6 +447,12 @@ def collect_batch(
                 record(cursor, item, "pending", now, reason="XG_MISSING")
             if previously_collected(item):
                 return False
+            if (
+                item.get("period_recheck")
+                and old.get("outcome") == "ok"
+                and not old.get("unit", {}).get("period_recheck")
+            ):
+                record(cursor, item, "pending", now, reason="原单项回答缺少结束方式")
             if item["key"] not in cursor["records"]:
                 record(cursor, item, "pending", now)
             if not due(item, cursor, now, daily=daily, review_errors=tail):
@@ -549,7 +560,7 @@ def collect_batch(
                         raw = path.read_bytes()
                         raw_location = location(path)
                     else:
-                        raw, provenance, block = bundled
+                        raw, provenance, block, context = bundled
                         metadata = {
                             "status_code": 200,
                             "fetched_at_utc": provenance["captured_utc"],
@@ -625,6 +636,7 @@ def collect_batch(
                                 fixture=context,
                                 endpoint=endpoint,
                                 daily=daily,
+                                verified_batch=True,
                             )
                         if result.get("rejected"):
                             parsed.update(
@@ -835,7 +847,14 @@ def collect_batch(
             rejected_response = False
             try:
                 path = source.fetch_finished_fixtures(ids, confirmed_charge=fixture_batch_charge)
-                members, problems, provenance = read_batch(path, ids, location(path))
+                members, problems, provenance = read_batch(
+                    path,
+                    ids,
+                    location(path),
+                    direct_fixture_ids={
+                        fixture_id for fixture_id, pairs in groups if pairs[0][1].get("direct")
+                    },
+                )
                 rejected_response = True
             except TailPaused as exc:
                 stopped = report["tail_stop"] = str(exc)
@@ -997,16 +1016,28 @@ def collect_batch(
                 item["season"],
             )
 
+        def tail_groups(items):
+            if not period_rechecks:
+                yield from groupby(items, key=season_group)
+                return
+            groups = {"current": [], "period_recheck": [], "history": []}
+            for item, context in items:
+                if context and item["fixture_id"] in period_rechecks:
+                    groups["period_recheck"].append((dict(item, period_recheck=True), context))
+                else:
+                    groups[season_group((item, context))].append((item, context))
+            yield from ((region, pairs) for region, pairs in groups.items() if pairs)
+
         def collect_tail_queue(items):
             people_done = False
-            for region, group in groupby(items, key=season_group):
-                if region == "history":
+            for region, group in tail_groups(items):
+                if region == "history" and include_people:
                     if not collect_tail_people():
                         return
                     people_done = True
                 # The tail queue already excludes the fixtures assigned to daily collection.
                 # Recheck its current-season items once, using only requests sent in this run.
-                attempted_keys = set() if region == "current" else None
+                attempted_keys = set() if region == "current" and include_people else None
                 units = list(group)
                 if fixture_batch_charge is not None:
                     collect_finished(units, attempted_keys=attempted_keys)
@@ -1024,7 +1055,7 @@ def collect_batch(
                     )
                 ):
                     return
-            if not people_done:
+            if include_people and not people_done:
                 collect_tail_people()
 
         def collect_injuries(items):
@@ -1067,6 +1098,7 @@ def collect_batch(
             nonlocal destination, stage, current_archive
             nonlocal checkpoint_number, checkpoint_started, need_admission
             nonlocal saved_requests, saved_fixtures, saved_people_requests, saved_batches
+            nonlocal period_relabel
             started_at = monotonic()
             report["requests"] = source.request_count
             if fixture_batch_charge is not None:
@@ -1099,6 +1131,7 @@ def collect_batch(
             from zucai.stats_availability import annotate_coverage
 
             annotate_coverage(summary, staged)
+            summary["direct_unknown_period"] = unknown_direct_periods(staged)
             stage = "archive_validation"
             audit.flush()
             save_cursor(cursor_path, cursor)
@@ -1115,12 +1148,14 @@ def collect_batch(
             requests = source.request_count - saved_requests
             people_total = report.get("people", {}).get("requests", 0)
             people_requests = people_total - saved_people_requests
+            relabeled = period_relabel is not None and bool(period_relabel.changes)
             match_or_fd = (
                 requests > people_requests
                 or report["downloaded_files"]
                 or report.get("reused_files", 0)
                 or report["context_updates"]
                 or identity_changed
+                or relabeled
             )
             needs_release = requests or match_or_fd or restored_scoped_snapshot or previous is None
             if needs_release:
@@ -1145,6 +1180,7 @@ def collect_batch(
                         previous=previous,
                         raw_archives=raw_archives if match_or_fd else (),
                         shard_cache=shard_cache,
+                        **({"period_relabel": period_relabel} if relabeled else {}),
                     )
                 if people_requests:
                     publish_people_rows(
@@ -1235,6 +1271,7 @@ def collect_batch(
                     checkpoint_started = source.now()
                     need_admission = True
                     destination = None
+                    period_relabel = None
                     restored_scoped_snapshot.clear()
             report["coverage"] = summary
             stage = "collection"
@@ -1278,6 +1315,18 @@ def collect_batch(
                     shard_cache=shard_cache,
                     scoped_snapshot=restored_scoped_snapshot,
                 )
+            if tail:
+                from zucai.stats_period_relabel import relabel_periods
+
+                frozen = original.get("technical_data", {})
+                period_relabel = relabel_periods(
+                    staged, raw_archives=frozen.get("raw_archives", ()), release=release
+                )
+                if period_relabel.changes or period_relabel.audit:
+                    report["period_relabel"] = period_relabel.summary
+                    write_audit(audit_path, period_relabel.audit)
+                if fixture_batch_charge is not None:
+                    period_rechecks = standalone_period_fixtures(staged)
             if fixture_batch_charge is not None:
                 saved_observations = saved_endpoint_observations(audit_path, now)
             if xg_leagues:
@@ -1288,6 +1337,7 @@ def collect_batch(
                     item = entry["unit"]
                     if (
                         entry["outcome"] == "ok"
+                        and not item.get("period_recheck")
                         and item["endpoint"] == "statistics"
                         and item["league"] in xg_leagues
                         and item["league_id"] in selection["leagues"]
@@ -1340,7 +1390,7 @@ def collect_batch(
                 daily=daily,
                 fixture_ordered=daily,
             )
-            if include_people:
+            if tail and (include_people or period_rechecks):
                 # Release the queue reader before restoring the staged SQLite sidecars.
                 collect_tail_queue(list(fixture_queue))
             elif fixture_batch_charge is not None:

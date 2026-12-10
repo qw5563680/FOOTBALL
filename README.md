@@ -122,6 +122,9 @@ T157 第一段离线回放用 `PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_T
 判定只看至少一侧有真实赛前名单的比赛。加 `--reference` 可另算使用事后名单的参考表，其结果偏乐观。
 
 T164 完整版用 `python -m zucai.predict.goal_pricing.t164_replay --help` 查看固定归档的离线回放参数。
+
+T180 在已恢复技术行的数据库副本上重标统计时段可运行 `zucai stats relabel-periods --db <副本> --raw-archives <已下载的原件包目录>`。
+
 T175 离线定名提案使用 `python -m zucai.identity_sfc_notice --archive <归档目录> --data-commit <数据分支完整提交号> --out <输出目录>`，输出中文清单和证据 JSON，逐队批准后由范围合并生效。
 赛季选参锁定两个候选及最终选中的版本后再算留出和新一块。输出包含逐场比较、输入证据、参数哈希以及数据覆盖。
 球队模型读取赛果、技术统计和人员证据，竞彩赔率单放在比较文件里。
