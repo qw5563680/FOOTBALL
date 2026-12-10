@@ -51,11 +51,10 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
     assert doc["schema_version"] == 4 and doc["params_sha256"] == config.sha256
     assert doc["version_parameters"] == params
     row = next(row for row in batch["predictions"] if row["match_id"] == KNOWN)
-    assert row["status"] == "predicted" and row["t164_inputs"].keys() == {
-        "form",
-        "motivation",
-        "personnel",
-    }
+    fields = {"form", "motivation", "personnel"}
+    if version == "t164-v1":
+        fields.update(("absence", "coach", "neutral_venue"))
+    assert row["status"] == "predicted" and row["t164_inputs"].keys() == fields
     assert row["model_version"] == version
     for values in next(
         row for row in doc["absence_variant"]["predictions"] if row["match_id"] == KNOWN

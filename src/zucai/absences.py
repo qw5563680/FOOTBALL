@@ -443,7 +443,13 @@ def batch_match_ids(batch):
 
 
 def make_apif_document(
-    batch, run_id, matches, *, generated_utc, default_reason="rows_restore_failed"
+    batch,
+    run_id,
+    matches,
+    *,
+    generated_utc,
+    default_reason="rows_restore_failed",
+    allow_at_cutoff=None,
 ):
     """Freeze the API page. Only the formal worker can attest to using this input."""
     output = {}
@@ -475,6 +481,7 @@ def make_apif_document(
         },
         batch,
         run_id,
+        allow_at_cutoff=allow_at_cutoff,
     )
 
 
@@ -522,7 +529,7 @@ def record_formal_usage(document, batch):
     }
 
 
-def _valid_apif_match(match_id, match, document):
+def _valid_apif_match(match_id, match, document, *, allow_at_cutoff=False):
     if (
         not _record_keys(match, APIF_MATCH)
         or match["match_id"] != match_id
@@ -536,9 +543,13 @@ def _valid_apif_match(match_id, match, document):
         not _record_keys(page, PAGE_FIELDS)
         or not _sha(page["raw_sha256"])
         or not _label(page["raw_location"])
-        or _instant(page["collected_utc"]) >= _instant(document["as_of_utc"])
     ):
         return False
+    if page is not None:
+        captured = _instant(page["collected_utc"])
+        cutoff = _instant(document["as_of_utc"])
+        if captured > cutoff or (captured == cutoff and not allow_at_cutoff):
+            return False
     for side in SIDES:
         value = match[side]
         if (
@@ -612,7 +623,12 @@ def _valid_formal_usage(matches, batch):
     return all(formal_used_roster(formal, rows.get(key), roster) for key, roster in used.items())
 
 
-def validate_apif_document(document, batch, run_id):
+def validate_apif_document(document, batch, run_id, *, allow_at_cutoff=None):
+    if allow_at_cutoff is None:
+        allow_at_cutoff = (
+            batch.get("formal_model") == "goal-pricing"
+            and batch.get("formal_model_version") == "t164-v1"
+        )
     try:
         valid = (
             _record_keys(document, APIF_FIELDS)
@@ -624,7 +640,10 @@ def validate_apif_document(document, batch, run_id):
             and _instant(document["generated_utc"]) >= _instant(document["as_of_utc"])
             and isinstance(document["matches"], dict)
             and ("predictions" not in batch or document["matches"].keys() == batch_match_ids(batch))
-            and all(_valid_apif_match(k, v, document) for k, v in document["matches"].items())
+            and all(
+                _valid_apif_match(k, v, document, allow_at_cutoff=allow_at_cutoff)
+                for k, v in document["matches"].items()
+            )
             and _valid_formal_usage(document["matches"], batch)
         )
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):

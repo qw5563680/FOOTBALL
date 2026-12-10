@@ -66,7 +66,9 @@ _FULL_PLAYER_FIELDS = {
     "penalties_scored": ("penalty", "scored"),
 }
 FULL_PLAYER_FEATURES = tuple(_FULL_PLAYER_FIELDS)
+_AVERAGES = ("rating",)
 _INDICATORS = ("substitute", "captain")
+_UNSCALED = frozenset((*_AVERAGES, *_INDICATORS))
 _INDICATOR_COLUMNS = tuple(FULL_PLAYER_FEATURES.index(name) for name in _INDICATORS)
 PLAYER_BLANK_METRICS = tuple(
     name for name in FULL_PLAYER_FEATURES if name not in {"rating", "goals_prevented", *_INDICATORS}
@@ -89,6 +91,7 @@ _POSITION = {
 }
 _ZERO = (0.0, 0.0)
 _DAY = pd.Timedelta(days=1)
+_NANOSECOND = pd.Timedelta(nanoseconds=1)
 
 
 @lru_cache(maxsize=65536)
@@ -140,7 +143,10 @@ def _scaled_metrics(stats, rating, position, minutes, *, full_metrics):
                 raw = int(raw) if type(raw) is bool else None
             if full_metrics and raw is None:
                 blanks |= _BLANK_BITS.get(feature, 0)
-        values.append(_number(raw, negative=(feature == "goals_prevented")) * 90 / minutes)
+        value = _number(raw, negative=(feature == "goals_prevented"))
+        if not full_metrics or feature not in _UNSCALED:
+            value = value * 90 / minutes
+        values.append(value)
     return tuple(values), blanks
 
 
@@ -171,6 +177,7 @@ class _Record:
     version: int
     pregame: bool
     appearance: _Appearance | None
+    lineup_position: str | None = None
 
 
 def _decode(row, *, full_metrics=False):
@@ -217,6 +224,7 @@ def _decode(row, *, full_metrics=False):
         row.version,
         row.captured_before_kickoff,
         appearance,
+        _POSITION.get(row.position) if full_metrics and row.role == "start" else None,
     )
 
 
@@ -321,10 +329,11 @@ def _team_vector(players, *, full_metrics=False):
     if len(players) < 11:
         return None
     per90 = np.asarray([player.per90 for player in players])
-    totals = np.nansum(per90 * np.asarray([player.minutes / 90 for player in players])[:, None], 0)
+    minutes = np.asarray([player.minutes / 90 for player in players])
+    totals = np.nansum(per90 * minutes[:, None], 0)
     if full_metrics:
-        # Recover exact counts from the minute-weighted indicators. A missing
-        # flag leaves the team's count unknown.
+        # The fit uses the sum of minute-weighted player contributions.
+        # Flags instead count players in either role once per appearance.
         flags = per90[:, _INDICATOR_COLUMNS]
         totals[list(_INDICATOR_COLUMNS)] = np.where(
             np.isfinite(flags).all(axis=0), np.count_nonzero(flags > 0, axis=0), np.nan
@@ -480,9 +489,23 @@ def _lineup_evidence(players, captured, sha256, location):
 class _Lineup:
     players: tuple
     evidence: dict
+    positions: tuple = ()
 
 
-def _complete_lineup(rows):
+def _lineup_positions(rows, players, captured):
+    chosen = {}
+    for row in rows:
+        if row.role != "start" or row.player not in players or row.captured > captured:
+            continue
+        old = chosen.get(row.player)
+        if old is None or (row.captured, row.version) > (old.captured, old.version):
+            chosen[row.player] = row
+    return tuple(
+        (player, row.lineup_position) for player, row in chosen.items() if row.lineup_position
+    )
+
+
+def _complete_lineup(rows, *, with_positions=False):
     if not rows:
         return None
     newest = max(row.captured for row in rows)
@@ -494,11 +517,13 @@ def _complete_lineup(rows):
     if len(players) != 11 or len(selected) != len(players):
         return None
     return _Lineup(
-        players, _lineup_evidence(players, newest, selected[0].sha256, selected[0].location)
+        players,
+        _lineup_evidence(players, newest, selected[0].sha256, selected[0].location),
+        _lineup_positions(selected, players, newest) if with_positions else (),
     )
 
 
-def _archived_lineup(rows, captures, cutoff, *, pregame):
+def _archived_lineup(rows, captures, cutoff, *, pregame, with_positions=False):
     if not rows:
         return None
     visible = [
@@ -509,7 +534,7 @@ def _archived_lineup(rows, captures, cutoff, *, pregame):
     newest_row = max(row.captured for row in rows)
     newest = max((capture.captured for capture in visible), default=None)
     if newest is None or newest < newest_row:
-        return _complete_lineup(rows)
+        return _complete_lineup(rows, with_positions=with_positions)
     latest = {capture for capture in visible if capture.captured == newest}
     if len(latest) != 1:
         return None
@@ -527,11 +552,14 @@ def _archived_lineup(rows, captures, cutoff, *, pregame):
         # The audit alone cannot prove a newer capture was marked pregame.
         # An unchanged roster may still use the earlier verified observation.
         verified = [item for item in visible if item.captured <= newest_row]
-        earlier = _archived_lineup(rows, verified, cutoff, pregame=True)
+        earlier = _archived_lineup(
+            rows, verified, cutoff, pregame=True, with_positions=with_positions
+        )
         return earlier if earlier and earlier.players == capture.starters else None
     return _Lineup(
         capture.starters,
         _lineup_evidence(capture.starters, newest, capture.sha256, capture.location),
+        _lineup_positions(rows, capture.starters, newest) if with_positions else (),
     )
 
 
@@ -623,7 +651,7 @@ class PlayerHistory:
         finally:
             engine.dispose()
 
-    def truncated(self, cutoff):
+    def truncated(self, cutoff, *, inclusive_absences=False):
         """Independently remove future observations for replay cutoff audits."""
         at = utc(cutoff)
         records = {
@@ -654,7 +682,9 @@ class PlayerHistory:
             records,
             self._fixtures,
             links,
-            self._absences.truncated(at, actual_only=True),
+            self._absences.truncated(
+                at + _NANOSECOND if inclusive_absences else at, actual_only=True
+            ),
             captures,
             full_metrics=self.full_metrics,
         )
@@ -724,7 +754,9 @@ class PlayerHistory:
     def _lineup(self, members, side, cutoff, *, pregame=False):
         rows = self._available(members, side, cutoff, pregame=pregame)
         captures = self._lineup_captures.get((rows[0].fixture, side), ()) if rows else ()
-        return _archived_lineup(rows, captures, cutoff, pregame=pregame)
+        return _archived_lineup(
+            rows, captures, cutoff, pregame=pregame, with_positions=self.full_metrics
+        )
 
     def fit(self, as_of, month_rows, earned_targets, *, ridge=1.0):
         """Fit attack and prevention weights against actual and earned goals at UTC month start."""
@@ -792,6 +824,7 @@ class _TeamMatch:
     kickoff: pd.Timestamp
     minutes: dict | None
     starters: tuple
+    starter_positions: tuple = ()
 
 
 def _totals(feature_names=PLAYER_FEATURES):
@@ -848,12 +881,25 @@ def _for_output(cell):
 
 
 class _Squads:
-    def __init__(self, scores, teams, cutoff, half_life_days, lineup_matches):
+    def __init__(
+        self,
+        scores,
+        teams,
+        cutoff,
+        half_life_days,
+        lineup_matches,
+        *,
+        rosters=None,
+        player_positions=None,
+    ):
         self.scores = scores
         self.teams = teams
         self.cutoff = cutoff
         self.half_life_days = half_life_days
         self.lineup_matches = lineup_matches
+        self.rosters = rosters
+        self.player_positions = player_positions
+        self._priors = {}
         self._typical = {}
         self._shares = {}
 
@@ -866,17 +912,60 @@ class _Squads:
         recent = [row for row in self.teams.get(team, ()) if row.starters][-self.lineup_matches :]
         values, weights = [], []
         for row in recent:
-            if (scores := self.lineup_strength(row.starters)) is not None:
-                values.append(scores)
+            strength, _ = self.lineup_strength(team, row.starters, positions=row.starter_positions)
+            if strength is not None:
+                values.append(strength)
                 weights.append(self._decay(row.kickoff))
         value = tuple(np.average(values, axis=0, weights=weights)) if values else None
         self._typical[team] = value, len(values)
         return self._typical[team]
 
-    def lineup_strength(self, players):
-        if not self.scores or any(player not in self.scores for player in players):
-            return None
-        return tuple(sum(self.scores[player][axis] for player in players) for axis in range(2))
+    def _club_priors(self, team, *, extra_players=()):
+        members = self.rosters.get(team, set())
+        added = tuple(
+            sorted(
+                player
+                for player in extra_players
+                if player not in members and player in self.scores
+            )
+        )
+        key = (team, added)
+        if key not in self._priors:
+            groups = defaultdict(list)
+            for player in sorted(members.union(added)):
+                if (score := self.scores.get(player)) is not None:
+                    groups[None].append(score)
+                    if (position := self.player_positions.get(player)) is not None:
+                        groups[position].append(score)
+            self._priors[key] = {
+                position: tuple(np.mean(values, axis=0)) for position, values in groups.items()
+            }
+        return self._priors[key]
+
+    def _imputed_strength(self, player, priors, *, position=None):
+        position = position or self.player_positions.get(player)
+        if position is not None and position in priors:
+            return priors[position], "position_mean"
+        if None in priors:
+            return priors[None], "team_mean"
+        return None, "strength_unavailable"
+
+    def lineup_strength(self, team, players, *, positions=()):
+        strengths = [self.scores.get(player) for player in players]
+        missing = [index for index, score in enumerate(strengths) if score is None]
+        imputed = 0
+        if missing and self.rosters is not None:
+            priors = self._club_priors(team, extra_players=players)
+            known_positions = dict(positions)
+            for index in missing:
+                player = players[index]
+                strengths[index], _ = self._imputed_strength(
+                    player, priors, position=known_positions.get(player)
+                )
+                imputed += strengths[index] is not None
+        if imputed != len(missing):
+            return None, imputed
+        return tuple(sum(score[axis] for score in strengths) for axis in range(2)), imputed
 
     def minutes_share(self, team):
         if team in self._shares:
@@ -901,14 +990,23 @@ class _Squads:
         details = []
         for player in missing:
             share, strength = minutes.get(player), self.scores.get(player)
+            basis = "measured"
+            if self.rosters is not None:
+                if share is None:
+                    share, strength, basis = 0.0, _ZERO, "no_observed_minutes_share"
+                elif strength is None:
+                    strength, basis = self._imputed_strength(player, self._club_priors(team))
             effect = (
                 tuple(share * value for value in strength)
                 if (share is not None and strength is not None)
                 else (None, None)
             )
-            details.append(
-                dict(player_id=player, minutes_share=share, attack=effect[0], defense=effect[1])
+            detail = dict(
+                player_id=player, minutes_share=share, attack=effect[0], defense=effect[1]
             )
+            if self.rosters is not None:
+                detail["strength_basis"] = basis
+            details.append(detail)
         total = tuple(
             sum((row[key] for row in details), 0.0)
             if all(row[key] is not None for row in details)
@@ -935,6 +1033,7 @@ class PlayerFold:
             return self._state[2]
         totals = partial(_totals, self.history.feature_names)
         players, positions, teams = defaultdict(totals), defaultdict(totals), defaultdict(list)
+        rosters = defaultdict(set) if self.history.full_metrics else None
         for row in self.history._known(rows, at, players_only=False):
             kickoff = utc(row["kickoff_utc"])
             decay = 2 ** (-(at - kickoff) / _DAY / half_life_days)
@@ -952,12 +1051,16 @@ class PlayerFold:
                     else tuple(player.player for player in appearances if player.starter)
                 )
                 if appearances or len(starters) == 11:
+                    team = row[f"{side}_id"]
                     minutes = {player.player: player.minutes for player in appearances}
-                    teams[row[f"{side}_id"]].append(
+                    if rosters is not None:
+                        rosters[team].update(minutes, starters)
+                    teams[team].append(
                         _TeamMatch(
                             kickoff,
                             minutes if len(minutes) >= 11 else None,
                             starters if len(starters) == 11 else (),
+                            lineup.positions if lineup else (),
                         ),
                     )
         scores = (
@@ -967,7 +1070,24 @@ class PlayerFold:
         )
         for matches in teams.values():
             matches.sort(key=lambda row: row.kickoff)
-        squads = _Squads(scores, teams, at, half_life_days, lineup_matches)
+        player_positions = (
+            {
+                player: stats.positions.most_common(1)[0][0]
+                for player, stats in players.items()
+                if stats.positions
+            }
+            if rosters is not None
+            else None
+        )
+        squads = _Squads(
+            scores,
+            teams,
+            at,
+            half_life_days,
+            lineup_matches,
+            rosters=rosters,
+            player_positions=player_positions,
+        )
         self._state = key, rows, squads
         return squads
 
@@ -981,6 +1101,7 @@ class PlayerFold:
         shrinkage_minutes=450,
         lineup_matches=10,
         score_as_of=None,
+        absence_roster=None,
     ):
         """Use fixed as-of skills while separately checking target XI and injury evidence."""
         kickoff = utc(target["kickoff_utc"])
@@ -1002,13 +1123,24 @@ class PlayerFold:
         )
         members = self.history._members(target, at)
         fixture = dict(target, member_ids=members, kickoff_utc=kickoff)
-        absent, absence_evidence = self.history._absences.players(fixture, at)
+        # FULL considers a page captured at the batch clock, and the absence
+        # history still caps that lookup strictly before actual kickoff.
+        absence_at = at + _NANOSECOND if self.history.full_metrics else at
+        absent, absence_evidence = self.history._absences.players(fixture, absence_at)
         result = {}
         for side, missing in zip(SIDES, absent, strict=True):
             team = fixture[f"{side}_id"]
+            side_evidence = absence_evidence[f"{side}_absence"]
+            if self.history.full_metrics and absence_roster is not None and side in absence_roster:
+                missing = absence_roster[side]
+                side_evidence = fixture.get(f"{side}_absence") or side_evidence
             lineup = self.history._lineup(members, side, at, pregame=True)
             typical, count = squads.typical(team) if lineup else (None, 0)
-            current = squads.lineup_strength(lineup.players) if lineup else None
+            current, imputed = (
+                squads.lineup_strength(team, lineup.players, positions=lineup.positions)
+                if lineup
+                else (None, None)
+            )
             delta = (
                 tuple(a - b for a, b in zip(current, typical, strict=True))
                 if current is not None and typical is not None
@@ -1023,6 +1155,22 @@ class PlayerFold:
                 absence_attack=loss[0],
                 absence_defense=loss[1],
                 absence_players=details,
-                absence_evidence=_for_output(absence_evidence[f"{side}_absence"]),
+                absence_evidence=_for_output(side_evidence),
             )
+            if self.history.full_metrics:
+                result[side].update(
+                    lineup_players_n=len(lineup.players) if lineup else None,
+                    lineup_imputed_players_n=imputed,
+                    absence_players_n=len(missing) if missing is not None else None,
+                    absence_unseen_players_n=sum(
+                        row["strength_basis"] == "no_observed_minutes_share" for row in details
+                    )
+                    if details is not None
+                    else None,
+                    absence_imputed_players_n=sum(
+                        row["strength_basis"] in {"position_mean", "team_mean"} for row in details
+                    )
+                    if details is not None
+                    else None,
+                )
         return result

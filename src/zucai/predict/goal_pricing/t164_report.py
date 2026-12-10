@@ -9,6 +9,9 @@ from zucai.predict.goal_pricing.evaluation import BOOTSTRAP, BUCKETS, actual_buc
 from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE
 from zucai.predict.goal_pricing.t157_replay import MARKET_NAMES, _comparison, _measure
 from zucai.predict.goal_pricing.t164_selection import FRESH_START, HOLDOUT_START, VARIANTS
+from zucai.predict.goal_pricing.t182_report_data import RosterCoverage
+from zucai.predict.goal_pricing.t182_report_data import data_prerequisites as data_prerequisites
+from zucai.predict.goal_pricing.t182_report_data import summarize_selection as summarize_selection
 
 COMPARATORS = ("t148-v1", "t157-b", "t164-base", "blind", "market")
 MIN_FRESH = 300
@@ -110,6 +113,16 @@ def _block(rows, selected, *, intervals=True):
     )
 
 
+def _roster_coverage(rows, primary):
+    counts = RosterCoverage()
+    for row in rows:
+        prediction = row["predictions"].get(primary, {})
+        roster = prediction.get("t164_inputs", {}).get("personnel", {})
+        for side in roster.values():
+            counts.add(side or {})
+    return counts.summary()
+
+
 def summarize(predictions, references, *, primary):
     if primary not in VARIANTS:
         raise ValueError("T164 主候选无效")
@@ -135,7 +148,7 @@ def summarize(predictions, references, *, primary):
             groups["level_change"].append(item)
         groups["technical_leagues" if row["league"] in technical else "other_leagues"].append(item)
         leagues[row["league"]].append(item)
-    return dict(
+    report = dict(
         selected=primary,
         bootstrap=dict(BOOTSTRAP),
         blocks={
@@ -147,6 +160,9 @@ def summarize(predictions, references, *, primary):
             name: _block(rows, primary, intervals=False) for name, rows in sorted(leagues.items())
         },
     )
+    if coverage := _roster_coverage(model_rows.values(), primary):
+        report["roster_coverage"] = coverage
+    return report
 
 
 def _number(value):
@@ -167,6 +183,84 @@ def _paired_rows(section, left, lines):
                 f"| {_number(pair['right']['log_loss'])} | {_number(pair['difference'])} "
                 f"| {limits} |"
             )
+
+
+def _cell(value):
+    return str(value).replace("|", r"\|").replace("\r", " ").replace("\n", " ")
+
+
+def _requirements(manifest):
+    lines = [
+        "## 最终回放使用的数据",
+        "",
+        f"数据分支提交 `{manifest['data_commit']}`。",
+        "",
+        "| 前提 | 核对结果 | 证据 |",
+        "| --- | --- | --- |",
+    ]
+    for item in manifest["data_prerequisites"].values():
+        cells = " | ".join(_cell(item[key]) for key in ("label", "status", "evidence"))
+        lines.append(f"| {cells} |")
+    lines.append("")
+    return lines
+
+
+def _selection_data(selection, manifest):
+    edges = manifest.get("selection_edges", ())
+    lines = [
+        "",
+        "## 各项数据在选参窗口的表现",
+        "",
+        f"选参窗口共 {selection['n']:,} 场。覆盖是该项在截点前有有效输入的比例。",
+        "每列依次为「用」「不用」「用减不用」的同场 Log Loss 和配对场数，差为负表示用了更准。",
+        "训练使用事后补到的伤停名单，学出的分量可能偏乐观。"
+        "另列训练只用开赛前名单的对照。目标比赛只使用截点内的赛前名单。",
+        "回放按周冻结截点，周截点之后到开球之前取得的名单不会进入该周预测。",
+        "",
+        "| 功能 | 覆盖 | 胜平负 | 比分 | 半全场 | 总进球 | 结论 |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for item in selection["features"].values():
+        fields = [_cell(item["label"]), f"{item['covered']:,} 场（{item['share']:.1%}）"]
+        for pool in ("had", "crs", "hafu", "ttg"):
+            pair = item["pools"][pool]
+            line = " / ".join(_number(pair[key]) for key in ("use", "without", "difference"))
+            fields.append(f"{line}（{pair['n']:,} 场）")
+        status = item["conclusion"]
+        if item["reason"]:
+            status += f"（{_cell(item['reason'])}）"
+        lines.append("| " + " | ".join([*fields, status]) + " |")
+    if edges:
+        lines.append("")
+        for item in edges:
+            lines.append(f"- `{item['parameter']}` 选中 {item['value']}，顶到候选边界。")
+    return [*lines, ""]
+
+
+def _competition_coverage(audit):
+    lines = [
+        "",
+        "## 赛事归类",
+        "",
+        f"直连且没有轮次资料的比赛共 {audit['direct_missing_rounds']:,} 场。",
+        "",
+        "| 库内赛事名 | 归类 | 场数 |",
+        "| --- | --- | ---: |",
+    ]
+    for row in audit["competitions"]:
+        lines.append(f"| {_cell(row['league'])} | {_cell(row['kind'])} | {row['matches']:,} |")
+    for row in audit["unclassified"]:
+        lines.append(f"| {_cell(row['league'])} | 未归类 | {row['matches']:,} |")
+    return [*lines, ""]
+
+
+def _roster_lines(coverage, scope):
+    lines = ["", f"## 球员实力填补（{scope}）", "", "分母为该窗口内已知名单的球员人次。", ""]
+    for scope, label in (("absence", "缺阵球员"), ("lineup", "首发球员")):
+        row = coverage[scope]
+        share = "待核" if row["share"] is None else f"{row['share']:.1%}"
+        lines.append(f"- {label}填补 {row['imputed']:,} / {row['players']:,} 人次（{share}）。")
+    return [*lines, ""]
 
 
 def render(summary, manifest):
@@ -200,6 +294,16 @@ def render(summary, manifest):
         "95% 区间以 UTC 周整块重抽样 2,000 次，种子 3301。",
         "",
     ]
+    if manifest.get("data_prerequisites"):
+        lines[4:4] = _requirements(manifest)
+    if selection := summary.get("selection_data"):
+        lines.extend(_selection_data(selection, manifest))
+        if coverage := selection.get("roster_coverage"):
+            lines.extend(_roster_lines(coverage, "选参"))
+    if audit := manifest.get("competition_coverage"):
+        lines.extend(_competition_coverage(audit))
+    if coverage := summary.get("roster_coverage"):
+        lines.extend(_roster_lines(coverage, "留出及全新"))
     for pool in MARKET_NAMES:
         pair = comparable[pool]["t148-v1"]
         difference = _number(pair["difference"])

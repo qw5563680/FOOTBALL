@@ -24,6 +24,7 @@ import pandas as pd
 from sqlalchemy.orm import Session
 from threadpoolctl import threadpool_limits
 
+from zucai.league_registry import REGISTRY_PATH
 from zucai.predict.base import utc
 from zucai.predict.derive import crs
 from zucai.predict.experiments.evaluate import fold_cutoff
@@ -39,10 +40,13 @@ from zucai.predict.goal_pricing.league_standings import ZONES_PATH, read_league_
 from zucai.predict.goal_pricing.model import (
     FULL_METRIC_PROFILE,
     LEGACY_METRIC_PROFILE,
+    AbsenceFitError,
     Parameters,
     fit_pair,
     prepare,
 )
+from zucai.predict.goal_pricing.neutral_venues import CONFIG as NEUTRAL_VENUES_PATH
+from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
 from zucai.predict.goal_pricing.replay import AUDIT_SIZE, _digest, _folds, _json, _read_session
 from zucai.predict.goal_pricing.selection import TOLERANCE, select_parameters
 from zucai.predict.goal_pricing.t157_model import CandidateFold as T157Fold
@@ -53,15 +57,28 @@ from zucai.predict.goal_pricing.t157_replay import (
     _ordered_targets,
     _target_future_use,
 )
-from zucai.predict.goal_pricing.t164_report import render, summarize
+from zucai.predict.goal_pricing.t164_report import (
+    data_prerequisites,
+    render,
+    summarize,
+    summarize_selection,
+)
 from zucai.predict.goal_pricing.t164_selection import (
     AXES,
     FRESH_START,
+    FULL_BASE_COORDINATES,
     HOLDOUT_START,
     SELECTION_START,
     assert_window,
     choose_candidate,
+    selection_edges,
     tune_trials,
+)
+from zucai.predict.goal_pricing.t182_selection_audit import (
+    Arm,
+    comparison_plan,
+    measure_arms,
+    paired_rows,
 )
 from zucai.stats_audit import audit_files
 
@@ -157,7 +174,11 @@ def freeze_then_replay(replay, directory, end, *, publish_version=None):
     if not matches:
         raise ValueError("T164 选参窗口无可用赛果")
     folds = _folds(matches)
-    parameters, base_trials = select_parameters(lambda subset: replay.score_base(folds, subset))
+    full = replay.metric_profile == FULL_METRIC_PROFILE
+    base_options = {"coordinates": FULL_BASE_COORDINATES} if full else {}
+    parameters, base_trials = select_parameters(
+        lambda subset: replay.score_base(folds, subset), **base_options
+    )
     selected, losses, rounds = tune_trials(
         replay.trial_type, lambda subset: replay.score_candidates(folds, parameters, subset)
     )
@@ -180,11 +201,9 @@ def freeze_then_replay(replay, directory, end, *, publish_version=None):
         candidate_losses={name: losses[trial] for name, trial in selected.items()},
         primary=primary,
     )
-    profile = (
-        {"metric_profile": replay.metric_profile}
-        if replay.metric_profile == FULL_METRIC_PROFILE
-        else {}
-    )
+    profile = {"metric_profile": replay.metric_profile} if full else {}
+    if full:
+        choice["selection_edges"] = selection_edges(parameters)
     choice.update(profile)
     path = directory / "selection.json"
     _save(path, choice)
@@ -245,17 +264,37 @@ def _presence(inputs):
     return lineup, technical
 
 
-def _actual_roster_future_use(predictions, targets, cutoff):
+def _full_target_future_use(targets, cutoff):
+    return sum(
+        any(
+            utc(seen) > cutoff or utc(seen) >= utc(target["kickoff_utc"])
+            for side in ("home", "away")
+            for field in ("captured_utc", "available_utc")
+            if (seen := (target.get(f"{side}_absence") or {}).get(field)) is not None
+        )
+        for target in targets
+    )
+
+
+def _actual_roster_future_use(predictions, targets, cutoff, *, full=False):
     violations = set()
     for candidate in predictions:
         for prediction, target in zip(candidate, targets, strict=True):
-            limit = min(utc(cutoff), utc(target["kickoff_utc"]))
+            at, kickoff = utc(cutoff), utc(target["kickoff_utc"])
+            limit = min(at, kickoff)
             for side, roster in _inputs(prediction)["personnel"].items():
                 for source in ("lineup_evidence", "absence_evidence"):
                     evidence = roster.get(source) or {}
-                    if any(
-                        (stamp := evidence.get(field)) is not None and utc(stamp) >= limit
+                    clocks = (
+                        utc(evidence[field])
                         for field in ("captured_utc", "available_utc")
+                        if evidence.get(field) is not None
+                    )
+                    if any(
+                        (clock > at or clock >= kickoff)
+                        if full and source == "absence_evidence"
+                        else clock >= limit
+                        for clock in clocks
                     ):
                         violations.add((target["match_id"], side, source))
     return len(violations)
@@ -290,15 +329,33 @@ def _player_trial(trial, first_observation, cutoff):
 
 class Replay:
     def __init__(
-        self, corpus, database, schedule, zones, t157_trial, *, metric_profile=LEGACY_METRIC_PROFILE
+        self,
+        corpus,
+        database,
+        schedule,
+        zones,
+        t157_trial,
+        *,
+        metric_profile=LEGACY_METRIC_PROFILE,
+        legacy_schedule=None,
+        neutral_venues=None,
     ):
         from zucai.predict.goal_pricing.t164_model import Trial
 
         self.trial_type = Trial
         self.corpus, self.database = corpus, database
         self.schedule, self.zones = schedule, zones
+        self.legacy_schedule = schedule if legacy_schedule is None else legacy_schedule
         self.t157_trial = t157_trial
         self.metric_profile = metric_profile
+        self._target_future_use = (
+            _full_target_future_use if metric_profile == FULL_METRIC_PROFILE else _target_future_use
+        )
+        self.neutral_venues = (
+            NeutralVenues.read()
+            if neutral_venues is None and metric_profile == FULL_METRIC_PROFILE
+            else neutral_venues
+        )
         self.legacy = AbsenceReplay(corpus)
         self.component_cache = {}
         self.feature_cache = {}
@@ -366,6 +423,7 @@ class Replay:
         cache=None,
         players=None,
         excluded_team_features=(),
+        **options,
     ):
         from zucai.predict.goal_pricing.t164_context import prepare_fold
 
@@ -374,6 +432,8 @@ class Replay:
             features = self.feature_cache
             if sum(map(len, features.values())) >= MAX_FEATURE_CACHE_ENTRIES:
                 features.clear()
+        if self.metric_profile == FULL_METRIC_PROFILE:
+            options.setdefault("neutral_venues", self.neutral_venues)
         return prepare_fold(
             self.corpus if corpus is None else corpus,
             cutoff,
@@ -385,6 +445,7 @@ class Replay:
             component_cache=self.component_cache if cache is None else cache,
             excluded_team_features=excluded_team_features,
             metric_profile=self.metric_profile,
+            **options,
         )
 
     def _weeks(self, method, folds, *args):
@@ -414,17 +475,26 @@ class Replay:
     def _base_week(self, week, params):
         cutoff, batch = week
         if self.metric_profile == FULL_METRIC_PROFILE:
-            rows = self.corpus.view(
-                cutoff, extended_technical=True, metric_profile=self.metric_profile
+            from zucai.predict.goal_pricing.t164_context import full_history, full_targets
+
+            rows = full_history(self.corpus, cutoff, neutral_venues=self.neutral_venues)
+            targets = full_targets(
+                self.corpus, cutoff, batch, history=rows, neutral_venues=self.neutral_venues
             )
-            targets = _ordered_targets(self.corpus, cutoff, batch, rows)
+            if [row["match_id"] for row in targets] != [row["match_id"] for row in batch]:
+                raise ValueError("T164 目标比赛无法按唯一编号逐场配对")
             inputs = prepare(rows, cutoff, earned=self._technical_history().earned_at(cutoff))
         else:
             _, targets, inputs = self._old_fold(cutoff, batch)
         realized = _known_picks(batch)
         scores = []
         for configuration in params:
-            _, model = fit_pair(inputs, cutoff, configuration)
+            try:
+                _, model = fit_pair(inputs, cutoff, configuration)
+            except AbsenceFitError as exc:
+                if self.metric_profile != FULL_METRIC_PROFILE:
+                    raise
+                model = exc.baseline
             scores.append(
                 _score((crs(model.predict_score_matrix(target)) for target in targets), realized)
             )
@@ -471,8 +541,42 @@ class Replay:
         measured.update({trial: fsum(scores[trial]) / n for trial in unseen})
         return [measured[trial] for trial in equivalent]
 
+    def _selection_data_week(self, week, plan, selected):
+        cutoff, batch = week
+
+        def prepare_arm(arm):
+            return self._new_fold(
+                cutoff,
+                arm.parameters,
+                neutral_venues=self.neutral_venues if arm.use_neutral_venues else NeutralVenues(),
+                captured_training_only=arm.captured_training_only,
+                disabled_features=arm.disabled,
+            )
+
+        return paired_rows(
+            batch,
+            plan,
+            lambda arms: measure_arms(prepare_arm, batch, arms, self.neutral_venues),
+            selected,
+        )
+
+    def selection_data(self, parameters, selected, base_trials):
+        chosen = Arm(parameters, selected)
+        neutral_empty = not (self.neutral_venues.editions or self.neutral_venues.fixtures)
+        plan = comparison_plan(parameters, selected, base_trials, neutral_empty=neutral_empty)
+        matches = self.fixtures(SELECTION_START, HOLDOUT_START)
+        assert_window(matches, SELECTION_START, HOLDOUT_START)
+        return summarize_selection(
+            row
+            for week in self._weeks("_selection_data_week", _folds(matches), plan, chosen)
+            for row in week
+        )
+
     def _verify_fold(self, cutoff, batch, params, variants, observed, sample, audit):
-        cropped = self.corpus.truncated(cutoff)
+        visibility = (
+            {"inclusive_absences": True} if self.metric_profile == FULL_METRIC_PROFILE else {}
+        )
+        cropped = self.corpus.truncated(cutoff, **visibility)
         known_schedule = self.schedule.truncated(cutoff)
         changed = _changed_truth(self.corpus, cutoff)
         subset = [batch[i] for i in sample]
@@ -482,16 +586,16 @@ class Replay:
             corpus=cropped,
             schedule=known_schedule,
             cache={},
-            players=self._player_history().truncated(cutoff),
+            players=self._player_history().truncated(cutoff, **visibility),
         )
         regenerated_targets = cut.targets(subset)
         jobs = self._new_fold(cutoff, params, corpus=changed, cache={})
         outcome_changed = [dict(row, **dict.fromkeys(ACTUAL_FIELDS, 7)) for row in subset]
         changed_targets = jobs.targets(outcome_changed)
         audit["used_after_cutoff"] += future_rows_used(cut.history, cutoff)
-        audit["used_after_cutoff"] += _target_future_use(regenerated_targets, cutoff)
+        audit["used_after_cutoff"] += self._target_future_use(regenerated_targets, cutoff)
         audit["used_after_cutoff"] += future_rows_used(jobs.history, cutoff)
-        audit["used_after_cutoff"] += _target_future_use(changed_targets, cutoff)
+        audit["used_after_cutoff"] += self._target_future_use(changed_targets, cutoff)
         for name, trial in variants.items():
             regenerated = cut.fold.predict(trial, regenerated_targets)
             outputs = jobs.fold.predict(trial, changed_targets)
@@ -519,7 +623,12 @@ class Replay:
         rows, targets, prepared = self._old_fold(cutoff, batch)
         _, old = fit_pair(prepared, cutoff, BASELINE)
         t157 = T157Fold(
-            rows, old, cutoff, self.schedule, self.zones, feature_cache=self.legacy_feature_cache
+            rows,
+            old,
+            cutoff,
+            self.legacy_schedule,
+            self.zones,
+            feature_cache=self.legacy_feature_cache,
         )
         predictions = {
             "t148-v1": [old.predict(t) for t in targets],
@@ -576,8 +685,13 @@ class Replay:
             truncation_mismatches=[],
             outcome_mismatches=[],
             used_after_cutoff=future_rows_used(context.history, cutoff)
-            + _target_future_use(targets, cutoff)
-            + _actual_roster_future_use((predictions[name] for name in variants), targets, cutoff),
+            + self._target_future_use(targets, cutoff)
+            + _actual_roster_future_use(
+                (predictions[name] for name in variants),
+                targets,
+                cutoff,
+                full=self.metric_profile == FULL_METRIC_PROFILE,
+            ),
             team_ablation_identical_before_first_monthly_training=same_team_inputs,
         )
         if checked:
@@ -665,7 +779,7 @@ class Replay:
         return audit
 
 
-def _snapshot(database, archive, t157_selection, reconstruction):
+def _snapshot(database, archive, t157_selection, reconstruction, *, full=False, readiness=None):
     wal = database.with_name(database.name + "-wal")
     if wal.exists() and wal.stat().st_size:
         raise ValueError("T164 须使用完整的静态 SQLite 副本")
@@ -676,6 +790,10 @@ def _snapshot(database, archive, t157_selection, reconstruction):
     }
     for path in (BASELINE_FILE, ZONES_PATH):
         files[path.relative_to(SOURCE_ROOT).as_posix()] = _digest(path)
+    if full:
+        for path in (NEUTRAL_VENUES_PATH, REGISTRY_PATH):
+            files[path.relative_to(SOURCE_ROOT).as_posix()] = _digest(path)
+    options = {"data_readiness_sha256": _digest(readiness)} if readiness is not None else {}
     return dict(
         data_manifest_sha256=_digest(archive / "feed_manifest.json"),
         coverage_sha256=_digest(archive / "state/stats_coverage.json"),
@@ -701,6 +819,7 @@ def _snapshot(database, archive, t157_selection, reconstruction):
         packages={
             name: package_version(name) for name in ("numpy", "scipy", "pandas", "SQLAlchemy")
         },
+        **options,
     )
 
 
@@ -716,6 +835,19 @@ def _verify_reconstruction(source, reconstruction, data_commit):
         )
     ):
         raise ValueError("T164 固定数据、恢复库或回执的提交号及哈希不一致")
+
+
+def _read_confirmations(path, data_commit):
+    if path is None:
+        return None
+    document = json.loads(path.read_bytes())
+    if (
+        not isinstance(document, dict)
+        or document.keys() != {"data_commit", "confirmations"}
+        or document["data_commit"] != data_commit
+    ):
+        raise ValueError("T182 数据前提核对回执与固定数据提交不一致")
+    return document["confirmations"]
 
 
 def _background(database, archive, manifest):
@@ -816,6 +948,7 @@ def run(
     as_of=None,
     workers=1,
     checkpoint=None,
+    readiness=None,
 ):
     """Use one frozen static database and publish into a new directory atomically."""
     from zucai.predict.goal_pricing.t178_coefficients import render_coefficients
@@ -837,7 +970,13 @@ def run(
         raise ValueError("T164 需要数据的完整 Git 提交号及已知版本")
     if workers < 1:
         raise ValueError("并行周折数需大于零")
-    source = _snapshot(database, archive, t157_selection, reconstruction)
+    full = version != "t164-pre"
+    if readiness is not None and not full:
+        raise ValueError("数据前提回执只用于完整版回放")
+    readiness = Path(readiness).resolve(strict=True) if readiness is not None else None
+    snapshot_options = {"full": True, "readiness": readiness} if full else {}
+    snapshot_args = database, archive, t157_selection, reconstruction
+    source = _snapshot(*snapshot_args, **snapshot_options)
     _verify_reconstruction(source, reconstruction, data_commit)
     if source["t157_selection_sha256"] != T157_SELECTION_SHA:
         raise ValueError("T157 配对配置与已批准的原选参 SHA 不符")
@@ -855,11 +994,44 @@ def run(
     engine = _read_session(database)
     try:
         with Session(engine) as session:
-            schedule = MotivationSchedule(corpus._fixtures, zones, read_schedule_rounds(session))
+            rounds = read_schedule_rounds(session)
     finally:
         engine.dispose()
-    metric_profile = LEGACY_METRIC_PROFILE if version == "t164-pre" else FULL_METRIC_PROFILE
-    worker = Replay(corpus, database, schedule, zones, t157, metric_profile=metric_profile)
+    legacy_schedule = MotivationSchedule(corpus._fixtures, zones, rounds)
+    schedule = (
+        MotivationSchedule(corpus._fixtures, zones, rounds, full_profile=True)
+        if full
+        else (legacy_schedule)
+    )
+    metric_profile = FULL_METRIC_PROFILE if full else LEGACY_METRIC_PROFILE
+    worker = Replay(
+        corpus,
+        database,
+        schedule,
+        zones,
+        t157,
+        metric_profile=metric_profile,
+        legacy_schedule=legacy_schedule,
+    )
+    full_receipt = {}
+    if full:
+        neutral = worker.neutral_venues
+        coverage = json.loads((archive / "state/stats_coverage.json").read_bytes())
+        confirmations = _read_confirmations(readiness, data_commit)
+        full_receipt["data_prerequisites"] = data_prerequisites(
+            coverage,
+            manifest["collection"],
+            confirmations=confirmations,
+            neutral_empty=not (neutral.editions or neutral.fixtures),
+        )
+        full_receipt["competition_coverage"] = schedule.competition_coverage(
+            corpus._fixtures,
+            direct_matches=(
+                key
+                for key, row in corpus._fixtures.items()
+                if row["source"] == "apif" and key.startswith("apif:")
+            ),
+        )
     resume = (
         Checkpoint(
             Path(checkpoint),
@@ -873,18 +1045,20 @@ def run(
         stage = Path(temporary) / "run"
         stage.mkdir()
         version_file = stage / f"goal_pricing_{version}.json"
+        data_comparisons = None
 
         def publish(choice, digest):
+            nonlocal data_comparisons
             selected = choice["candidates"][choice["primary"]]
+            parameters = Parameters(**choice["parameters"])
+            trial = worker.trial_type(**selected)
             document = dict(
                 schema_version=1,
                 algorithm_family="goal-pricing",
                 model_version=version,
                 selected_configuration=selected,
                 parameters=choice["parameters"],
-                weights=worker.version_weights(
-                    Parameters(**choice["parameters"]), worker.trial_type(**selected)
-                ),
+                weights=worker.version_weights(parameters, trial),
                 data_commit=data_commit,
                 source_pr=source_pr,
                 selection_sha256=digest,
@@ -892,6 +1066,8 @@ def run(
             if "metric_profile" in choice:
                 document["metric_profile"] = choice["metric_profile"]
             write_version_parameters(version_file, document)
+            if full:
+                data_comparisons = worker.selection_data(parameters, trial, choice["base_trials"])
 
         with threadpool_limits(limits=1):
             # Fork the frozen read-only corpus once and share its unchanged pages.
@@ -912,6 +1088,9 @@ def run(
         summary = summarize(
             stage / "predictions.jsonl", stage / "references.jsonl", primary=choice["primary"]
         )
+        if full:
+            summary["selection_data"] = data_comparisons
+            full_receipt["selection_edges"] = choice["selection_edges"]
         _save(stage / "summary.json", summary)
         receipt = dict(
             **source,
@@ -931,6 +1110,7 @@ def run(
             workers=workers,
             audit=audit,
             artifacts_sha256={path.name: _digest(path) for path in sorted(stage.iterdir())},
+            **full_receipt,
         )
         if "metric_profile" in choice:
             receipt["metric_profile"] = choice["metric_profile"]
@@ -945,7 +1125,7 @@ def run(
             encoding="utf-8",
             newline="\n",
         )
-        if _snapshot(database, archive, t157_selection, reconstruction) != source:
+        if _snapshot(*snapshot_args, **snapshot_options) != source:
             raise ValueError("T164 离线回放期间的固定输入或可执行代码发生变化")
         stage.rename(destination)
     return summary
@@ -964,6 +1144,7 @@ def main(argv=None):
     parser.add_argument("--as-of")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--data-readiness", type=Path, help="完整版的固定数据前提核对回执")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
     run(
@@ -978,6 +1159,7 @@ def main(argv=None):
         as_of=args.as_of,
         workers=args.workers,
         checkpoint=args.checkpoint,
+        readiness=args.data_readiness,
     )
 
 

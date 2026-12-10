@@ -5,7 +5,9 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 import numpy as np
+import pandas as pd
 
+from zucai.absences import LISTED
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.daily import _target_absences
 from zucai.predict.goal_pricing.known_schedule import MotivationSchedule
@@ -16,6 +18,89 @@ from zucai.predict.goal_pricing.model import (
     AbsenceFitError,
     fit_pair,
 )
+from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
+
+_SIDES = ("home", "away")
+_INCLUSIVE = pd.Timedelta(nanoseconds=1)
+
+
+def full_history(corpus, cutoff, *, neutral_venues, captured_training_only=False):
+    """Use the existing training roster view, gated by actual receipt availability."""
+    cutoff = utc(cutoff)
+    rows = corpus.view(cutoff, extended_technical=True, metric_profile=FULL_METRIC_PROFILE)
+    for row in rows:
+        for side in _SIDES:
+            key = f"{side}_absence"
+            cell = row.get(key) or {}
+            captured = cell.get("captured_utc")
+            source = cell.get("source")
+            if source in {"captured", "backfilled"} and (
+                pd.isna(captured)
+                or utc(captured) >= cutoff
+                or (captured_training_only and source == "backfilled")
+            ):
+                row[key] = dict(listed=False, missing_n=None, reason="roster_not_visible")
+        if not any((row.get(f"{side}_absence") or {}).get("listed") for side in _SIDES):
+            if "absence_roster_rows" in row:
+                row["absence_roster_rows"] = 0
+    return [neutral_venues.apply(row) for row in rows]
+
+
+def _full_frozen_absences(target, frozen, cutoff):
+    page = frozen.get("page") or {}
+    seen = page.get("collected_utc")
+    if pd.isna(seen):
+        return target
+    captured = utc(seen)
+    if captured > cutoff or captured >= target["kickoff_utc"]:
+        return target
+    roster = {}
+    target = dict(target)
+    for side in _SIDES:
+        row = frozen.get(side) or {}
+        listed = row.get("status") == LISTED
+        target[f"{side}_absence"] = dict(
+            listed=listed,
+            missing_n=row.get("missing_n") if listed else None,
+            source="captured" if listed else None,
+            available_utc=captured if listed else None,
+            captured_utc=seen if listed else None,
+            raw_sha256=page.get("raw_sha256"),
+            raw_location=page.get("raw_location"),
+            reason=None if listed else row.get("reason_code"),
+        )
+        roster[side] = (
+            tuple(
+                sorted(
+                    {
+                        int(player_id)
+                        for record in row.get("records", ())
+                        if record.get("status") == "确定缺阵"
+                        and isinstance(player_id := record.get("player_id"), str)
+                        and player_id.isascii()
+                        and player_id.isdecimal()
+                        and 0 < len(player_id) <= 15
+                        and int(player_id) > 0
+                    }
+                )
+            )
+            if listed
+            else None
+        )
+    target["absence_roster"] = roster
+    return target
+
+
+def full_targets(corpus, cutoff, fixtures, *, history, neutral_venues, frozen_absences=None):
+    cutoff = utc(cutoff)
+    targets = corpus.targets(cutoff, fixtures, history=history, metric_profile=FULL_METRIC_PROFILE)
+    targets = corpus.target_absences(cutoff + _INCLUSIVE, targets, absence_mode="cutoff")
+    if frozen_absences is not None:
+        targets = [
+            _full_frozen_absences(row, frozen_absences.get(row["match_id"], {}), cutoff)
+            for row in targets
+        ]
+    return [neutral_venues.apply(row) for row in targets]
 
 
 class MaskedTechnicalCorpus:
@@ -56,12 +141,13 @@ class MaskedTechnicalCorpus:
 class DailySchedule(MotivationSchedule):
     """Current schedule is frozen evidence; earlier training still uses replay rules."""
 
-    def __init__(self, fixtures, zones, rounds, *, cutoff):
-        super().__init__(fixtures, zones, rounds)
+    def __init__(self, fixtures, zones, rounds, *, cutoff, full_profile=False):
+        super().__init__(fixtures, zones, rounds, full_profile=full_profile)
         self.cutoff = utc(cutoff)
+        self.full_profile = full_profile
 
     def _proof(self, fixture, cutoff):
-        if utc(cutoff) == self.cutoff:
+        if not self.full_profile and utc(cutoff) == self.cutoff:
             return "frozen_daily_schedule"
         return super()._proof(fixture, cutoff)
 
@@ -128,6 +214,7 @@ class PreparedFold:
     receipts: dict
     technical: object
     personnel: object
+    neutral_venues: NeutralVenues | None = None
 
     def coefficients(self, trial):
         earned = self.technical.earned_at(self.cutoff)
@@ -142,6 +229,15 @@ class PreparedFold:
 
     def targets(self, batch, *, frozen_absences=None):
         """Use identities only from callers, enriching them at this one cutoff."""
+        if self.neutral_venues is not None:
+            return full_targets(
+                self.corpus,
+                self.cutoff,
+                batch,
+                history=self.history,
+                neutral_venues=self.neutral_venues,
+                frozen_absences=frozen_absences,
+            )
         targets = self.corpus.targets(self.cutoff, batch, history=self.history)
         targets = self.corpus.target_absences(self.cutoff, targets, absence_mode="cutoff")
         if frozen_absences is not None:
@@ -165,6 +261,9 @@ def prepare_fold(
     component_cache=None,
     excluded_team_features=(),
     metric_profile=LEGACY_METRIC_PROFILE,
+    neutral_venues=None,
+    captured_training_only=False,
+    disabled_features=(),
 ):
     from zucai.predict.goal_pricing.t164_model import CandidateFold
     from zucai.predict.goal_pricing.t164_players import PlayerHistory
@@ -183,8 +282,14 @@ def prepare_fold(
     if feature_cache is not None:
         feature_cache = feature_cache.setdefault(key, {})
     full_metrics = metric_profile == FULL_METRIC_PROFILE
-    profile = {"metric_profile": metric_profile} if full_metrics else {}
-    history = corpus.view(cutoff, extended_technical=True, **profile)
+    if full_metrics:
+        venues = neutral_venues if neutral_venues is not None else NeutralVenues.read()
+        history = full_history(
+            corpus, cutoff, neutral_venues=venues, captured_training_only=captured_training_only
+        )
+    else:
+        venues = None
+        history = corpus.view(cutoff, extended_technical=True)
     technical = TechnicalFormHistory(
         history, corpus, earned_models=cache.setdefault("earned", {}), metric_profile=metric_profile
     )
@@ -210,6 +315,9 @@ def prepare_fold(
         technical=technical,
         personnel=personnel,
         feature_cache=feature_cache,
+        training_parameters=parameters if full_metrics else None,
+        full_profile=full_metrics,
+        disabled_features=disabled_features if full_metrics else (),
     )
     technical_count = int(
         np.isfinite(earned.targets(history, require_technical=True)).any(axis=1).sum()
@@ -225,4 +333,5 @@ def prepare_fold(
         {"monthly_cutoff_utc": cutoff.normalize().replace(day=1).isoformat()},
         technical,
         personnel,
+        venues,
     )

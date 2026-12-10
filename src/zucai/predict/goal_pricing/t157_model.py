@@ -14,8 +14,10 @@ from zucai.predict.goal_pricing.league_standings import LeagueTables
 from zucai.predict.goal_pricing.model import (
     _absence_values,
     _context_values,
+    _known_coach_changes,
     _visible,
     score_matrix,
+    training_weights,
 )
 from zucai.predict.goal_pricing.same_level_form import WINDOWS, FormHistory
 
@@ -134,21 +136,37 @@ def _timed_hashes(rows):
     return times, prefixes
 
 
-def _context_features(row, contexts, stage, reference_only=None):
+def _context_features(row, contexts, stage, reference_only=None, *, full=False, disabled=()):
     values = []
     for side, old in zip(SIDES, _context_values(row), strict=True):
         features = _optional([n if np.isfinite(n) else None for n in old[:2]])
+        if full:
+            state = (row.get(f"{side}_context") or {}).get("coach_state", "unknown")
+            features.append(float(state == "unknown"))
         current = contexts.get(side, {})
         if stage >= 1:
-            upcoming = current["next_match"]
-            features.extend(_optional([upcoming["days"] / 8 if upcoming else None]))
-            features.extend(float(upcoming is not None and upcoming["kind"] == k) for k in _KINDS)
+            if "next_match" in disabled:
+                features.extend([0.0] * 6)
+            else:
+                upcoming = current["next_match"]
+                features.extend(_optional([upcoming["days"] / 8 if upcoming else None]))
+                features.extend(
+                    float(upcoming is not None and upcoming["kind"] == k) for k in _KINDS
+                )
         if stage >= 2:
             standing = current["standings"] or {}
-            features.extend(_optional([standing.get(key) for key in _STANDINGS]))
+            features.extend(
+                [0.0] * (2 * len(_STANDINGS))
+                if "standings" in disabled
+                else _optional([standing.get(key) for key in _STANDINGS])
+            )
         if stage >= 3:
             cup = current["cup_status"]
-            features.extend(_optional([cup[key] for key in ("europe", "domestic_cup")]))
+            features.extend(
+                [0.0] * 4
+                if "cup_status" in disabled
+                else _optional([cup[key] for key in ("europe", "domestic_cup")])
+            )
         values.append(features)
     if reference_only is not None:
         for i, flag in enumerate(reference_only):
@@ -251,7 +269,18 @@ class CandidateFold:
     """A cutoff's candidate feature arrays and the fits trained on them."""
 
     def __init__(
-        self, rows, baseline, cutoff, schedule, zones, *, feature_cache=None, form_history=None
+        self,
+        rows,
+        baseline,
+        cutoff,
+        schedule,
+        zones,
+        *,
+        feature_cache=None,
+        form_history=None,
+        training_parameters=None,
+        full_context=False,
+        disabled_features=(),
     ):
         self.cutoff = utc(cutoff)
         self.rows = sorted(
@@ -264,6 +293,9 @@ class CandidateFold:
         self.zones = zones
         self.form = FormHistory(self.rows) if form_history is None else form_history
         self.feature_cache = feature_cache
+        self.training_parameters = training_parameters
+        self.full_context = full_context
+        self.disabled_features = frozenset(disabled_features)
         self._tables = None
         self._cup_history = None
         self._form_arrays = {}
@@ -359,7 +391,7 @@ class CandidateFold:
 
     def prepare_motivation(self, stage):
         """Build the widest required feature matrix just once for each replay week."""
-        width = 4 + (6 if stage >= 1 else 0)
+        width = 4 + int(self.full_context) + (6 if stage >= 1 else 0)
         width += 2 * len(_STANDINGS) if stage >= 2 else 0
         width += 4 if stage >= 3 else 0
         if self._context_arrays is None or self._context_arrays.shape[1] < width:
@@ -374,7 +406,7 @@ class CandidateFold:
     def _training_motivation(self, row, stage):
         at = row["kickoff_utc"]
         if self.feature_cache is None or not stage:
-            return _context_features(row, self._motivation(row, at, stage), stage)
+            return self._context_features(row, self._motivation(row, at, stage), stage)
         times, prefixes = self._history_hashes
         identity = (
             self.schedule,
@@ -388,14 +420,29 @@ class CandidateFold:
                 tuple(n if np.isfinite(n) else None for n in side[:2])
                 for side in _context_values(row)
             ),
+            *(
+                (row.get(f"{side}_context") or {}).get("coach_state")
+                for side in SIDES
+                if self.full_context
+            ),
         )
         key = ("motivation", stage, row["match_id"])
         prior = self.feature_cache.get(key)
         if prior is not None and identity == prior[0]:
             return prior[1]
-        values = np.asarray(_context_features(row, self._motivation(row, at, stage), stage))
+        values = np.asarray(self._context_features(row, self._motivation(row, at, stage), stage))
         self.feature_cache[key] = (identity, values)
         return values
+
+    def _context_features(self, row, motivation, stage, reference_only=None):
+        return _context_features(
+            row,
+            motivation,
+            stage,
+            reference_only,
+            full=self.full_context,
+            disabled=self.disabled_features,
+        )
 
     def _training_context(self, stage, reference_only):
         width = self.prepare_motivation(stage)
@@ -409,6 +456,14 @@ class CandidateFold:
                 [(self.cutoff - r["kickoff_utc"]).total_seconds() for r in self.rows]
             )
             weights = np.repeat(np.exp2(-times / (730 * 86400)), 2)
+            params = self.training_parameters
+            if params is not None and (
+                params.half_life_days != 730
+                or params.coach_discount != 1.0
+                or params.season_discount != 1.0
+            ):
+                changes = _known_coach_changes(self.rows, self.cutoff)
+                weights = np.repeat(training_weights(self.rows, self.cutoff, params, changes), 2)
             truth = np.asarray([(r["home_goals"], r["away_goals"]) for r in self.rows]).ravel()
             self._base = (*columns, weights, truth)
         return self._base

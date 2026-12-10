@@ -116,13 +116,13 @@ def _past_players(database):
     _store(database, "players", "103", [_team(1, _HOME, 1), _team(3, range(31, 42), 0)], _PAST)
 
 
-def _load(database, *, at=_AT):
+def _load(database, *, at=_AT, full_metrics=False):
     corpus = load_corpus(database)
     known = corpus.view(_MONTH, with_schedule=False)
     forecasts = np.array([[3, 2] for _ in known]).reshape(-1, 2)
     (target,) = corpus.targets(at, [corpus.fixture(_TARGET)])
     history = corpus.view(at, with_schedule=False)
-    player = PlayerHistory.read(database)
+    player = PlayerHistory.read(database, full_metrics=full_metrics)
     return player.fit(at, known, forecasts), target, history
 
 
@@ -258,6 +258,52 @@ def test_official_xi_and_absence_use_transferable_scores_but_team_minutes(injury
     assert database.read_bytes() == snapshot
 
 
+def test_full_player_imputation_preserves_the_rest_of_the_team(injury_database):
+    database = injury_database
+    _write_labels(database)
+    home_players = [_player(pid, pid - 8) for pid in range(10, 20)] + [
+        dict(player=dict(id=20), statistics=[dict(games=dict(minutes=90, position="D"))]),
+        dict(player=dict(id=21), statistics=[dict(games=dict(minutes=45))]),
+    ]
+    home_players[0]["statistics"][0]["games"]["position"] = "D"
+    _store(
+        database,
+        "players",
+        "103",
+        [dict(team=dict(id=1), players=home_players), _team(3, range(31, 42), 0)],
+        _PAST,
+    )
+    _lineup(database, _PAST, fixture="103", away=range(31, 42), away_team=3)
+    _lineup(database, "2024-09-10T10:00:00Z", home=(*range(10, 20), 65), away=range(51, 62))
+
+    model, target, rows = _load(database, full_metrics=True)
+    features = model.features(target, _AT, rows, absence_roster={"home": (20, 21, 66), "away": ()})
+    home, away = features["home"], features["away"]
+    assert home["lineup_official"] and home["lineup_evidence"]["typical_matches"] == 1
+    assert home["lineup_attack_delta"] is not None
+    assert home["lineup_players_n"] == 11 and home["lineup_imputed_players_n"] == 1
+    assert away["lineup_players_n"] == 11 and away["lineup_imputed_players_n"] == 0
+    assert away["lineup_attack_delta"] is None  # No reference roster or strengths for this club.
+
+    scores = model._squads(rows, pd.Timestamp(_AT), 180, 450, 10).scores
+    assert {20, 21, 66}.isdisjoint(scores)
+    assert home["absence_players_n"] == 3
+    assert home["absence_imputed_players_n"] == 2 and home["absence_unseen_players_n"] == 1
+    expected = [scores[10][i] + sum(scores[pid][i] for pid in range(10, 20)) / 20 for i in (0, 1)]
+    assert [home["absence_attack"], home["absence_defense"]] == pytest.approx(expected)
+    observed, unknown_position, unseen = home["absence_players"]
+    assert observed["strength_basis"] == "position_mean" and observed["minutes_share"] == 1
+    assert unknown_position["strength_basis"] == "team_mean"
+    assert unseen["strength_basis"] == "no_observed_minutes_share" and unseen["minutes_share"] == 0
+    assert away["absence_attack"] == 0 and away["absence_players_n"] == 0
+    assert model.features(target, _AT, rows)["home"]["absence_players_n"] is None
+
+    legacy, target, rows = _load(database)
+    old = legacy.features(target, _AT, rows, absence_roster={"home": (20, 66)})["home"]
+    assert old["absence_players"] is None and "absence_unseen_players_n" not in old
+    assert old["lineup_attack_delta"] is None and "lineup_imputed_players_n" not in old
+
+
 def test_later_injury_page_and_unverified_old_archive_do_not_enter_model(injury_database):
     database = injury_database
     _past_players(database)
@@ -275,6 +321,28 @@ def test_later_injury_page_and_unverified_old_archive_do_not_enter_model(injury_
     assert [entry["player_id"] for entry in later["absence_players"]] == [10, 12]
     assert later["absence_evidence"]["captured_utc"] == "2024-09-10T11:01:00+00:00"
     assert later["absence_attack"] == pytest.approx(2 / 22)
+
+
+def test_full_archived_player_roster_uses_the_exact_batch_clock(injury_database):
+    database = injury_database
+    _past_players(database)
+    ingest(database, captured=_AT)
+    ingest(database, captured=KICKOFF)
+    _seal(database)
+    model, target, rows = _load(database, full_metrics=True)
+    legacy, _, _ = _load(database)
+
+    visible = model.features(target, _AT, rows)["home"]
+    assert visible["absence_players_n"] == 2
+    assert legacy.features(target, _AT, rows)["home"]["absence_players"] is None
+    assert (
+        model.features(target, KICKOFF, rows)["home"]["absence_evidence"]
+        == visible["absence_evidence"]
+    )
+    cropped = model.history.truncated(_AT, inclusive_absences=True)
+    known = load_corpus(database).view(_MONTH, with_schedule=False)
+    replay = cropped.fit(_AT, known, np.tile([3, 2], (len(known), 1)))
+    assert replay.features(target, _AT, rows)["home"] == visible
 
 
 def test_lineup_revision_uses_receipt_to_identify_unchanged_starters(injury_database):
