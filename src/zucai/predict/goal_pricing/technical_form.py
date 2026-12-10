@@ -9,6 +9,7 @@ import pandas as pd
 
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.model import (
+    FULL_METRIC_PROFILE,
     LEGACY_METRIC_PROFILE,
     STAT_TIERS,
     earned_feature_names,
@@ -100,6 +101,8 @@ class TechnicalFormHistory(FormHistory):
         self.earned_models = {} if earned_models is None else earned_models
         # In-memory corpora used by callers can omit this optimization hint.
         first = getattr(corpus, "first_team_technical_utc", pd.Timestamp.min)
+        if metric_profile == FULL_METRIC_PROFILE:
+            first = getattr(corpus, "first_full_team_technical_utc", first)
         self._first_team_technical = None if first is None else first.value
         self._rows = {row["match_id"]: row for row in rows}
         self._form_games = {game.match_id: game for game in self._games}
@@ -117,7 +120,16 @@ class TechnicalFormHistory(FormHistory):
         month = self._month(cutoff)
         if month not in self.earned_models:
             rows = (
-                self.corpus.view(month, with_schedule=False, extended_technical=True)
+                self.corpus.view(
+                    month,
+                    with_schedule=False,
+                    extended_technical=True,
+                    **(
+                        {"metric_profile": self.metric_profile}
+                        if self.metric_profile == FULL_METRIC_PROFILE
+                        else {}
+                    ),
+                )
                 if self._has_possible_technical(month.value)
                 else ()
             )
@@ -132,7 +144,14 @@ class TechnicalFormHistory(FormHistory):
     def _build_earned_season(self, league, season, month):
         return _EarnedSeason(
             self._seasons[league, season],
-            lambda match_id: self.corpus.technical_revisions(self._rows[match_id]),
+            lambda match_id: self.corpus.technical_revisions(
+                self._rows[match_id],
+                **(
+                    {"metric_profile": self.metric_profile}
+                    if self.metric_profile == FULL_METRIC_PROFILE
+                    else {}
+                ),
+            ),
             self.earned_at(month),
         )
 

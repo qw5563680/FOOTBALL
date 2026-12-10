@@ -26,6 +26,7 @@ from zucai.predict.goal_pricing.t164_replay import (
     freeze_then_replay,
 )
 from zucai.predict.goal_pricing.t164_selection import FRESH_START, HOLDOUT_START, SELECTION_START
+from zucai.predict.goal_pricing.t178_coefficients import render_coefficients
 
 
 @dataclass(frozen=True)
@@ -136,6 +137,13 @@ def test_real_shared_replay_compares_ablations_and_regenerates_sample(
         row = json.loads(line)
         assert len(row["players"]["attack"]) == player_count
         assert len(row["players"]["defense"]) == player_count
+        if profile == FULL_METRIC_PROFILE:
+            report = render_coefficients(row, metric_profile=profile)
+            assert "有数的比例" in report and "空改成 0" in report
+            assert len(row["players"]["blank_counts"]) == 27
+            assert set(row["team_blank_counts"]) == {"yellow_cards", "red_cards", "offsides"}
+        else:
+            assert "team_blank_counts" not in row and "blank_counts" not in row["players"]
     assert audit["checked"] == len(fixtures) > 0
     assert not audit["truncation_mismatches"] and not audit["outcome_mismatches"]
     assert audit["conditional_schedule_safe"] and audit["used_after_cutoff"] == 0

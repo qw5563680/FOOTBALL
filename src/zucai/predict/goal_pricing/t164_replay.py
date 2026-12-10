@@ -414,7 +414,9 @@ class Replay:
     def _base_week(self, week, params):
         cutoff, batch = week
         if self.metric_profile == FULL_METRIC_PROFILE:
-            rows = self.corpus.view(cutoff, extended_technical=True)
+            rows = self.corpus.view(
+                cutoff, extended_technical=True, metric_profile=self.metric_profile
+            )
             targets = _ordered_targets(self.corpus, cutoff, batch, rows)
             inputs = prepare(rows, cutoff, earned=self._technical_history().earned_at(cutoff))
         else:
@@ -503,11 +505,14 @@ class Replay:
 
     def version_weights(self, parameters, trial):
         context = self._new_fold(HOLDOUT_START, parameters)
-        return dict(
+        weights = dict(
             **context.coefficients(trial),
             reference_cutoff_utc=HOLDOUT_START.isoformat(),
             refit_basis="monthly_cutoff",
         )
+        if self.metric_profile == FULL_METRIC_PROFILE:
+            weights["monthly_cutoff_utc"] = context.receipts["monthly_cutoff_utc"]
+        return weights
 
     def _holdout_week(self, week, parameters, variants, primary):
         cutoff, batch, checked = week
