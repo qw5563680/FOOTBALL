@@ -7,6 +7,7 @@ from zucai.stats_scope import DETAILS
 
 MAX_FIXTURES = 20
 FINISHED = frozenset({"FT", "AET", "PEN"})
+DIRECT_UNKNOWN_PERIOD = frozenset({"ABD", "AWD", "WO", "INT", "SUSP", "CANC"})
 
 
 def batch_parameters(fixture_ids):
@@ -21,7 +22,7 @@ def batch_parameters(fixture_ids):
     return {"ids": "-".join(map(str, ids))}
 
 
-def unpack_batch(raw, fixture_ids):
+def unpack_batch(raw, fixture_ids, *, direct_fixture_ids=()):
     """Return unique requested finished members and reasons for unmatched observations."""
     parameters = batch_parameters(fixture_ids)
     requested = parameters["ids"].split("-")
@@ -41,7 +42,9 @@ def unpack_batch(raw, fixture_ids):
         seen[key] += 1
         status = info.get("status")
         short = status.get("short") if isinstance(status, dict) else None
-        if isinstance(short, str) and short in FINISHED:
+        if isinstance(short, str) and (
+            short in FINISHED or (key in direct_fixture_ids and short in DIRECT_UNKNOWN_PERIOD)
+        ):
             members[key] = row
         else:
             problems[key] = "返回比赛状态不是已完赛"

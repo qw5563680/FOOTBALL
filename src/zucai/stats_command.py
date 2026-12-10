@@ -26,6 +26,9 @@ def add_stats_parser(sub):
     assets = people.add_mutually_exclusive_group()
     assets.add_argument("--repository", help="GitHub owner/repo；默认 GITHUB_REPOSITORY")
     assets.add_argument("--shard-cache", type=Path, help="仅用目录中的已下载附件，不联网")
+    periods = commands.add_parser("relabel-periods", help="从本地原件重标直连比赛的统计时段")
+    periods.add_argument("--db", type=Path, required=True, help="已恢复技术行的隔离数据库副本")
+    periods.add_argument("--raw-archives", type=Path, required=True, help="已下载的原件包目录")
     replay = commands.add_parser("replay-fd", help="按哈希清单离线重放已有 fd CSV，不请求网络")
     replay.add_argument("--db", type=Path, required=True)
     replay.add_argument(
@@ -125,6 +128,22 @@ def run_stats(args):
         result = restore_people_rows(
             args.db, args.archive, release=release, shard_cache=args.shard_cache
         )
+    elif args.stats_command == "relabel-periods":
+        from zucai.stats_archive import read_rows_manifest
+        from zucai.stats_audit import AUDIT_FILE, write_audit
+        from zucai.stats_period_relabel import SavedRawArchives, relabel_periods
+
+        manifest = read_rows_manifest(args.db)
+        if not args.db.is_file() or not manifest or not args.raw_archives.is_dir():
+            raise ValueError("重标需要已恢复技术行的数据库、其持久清单及本地原件包目录")
+        relabel = relabel_periods(
+            args.db,
+            raw_archives=manifest.get("raw_archives", ()),
+            release=SavedRawArchives(args.raw_archives),
+        )
+        if relabel.audit:
+            write_audit(args.db.parent / AUDIT_FILE, relabel.audit)
+        result = relabel.summary
     elif args.stats_command == "migrate":
         if not args.db.is_file():
             raise ValueError("技术数据迁移需要已有数据库")
