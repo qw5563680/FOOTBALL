@@ -648,7 +648,6 @@ def run(
         staging = Path(staging)
         working = staging / "input/feeds.db"
         working.parent.mkdir()
-        shutil.copyfile(database, working)
         if (database.parent / INJURIES_AUDIT).exists():
             destination = working.parent / INJURIES_AUDIT
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -663,6 +662,7 @@ def run(
             shard_cache=shard_cache,
             expected_feed_sha256=source["data_manifest_sha256"],
             replay_aliases=aliases,
+            source_database=database,
         )
         approved = working.parent / APPROVAL_SNAPSHOT
         if _digest(approved) != snapshot.approval_sha256 or (
