@@ -3,8 +3,8 @@
 import json
 import sqlite3
 from collections import Counter, defaultdict
-from dataclasses import dataclass
-from functools import lru_cache
+from dataclasses import dataclass, replace
+from functools import lru_cache, partial
 from math import isfinite
 from pathlib import Path
 
@@ -45,6 +45,38 @@ _PLAYER_FIELDS = {
     "goals_prevented": ("goals", "prevented"),
 }
 PLAYER_FEATURES = tuple(_PLAYER_FIELDS)
+_FULL_PLAYER_FIELDS = {
+    **_PLAYER_FIELDS,
+    "passes": ("passes", "total"),
+    "passes_accurate": ("passes", "accuracy"),
+    "duels": ("duels", "total"),
+    "dribble_attempts": ("dribbles", "attempts"),
+    "dribbled_past": ("dribbles", "past"),
+    "yellow_cards": ("cards", "yellow"),
+    "red_cards": ("cards", "red"),
+    "penalties_won": ("penalty", "won"),
+    "penalties_committed": ("penalty", "commited"),
+    "penalties_missed": ("penalty", "missed"),
+    "penalties_saved": ("penalty", "saved"),
+    "substitute": ("games", "substitute"),
+    "captain": ("games", "captain"),
+    "goals": ("goals", "total"),
+    "assists": ("goals", "assists"),
+    "goals_conceded": ("goals", "conceded"),
+    "penalties_scored": ("penalty", "scored"),
+}
+FULL_PLAYER_FEATURES = tuple(_FULL_PLAYER_FIELDS)
+_INDICATORS = ("substitute", "captain")
+_INDICATOR_COLUMNS = tuple(FULL_PLAYER_FEATURES.index(name) for name in _INDICATORS)
+PLAYER_BLANK_METRICS = tuple(
+    name for name in FULL_PLAYER_FEATURES if name not in {"rating", "goals_prevented", *_INDICATORS}
+)
+_KEEPER_COUNTS = ("saves", "penalties_saved")
+_KEEPER_METRICS = (*_KEEPER_COUNTS, "goals_prevented")
+_BLANK_COLUMNS = tuple(FULL_PLAYER_FEATURES.index(name) for name in PLAYER_BLANK_METRICS)
+_KEEPER_BLANK_COLUMNS = tuple(PLAYER_BLANK_METRICS.index(name) for name in _KEEPER_COUNTS)
+_BLANK_BITS = {name: 1 << index for index, name in enumerate(PLAYER_BLANK_METRICS)}
+_BLANK_BIT_VALUES = np.asarray(list(_BLANK_BITS.values()), dtype=np.int64)
 _POSITION = {
     "G": "G",
     "GK": "G",
@@ -91,19 +123,29 @@ def _number(raw, *, negative=False):
     return value if isfinite(value) and (negative or value >= 0) else np.nan
 
 
-def _per90(stats, rating, position, minutes):
+def _scaled_metrics(stats, rating, position, minutes, *, full_metrics):
     values = []
-    for feature, keys in _PLAYER_FIELDS.items():
+    blanks = 0
+    fields = _FULL_PLAYER_FIELDS if full_metrics else _PLAYER_FIELDS
+    for feature, keys in fields.items():
         if feature == "rating":
             raw = rating
-        elif feature in ("saves", "goals_prevented") and position != "G":
+        elif feature in _KEEPER_METRICS and position != "G":
             raw = None
         else:
             raw = _path(stats, *keys)
             if feature == "goals_prevented" and raw is None:
                 raw = _path(stats, "goals", "goals_prevented")
+            if feature in _INDICATORS:
+                raw = int(raw) if type(raw) is bool else None
+            if full_metrics and raw is None:
+                blanks |= _BLANK_BITS.get(feature, 0)
         values.append(_number(raw, negative=(feature == "goals_prevented")) * 90 / minutes)
-    return tuple(values)
+    return tuple(values), blanks
+
+
+def _per90(stats, rating, position, minutes, *, full_metrics=False):
+    return _scaled_metrics(stats, rating, position, minutes, full_metrics=full_metrics)[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +155,7 @@ class _Appearance:
     position: str | None
     per90: tuple
     starter: bool
+    blanks: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,7 +173,7 @@ class _Record:
     appearance: _Appearance | None
 
 
-def _decode(row):
+def _decode(row, *, full_metrics=False):
     if row.role == "start" and (type(row.player_id) is not int or row.player_id <= 0):
         return None
     captured = _capture_time(row.captured_utc)
@@ -141,7 +184,8 @@ def _decode(row):
     if row.role == "player_stats":
         if type(row.player_id) is not int or row.player_id <= 0:
             return None
-        # Parse the retained normalized provider payload. Do not treat nulls as 0.
+        # Keep each observation as read; blank encoding is decided after cutoff
+        # and latest-version selection, using the visible records of both teams.
         block = _path(row.value, "statistics")
         if not isinstance(block, list) or len(block) != 1:
             return None
@@ -150,12 +194,16 @@ def _decode(row):
         if not 0 < minutes <= 120:
             return None
         position = _POSITION.get(row.position)
+        per90, blanks = _scaled_metrics(
+            stats, row.rating, position, minutes, full_metrics=full_metrics
+        )
         appearance = _Appearance(
             row.player_id,
             minutes,
             position,
-            _per90(stats, row.rating, position, minutes),
+            per90,
             _path(stats, "games", "substitute") is False,
+            blanks,
         )
     return _Record(
         row.provider_fixture_id,
@@ -172,7 +220,7 @@ def _decode(row):
     )
 
 
-def _read_records(session):
+def _read_records(session, *, full_metrics=False):
     records = defaultdict(list)
     if not inspect(session.connection()).has_table(MatchLineup.__tablename__):
         return records
@@ -219,16 +267,68 @@ def _read_records(session):
         .execution_options(yield_per=4096)
     )
     for row in session.execute(query):
-        if (record := _decode(row)) is not None:
+        if (record := _decode(row, full_metrics=full_metrics)) is not None:
             records[row.match_id, row.side].append(record)
     return records
 
 
-def _team_vector(players):
+def _blank_census():
+    return np.zeros((len(PLAYER_BLANK_METRICS), 3), dtype=np.int64)
+
+
+def _blank_receipt(counts):
+    return {
+        metric: dict(original=original, zeroed=zeroed, missing=missing)
+        for metric, (original, zeroed, missing) in zip(
+            PLAYER_BLANK_METRICS, counts.tolist(), strict=True
+        )
+    }
+
+
+def _normalize_blanks(home, away, *, counts=None):
+    """Infer a blank's meaning from applicable observations of the same match."""
+    players = (*home, *away)
+    if not players:
+        return home, away
+    values = np.asarray([player.per90 for player in players])[:, _BLANK_COLUMNS]
+    applicable = np.ones(values.shape, dtype=bool)
+    applicable[:, _KEEPER_BLANK_COLUMNS] = np.asarray(
+        [player.position == "G" for player in players]
+    )[:, None]
+    observed = applicable & np.isfinite(values)
+    blank_flags = np.asarray([player.blanks for player in players], dtype=np.int64)
+    blanks = applicable & ((blank_flags[:, None] & _BLANK_BIT_VALUES) != 0)
+    explicit = ((values == 0) & observed).any(axis=0)
+    has_values = observed.any(axis=0)
+    implicit = has_values & ~explicit & blanks.any(axis=0)
+    fields_to_zero = implicit | (~has_values & (implicit.sum() > explicit.sum()))
+    zeroed = blanks & fields_to_zero
+    if counts is not None:
+        counts[:, 0] += observed.sum(axis=0)
+        counts[:, 1] += zeroed.sum(axis=0)
+        counts[:, 2] += (applicable & ~(observed | zeroed)).sum(axis=0)
+    updated = list(players)
+    for index in np.flatnonzero(zeroed.any(axis=1)):
+        player = players[index]
+        per90 = list(player.per90)
+        for field in np.flatnonzero(zeroed[index]):
+            per90[_BLANK_COLUMNS[field]] = 0.0
+        updated[index] = replace(player, per90=tuple(per90))
+    return tuple(updated[: len(home)]), tuple(updated[len(home) :])
+
+
+def _team_vector(players, *, full_metrics=False):
     if len(players) < 11:
         return None
     per90 = np.asarray([player.per90 for player in players])
     totals = np.nansum(per90 * np.asarray([player.minutes / 90 for player in players])[:, None], 0)
+    if full_metrics:
+        # Recover exact counts from the minute-weighted indicators. A missing
+        # flag leaves the team's count unknown.
+        flags = per90[:, _INDICATOR_COLUMNS]
+        totals[list(_INDICATOR_COLUMNS)] = np.where(
+            np.isfinite(flags).all(axis=0), np.count_nonzero(flags > 0, axis=0), np.nan
+        )
     return np.where(np.isfinite(per90).any(axis=0), totals, np.nan)
 
 
@@ -237,24 +337,44 @@ class _Ridge:
     weights: np.ndarray
     intercepts: np.ndarray
     n_sides: int
+    feature_names: tuple[str, ...] = PLAYER_FEATURES
+    observed_counts: tuple[int, ...] | None = None
+    blank_counts: dict | None = None
 
     @property
     def coefficients(self):
-        return {
+        result = {
             "n_sides": self.n_sides,
-            "attack": dict(zip(PLAYER_FEATURES, self.weights[:, 0].tolist(), strict=True)),
-            "defense": dict(zip(PLAYER_FEATURES, self.weights[:, 1].tolist(), strict=True)),
+            "attack": dict(zip(self.feature_names, self.weights[:, 0].tolist(), strict=True)),
+            "defense": dict(zip(self.feature_names, self.weights[:, 1].tolist(), strict=True)),
             "attack_intercept": float(self.intercepts[0]),
             "defense_intercept": float(self.intercepts[1]),
         }
+        if self.observed_counts is not None:
+            result["observed_counts"] = dict(
+                zip(self.feature_names, self.observed_counts, strict=True)
+            )
+        if self.blank_counts is not None:
+            result["blank_counts"] = self.blank_counts
+        return result
 
 
-def _fit_ridge(samples, targets, ridge):
+def _fit_ridge(samples, targets, ridge, *, feature_names=PLAYER_FEATURES, blank_counts=None):
     count = len(samples)
+    features = len(feature_names)
+    full_metrics = feature_names == FULL_PLAYER_FEATURES
     if not count:
-        return _Ridge(np.zeros((len(PLAYER_FEATURES), 2)), np.zeros(2), 0)
+        return _Ridge(
+            np.zeros((features, 2)),
+            np.zeros(2),
+            0,
+            feature_names,
+            (0,) * features if full_metrics else None,
+            blank_counts,
+        )
     observed = np.isfinite(samples)
-    seen = observed.sum(axis=0).clip(min=1)
+    seen_counts = observed.sum(axis=0)
+    seen = seen_counts.clip(min=1)
     mean = np.where(observed, samples, 0).sum(axis=0) / seen
     centered = np.where(observed, samples - mean, 0)
     scale = np.sqrt((centered**2).sum(axis=0) / seen)
@@ -264,11 +384,16 @@ def _fit_ridge(samples, targets, ridge):
     x = centered / scale
     y = np.asarray(targets)
     y_mean = y.mean(axis=0)
-    slopes = np.linalg.solve(
-        x.T @ x + count * ridge * np.eye(len(PLAYER_FEATURES)), x.T @ (y - y_mean)
-    )
+    slopes = np.linalg.solve(x.T @ x + count * ridge * np.eye(features), x.T @ (y - y_mean))
     weights = slopes / scale[:, None]
-    return _Ridge(weights, y_mean - mean @ weights, count)
+    return _Ridge(
+        weights,
+        y_mean - mean @ weights,
+        count,
+        feature_names,
+        tuple(seen_counts.tolist()) if full_metrics else None,
+        blank_counts,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,7 +538,7 @@ def _archived_lineup(rows, captures, cutoff, *, pregame):
 class PlayerHistory:
     """One read-only archive scan for both offline replay and online inference."""
 
-    def __init__(self, records, fixtures, links, absences, lineup_captures):
+    def __init__(self, records, fixtures, links, absences, lineup_captures, *, full_metrics=False):
         self._records = records
         self._fixtures = fixtures
         self._source_links = tuple(links)
@@ -423,6 +548,8 @@ class PlayerHistory:
             self._links[right].append((left, seen))
         self._absences = absences or AbsenceHistory()
         self._lineup_captures = lineup_captures
+        self.full_metrics = full_metrics
+        self.feature_names = FULL_PLAYER_FEATURES if full_metrics else PLAYER_FEATURES
         self._player_available = self._available_from(players_only=True)
         self.first_player_observation = min(self._player_available.values(), default=None)
         self._squad_available = self._available_from(players_only=False)
@@ -469,7 +596,7 @@ class PlayerHistory:
         return self._known(rows, cutoff, players_only=False)
 
     @classmethod
-    def read(cls, database, *, with_absences=True):
+    def read(cls, database, *, with_absences=True, full_metrics=False):
         path = Path(database).resolve(strict=True)
         uri = path.as_uri() + "?mode=ro&immutable=1"
         engine = create_engine("sqlite+pysqlite://", creator=lambda: sqlite3.connect(uri, uri=True))
@@ -482,7 +609,7 @@ class PlayerHistory:
                     else None
                 )
                 fixtures = _read_fixtures(session)
-                records = _read_records(session)
+                records = _read_records(session, full_metrics=full_metrics)
                 return cls(
                     records,
                     fixtures,
@@ -491,6 +618,7 @@ class PlayerHistory:
                     _read_lineup_captures(
                         path.parent / "state/audit/stats_ingest_audit.csv", records, fixtures
                     ),
+                    full_metrics=full_metrics,
                 )
         finally:
             engine.dispose()
@@ -523,7 +651,12 @@ class PlayerHistory:
             )
         }
         return PlayerHistory(
-            records, self._fixtures, links, self._absences.truncated(at, actual_only=True), captures
+            records,
+            self._fixtures,
+            links,
+            self._absences.truncated(at, actual_only=True),
+            captures,
+            full_metrics=self.full_metrics,
         )
 
     def _members(self, target, cutoff):
@@ -572,6 +705,22 @@ class PlayerHistory:
                 versions[row.player] = row
         return tuple(versions[player].appearance for player in sorted(versions))
 
+    def _match_appearances(self, members, kickoff, cutoff, *, counts=None):
+        sides = tuple(self._appearances(members, side, kickoff, cutoff) for side in SIDES)
+        return _normalize_blanks(*sides, counts=counts) if self.full_metrics else sides
+
+    def blank_counts(self, rows, cutoff):
+        """Recount the full-profile census for the score-visible match cohort without fitting."""
+        if not self.full_metrics:
+            raise ValueError("球员空值换算统计只适用于完整指标清单")
+        at = utc(cutoff)
+        counts = _blank_census()
+        for row in self._known(rows, at, players_only=True):
+            self._match_appearances(
+                self._members(row, at), utc(row["kickoff_utc"]), at, counts=counts
+            )
+        return _blank_receipt(counts)
+
     def _lineup(self, members, side, cutoff, *, pregame=False):
         rows = self._available(members, side, cutoff, pregame=pregame)
         captures = self._lineup_captures.get((rows[0].fixture, side), ()) if rows else ()
@@ -584,8 +733,19 @@ class PlayerHistory:
         if not isfinite(ridge) or ridge <= 0:
             raise ValueError("球员分量回归收缩常数须大于 0")
         samples, targets = [], []
+        counts = _blank_census() if self.full_metrics else None
         if self.first_player_observation is None or self.first_player_observation >= cutoff:
-            return PlayerFold(self, cutoff, _fit_ridge(samples, targets, ridge))
+            return PlayerFold(
+                self,
+                cutoff,
+                _fit_ridge(
+                    samples,
+                    targets,
+                    ridge,
+                    feature_names=self.feature_names,
+                    blank_counts=_blank_receipt(counts) if counts is not None else None,
+                ),
+            )
         rows = list(month_rows)
         earned = np.asarray(earned_targets, dtype=float)
         if earned.shape != (len(rows), 2):
@@ -601,12 +761,23 @@ class PlayerHistory:
             # Giving the two outcomes equal weight in squared loss is equivalent
             # to fitting their mean. Prevention is the negative of goals against.
             values = (actual + np.where(np.isfinite(expected), expected, actual)) / 2
-            for index, side in enumerate(SIDES):
-                vector = _team_vector(self._appearances(members, side, kickoff, cutoff))
+            appearances = self._match_appearances(members, kickoff, cutoff, counts=counts)
+            for index, team in enumerate(appearances):
+                vector = _team_vector(team, full_metrics=self.full_metrics)
                 if vector is not None and np.isfinite(vector).any():
                     samples.append(vector)
                     targets.append((values[index], -values[1 - index]))
-        return PlayerFold(self, cutoff, _fit_ridge(samples, targets, ridge))
+        return PlayerFold(
+            self,
+            cutoff,
+            _fit_ridge(
+                samples,
+                targets,
+                ridge,
+                feature_names=self.feature_names,
+                blank_counts=_blank_receipt(counts) if counts is not None else None,
+            ),
+        )
 
 
 @dataclass(slots=True)
@@ -623,8 +794,9 @@ class _TeamMatch:
     starters: tuple
 
 
-def _totals():
-    return _Totals(np.zeros(len(PLAYER_FEATURES)), np.zeros(len(PLAYER_FEATURES)), Counter())
+def _totals(feature_names=PLAYER_FEATURES):
+    feature_count = len(feature_names)
+    return _Totals(np.zeros(feature_count), np.zeros(feature_count), Counter())
 
 
 def _add(totals, player, weight):
@@ -641,7 +813,7 @@ def _position_priors(positions):
         position: np.divide(
             group.weighted,
             group.minutes,
-            out=np.zeros(len(PLAYER_FEATURES)),
+            out=np.zeros_like(group.weighted),
             where=group.minutes > 0,
         )
         for position, group in positions.items()
@@ -650,7 +822,7 @@ def _position_priors(positions):
 
 def _scores(players, positions, weights, shrinkage_minutes):
     priors = _position_priors(positions)
-    no_prior = np.zeros(len(PLAYER_FEATURES))
+    no_prior = np.zeros(weights.shape[0])
     scores = {}
     for player, totals in players.items():
         if not totals.minutes.any():
@@ -761,13 +933,14 @@ class PlayerFold:
         key = (id(rows), at, half_life_days, shrinkage_minutes, lineup_matches)
         if self._state is not None and self._state[0] == key:
             return self._state[2]
-        players, positions, teams = defaultdict(_totals), defaultdict(_totals), defaultdict(list)
+        totals = partial(_totals, self.history.feature_names)
+        players, positions, teams = defaultdict(totals), defaultdict(totals), defaultdict(list)
         for row in self.history._known(rows, at, players_only=False):
             kickoff = utc(row["kickoff_utc"])
             decay = 2 ** (-(at - kickoff) / _DAY / half_life_days)
             members = self.history._members(row, at)
-            for side in SIDES:
-                appearances = self.history._appearances(members, side, kickoff, at)
+            appearances_by_side = self.history._match_appearances(members, kickoff, at)
+            for side, appearances in zip(SIDES, appearances_by_side, strict=True):
                 for player in appearances:
                     _add(players[player.player], player, decay)
                     if player.position is not None:

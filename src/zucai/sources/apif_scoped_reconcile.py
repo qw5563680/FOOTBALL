@@ -14,10 +14,16 @@ from sqlalchemy import or_, select, text
 
 from zucai.db import get_engine, session_scope
 from zucai.league_registry import load_registry
-from zucai.models import ApifFixtureIndex, Base, Match
+from zucai.models import ApifFixtureIndex, Base, Match, Team
 from zucai.national_match_links import national_jc_candidate
 from zucai.national_team_scope import NATIONS, RENAMED_NATIONAL_PREFIX
 from zucai.nations import SENIOR_CATEGORY, senior_approval
+from zucai.sfc_notice_approvals import (
+    RENAMED_PREFIX,
+    approved_binding,
+    load_approvals,
+    validate_current,
+)
 from zucai.sources import jc_counterpart
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
 from zucai.sources.apif_command import ALIASES
@@ -40,6 +46,7 @@ _APPLIED = {
     "scoped_identity_merged",
     "scoped_national_renamed",
     "scoped_national_binding_added",
+    "scoped_sfc_notice_renamed",
 }
 
 
@@ -48,7 +55,7 @@ def _audit_row(run_id, league, key, temporary, entry, aliases_sha):
         run_id=run_id,
         league=league,
         team_id=key,
-        provisional_team_row_id=temporary.id,
+        provisional_team_row_id=temporary.id if temporary is not None else "",
         canonical=entry.get("canonical", ""),
         matches_rekeyed=0,
         alias_status=entry.get("status", ""),
@@ -63,6 +70,38 @@ def _audit_row(run_id, league, key, temporary, entry, aliases_sha):
             sort_keys=True,
         ),
     )
+
+
+def _notice_rename(session, teams, key, entry, approvals, row, excluded):
+    league = row["league"]
+    decision = approved_binding(approvals, league, key, entry)
+    evidence = decision["evidence"]
+    team = session.get(Team, evidence[f"{evidence['side']}_team_id"])
+    row["provisional_team_row_id"] = team.id if team is not None else ""
+    marker = RENAMED_PREFIX + key
+    renamed = team is not None and marker in team.aliases
+    validate_current(session, teams, key, decision, team, renamed=renamed)
+    if renamed:
+        return False
+    if evidence["match_id"] in excluded:
+        raise ValueError("体彩通知见证比赛被身份核验排除")
+    _formal_entry(session, teams.aliases, league, key)
+    source = json.loads(row["alias_source"])
+    source.update(
+        previous_name=team.name,
+        canonical_team_row_id=team.id,
+        affected_matches=len(_references(session, team.id)),
+        t175_approval=decision,
+    )
+    team.name = decision["canonical"]
+    team.aliases.extend((marker, f"apif:{league}:team:{key}"))
+    teams.owners[source["previous_name"]].pop(team.id, None)
+    teams.remember(team)
+    row.update(
+        reason="scoped_sfc_notice_renamed",
+        alias_source=json.dumps(source, ensure_ascii=False, sort_keys=True),
+    )
+    return True
 
 
 def _scoped_fixture_indexes(session, games, league, code, temporary, key):
@@ -133,7 +172,7 @@ def _jc_link(session, game, report, relinks, *, national=False):
         )
 
 
-def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
+def reconcile_scoped(database, codes, run_id, *, aliases_path=None, notice_approvals_path=None):
     database = Path(database)
     if not database.is_file():
         raise ValueError("待合并数据库不存在")
@@ -172,6 +211,15 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
         allowed.add("5")
     if not codes or set(codes) - allowed:
         raise ValueError("须明确选择已核验的 import 路线")
+    notice_approvals = (
+        load_approvals(notice_approvals_path)
+        if any(
+            "t175_evidence_sha256" in entry
+            for code in codes
+            for entry in aliases.get(registry[code]["config"]["league"], {}).values()
+        )
+        else {}
+    )
     report = dict(
         operation="scoped-reconcile",
         requests=0,
@@ -216,6 +264,17 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
                     )
                     audit.append(row)
                 for key, entry in sorted(aliases.get(league, {}).items()):
+                    if "t175_evidence_sha256" in entry:
+                        row = _audit_row(run_id, league, key, None, entry, aliases_sha)
+                        try:
+                            if not _notice_rename(
+                                session, teams, key, entry, notice_approvals, row, excluded
+                            ):
+                                continue
+                        except ValueError as exc:
+                            row["reason"] = str(exc)
+                        audit.append(row)
+                        continue
                     if entry.get("status") != "approved" or "binding_scope" not in entry:
                         continue  # This entry cannot authorize any legacy migration.
                     if code == "5" and not senior_approval(entry):
@@ -357,6 +416,8 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None):
                 current = _Teams(session, aliases)
                 authorized = {}
                 for key, entry in aliases.get(league, {}).items():
+                    if "t175_evidence_sha256" in entry:
+                        continue  # The notice supports the name, not a new JC counterpart.
                     if entry.get("status") != "approved" or "binding_scope" not in entry:
                         continue
                     if senior_approval(entry) and (league, key) not in national_bindings:

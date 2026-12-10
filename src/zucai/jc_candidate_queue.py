@@ -8,6 +8,8 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
+from zucai.national_team_scope import RENAMED_NATIONAL_PREFIX, jc_national_competitions
+from zucai.nations import senior_approval_records
 from zucai.sources import sporttery_aliases
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
 from zucai.sources.base import _atomic_write
@@ -22,6 +24,7 @@ ALIAS_FILES = {
     "fd": "football_data_co_uk.json",
 }
 APPROVAL_FIELDS = ("approval_pr", "approved_by", "approved_utc", "approval_source")
+APIF_LEAGUE_BINDING = re.compile(r"apif:([^:]+):team:([^:]*)")
 
 
 def _name_key(name):
@@ -109,6 +112,32 @@ def _numeric_proof(aliases, league, team, labels, owners, matches, recorded):
             continue
         return _proof("approved_api_binding", source, approval, binding=binding)
     return None
+
+
+def _national_proof(approvals, team, labels, owners, matches, recorded):
+    """Require every stored competition binding to fit the same senior approval."""
+    bindings = {
+        label: match.groups()
+        for label in sorted(labels)
+        if not label.startswith(RENAMED_NATIONAL_PREFIX)
+        and (match := APIF_LEAGUE_BINDING.fullmatch(label))
+    }
+    identifiers = {identifier for _, identifier in bindings.values()}
+    if len(identifiers) != 1 or any(owners[_name_key(label)] != {team["id"]} for label in bindings):
+        return None
+    approval = approvals.get(next(iter(identifiers)))
+    if not approval or _stamp(approval["approved_utc"]) > recorded:
+        return None
+    canonical = approval["canonical"]
+    if canonical not in labels or owners[_name_key(canonical)] != {team["id"]}:
+        return None
+    if not all(
+        binding_scope_allows(approval, competition, kickoff_utc=row["kickoff_utc"])
+        for competition, _ in bindings.values()
+        for _, row in matches
+    ):
+        return None
+    return _proof("approved_national_identity", "apif", approval, bindings=list(bindings))
 
 
 def _jc_rekeyed(connection, previous_id, team_id, labels, matches, approval):
@@ -230,6 +259,8 @@ def resolve_pending(database, run_id, *, recorded=None, aliases=None):
             row.get("status") == "pending" for names in queue.values() for row in names.values()
         ):
             return 0
+        national_leagues = jc_national_competitions()
+        national_approvals = None
         teams, labels, owners = {}, {}, defaultdict(set)
         for team in db.execute("SELECT id,name,aliases FROM teams"):
             team_id = team["id"]
@@ -251,7 +282,8 @@ def resolve_pending(database, run_id, *, recorded=None, aliases=None):
                 if type(original) is not int or original <= 0:
                     continue
                 proof = None
-                if original == team_id and raw_name in labels[team_id]:
+                same_owner = original == team_id and raw_name in labels[team_id]
+                if same_owner:
                     proof = _numeric_proof(
                         aliases, league, team, labels[team_id], owners, matches, recorded
                     )
@@ -266,6 +298,15 @@ def resolve_pending(database, run_id, *, recorded=None, aliases=None):
                         labels[team_id],
                         owners,
                         matches,
+                    )
+                if proof is None and same_owner and league in national_leagues:
+                    if national_approvals is None:
+                        try:
+                            national_approvals, _ = senior_approval_records()
+                        except ValueError:
+                            national_approvals = {}  # Invalid national evidence clears nothing.
+                    proof = _national_proof(
+                        national_approvals, team, labels[team_id], owners, matches, recorded
                     )
                 if proof:
                     entry["status"] = "resolved"

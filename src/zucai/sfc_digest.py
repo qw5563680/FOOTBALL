@@ -14,7 +14,7 @@ from zucai.report.sfc import (
     fixture_lineup,
     hit_line,
     own_fixture_note,
-    pick_nine_lines,
+    pick_nine_diagnostics,
     pick_nine_multi_lines,
     requires_frozen_lineup,
     unconfirmed_mapping_status,
@@ -536,24 +536,26 @@ def _issue_lines(
         lines.extend([_md(note), ""])
     if combo:
         lines += [
-            f"复式 {combo['lines']} 注 / 上限 64；"
+            f"复式 {combo['lines']} 注 / 上限 {report['max_lines']}；"
             f"覆盖概率 {_percent(combo['coverage_probability'])}"
             "（跨场独立近似；无模型场次保留空概率、按三选覆盖）。"
         ]
     elif eligible:
         lines += [
-            f"复式未生成：至少 {report['minimum_lines']} 注，超过 64 注上限；覆盖概率未生成。"
+            f"复式未生成：至少 {report['minimum_lines']} 注，超过 "
+            f"{report['max_lines']} 注上限；覆盖概率未生成。"
         ]
-    lines += [
-        "",
-        *pick_nine_lines(
+    lines += [""]
+    if not lineup_conflict:
+        lines.extend(
+            pick_nine_diagnostics(publication if report else None, prior_explained=eligible)
+        )
+    lines.extend(
+        pick_nine_multi_lines(
             publication if report else None,
-            prior_explained=eligible,
             unavailable_reason=lineup_reason if lineup_conflict else None,
-        ),
-    ]
-    if eligible:
-        lines.extend(pick_nine_multi_lines(publication))
+        )
+    )
     previous = [
         r for r in settled if r["issue_no"] < number and _timestamp(r["settled_utc"]) <= now
     ]

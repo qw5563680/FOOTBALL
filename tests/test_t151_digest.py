@@ -1,5 +1,6 @@
 """Switch-date notices, market comparisons, and paper pauses on verified offline archives."""
 
+import re
 from datetime import timedelta
 
 from sfc_publication_support import prepare_remote
@@ -85,7 +86,11 @@ def test_new_digest_and_fallback_read_only_the_effective_formal_forecasts(
     assert "竞彩赔率" in forecast and "2.30 / 3.20 / 2.80" in forecast
     assert "市场信息状态" in text and "市场参考榜" in text
     assert "球队模型" not in text
-    assert "正式模型与市场参考差距最大的方向" in forecast
+    assert re.search(
+        r"正式模型与市场参考差距最大的方向：[^，]+ VS [^，]+，"
+        r"(?:主胜|平局|客胜)，(?:正式模型|市场参考)高 \d+\.\d 个百分点。",
+        forecast,
+    )
     assert "正式模型是否计入" in text
     headings = ("### 旧模型，到 11 月 3 日 02:00 止", "### 新模型，自 11 月 3 日 02:01 起")
     assert all(title in text for title in headings)

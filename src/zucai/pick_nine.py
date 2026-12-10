@@ -5,7 +5,8 @@ from itertools import accumulate
 
 from zucai.report.render import OUTCOMES, _triplet
 
-DEFAULT_PICK_NINE_MAX_LINES = 64
+DEFAULT_SFC_MAX_LINES = 864
+DEFAULT_PICK_NINE_MAX_LINES = 864
 PICK_NINE_RULE_VERSION = 2
 _MATCH_COUNT = 9
 _PROBABILITY_SCALE = 1_000_000

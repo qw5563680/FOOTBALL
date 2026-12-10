@@ -12,6 +12,8 @@ from zucai.predict.goal_pricing.daily import _target_absences
 from zucai.predict.goal_pricing.known_schedule import MotivationSchedule
 from zucai.predict.goal_pricing.model import (
     _EXTRA_TEAM_FEATURES,
+    FULL_METRIC_PROFILE,
+    LEGACY_METRIC_PROFILE,
     AbsenceFitError,
     fit_pair,
     turnover_change_counts,
@@ -46,8 +48,11 @@ class MaskedTechnicalCorpus:
     def view(self, *args, **kwargs):
         return [self._mask(row) for row in self.corpus.view(*args, **kwargs)]
 
-    def technical_revisions(self, row):
-        return [(stamp, self._mask(value)) for stamp, value in self.corpus.technical_revisions(row)]
+    def technical_revisions(self, row, **kwargs):
+        return [
+            (stamp, self._mask(value))
+            for stamp, value in self.corpus.technical_revisions(row, **kwargs)
+        ]
 
     def truncated(self, *args, **kwargs):
         return MaskedTechnicalCorpus(self.corpus.truncated(*args, **kwargs), self.excluded)
@@ -82,7 +87,12 @@ class PersonnelAdapter:
             if self.first_strength_cutoff is None or month < self.first_strength_cutoff:
                 self.cache[key] = ((), [])
             else:
-                history = self.corpus.view(month, with_schedule=False, extended_technical=True)
+                profile = (
+                    {"metric_profile": FULL_METRIC_PROFILE} if self.players.full_metrics else {}
+                )
+                history = self.corpus.view(
+                    month, with_schedule=False, extended_technical=True, **profile
+                )
                 rows = self.players.snapshot_rows(history, month)
                 self.cache[key] = (
                     rows,
@@ -167,11 +177,15 @@ class PreparedFold:
         }
 
     def coefficients(self, trial):
-        return {
-            "team": self.technical.earned_at(self.cutoff).coefficients,
+        earned = self.technical.earned_at(self.cutoff)
+        weights = {
+            "team": earned.coefficients,
             "players": self.personnel.fitted(self.cutoff, trial.regularization).coefficients,
             "candidate": self.fold.coefficients(trial),
         }
+        if earned.metric_profile == FULL_METRIC_PROFILE:
+            weights["team_blank_counts"] = earned.blank_counts
+        return weights
 
     def targets(self, batch, *, frozen_absences=None):
         """Use identities only from callers, enriching them at this one cutoff."""
@@ -185,14 +199,16 @@ class PreparedFold:
         return targets
 
 
-def _players(players, database):
+def _players(players, database, *, full_metrics):
     from zucai.predict.goal_pricing.t164_players import PlayerHistory
 
     if players is not None:
+        if players.full_metrics != full_metrics:
+            raise ValueError("球员历史的指标清单与版本配置不一致")
         return players
     if database is None:
         raise ValueError("T164 准备截点需要只读球员数据来源")
-    return PlayerHistory.read(database, with_absences=True)
+    return PlayerHistory.read(database, with_absences=True, full_metrics=full_metrics)
 
 
 def _long_term(history, cutoff, parameters, earned, **turnover):
@@ -258,6 +274,7 @@ def prepare_fold(
     feature_cache=None,
     component_cache=None,
     excluded_team_features=(),
+    metric_profile=LEGACY_METRIC_PROFILE,
     turnover_history=None,
     turnover=None,
     trial=None,
@@ -272,12 +289,17 @@ def prepare_fold(
     source_identity = id(corpus)
     if excluded:
         corpus = MaskedTechnicalCorpus(corpus, excluded)
+    key = ("components", source_identity, excluded, metric_profile)
     shared = {} if component_cache is None else component_cache
-    cache = shared.setdefault(("components", source_identity, excluded), {})
+    cache = shared.setdefault(key, {})
     if feature_cache is not None:
-        feature_cache = feature_cache.setdefault(("components", source_identity, excluded), {})
-    history = corpus.view(cutoff, extended_technical=True)
-    technical = TechnicalFormHistory(history, corpus, earned_models=cache.setdefault("earned", {}))
+        feature_cache = feature_cache.setdefault(key, {})
+    full_metrics = metric_profile == FULL_METRIC_PROFILE
+    profile = {"metric_profile": metric_profile} if full_metrics else {}
+    history = corpus.view(cutoff, extended_technical=True, **profile)
+    technical = TechnicalFormHistory(
+        history, corpus, earned_models=cache.setdefault("earned", {}), metric_profile=metric_profile
+    )
     earned = technical.earned_at(cutoff)
     counts = Counter(row[f"{side}_id"] for row in history for side in ("home", "away"))
     receipts = {"monthly_cutoff_utc": cutoff.normalize().replace(day=1).isoformat()}
@@ -287,9 +309,10 @@ def prepare_fold(
     timings = {}
     if turnover_history is None:
         baseline = _long_term(history, cutoff, parameters, earned)
-        personnel = PersonnelAdapter(corpus, _players(players, database), technical, cache)
-    else:
-        personnel = PersonnelAdapter(corpus, _players(players, database), technical, cache)
+    personnel = PersonnelAdapter(
+        corpus, _players(players, database, full_metrics=full_metrics), technical, cache
+    )
+    if turnover_history is not None:
         adapter, adapter_key = _turnover_adapter(turnover_history, turnover, trial, personnel)
         dates, discount = {}, 1.0
         timings.update(change_dates=0.0, training_transfers=0.0)

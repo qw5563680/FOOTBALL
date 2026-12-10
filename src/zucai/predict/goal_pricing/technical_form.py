@@ -8,7 +8,13 @@ import numpy as np
 import pandas as pd
 
 from zucai.predict.base import utc
-from zucai.predict.goal_pricing.model import STAT_TIERS, fit_earned_goals
+from zucai.predict.goal_pricing.model import (
+    FULL_METRIC_PROFILE,
+    LEGACY_METRIC_PROFILE,
+    STAT_TIERS,
+    earned_feature_names,
+    fit_earned_goals,
+)
 from zucai.predict.goal_pricing.same_level_form import WINDOWS, FormHistory, _ratio
 
 
@@ -86,13 +92,17 @@ def _empty_windows():
 class TechnicalFormHistory(FormHistory):
     """Preserve goals-only windows and add earned ratios without imputing missing games."""
 
-    def __init__(self, rows, corpus, *, earned_models=None):
+    def __init__(self, rows, corpus, *, earned_models=None, metric_profile=LEGACY_METRIC_PROFILE):
+        earned_feature_names(extended=True, metric_profile=metric_profile)
         rows = tuple(rows)
         super().__init__(rows)
         self.corpus = corpus
+        self.metric_profile = metric_profile
         self.earned_models = {} if earned_models is None else earned_models
         # In-memory corpora used by callers can omit this optimization hint.
         first = getattr(corpus, "first_team_technical_utc", pd.Timestamp.min)
+        if metric_profile == FULL_METRIC_PROFILE:
+            first = getattr(corpus, "first_full_team_technical_utc", first)
         self._first_team_technical = None if first is None else first.value
         self._rows = {row["match_id"]: row for row in rows}
         self._form_games = {game.match_id: game for game in self._games}
@@ -110,11 +120,22 @@ class TechnicalFormHistory(FormHistory):
         month = self._month(cutoff)
         if month not in self.earned_models:
             rows = (
-                self.corpus.view(month, with_schedule=False, extended_technical=True)
+                self.corpus.view(
+                    month,
+                    with_schedule=False,
+                    extended_technical=True,
+                    **(
+                        {"metric_profile": self.metric_profile}
+                        if self.metric_profile == FULL_METRIC_PROFILE
+                        else {}
+                    ),
+                )
                 if self._has_possible_technical(month.value)
                 else ()
             )
-            self.earned_models[month] = fit_earned_goals(rows, cutoff=month, extended=True)
+            self.earned_models[month] = fit_earned_goals(
+                rows, cutoff=month, extended=True, metric_profile=self.metric_profile
+            )
         return self.earned_models[month]
 
     def _has_possible_technical(self, cutoff):
@@ -123,7 +144,14 @@ class TechnicalFormHistory(FormHistory):
     def _build_earned_season(self, league, season, month):
         return _EarnedSeason(
             self._seasons[league, season],
-            lambda match_id: self.corpus.technical_revisions(self._rows[match_id]),
+            lambda match_id: self.corpus.technical_revisions(
+                self._rows[match_id],
+                **(
+                    {"metric_profile": self.metric_profile}
+                    if self.metric_profile == FULL_METRIC_PROFILE
+                    else {}
+                ),
+            ),
             self.earned_at(month),
         )
 

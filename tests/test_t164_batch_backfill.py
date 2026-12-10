@@ -485,21 +485,21 @@ def test_measured_batch_persists_the_same_rows_as_all_eight_single_endpoints(tmp
         endpoint = document["get"].split("/")[-1]
         raw = _save_observed_envelope(RawStore(tmp_path / "raw"), document, observed)
         single = ingest_apif(single_db, raw, endpoint=endpoint, daily=True)
-        payload, meta, outcome = endpoint_view(
+        payload, meta, outcome, fixture_context = endpoint_view(
             members[fixture], fixture, endpoint, members[fixture], provenance
         )
         assert outcome == "ok"
         assert single["inserted"] > 0 and single["rejected"] == 0
         assert (
             ingest_apif_payload(
-                batch_db, payload, meta, fixture=members[fixture], endpoint=endpoint, daily=True
+                batch_db, payload, meta, fixture=fixture_context, endpoint=endpoint, daily=True
             )
             == single
         )
         # A single observation followed by the batch view must not create a correction.
         assert (
             ingest_apif_payload(
-                single_db, payload, meta, fixture=members[fixture], endpoint=endpoint, daily=True
+                single_db, payload, meta, fixture=fixture_context, endpoint=endpoint, daily=True
             )["inserted"]
             == 0
         )

@@ -5,6 +5,7 @@ import json
 from datetime import timedelta
 
 import numpy as np
+import pytest
 from sqlalchemy import create_engine
 
 from test_t147_goal_pricing_daily import CODE_SHA, CUT, KNOWN, RUN, daily_database, technical_case
@@ -13,6 +14,7 @@ from test_t164_version_parameters import selected_document
 from test_train_output_t16 import training_db
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing import formal, t164_daily, technical
+from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE, LEGACY_METRIC_PROFILE
 from zucai.predict.goal_pricing.t164_context import DailySchedule, prepare_fold
 from zucai.predict.goal_pricing.version_parameters import (
     read_version_parameters,
@@ -20,12 +22,16 @@ from zucai.predict.goal_pricing.version_parameters import (
 )
 
 
+@pytest.mark.parametrize("version", ["t164-pre", "t164-v1"])
 def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs(
-    daily_database, tmp_path
+    daily_database, tmp_path, version
 ):
-    path = tmp_path / "goal_pricing_t164-pre.json"
-    write_version_parameters(path, selected_document())
-    config = read_version_parameters("t164-pre", path=path)
+    params = dict(selected_document(), model_version=version)
+    if version == "t164-v1":
+        params["metric_profile"] = FULL_METRIC_PROFILE
+    path = tmp_path / f"goal_pricing_{version}.json"
+    write_version_parameters(path, params)
+    config = read_version_parameters(version, path=path)
     engine = create_engine(f"sqlite:///{daily_database}")
     shell = _shell(engine)
     engine.dispose()
@@ -36,21 +42,21 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
         RUN,
         technical=technical.read_technical_inputs(daily_database),
         code_sha=CODE_SHA,
-        requested_version="t164-pre",
+        requested_version=version,
         version_parameters=envelope,
         generated_utc=utc(CUT),
         absences={},
     )
     batch, doc = batches[shell["batch_id"]], docs[shell["batch_id"]]
     assert doc["schema_version"] == 4 and doc["params_sha256"] == config.sha256
-    assert doc["version_parameters"] == selected_document()
+    assert doc["version_parameters"] == params
     row = next(row for row in batch["predictions"] if row["match_id"] == KNOWN)
     assert row["status"] == "predicted" and row["t164_inputs"].keys() == {
         "form",
         "motivation",
         "personnel",
     }
-    assert row["model_version"] == "t164-pre"
+    assert row["model_version"] == version
     for values in next(
         row for row in doc["absence_variant"]["predictions"] if row["match_id"] == KNOWN
     )["probabilities"].values():
@@ -61,6 +67,9 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
 
     def capture(*args, **kwargs):
         context = original(*args, **kwargs)
+        profile = FULL_METRIC_PROFILE if version == "t164-v1" else LEGACY_METRIC_PROFILE
+        assert context.technical.earned_at(CUT).metric_profile == profile
+        assert context.personnel.players.full_metrics == (profile == FULL_METRIC_PROFILE)
         predict = context.fold.predict
 
         def observe(trial, targets, **flags):
@@ -82,7 +91,7 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
             code_sha=CODE_SHA,
             formal_seconds=None,
             technical=technical.read_technical_inputs(daily_database),
-            requested_version="t164-pre",
+            requested_version=version,
             version_parameters=envelope,
             measure=False,
             generated_utc=utc(CUT),

@@ -18,6 +18,7 @@ from zucai.cloud_feeds import restore_feeds
 from zucai.db import get_engine, session_scope
 from zucai.models import Match, Result, Team
 from zucai.predict.base import utc
+from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE, LEGACY_METRIC_PROFILE
 from zucai.predict.goal_pricing.replay import _digest
 from zucai.predict.goal_pricing.t164_selection import FRESH_START, HOLDOUT_START, SELECTION_START
 from zucai.predict.goal_pricing.t170_replay import (
@@ -33,7 +34,10 @@ from zucai.predict.goal_pricing.t170_report import render, summarize
 from zucai.predict.goal_pricing.t170_selection import DISCOUNTS, MODES, THRESHOLDS, tune_turnover
 from zucai.predict.goal_pricing.t170_snapshot import APPROVAL_SNAPSHOT, PeopleSnapshotError
 from zucai.predict.goal_pricing.technical import restore_technical_database
-from zucai.predict.goal_pricing.version_parameters import read_version_parameters
+from zucai.predict.goal_pricing.version_parameters import (
+    read_version_parameters,
+    write_version_parameters,
+)
 from zucai.stats_archive import ROWS_MANIFEST
 
 
@@ -282,11 +286,15 @@ def test_frozen_source_rejects_modified_injury_capture(tmp_path, monkeypatch):
         _source_snapshot(db, archive, base, reconstruction, "a" * 40)
 
 
-@pytest.mark.parametrize("explicit_approval", [False, True])
+@pytest.mark.parametrize(
+    ("explicit_approval", "base_version"),
+    [(False, "t164-pre"), (True, "t164-pre"), (True, "t164-v1")],
+)
 def test_t170_replay_uses_local_restores_and_actual_fold_pipeline(
     scheduled_archive,  # noqa: F811
     tmp_path,
     explicit_approval,
+    base_version,
 ):
     archive, _ = scheduled_archive
     seed = get_engine(tmp_path / "seed.db")
@@ -347,10 +355,17 @@ def test_t170_replay_uses_local_restores_and_actual_fold_pipeline(
             }
         )
     )
+    base_parameters = Path(__file__).parents[1] / "data/model/goal_pricing_t164-pre.json"
+    if base_version == "t164-v1":
+        base_parameters = tmp_path / "goal_pricing_t164-v1.json"
+        write_version_parameters(
+            base_parameters,
+            dict(_base().document, model_version=base_version, metric_profile=FULL_METRIC_PROFILE),
+        )
     options = dict(
         data_commit=data_commit,
-        base_version="t164-pre",
-        base_parameters=Path(__file__).parents[1] / "data/model/goal_pricing_t164-pre.json",
+        base_version=base_version,
+        base_parameters=base_parameters,
         source_pr="https://github.com/qw5563680/FOOTBALL/pull/1",
         reconstruction=reconstruction,
         shard_cache=release.root,
@@ -390,3 +405,6 @@ def test_t170_replay_uses_local_restores_and_actual_fold_pipeline(
     selection = _digest(out / "selection.json")
     model = read_version_parameters("t170-v1", path=out / "goal_pricing_t170-v1.json")
     assert model.document["selection_sha256"] == receipt["selection_sha256"] == selection
+    expected_profile = FULL_METRIC_PROFILE if base_version == "t164-v1" else LEGACY_METRIC_PROFILE
+    assert model.metric_profile == expected_profile
+    assert ("metric_profile" in model.document) is (base_version == "t164-v1")

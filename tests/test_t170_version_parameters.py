@@ -14,6 +14,7 @@ from zucai.formal_model import (
     load_formal_model,
     model_uses_absences,
 )
+from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE, LEGACY_METRIC_PROFILE
 from zucai.predict.goal_pricing.t170_selection import tune_turnover
 from zucai.predict.goal_pricing.version_parameters import (
     is_turnover_version,
@@ -67,11 +68,25 @@ def test_all_selected_turnover_shapes_roundtrip_without_mutating_t164_fields(
     assert result.document == doc == original
     assert result.sha256 == digest == hashlib.sha256(path.read_bytes()).hexdigest()
     assert result.turnover == doc["turnover"]
+    assert result.metric_profile == LEGACY_METRIC_PROFILE
     assert result.trial == doc["selected_configuration"]
     assert result.parameters.__dict__ == doc["parameters"]
     assert "turnover_discount" not in doc["parameters"]
     with pytest.raises(FileExistsError):
         write_version_parameters(path, doc)
+
+
+def test_turnover_parameters_accept_the_base_full_metric_profile(tmp_path):
+    document = dict(turnover_document("ab"), metric_profile=FULL_METRIC_PROFILE)
+    path = tmp_path / "goal_pricing_t170-v1.json"
+    digest = write_version_parameters(path, document)
+    config = read_version_parameters("t170-v1", path=path)
+    assert config.document == document
+    assert config.sha256 == digest
+    assert config.metric_profile == FULL_METRIC_PROFILE
+    assert config.turnover == document["turnover"]
+    with pytest.raises(ValueError, match="未知的版本指标清单"):
+        validate_version_parameters(dict(document, metric_profile="future"))
 
 
 @pytest.mark.parametrize(

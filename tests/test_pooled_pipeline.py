@@ -392,7 +392,9 @@ def test_registry_batch_render_and_sfc_preserve_actual_cup_names(
                 forecast_sha256=hashlib.sha256(frozen.read_bytes()).hexdigest(),
             )
             assert all(row["probabilities"] is not None for row in report["rows"])
-            assert report["combo"]["lines"] <= 64 and report["bet_allowed"] is False
+            assert report["max_lines"] == 864
+            assert report["combo"]["lines"] <= report["max_lines"]
+            assert report["bet_allowed"] is False
             model.sources = ["fdorg"]
             model.save(tmp_path / "no-jc.pkl")
             assert _models([tmp_path / "no-jc.pkl"], MODEL_CUTOFF, params, allow_empty=True) == {}

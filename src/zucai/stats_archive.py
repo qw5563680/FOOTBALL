@@ -136,6 +136,7 @@ def check_stats(db, *, rows=True):
             "eligible_90",
             "extra_time_included",
             "parser_version",
+            "raw_sha256",
         )
         for values in db.execute(f"""SELECT {",".join("t." + field for field in direct_columns)}
             FROM {table} t JOIN matches m USING(match_id)

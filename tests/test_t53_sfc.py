@@ -11,7 +11,13 @@ import pytest
 
 from test_sfc_report import NOW, build
 from test_sfc_report import complete_issue as complete_issue
-from zucai.report.sfc import _csv, _markdown, disclosed_rows, pick_nine_lines
+from zucai.report.sfc import (
+    _csv,
+    _markdown,
+    disclosed_rows,
+    pick_nine_diagnostics,
+    pick_nine_multi_lines,
+)
 from zucai.scoreboard.sfc import read_settled, render_diagnostics, settle
 from zucai.sfc_digest import _issue_lines
 
@@ -77,7 +83,7 @@ def test_old_sfc_report_discloses_prior_and_pick_nine_excludes_it_without_mutati
 ):
     issue, report = legacy_unknown_report(complete_issue)
     original = canonical(report)
-    lines = "\n".join(pick_nine_lines(report))
+    lines = "\n".join(pick_nine_diagnostics(report) + pick_nine_multi_lines(report))
     assert "| 1 |" not in lines
     assert "| 10 |" in lines
     assert "默认实力" in lines and "客队" in lines and METHOD in lines.replace(r"\_", "_")
@@ -96,7 +102,7 @@ def test_pick_nine_diagnoses_insufficient_known_team_rows(complete_issue):
     _, report = legacy_unknown_report(complete_issue)
     for row in report["forecast_batch"]["predictions"][:6]:
         row["metadata"] = metadata(True, True)
-    lines = "\n".join(pick_nine_lines(report))
+    lines = "\n".join(pick_nine_diagnostics(report) + pick_nine_multi_lines(report))
     assert "只有 8 场" in lines
     assert "默认实力" in lines and METHOD in lines.replace(r"\_", "_")
     assert "| 原场号 |" not in lines
@@ -114,7 +120,7 @@ def test_known_sfc_probabilities_and_pick_nine_eligibility_are_unchanged(complet
     assert [r["probabilities"] for r in report["rows"]] == [
         r["probabilities"] for r in baseline["rows"]
     ]
-    assert pick_nine_lines(report) == pick_nine_lines(baseline)
+    assert pick_nine_diagnostics(report) == pick_nine_diagnostics(baseline)
 
 
 def test_daily_sfc_reads_prior_from_old_embedded_forecast(complete_issue):
@@ -237,7 +243,7 @@ def test_conflicting_frozen_known_marker_does_not_clear_prior_exclusion(complete
     }
     report["forecast_batch"]["predictions"][0]["metadata"] = metadata()
     assert disclosed_rows(report)[0]["prior_disclosure"]["used"] is True
-    assert "| 1 |" not in "\n".join(pick_nine_lines(report))
+    assert "| 1 |" not in "\n".join(pick_nine_diagnostics(report) + pick_nine_multi_lines(report))
 
 
 @pytest.mark.parametrize("mismatch", ["identity", "probabilities"])

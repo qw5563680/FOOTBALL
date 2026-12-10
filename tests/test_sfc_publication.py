@@ -59,7 +59,8 @@ def test_candidate_retains_probabilities_but_cannot_claim_frozen_publication(pub
     for text in ((archive / "sfc/26156/report.md").read_text(), digest(archive)):
         assert "无法确认赶上停售（算完 17:29，存好时间未知）" in text
         assert text.count("无冻结概率") == 14
-        assert "复式" not in text and "3+1+0" not in text and r"50\.00%" not in text
+        assert "### 任九 · 模型复式" in text and "未确认报告在截止前发布" in text
+        assert "复式选项" not in text and "3+1+0" not in text and r"50\.00%" not in text
     csv = (archive / "sfc/26156/report.csv").read_text(encoding="utf-8-sig")
     assert "selection" not in csv.splitlines()[0]
     assert files(archive / "forecasts") == forecasts
@@ -103,7 +104,8 @@ def test_only_first_remote_publication_before_deadline_qualifies(publication_arc
     else:
         for output in (text, markdown):
             assert output.count("无冻结概率") == 14
-            assert "复式" not in output and "3+1+0" not in output and r"50\.00%" not in output
+            assert "### 任九 · 模型复式" in output and "未确认报告在截止前发布" in output
+            assert "复式选项" not in output and "3+1+0" not in output and r"50\.00%" not in output
         assert read_reports(archive) == []
         if commit:
             clock = "17:32" if case["published_utc"].endswith("09:32:00+00:00") else "17:30"
@@ -423,7 +425,8 @@ def test_legacy_digest_uses_git_without_rewriting_historical_reports(
         assert "已确认赶上停售" in text and r"50\.00%" in text
     else:
         assert text.count("无冻结概率") == 14
-        assert "复式" not in text and "3+1+0" not in text
+        assert "### 任九 · 模型复式" in text and "未确认报告在截止前发布" in text
+        assert "复式选项" not in text and "3+1+0" not in text
     assert files(archive) == before
 
 
@@ -493,5 +496,5 @@ def test_freeze_keeps_its_evidence_after_an_official_deadline_adjustment(publica
     current = digest(archive)
     assert "官方核对：冲突" in current and "报告冻结时的官方核对：待核" in current
     assert "本期错过停售" in current and "已确认赶上停售" not in current
-    assert r"50\.00%" not in current and "本期不展示任九方案" in current
+    assert r"50\.00%" not in current and "本期不展示任九复式" in current
     assert files(archive / "sfc") == frozen

@@ -51,7 +51,7 @@ def require_actions(mode):
     allowed = {
         "daily": {"workflow_dispatch", "schedule"},
         "backfill": {"workflow_dispatch"},
-        "tail": {"workflow_run"},
+        "tail": {"workflow_run", "workflow_dispatch"},
     }
     if os.environ.get("GITHUB_ACTIONS") != "true" or event not in allowed[mode]:
         raise ValueError("技术采集仅允许 Actions；历史回填只允许 workflow_dispatch")
@@ -81,6 +81,13 @@ def write_summary(report):
                 f"完成 {report.get('saved_fixtures', 0)} 场，"
                 f"已保存请求计数 {report.get('saved_requests', 0)} 次。"
                 f"结束状态：{stopped}。\n\n"
+            )
+        if (periods := report.get("period_relabel")) and not report.get("archive_failed"):
+            by_status = periods["updated_by_status"]
+            output.write(
+                f"技术数据时段重标 {periods['updated_matches']} 场、{periods['updated_rows']} 行"
+                f"（FT {by_status['FT']}、AET {by_status['AET']}、PEN {by_status['PEN']}）。"
+                f"原件待核 {periods['audited_matches']} 场，明细见技术采集审计。\n\n"
             )
         if people := report.get("people"):
             output.write(

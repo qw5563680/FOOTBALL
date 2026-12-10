@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 import zucai.sfc_digest as digest
 
 NOW = datetime(2026, 11, 18, 17, 0, tzinfo=UTC)
-PICK_NINE = "### 任九 · 模型单选"
+PICK_NINE = "### 任九 · 模型复式"
 
 
 def _issue(number, end):

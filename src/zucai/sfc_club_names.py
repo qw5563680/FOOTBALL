@@ -12,6 +12,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
+from zucai.sfc_notice_approvals import approved_short_name, load_approvals
 from zucai.sources.football_data import CONFIG_ROOT
 from zucai.sources.sporttery_aliases import NATIONAL_TEAM_COMPETITIONS
 from zucai.sources.teams import normalize_team
@@ -31,6 +32,7 @@ def load(path=None):
         raise ValueError("胜负彩俱乐部简称表结构无效")
     table = {}
     approved_names = {}
+    notice_approvals = None
     for league, entries in leagues.items():
         if not isinstance(entries, dict):
             raise ValueError(f"胜负彩俱乐部简称表联赛条目无效：{league}")
@@ -42,8 +44,13 @@ def load(path=None):
                     not isinstance(entry.get(key), str) or not entry[key].strip()
                     for key in ("label", "canonical", "status", "approved_by", "approved_utc")
                 )
-                or normalize_team(entry["canonical"]) != entry["canonical"]
-                or entry["label"] == entry["canonical"]
+                or (
+                    "t175_evidence_sha256" not in entry
+                    and (
+                        normalize_team(entry["canonical"]) != entry["canonical"]
+                        or entry["label"] == entry["canonical"]
+                    )
+                )
             ):
                 raise ValueError(f"胜负彩俱乐部简称条目无效：{league}/{provider_id}")
             if entry["status"] != "approved":
@@ -52,6 +59,10 @@ def load(path=None):
                 REVIEW, str(entry.get("approval_pr", ""))
             ):
                 raise ValueError(f"胜负彩俱乐部简称缺少所有者批准记录：{league}/{provider_id}")
+            if "t175_evidence_sha256" in entry:
+                if notice_approvals is None:
+                    notice_approvals = load_approvals()
+                approved_short_name(notice_approvals, league, provider_id, entry)
             location = f"{league}/{provider_id}"
             pair = (str(provider_id), entry["label"])
             previous_location, previous_name = approved_names.setdefault(

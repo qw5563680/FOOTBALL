@@ -131,9 +131,9 @@ def test_frozen_report_uses_its_original_plan_for_display_and_replay():
     current_text = "\n".join(pick_nine_multi_lines(current))
     legacy_text = "\n".join(pick_nine_multi_lines(legacy))
     assert "全包优先放在最没把握的场次上" in current_text
-    assert "按相同精度计算的一注方案九场全中概率" in current_text
+    assert "按相同精度计算的一注方案九场全中概率" not in current_text
     assert "全包优先放在最没把握的场次上" not in legacy_text
-    assert "同一期单选九场全中概率" in legacy_text
+    assert "同一期单选九场全中概率" not in legacy_text
 
 
 def test_fourteen_match_cover_has_the_same_stable_rule():

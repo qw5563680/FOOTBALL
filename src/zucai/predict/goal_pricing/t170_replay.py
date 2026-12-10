@@ -197,7 +197,9 @@ class Replay(SharedReplay):
     def __init__(
         self, corpus, database, schedule, zones, base, transfers, capture_scope, placeholder_ids
     ):
-        super().__init__(corpus, database, schedule, zones, t157_trial=None)
+        super().__init__(
+            corpus, database, schedule, zones, t157_trial=None, metric_profile=base.metric_profile
+        )
         self.base, self.base_trial = base, Trial(**base.trial)
         self.parameters = base.parameters
         self.transfers, self.delayed = transfers, transfers.delayed()
@@ -229,6 +231,7 @@ class Replay(SharedReplay):
             players=self._player_history() if players is None else players,
             feature_cache=self.feature_cache if normal else None,
             component_cache=self.component_cache if normal else {},
+            metric_profile=self.metric_profile,
             **kwargs,
         )
 

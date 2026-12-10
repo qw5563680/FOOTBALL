@@ -53,6 +53,7 @@ from zucai.stats_audit import active_audit, audit_batch, is_stats_audit
 from zucai.stats_audit import read_audit as read_audit
 from zucai.stats_audit import write_audit as write_audit
 from zucai.stats_direct import (
+    DIRECT_PARSER_SUFFIX,
     direct_parser_version,
     direct_row_season,
     validate_direct_context,
@@ -186,11 +187,33 @@ def _receipt_detail(rows, inserted, rejected=0):
     )
 
 
+def _validate_direct_period(session, periods, fixture_id, raw_sha256, period):
+    if fixture_id not in periods:
+        for model in (MatchStat, MatchEvent, MatchLineup):
+            conflict = session.scalar(
+                select(model.id)
+                .where(
+                    model.provider == "apif",
+                    model.provider_fixture_id == fixture_id,
+                    model.raw_sha256 == raw_sha256,
+                    model.parser_version.like(f"%{DIRECT_PARSER_SUFFIX}:%"),
+                    model.period_basis != period,
+                )
+                .limit(1)
+            )
+            if conflict is not None:
+                raise ValueError("同一场直连技术数据原件的统计时段矛盾")
+        periods[fixture_id] = period
+    elif periods[fixture_id] != period:
+        raise ValueError("同一场直连技术数据原件的统计时段矛盾")
+
+
 def store_rows(session, rows, metadata, *, clocks=None, daily=False):
     """Append corrections per logical record; never mutate an earlier observation."""
     inserted = 0
     validated_links = {}
     fixtures = {}
+    direct_periods = {}
     keys = [(r["provider"], r["provider_fixture_id"], r["endpoint"], r["record_key"]) for r in rows]
     if len(set(keys)) != len(keys):
         raise ValueError("技术数据逻辑行键重复")
@@ -220,6 +243,9 @@ def store_rows(session, rows, metadata, *, clocks=None, daily=False):
                 if index is not None:
                     raise ValueError("已有核验索引的场次须按索引导入技术数据")
                 validate_direct_row(session, row, match=match)
+                _validate_direct_period(
+                    session, direct_periods, fixture_id, metadata["raw_sha256"], row["period_basis"]
+                )
             elif (
                 not index
                 or index.match_id != match.match_id
@@ -428,7 +454,7 @@ def ingest_apif(
     )
 
 
-def ingest_apif_payload(database, raw, meta, *, fixture, endpoint, daily):
+def ingest_apif_payload(database, raw, meta, *, fixture, endpoint, daily, verified_batch=False):
     """Store a checked single-endpoint view with the caller's verified raw provenance."""
     half = endpoint == "statistics_half"
     direct_context = fixture if fixture.get("direct") else None
@@ -445,7 +471,9 @@ def ingest_apif_payload(database, raw, meta, *, fixture, endpoint, daily):
             if direct_context is not None:
                 if binding is not None:
                     raise ValueError("已有核验索引的场次须按索引导入技术数据")
-                binding = validate_direct_context(session, fixture_id, direct_context)
+                binding = validate_direct_context(
+                    session, fixture_id, direct_context, verified_batch=verified_batch
+                )
                 if _record_duplicate(audit, fixture_id, endpoint, meta):
                     return dict(inserted=0, rejected=0, duplicate=True)
             elif (

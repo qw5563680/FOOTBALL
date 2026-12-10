@@ -215,7 +215,17 @@ def _identity_redirects(db, previous):
     return result
 
 
-def _apply(db, prepared, database, *, scoped, verify_only=False, redirects=None, diagnostics=None):
+def _apply(
+    db,
+    prepared,
+    database,
+    *,
+    scoped,
+    verify_only=False,
+    redirects=None,
+    diagnostics=None,
+    period_relabel=None,
+):
     inserted = dict.fromkeys(ROW_TABLES, 0)
     fd_seasons, cache, seen = _fd_seasons(database), {}, set()
     redirects = redirects or {}
@@ -251,7 +261,11 @@ def _apply(db, prepared, database, *, scoped, verify_only=False, redirects=None,
                         last = columns.index("last_captured_utc")
                         if existing[last] >= expected[last]:
                             expected[last] = existing[last]
-                    if list(existing) != expected:
+                    if list(existing) != expected and not (
+                        verify_only
+                        and period_relabel is not None
+                        and period_relabel.authorizes(table, expected, existing)
+                    ):
                         raise ValueError(
                             "技术数据行 ID 冲突；先在仅恢复索引的数据库恢复全部历史 snapshot"
                         )
@@ -390,7 +404,16 @@ def restore_rows(
 
 
 def publish_rows(
-    database, out, *, release, tag, run_id, previous=None, raw_archives=(), shard_cache=None
+    database,
+    out,
+    *,
+    release,
+    tag,
+    run_id,
+    previous=None,
+    raw_archives=(),
+    shard_cache=None,
+    period_relabel=None,
 ):
     """Publish a full-history snapshot; no prior row may disappear or change its ID."""
     database, out = Path(database), Path(out)
@@ -415,7 +438,15 @@ def publish_rows(
         verified_shards = {}
         if previous and previous.get("row_shards"):
             prepared = _download_shards(previous, Path(temporary), release, shard_cache=shard_cache)
-            _apply(db, prepared, database, scoped=scoped, verify_only=True, redirects=redirects)
+            _apply(
+                db,
+                prepared,
+                database,
+                scoped=scoped,
+                verify_only=True,
+                redirects=redirects,
+                period_relabel=period_relabel,
+            )
             for shard, _ in prepared:
                 scope = (shard["league"], shard["provider_season"])
                 verified_shards.setdefault(scope, []).append(shard)

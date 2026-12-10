@@ -1,4 +1,5 @@
 import hashlib
+import json
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
@@ -7,7 +8,11 @@ import pytest
 from test_train_output_t16 import training_db as training_db
 from zucai.predict.goal_pricing.history import effective_technical_time, load_corpus
 from zucai.predict.goal_pricing.known_schedule import MotivationSchedule
-from zucai.predict.goal_pricing.model import Parameters
+from zucai.predict.goal_pricing.model import (
+    FULL_METRIC_PROFILE,
+    LEGACY_METRIC_PROFILE,
+    Parameters,
+)
 from zucai.predict.goal_pricing.replay import _digest, _folds
 from zucai.predict.goal_pricing.t157_model import Trial as T157Trial
 from zucai.predict.goal_pricing.t164_replay import (
@@ -21,6 +26,7 @@ from zucai.predict.goal_pricing.t164_replay import (
     freeze_then_replay,
 )
 from zucai.predict.goal_pricing.t164_selection import FRESH_START, HOLDOUT_START, SELECTION_START
+from zucai.predict.goal_pricing.t178_coefficients import render_coefficients
 
 
 @dataclass(frozen=True)
@@ -40,11 +46,13 @@ def _fixture(mid, kickoff):
     return dict(match_id=mid, kickoff_utc=kickoff)
 
 
-def test_holdout_and_fresh_are_opened_only_after_selection_hash_is_written(tmp_path):
+@pytest.mark.parametrize("profile", [LEGACY_METRIC_PROFILE, FULL_METRIC_PROFILE])
+def test_holdout_and_fresh_are_opened_only_after_selection_hash_is_written(tmp_path, profile):
     observed = []
 
     class Replay:
         trial_type = Trial
+        metric_profile = profile
 
         def prepare_technical(self):
             observed.append("team_fit")
@@ -74,13 +82,16 @@ def test_holdout_and_fresh_are_opened_only_after_selection_hash_is_written(tmp_p
         def compare(self, folds, parameters, variants, primary, directory):
             assert primary == "t164-b"
             assert set(variants) == {"t164-a", "t164-b"}
-            assert (directory / "t164-base.json").is_file()
+            base = json.loads((directory / "t164-base.json").read_text())
+            assert base.get("metric_profile", LEGACY_METRIC_PROFILE) == profile
             observed.extend(row["match_id"] for _, batch in folds for row in batch)
             return {}
 
     selected, digest, _ = freeze_then_replay(Replay(), tmp_path, datetime(2026, 12, 6, tzinfo=UTC))
     assert observed == ["team_fit", "heldout", "fresh"]
     assert selected["primary"] == "t164-b"
+    assert selected.get("metric_profile", LEGACY_METRIC_PROFILE) == profile
+    assert all(item["coordinate"] != "metric_profile" for item in selected["candidate_rounds"])
     assert digest in (tmp_path / "selection.sha256").read_text()
 
 
@@ -97,17 +108,42 @@ def test_rejects_selection_input_outside_approved_window(tmp_path):
     assert not (tmp_path / "selection.json").exists()
 
 
-def test_real_shared_replay_compares_ablations_and_regenerates_sample(training_db, tmp_path):
+@pytest.mark.parametrize("profile", [LEGACY_METRIC_PROFILE, FULL_METRIC_PROFILE])
+def test_real_shared_replay_compares_ablations_and_regenerates_sample(
+    training_db, tmp_path, profile
+):
     corpus = load_corpus(training_db, with_absences=True)
     schedule = MotivationSchedule(corpus._fixtures, {})
-    replay = Replay(corpus, training_db, schedule, {}, T157Trial("t157-b", 10, False, 0))
+    replay = Replay(
+        corpus,
+        training_db,
+        schedule,
+        {},
+        T157Trial("t157-b", 10, False, 0),
+        metric_profile=profile,
+    )
     fixtures = corpus.matches("2026-10-05T00:00Z", "2026-10-15T00:00Z")
     variants = {
         name: replay.trial_type(name, 10, False, 0, "both", "lineup", 10)
         for name in ("t164-a", "t164-b")
     }
     formal_hash, database_hash = _digest(BASELINE_FILE), _digest(training_db)
-    audit = replay.compare(_folds(fixtures), Parameters(), variants, "t164-a", tmp_path)
+    folds = _folds(fixtures)
+    assert len(replay.score_base(folds, [Parameters()])) == 1
+    assert len(replay.score_candidates(folds, Parameters(), list(variants.values()))) == 2
+    audit = replay.compare(folds, Parameters(), variants, "t164-a", tmp_path)
+    player_count = 31 if profile == FULL_METRIC_PROFILE else 14
+    for line in (tmp_path / "coefficients.jsonl").read_text().splitlines():
+        row = json.loads(line)
+        assert len(row["players"]["attack"]) == player_count
+        assert len(row["players"]["defense"]) == player_count
+        if profile == FULL_METRIC_PROFILE:
+            report = render_coefficients(row, metric_profile=profile)
+            assert "有数的比例" in report and "空改成 0" in report
+            assert len(row["players"]["blank_counts"]) == 27
+            assert set(row["team_blank_counts"]) == {"yellow_cards", "red_cards", "offsides"}
+        else:
+            assert "team_blank_counts" not in row and "blank_counts" not in row["players"]
     assert audit["checked"] == len(fixtures) > 0
     assert not audit["truncation_mismatches"] and not audit["outcome_mismatches"]
     assert audit["conditional_schedule_safe"] and audit["used_after_cutoff"] == 0

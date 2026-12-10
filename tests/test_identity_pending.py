@@ -12,7 +12,7 @@ from test_sfc_report import complete_issue as complete_issue
 from zucai.db import session_scope
 from zucai.identity_pending import PATH, load, pending_label, pending_sides
 from zucai.models import Match, Team
-from zucai.report.sfc import build_sfc_report, pick_nine_lines
+from zucai.report.sfc import build_sfc_report, pick_nine_diagnostics, pick_nine_multi_lines
 from zucai.sources.teams import normalize_team
 
 ROOT = Path(__file__).parents[1]
@@ -123,14 +123,17 @@ def test_pick_nine_skips_a_pending_fixture_and_says_why():
     rows[0]["identity_pending"] = {"away": dict(name="A", other="A English")}
     report = dict(
         rows=rows,
+        source={"sale_end_utc": "2026-11-08T11:00:00Z"},
+        sale_end_utc="2026-11-08T11:00:00Z",
+        pick_nine_max_lines=1,
         sale_state="published_before_deadline",
         mode="prematch",
         published_utc="2026-11-08T10:00:00Z",
     )
-    lines = pick_nine_lines(report)
+    lines = pick_nine_diagnostics(report) + pick_nine_multi_lines(report)
     picks = [line for line in lines if "1 平" in line]
     # Row 1 has the highest probability but is pending, so rows 2-10 are chosen.
     assert [int(line.split("|")[1]) for line in picks] == list(range(2, 11))
     text = "\n".join(lines)
     assert "第 1 场：身份待核：客队 A（历史仍在「A English」名下）" in text
-    assert "不进入任九模型单选" in text
+    assert "不进入任九复式" in text

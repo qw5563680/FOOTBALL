@@ -183,7 +183,14 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--out", required=True, help="新的导出目录")
     report.add_argument("--db", help="sfc：期次数据库")
     report.add_argument("--issue", help="sfc：期号，多期并存时必须明确指定")
-    report.add_argument("--max-lines", type=int, default=64, help="sfc：复式总注数上限，默认64")
+    from zucai.pick_nine import DEFAULT_SFC_MAX_LINES
+
+    report.add_argument(
+        "--max-lines",
+        type=int,
+        default=DEFAULT_SFC_MAX_LINES,
+        help=f"sfc：复式总注数上限，默认{DEFAULT_SFC_MAX_LINES}",
+    )
 
     features = sub.add_parser("features", help="提取严格赛前球队特征，市场列独立")
     feature_commands = features.add_subparsers(dest="feature_command", required=True)

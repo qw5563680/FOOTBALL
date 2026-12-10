@@ -5,7 +5,7 @@ import sqlite3
 from bisect import bisect_left, insort
 from collections import defaultdict
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
 from math import isfinite
 from pathlib import Path
@@ -22,6 +22,12 @@ from zucai.predict.goal_pricing.absence_history import (
     OPTIMISTIC_REFERENCE,
     TARGET_MODES,
     AbsenceHistory,
+)
+from zucai.predict.goal_pricing.model import (
+    FULL_METRIC_PROFILE,
+    LEGACY_METRIC_PROFILE,
+    TEAM_BLANK_METRICS,
+    earned_feature_names,
 )
 from zucai.predict.pooled import SOURCES, _known_training_history, source_eligible_history
 from zucai.predict.seasons import season_bounds, season_for
@@ -84,6 +90,8 @@ class _Observation:
     value: object
     conservative: pd.Timestamp | None
     three_hours: pd.Timestamp | None
+    snapshot: tuple | None = None
+    missing_reason: str | None = None
 
 
 def _read_fixtures(session):
@@ -222,6 +230,10 @@ def _stat_value(row):
     return row.stat_key, float(row.value)
 
 
+def _full_stat_value(row):
+    return _stat_value(row) or (row.stat_key, None)
+
+
 def _event_value(row):
     return row.event_type, row.detail or "", row.elapsed, row.extra
 
@@ -232,7 +244,9 @@ def _coach_value(row):
     return coach_id if type(coach_id) is int and coach_id > 0 else None
 
 
-def _read_observations(session, fixtures, model, columns, decode, *conditions):
+def _read_observations(
+    session, fixtures, model, columns, decode, *conditions, stat_provenance=False
+):
     by_match = defaultdict(list)
     if not inspect(session.connection()).has_table(model.__tablename__):
         return by_match
@@ -277,6 +291,18 @@ def _read_observations(session, fixtures, model, columns, decode, *conditions):
                 value=value,
                 conservative=effective_technical_time(**assumption),
                 three_hours=effective_technical_time(**assumption, policy=THREE_HOURS),
+                snapshot=(
+                    row.match_id,
+                    row.provider,
+                    row.provider_fixture_id,
+                    row.side,
+                    row.endpoint,
+                    captured,
+                    row.raw_sha256,
+                )
+                if stat_provenance
+                else None,
+                missing_reason=row.missing_reason if stat_provenance else None,
             )
         )
     return by_match
@@ -425,6 +451,33 @@ class HistoryCorpus:
             _stat_value,
             MatchStat.endpoint.in_(("csv", "statistics")),
         )
+        bind = session.get_bind()
+
+        def load_full_statistics():
+            def read(reader):
+                return _read_observations(
+                    reader,
+                    fixtures,
+                    MatchStat,
+                    (
+                        MatchStat.stat_key,
+                        MatchStat.value,
+                        MatchStat.endpoint,
+                        MatchStat.raw_sha256,
+                        MatchStat.missing_reason,
+                    ),
+                    _full_stat_value,
+                    MatchStat.provider == "apif",
+                    MatchStat.endpoint == "statistics",
+                    stat_provenance=True,
+                )
+
+            if session.in_transaction():
+                return read(session)
+            with Session(bind) as reader:
+                return read(reader)
+
+        self._full_statistics_loader = load_full_statistics
         self._events = _read_observations(
             session,
             fixtures,
@@ -483,17 +536,77 @@ class HistoryCorpus:
         selected.sort(key=lambda row: (row["kickoff_utc"], row["match_id"]))
         return selected
 
-    def _add_technical(self, row, cutoff, policy, *, extended_technical=False):
+    @cached_property
+    def _full_statistics(self):
+        return self._full_statistics_loader()
+
+    def _full_team_stats(self, members, cutoff, policy, numeric):
+        latest = _latest(self._full_statistics, members, cutoff, policy)
+        nonempty = {}
+        for member in members:
+            for item in self._full_statistics.get(member, ()):
+                known = getattr(item, policy)
+                if (
+                    item.provider == "apif"
+                    and known is not None
+                    and known < cutoff
+                    and matches_provider_fixture(members, item.fixture_id)
+                    and item.value[1] is not None
+                    and item.missing_reason != "partial_null_retained"
+                ):
+                    nonempty[item.snapshot] = min(nonempty.get(item.snapshot, known), known)
+        selected = {
+            (item.provider, item.fixture_id, item.key): (item, seen) for item, seen in numeric
+        }
+        api = _select_provider(tuple(pair for pair in latest if pair[0].provider == "apif"))
+        census = {
+            key: dict.fromkeys(("original", "zeroed", "missing"), 0) for key in TEAM_BLANK_METRICS
+        }
+        census_times = []
+        sides = {item.side for item, _ in api}
+        by_side_key = {(item.side, item.value[0]): (item, seen) for item, seen in api}
+        for side in sides:
+            for key in TEAM_BLANK_METRICS:
+                pair = by_side_key.get((side, key))
+                state = "missing"
+                if pair is not None:
+                    item, seen = pair
+                    value = item.value[1]
+                    if value is not None and item.missing_reason != "partial_null_retained":
+                        state = "original"
+                    elif (
+                        value is None
+                        and item.missing_reason == "null"
+                        and item.snapshot in nonempty
+                    ):
+                        value, state = 0.0, "zeroed"
+                        seen = max(seen, nonempty[item.snapshot])
+                    logical = item.provider, item.fixture_id, item.key
+                    selected.pop(logical, None)
+                    if value is not None:
+                        selected[logical] = (replace(item, value=(key, value)), seen)
+                census[key][state] += 1
+        census_times.extend(seen for _, seen in api)
+        return tuple(selected.values()), census, max(census_times, default=None)
+
+    def _add_technical(
+        self, row, cutoff, policy, *, extended_technical=False, metric_profile=LEGACY_METRIC_PROFILE
+    ):
         members = row["member_ids"]
-        stats = _select_provider(
-            _latest(
-                self._statistics,
-                members,
-                cutoff,
-                policy,
-                nonnegative=not extended_technical,
-            )
+        numeric = _latest(
+            self._statistics,
+            members,
+            cutoff,
+            policy,
+            nonnegative=not extended_technical,
         )
+        if metric_profile == FULL_METRIC_PROFILE:
+            converted, census, census_time = self._full_team_stats(members, cutoff, policy, numeric)
+            stats = _select_provider(converted)
+            row["team_blank_counts"] = census
+            row["team_blank_available_utc"] = census_time
+        else:
+            stats = _select_provider(numeric)
         events = _select_provider(_latest(self._events, members, cutoff, policy))
         coaches = _select_provider(_latest(self._coaches, members, cutoff, policy))
         stat_provider = stats[0][0].provider if stats else None
@@ -534,6 +647,20 @@ class HistoryCorpus:
         return indexed
 
     @cached_property
+    def first_full_team_technical_utc(self):
+        first = min(
+            (
+                item.conservative
+                for observations in self._full_statistics.values()
+                for item in observations
+                if item.conservative is not None
+            ),
+            default=None,
+        )
+        legacy = self.first_team_technical_utc
+        return min(first, legacy) if first is not None and legacy is not None else first or legacy
+
+    @cached_property
     def first_team_technical_utc(self):
         """Earliest conservative team-stat evidence, before identity/result checks."""
         return min(
@@ -546,16 +673,19 @@ class HistoryCorpus:
             default=None,
         )
 
-    def technical_revisions(self, row):
+    def technical_revisions(self, row, *, metric_profile=LEGACY_METRIC_PROFILE):
         """Return team-stat versions at their conservative availability cutoffs."""
         match_id = row["match_id"]
-        return self._cached_technical_revisions(match_id, tuple(row.get("member_ids", (match_id,))))
+        earned_feature_names(extended=True, metric_profile=metric_profile)
+        return self._cached_technical_revisions(
+            match_id, tuple(row.get("member_ids", (match_id,))), metric_profile
+        )
 
     @cached_property
     def _cached_technical_revisions(self):
         return lru_cache(maxsize=32768)(self._technical_revisions)
 
-    def _technical_revisions(self, match_id, members):
+    def _technical_revisions(self, match_id, members, metric_profile=LEGACY_METRIC_PROFILE):
         available = {
             item.conservative
             for evidence in (self._statistics, self._events)
@@ -563,6 +693,13 @@ class HistoryCorpus:
             for item in evidence.get(member, ())
             if item.conservative is not None
         }
+        if metric_profile == FULL_METRIC_PROFILE:
+            available.update(
+                item.conservative
+                for member in members
+                for item in self._full_statistics.get(member, ())
+                if item.conservative is not None
+            )
         links = tuple(
             link
             for left in members
@@ -579,7 +716,13 @@ class HistoryCorpus:
             cutoff = known + pd.Timedelta(nanoseconds=1)
             group = _groups(self._fixtures, links, cutoff).get(match_id, (match_id,))
             version = {"member_ids": group}
-            self._add_technical(version, cutoff, CONSERVATIVE, extended_technical=True)
+            self._add_technical(
+                version,
+                cutoff,
+                CONSERVATIVE,
+                extended_technical=True,
+                metric_profile=metric_profile,
+            )
             if not revisions and version["stat_tier"] == "none":
                 continue
             # Coach rows are used by the long-term model, not by earned form.
@@ -592,13 +735,28 @@ class HistoryCorpus:
                 revisions.append((known.value, version))
         return tuple(revisions)
 
-    def view(self, as_of, *, policy=CONSERVATIVE, with_schedule=True, extended_technical=False):
+    def view(
+        self,
+        as_of,
+        *,
+        policy=CONSERVATIVE,
+        with_schedule=True,
+        extended_technical=False,
+        metric_profile=LEGACY_METRIC_PROFILE,
+    ):
         """One representative label per verified component, known strictly before as_of."""
         _check_policy(policy)
+        earned_feature_names(extended=extended_technical, metric_profile=metric_profile)
         cutoff = utc(as_of)
         rows = self._known_results(cutoff)
         for row in rows:
-            self._add_technical(row, cutoff, policy, extended_technical=extended_technical)
+            self._add_technical(
+                row,
+                cutoff,
+                policy,
+                extended_technical=extended_technical,
+                metric_profile=metric_profile,
+            )
             if self._absences is not None:
                 row.update(self._absences.cells(row, cutoff, mode="training"))
         if not with_schedule:
@@ -674,6 +832,7 @@ class HistoryCorpus:
             return visible
 
         cropped._statistics = available_observations(self._statistics)
+        cropped._full_statistics_loader = lambda: available_observations(self._full_statistics)
         cropped._events = available_observations(self._events)
         cropped._coaches = available_observations(self._coaches)
         cropped._absences = self._absences.truncated(cutoff) if self._absences is not None else None
@@ -747,6 +906,7 @@ def future_rows_used(rows, as_of):
             for seen in (
                 row["available_utc"],
                 row.get("technical_available_utc"),
+                row.get("team_blank_available_utc"),
                 *(row.get(f"{side}_absence", {}).get("available_utc") for side in _SIDES),
             )
         )

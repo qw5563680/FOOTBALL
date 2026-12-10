@@ -7,8 +7,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-from zucai.db import get_engine, session_scope
+from zucai.db import get_engine
 from zucai.league_registry import provider_entries
 from zucai.models import ApifFixtureIndex, Match
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
@@ -307,7 +308,8 @@ def collect_people(
     stop = None
     try:
         migrate_people(engine)
-        with session_scope(engine) as session:
+        # Each checkpoint commits the current transaction. The next write starts a new one.
+        with Session(engine, expire_on_commit=False) as session:
 
             def flush_completed():
                 session.commit()
@@ -430,11 +432,10 @@ def collect_people(
                             save_completed(flush_completed)
             except (TailPaused, StatsStopped, QuotaExceeded) as exc:
                 stop = exc
+            # Normal completion and budget stops both preserve the completed endpoints.
+            flush_completed()
     finally:
-        # A budget stop is normal. Completed pages commit before the caller re-raises it
-        # or adopts the batch only after the raw archive and row shards have been verified.
         engine.dispose()
-        write_audit(audit, notes)
     if stop is not None:
         raise stop
     return counts

@@ -29,7 +29,7 @@ from zucai.predict.dixon_coles import DixonColes
 from zucai.prediction_disclosure import prior_disclosure, prior_label, uses_unknown_team_prior
 from zucai.report.render import _markdown as match_markdown
 from zucai.report.sfc import _markdown as sfc_markdown
-from zucai.report.sfc import build_sfc_report, pick_nine_lines
+from zucai.report.sfc import build_sfc_report, pick_nine_diagnostics
 from zucai.scoreboard.score import load_forecasts, summarize_scores
 
 LOG = logging.getLogger(__name__)
@@ -360,7 +360,7 @@ def verify(archive, output):
     pick_control.update(
         sale_state="published_before_deadline", published_utc=report["generated_utc"]
     )
-    pick_text = "\n".join(pick_nine_lines(pick_control))
+    pick_text = "\n".join(pick_nine_diagnostics(pick_control))
     assert "默认实力" in pick_text
     (output / "synthetic-publication-pick-nine.md").write_text(pick_text)
     original_score_summary = json.loads((archive / "scoreboard/summary.json").read_text())

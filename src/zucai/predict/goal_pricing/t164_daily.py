@@ -176,6 +176,7 @@ def build_attachments(
                 zones=zones,
                 database=database,
                 component_cache=cache,
+                metric_profile=config.metric_profile,
                 **extras,
             )
             if on_fitted is not None:

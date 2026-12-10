@@ -214,6 +214,12 @@ def test_direct_apif_ingest_and_restore_keep_provenance_without_inventing_index(
         "inserted": 0,
         "rejected": 1,
     }
+    forged = deepcopy(context)
+    forged["fixture"]["status"]["short"] = "FT"
+    assert ingest_apif(lineup_database, raw, endpoint="lineups", direct_context=forged) == {
+        "inserted": 0,
+        "rejected": 1,
+    }
     assert ingest_apif(lineup_database, raw, endpoint="lineups", direct_context=context) == {
         "inserted": 39,
         "rejected": 0,

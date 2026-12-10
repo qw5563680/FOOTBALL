@@ -93,21 +93,22 @@ def _fusion_cell(row):
 
 
 def _market_gap_line(rows, *, model_label="球队模型"):
-    """One sentence stating the direction and size of the largest model-vs-market gap."""
+    """Identify the match, direction and size of the largest model-vs-market gap."""
     gaps = []
-    for row in rows:
+    for row in sorted(rows, key=_order):
         model = row.get("model_probabilities") or {}
         market = (_market_of(row) or {}).get("probabilities") or {}
         if not model or not market:
             continue
         for key, label in (("h", "主胜"), ("d", "平局"), ("a", "客胜")):
-            gaps.append((abs(model[key] - market[key]), label, model[key] - market[key]))
+            gaps.append((abs(model[key] - market[key]), label, model[key] - market[key], row))
     if not gaps:
         return []
-    difference, label, signed = max(gaps)
+    difference, label, signed, row = max(gaps, key=lambda gap: gap[0])
     side = model_label if signed > 0 else "市场参考"
+    match = f"{_text(row['jc_num'])} {_match(row)}" if row.get("jc_num") else _match(row)
     return [
-        f"{model_label}与市场参考差距最大的方向：{label}，"
+        f"{model_label}与市场参考差距最大的方向：{match}，{label}，"
         f"{side}高 {difference * 100:.1f} 个百分点。",
         "",
     ]
@@ -422,6 +423,34 @@ def _top_scores(row):
     )
 
 
+def _score_direction_lines(rows):
+    different = []
+    for row in sorted(rows, key=_order):
+        scores = row.get("top_scores") or []
+        probabilities = row.get("model_probabilities") or {}
+        if (
+            row.get("status") != "predicted"
+            or not scores
+            or any(probabilities.get(key) is None for key in "hda")
+        ):
+            continue
+        score = re.fullmatch(r"(\d+):(\d+)", str(scores[0].get("score", "")))
+        if not score:
+            continue
+        home, away = map(int, score.groups())
+        direction = "d" if home == away else "h" if home > away else "a"
+        if max("hda", key=probabilities.__getitem__) != direction:
+            different.append(_text(row["jc_num"]) if row.get("jc_num") else _match(row))
+    if not different:
+        return []
+    return [
+        "读法：胜平负看好的方向和比分第一名可以不一样，不是算错。"
+        "胜平负是把同一方向的所有比分加在一起；单个比分各自只有一成上下，"
+        f"所以平局比分常排第一。本表这样的有 {len(different)} 场：{'、'.join(different)}。",
+        "",
+    ]
+
+
 def _half_full(row):
     half = row.get("half_full_time")
     if not half or half.get("status") != "experimental":
@@ -475,6 +504,7 @@ def _goal_table(rows, batch, frozen_rows, checked_at):
     lines.extend(
         [
             "",
+            *_score_direction_lines(rows),
             *strength_lines(rows, goal_pricing=True),
             *_market_gap_line(rows, model_label="正式模型"),
         ]
@@ -570,6 +600,7 @@ def _batch_section(path, batch, repository, now, matches, displayed_ids, runs, *
             f"{odds} |" + (f" {half_text} |" if has_half else "") + f" {upset} |"
         )
     lines.append("")
+    lines.extend(_score_direction_lines(rows))
     lines.extend(strength_lines(rows))
     lines.extend(_market_gap_line(rows))
     if fusion_count:
