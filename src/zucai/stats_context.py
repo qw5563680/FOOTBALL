@@ -62,7 +62,16 @@ def _scope(doc, meta):
     return scope
 
 
-def refresh_context(database, raw_root, location) -> tuple[int, int]:
+def refresh_context(
+    database,
+    raw_root,
+    location,
+    *,
+    observed_utc=None,
+    fixture_filters=None,
+    proof_report=None,
+    previous_receipts=None,
+) -> tuple[int, int]:
     """Return context updates and skipped technical batch pages, in that order."""
     count = 0
     batch_pages_skipped = 0
@@ -93,6 +102,7 @@ def refresh_context(database, raw_root, location) -> tuple[int, int]:
         envelope(doc, "fixtures", scope)
         pages.append((instant(meta["fetched_at_utc"]), path, doc, meta, scope))
     for captured, path, doc, meta, scope in sorted(pages, key=lambda entry: entry[0]):
+        only_fixtures = fixture_filters.get(path, set()) if fixture_filters is not None else None
         groups = defaultdict(list)
         metadata = dict(
             captured_utc=captured.isoformat(),
@@ -107,8 +117,17 @@ def refresh_context(database, raw_root, location) -> tuple[int, int]:
         )
 
         def reject(
-            fixture_id, reason, detail, identity=None, *, rejected=rejected, metadata=metadata
+            fixture_id,
+            reason,
+            detail,
+            identity=None,
+            *,
+            rejected=rejected,
+            metadata=metadata,
+            only_fixtures=only_fixtures,
         ):
+            if only_fixtures is not None and str(fixture_id) not in only_fixtures:
+                return
             identity = identity or {}
             rejected.append(
                 dict(
@@ -167,9 +186,14 @@ def refresh_context(database, raw_root, location) -> tuple[int, int]:
                     aliases=aliases,
                     metadata=metadata,
                     config=config,
+                    observed_utc=observed_utc,
+                    only_fixtures=only_fixtures,
                 )
                 count += result["linked"]
-                write_audit(audit, [dict(item, endpoint="fixtures") for item in result["audit"]])
+                if proof_report is not None:
+                    for key in ("proofs", "same_match_groups", "double_scored_groups"):
+                        proof_report[key] += result.get(key, 0)
+                rejected.extend(dict(item, endpoint="fixtures") for item in result["audit"])
                 blocked = {
                     item["provider_fixture_id"]
                     for item in result["audit"]
@@ -178,6 +202,8 @@ def refresh_context(database, raw_root, location) -> tuple[int, int]:
                 for row in rows:
                     identity = fixture_identity(row)
                     fixture_id = identity["provider_fixture_id"]
+                    if only_fixtures is not None and fixture_id not in only_fixtures:
+                        continue
                     if fixture_id in blocked:
                         continue
                     index = session.get(ApifFixtureIndex, fixture_id)
@@ -206,6 +232,20 @@ def refresh_context(database, raw_root, location) -> tuple[int, int]:
                             fixture_id, "同窗冲突", "fixture 开球偏离既有索引超过三小时", identity
                         )
                         continue
+                    if only_fixtures is not None:
+                        rejected.append(
+                            dict(
+                                provider_fixture_id=fixture_id,
+                                endpoint="fixtures",
+                                outcome="linked",
+                                reason="replayed_fixture_link",
+                                detail="用原件和当前比赛身份重新核对",
+                                candidates=[index.match_id],
+                                league=index.league,
+                                season=index.season,
+                                **metadata,
+                            )
+                        )
                     previous = instant(
                         index.evidence.get("fixture_captured_utc", index.captured_utc)
                     )
@@ -231,5 +271,35 @@ def refresh_context(database, raw_root, location) -> tuple[int, int]:
                         "fixture_raw_location": location(path),
                     }
                     count += 1
+            if only_fixtures is not None:
+                if previous_receipts is not None:
+                    rejected = [
+                        receipt
+                        for receipt in rejected
+                        if not _same_receipt(
+                            previous_receipts.get(receipt["provider_fixture_id"]), receipt
+                        )
+                    ]
+                for receipt in rejected:
+                    if receipt["outcome"] == "rejected":
+                        content = json.dumps(
+                            [receipt.get("candidates", []), receipt.get("detail", "")],
+                            sort_keys=True,
+                        )
+                        receipt["record_key"] = (
+                            "recheck:" + hashlib.sha256(content.encode()).hexdigest()
+                        )
             write_audit(audit, rejected)
     return count, batch_pages_skipped
+
+
+def _same_receipt(previous, receipt):
+    if previous is None:
+        return False
+    for key in ("outcome", "reason", "raw_location", "raw_sha256", "detail", "candidates"):
+        expected = receipt.get(key, "")
+        if isinstance(expected, (list, dict)):
+            expected = json.dumps(expected, ensure_ascii=False, sort_keys=True)
+        if previous.get(key, "") != expected:
+            return False
+    return True

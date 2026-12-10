@@ -13,6 +13,7 @@ from zucai.models import Match, Team
 from zucai.national_team_scope import RENAMED_NATIONAL_PREFIX, classified_senior_leagues
 from zucai.sources.apif_stats import instant
 from zucai.stats_link import provider_season
+from zucai.stats_match_identity import has_current_linked_score, has_saved_linked_score
 
 DIRECT_PARSER_SUFFIX = "+t139-direct"
 _DIRECT_FIXTURE = re.compile(r"apif:([1-9][0-9]*)")
@@ -105,10 +106,19 @@ def direct_league_id(league):
     return _provider_league_ids().get(league)
 
 
-def direct_context(session, match, *, teams=None):
+def direct_context(session, match, *, teams=None, linked_finished=None):
     fixture = _DIRECT_FIXTURE.fullmatch(match.match_id)
     league_id = direct_league_id(match.league)
-    if match.source != "apif" or match.status != "finished" or not fixture or league_id is None:
+    if match.source != "apif" or not fixture or league_id is None:
+        return None
+    if match.status != "finished" and not (
+        match.status == "scheduled"
+        and (
+            linked_finished
+            if linked_finished is not None
+            else session is not None and has_current_linked_score(session, match.match_id)
+        )
+    ):
         return None
     kickoff = instant(match.kickoff_utc)
     season = technical_season(kickoff, league_id)
@@ -175,7 +185,16 @@ def _check_row(row, fixture, match, team_ids, sides):
 
 def validate_direct_row(session, row, *, match=None, teams=None):
     match = match if match is not None else session.get(Match, row["match_id"])
-    if match is None or match.source != "apif" or match.status != "finished":
+    if (
+        match is None
+        or match.source != "apif"
+        or (
+            match.status != "finished"
+            and not (
+                match.status == "scheduled" and has_current_linked_score(session, match.match_id)
+            )
+        )
+    ):
         raise ValueError("直连技术数据须附着已完赛的 API-Football 场次")
     team_ids = match.home_team_id, match.away_team_id
     teams = direct_teams(session) if teams is None else teams
@@ -202,6 +221,7 @@ class DirectArchiveIdentity:
         self.matches = {}
         self.indexes = {}
         self.periods = {}
+        self.linked_finished = {}
 
     def _match(self, match_id):
         if match_id not in self.matches:
@@ -220,12 +240,30 @@ class DirectArchiveIdentity:
 
     def context(self, fixture_id):
         match = self._match(f"apif:{fixture_id}")
-        return direct_context(None, match, teams=self.teams) if match is not None else None
+        return (
+            direct_context(
+                None, match, teams=self.teams, linked_finished=self._linked_finished(match)
+            )
+            if match is not None
+            else None
+        )
+
+    def _linked_finished(self, match):
+        if match.status != "scheduled":
+            return False
+        key = match.match_id
+        if key not in self.linked_finished:
+            self.linked_finished[key] = has_saved_linked_score(self.database, key)
+        return self.linked_finished[key]
 
     def validate(self, row):
         match_id = row["match_id"]
         match = self._match(match_id)
-        if match is None or match.source != "apif" or match.status != "finished":
+        if (
+            match is None
+            or match.source != "apif"
+            or not (match.status == "finished" or self._linked_finished(match))
+        ):
             raise ValueError("直连技术数据分片缺少接口来源的已完赛比赛")
         team_ids = match.home_team_id, match.away_team_id
         sides = self.teams.sides(*team_ids, match.league)

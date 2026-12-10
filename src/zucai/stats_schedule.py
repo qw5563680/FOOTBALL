@@ -33,7 +33,11 @@ from zucai.stats_direct import (
 from zucai.stats_direct import technical_season as _technical_season
 from zucai.stats_failures import REASON_CODES, reason_label
 from zucai.stats_link import CALENDAR_LEAGUES, provider_season
-from zucai.stats_match_identity import matches_provider_fixture, verified_match_groups
+from zucai.stats_match_identity import (
+    linked_completed_matches,
+    matches_provider_fixture,
+    verified_match_groups,
+)
 from zucai.stats_scope import (
     TECHNICAL_LEAGUES,
     catalogue_same_calendar_year,
@@ -463,12 +467,19 @@ class _DetailFixture:
     match: Match
     context: dict | None
     direct: bool = False
+    linked_finished: bool = False
 
     @property
     def kickoff(self):
         return instant(self.match.kickoff_utc)
 
+    @property
+    def finished(self):
+        return self.match.status == "finished" or self.linked_finished
+
     def observation(self, endpoint, *, phase="history", **extra):
+        if self.linked_finished and phase == "history":
+            extra["linked_finished"] = True
         return (
             unit(
                 endpoint,
@@ -485,7 +496,7 @@ class _DetailFixture:
         )
 
 
-def _detail_fixtures(session, games, selection):
+def _detail_fixtures(session, games, selection, linked_finished):
     allowed = set(selection["leagues"])
     indexed = set()
     for row in session.scalars(select(ApifFixtureIndex)):
@@ -500,11 +511,13 @@ def _detail_fixtures(session, games, selection):
                 row.league,
                 games[row.match_id],
                 row.evidence.get("fixture"),
+                linked_finished=row.match_id in linked_finished,
             )
     teams = None
     ambiguous_season = 0
     for game in games.values():
-        if game.source != "apif" or game.status != "finished":
+        linked = game.match_id in linked_finished
+        if game.source != "apif" or (game.status != "finished" and not linked):
             continue
         key = game.match_id.removeprefix("apif:")
         if (
@@ -532,8 +545,9 @@ def _detail_fixtures(session, games, selection):
             season,
             game.league,
             game,
-            direct_context(session, game, teams=teams),
+            direct_context(session, game, teams=teams, linked_finished=linked),
             direct=True,
+            linked_finished=linked,
         )
     if ambiguous_season:
         LOG.info("直连技术赛程有 %s 场未能从已存证据唯一确定供应商赛季", ambiguous_season)
@@ -553,7 +567,7 @@ def _pregame_matches(session, games, fixtures, now):
         claims[members].add(index.provider_fixture_id)
     yesterday = now.astimezone(BEIJING).date() - timedelta(days=1)
     for fixture in fixtures:
-        if fixture.direct:
+        if fixture.direct or fixture.linked_finished:
             continue
         game = fixture.match
         members = groups.get(game.match_id, frozenset())
@@ -612,7 +626,8 @@ def match_units(
     try:
         with session_scope(engine) as session:
             games = {match.match_id: match for match in session.scalars(select(Match))}
-            fixtures = list(_detail_fixtures(session, games, selection))
+            linked_finished = linked_completed_matches(session, games, as_of=now)
+            fixtures = list(_detail_fixtures(session, games, selection, linked_finished))
             if daily:
                 routes = provider_entries("apif") if batch_order else {}
 
@@ -633,7 +648,7 @@ def match_units(
                 if "lineups" in endpoints and phase != "tail":
                     yield from _pregame_matches(session, games, fixtures, now)
                 for fixture in fixtures:
-                    if fixture.match.status != "finished" or fixture.kickoff >= now:
+                    if not fixture.finished or fixture.kickoff >= now:
                         continue
                     if (
                         batch_order
@@ -654,7 +669,7 @@ def match_units(
                 )
                 for endpoint in endpoints:
                     for fixture in fixtures:
-                        if fixture.match.status == "finished":
+                        if fixture.finished:
                             yield fixture.observation(endpoint)
     finally:
         engine.dispose()

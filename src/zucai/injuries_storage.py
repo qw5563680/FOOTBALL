@@ -5,21 +5,30 @@ import hashlib
 import json
 from collections import defaultdict
 from dataclasses import asdict
-from datetime import timedelta
 from pathlib import Path
 
 from sqlalchemy import select
 
+from zucai.injuries_identity import (
+    INDEX_FIELDS,
+    KICKOFF_TOLERANCE,
+    MATCH_FIELDS,
+    binding_side,
+    direct_injury_binding,
+    retained_injury_league_id,
+)
 from zucai.models import ApifFixtureIndex, Match, MatchInjury
 from zucai.sources.apif_injuries import INJURY_TYPES, parse_injuries
 from zucai.sources.apif_stats import identifier, instant
 from zucai.sources.base import _atomic_write
-from zucai.stats_direct import technical_competitions
+from zucai.stats_direct import direct_teams, technical_competitions
 from zucai.stats_storage import load_raw, read_audit, transaction, write_audit
 
 AUDIT_NAME = "injuries_ingest_audit.csv"
+RELINK_AUDIT_NAME = "injuries_relink_audit.csv"
 RECEIPT_VERSION = "t38-injury-capture-v3"
 CAPTURE_DIRECTORY = "state/injuries_captures"
+EMPTY_IDENTITY = dict(match_id=None, team_id=None, side=None)
 
 
 def _encoded(value):
@@ -28,6 +37,17 @@ def _encoded(value):
 
 def injury_content_sha256(raw_value, identity):
     return hashlib.sha256(_encoded(dict(raw_value=raw_value, **identity))).hexdigest()
+
+
+def valid_followup_attachment(before, after):
+    """Recognize the exact preserved observation plus its newly verified identity."""
+    if any(before[key] is not None or after[key] is None for key in EMPTY_IDENTITY):
+        return False
+    raw = json.loads(before["raw_value"])
+    identity = {key: after[key] for key in EMPTY_IDENTITY}
+    return before["content_sha256"] == injury_content_sha256(raw, EMPTY_IDENTITY) and after == dict(
+        before, **identity, content_sha256=injury_content_sha256(raw, identity)
+    )
 
 
 def injury_record_key(player_id, raw_value):
@@ -86,6 +106,20 @@ def verify_capture_row(row, payload):
         raise ValueError("伤停捕获回执与审计时钟或键不符")
 
 
+def unresolved_capture_identity(snapshot, injuries):
+    """Distinguish row-local player defects from still-unverified fixture identities."""
+    recoverable = {"fixture_index_missing", "player_id_missing", "unknown_injury_type"}
+    for item in snapshot["unresolved"]:
+        if not isinstance(item, dict) or not isinstance(item.get("reasons"), list):
+            return True
+        if all(reason in recoverable for reason in item["reasons"]):
+            continue
+        row = injuries.get(item.get("row_id"))
+        if row is None or row["match_id"] is None:
+            return True
+    return False
+
+
 def capture_receipt_paths(directory):
     """Return all verified local capture dependencies named by the compact CSV."""
     paths = set()
@@ -112,29 +146,110 @@ def _write_capture(directory, payload, created):
     return dict(receipt_path=relative, receipt_sha256=sha, receipt_bytes=len(raw))
 
 
-def _link(session, injury, league):
-    index = session.get(ApifFixtureIndex, injury.provider_fixture_id)
-    empty = dict(match_id=None, team_id=None, side=None)
-    if index is None:
-        return empty, "fixture_index_missing"
-    match = session.get(Match, index.match_id)
-    if (
-        index.provider_league_id != injury.provider_league_id
-        or index.season != injury.provider_season
-        or index.league != league
-        or abs(instant(index.kickoff_utc) - injury.fixture_kickoff_utc) > timedelta(hours=3)
-        or match is None
-        or (match.league, match.home_team_id, match.away_team_id)
-        != (index.league, index.home_team_id, index.away_team_id)
-        or abs(instant(match.kickoff_utc) - injury.fixture_kickoff_utc) > timedelta(hours=3)
-    ):
-        return empty, "fixture_index_mismatch"
-    for side in ("home", "away"):
-        if injury.provider_team_id == getattr(index, side + "_provider_id"):
-            return dict(
-                match_id=index.match_id, team_id=getattr(index, side + "_team_id"), side=side
-            ), None
-    return empty, "provider_team_id_not_in_fixture"
+class _InjuryLinker:
+    def __init__(self, session):
+        self.session = session
+        self.fixtures = {}
+
+    def _fixture(self, fixture_id):
+        if fixture_id not in self.fixtures:
+            index = self.session.get(ApifFixtureIndex, fixture_id)
+            match = self.session.get(Match, index.match_id if index else f"apif:{fixture_id}")
+            binding, reason = None, "fixture_index_missing"
+            if index is not None:
+                reason = "fixture_index_mismatch"
+                if match and all(
+                    getattr(match, key) == getattr(index, key)
+                    for key in ("league", "home_team_id", "away_team_id")
+                ):
+                    binding = {key: getattr(index, key) for key in INDEX_FIELDS}
+            elif match is not None:
+                reason = "direct_fixture_identity_unverified"
+                binding = direct_injury_binding(
+                    {key: getattr(match, key) for key in MATCH_FIELDS}, direct_teams(self.session)
+                )
+            self.fixtures[fixture_id] = binding, reason, match
+        return self.fixtures[fixture_id]
+
+    def link(self, injury, league, league_id):
+        binding, reason, match = self._fixture(injury.provider_fixture_id)
+        if binding is None:
+            return EMPTY_IDENTITY, reason
+        side, reason = binding_side(
+            binding,
+            league=league,
+            league_id=league_id,
+            season=injury.provider_season,
+            kickoff=injury.fixture_kickoff_utc,
+            team=injury.provider_team_id,
+        )
+        if side is None:
+            return EMPTY_IDENTITY, reason
+        if (
+            abs(instant(match.kickoff_utc) - instant(injury.fixture_kickoff_utc))
+            > KICKOFF_TOLERANCE
+        ):
+            return EMPTY_IDENTITY, "fixture_index_mismatch"
+        return dict(
+            match_id=binding["match_id"], team_id=binding[f"{side}_team_id"], side=side
+        ), None
+
+
+def _retry_links(session, audit, linker):
+    linked, rejected = set(), defaultdict(set)
+    outcomes = {}
+    count = 0
+    for row in session.scalars(select(MatchInjury).where(MatchInjury.match_id.is_(None))):
+        fixture = row.provider_fixture_id
+        try:
+            league_id = retained_injury_league_id(
+                row.raw_value,
+                fixture,
+                row.provider_season,
+                row.fixture_kickoff_utc,
+                row.provider_team_id,
+            )
+        except ValueError:
+            identity, reason = EMPTY_IDENTITY, "invalid_retained_identity"
+        else:
+            identity, reason = linker.link(row, row.league, league_id)
+        if reason:
+            rejected[reason].add(fixture)
+        else:
+            for key, value in identity.items():
+                setattr(row, key, value)
+            row.content_sha256 = injury_content_sha256(row.raw_value, identity)
+            linked.add(fixture)
+            count += 1
+        outcome = reason or "linked"
+        outcomes.setdefault(
+            (fixture, outcome),
+            dict(
+                provider_fixture_id=fixture,
+                endpoint="injuries-relink",
+                record_key=fixture,
+                league=row.league,
+                season=row.provider_season,
+                outcome="unlinked" if reason else "linked",
+                reason=outcome,
+                detail={} if reason else identity,
+                captured_utc=row.captured_utc,
+            ),
+        )
+    if outcomes:
+        write_audit(audit, outcomes.values())
+    return dict(
+        linked_rows=count,
+        linked_fixtures=len(linked),
+        unlinked_fixtures=len(set().union(*rejected.values())),
+        unlinked_by_reason={reason: len(fixtures) for reason, fixtures in sorted(rejected.items())},
+    )
+
+
+def relink_injuries(database):
+    """Retry retained injury identities with no acquisition or clock changes."""
+    with transaction(database, RELINK_AUDIT_NAME) as (session, audit):
+        return _retry_links(session, audit, _InjuryLinker(session))
 
 
 def ingest_injuries(database, raw_file, *, league_id, season, daily=False, raw_location=None):
@@ -155,9 +270,11 @@ def ingest_injuries(database, raw_file, *, league_id, season, daily=False, raw_l
     base = dict(
         provider_fixture_id="", endpoint="injuries", league=league, season=season, **metadata
     )
+    relinked = relink_injuries(database)["linked_rows"]
     created = []
     try:
         with transaction(database, AUDIT_NAME) as (session, audit):
+            linker = _InjuryLinker(session)
             for receipt in read_audit(audit):
                 if (
                     receipt["record_key"] == capture_key
@@ -165,21 +282,27 @@ def ingest_injuries(database, raw_file, *, league_id, season, daily=False, raw_l
                     and receipt["outcome"] == "ingested"
                 ):
                     read_capture_receipt(Path(database).parent, json.loads(receipt["detail"]))
-                    return dict(inserted=0, rejected=0, conflicts=0, unlinked=0, duplicate=True)
-            return _ingest_capture(
-                session,
-                audit,
-                database,
-                raw,
-                metadata,
-                base,
-                capture_key,
-                created,
-                league_id=league_id,
-                season=season,
-                league=league,
-                daily=daily,
-            )
+                    result = dict(inserted=0, rejected=0, conflicts=0, unlinked=0, duplicate=True)
+                    break
+            else:
+                result = _ingest_capture(
+                    session,
+                    audit,
+                    database,
+                    raw,
+                    metadata,
+                    base,
+                    capture_key,
+                    created,
+                    linker=linker,
+                    league_id=league_id,
+                    season=season,
+                    league=league,
+                    daily=daily,
+                )
+            if relinked:
+                result["relinked_rows"] = relinked
+            return result
     except BaseException:
         # CSV and DB roll back together in transaction(); uncommitted payloads do too.
         for path in created:
@@ -197,6 +320,7 @@ def _ingest_capture(
     capture_key,
     created,
     *,
+    linker,
     league_id,
     season,
     league,
@@ -232,7 +356,7 @@ def _ingest_capture(
     ):
         versions[row.provider_fixture_id, row.record_key].append(row)
     for injury in injuries:
-        identity, link_reason = _link(session, injury, league)
+        identity, link_reason = linker.link(injury, league, league_id)
         reasons = [link_reason] if link_reason else []
         if injury.player_id is None:
             reasons.append("player_id_missing")

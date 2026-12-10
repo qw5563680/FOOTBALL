@@ -40,7 +40,9 @@ from zucai.stats_finished_fixtures import (
     read_batch,
     saved_endpoint_observations,
 )
+from zucai.stats_fixture_repair import fixture_originals, retry_fixture_links
 from zucai.stats_identity import reconcile_fd_aliases
+from zucai.stats_link_gaps import injury_index_units, link_gaps
 from zucai.stats_people_queue import collect_people
 from zucai.stats_people_rows import PEOPLE_MANIFEST, publish_people_rows, restore_people_rows
 from zucai.stats_period_queue import standalone_period_fixtures, unknown_direct_periods
@@ -392,6 +394,8 @@ def collect_batch(
         saved_observations = {}
         period_relabel = None
         period_rechecks = set()
+        injury_relink_dirty = False
+        fixture_proofs = dict(proofs=0, same_match_groups=0, double_scored_groups=0)
         complete_xg = set()
         injuries = []
         prior_ingested = 0
@@ -489,6 +493,7 @@ def collect_batch(
                 and item["phase"] != "pregame"
                 and context["fixture"]["status"]["short"] not in {"FT", "AET", "PEN"}
                 and not context.get("direct")
+                and not item.get("linked_finished")
             ):
                 record(
                     cursor,
@@ -503,7 +508,7 @@ def collect_batch(
             return True
 
         def handle(item, context=None, *, bundled=None, attempted_keys=None):
-            nonlocal stopped
+            nonlocal injury_relink_dirty, stopped
             if bundled is None and not prepare(item, context):
                 return
             endpoint = item["endpoint"]
@@ -555,6 +560,7 @@ def collect_batch(
                             kickoff_utc=item.get("kickoff_utc")
                             if item["phase"] == "pregame"
                             else None,
+                            **({"injury_index": True} if item.get("injury_index") else {}),
                         )
                         metadata = source.store.load_metadata(path)
                         raw = path.read_bytes()
@@ -603,7 +609,10 @@ def collect_batch(
                             season=item["season"],
                             aliases_path=CONFIG_ROOT / "team_aliases/api_football.json",
                             raw_location=location(path),
+                            observed_utc=source.now(),
                         )
+                        for key in fixture_proofs:
+                            fixture_proofs[key] += result.get(key, 0)
                         parsed.update(outcome="ok", reason="")
                     elif endpoint == "injuries":
                         from zucai.injuries_storage import ingest_injuries
@@ -618,6 +627,11 @@ def collect_batch(
                         )
                         if result.get("invalid"):
                             parsed.update(outcome="error", reason="伤停页解析失败，详见审计")
+                        if updated := result.get("relinked_rows", 0):
+                            injury_relink_dirty = True
+                            report["injury_relinked_rows"] = (
+                                report.get("injury_relinked_rows", 0) + updated
+                            )
                     else:
                         if bundled is None:
                             result = ingest_apif(
@@ -910,7 +924,12 @@ def collect_batch(
                     continue
                 try:
                     bundled = endpoint_view(
-                        members[fixture_id], fixture_id, endpoint, context, provenance
+                        members[fixture_id],
+                        fixture_id,
+                        endpoint,
+                        context,
+                        provenance,
+                        linked_finished=item.get("linked_finished", False),
                     )
                 except (ValueError, TypeError, KeyError) as exc:
                     failed_member(item, failure_reason(exc), provenance, response_error=True)
@@ -955,6 +974,7 @@ def collect_batch(
             if item["phase"] != "pregame" and (
                 context["fixture"]["status"]["short"] not in {"FT", "AET", "PEN"}
                 and not context.get("direct")
+                and not item.get("linked_finished")
             ):
                 return False
             if previously_collected(item) or not due(item, cursor, now, daily=True):
@@ -1073,6 +1093,27 @@ def collect_batch(
                 for item in injuries
             )
 
+        def relink_pending_injuries():
+            nonlocal injury_relink_dirty
+            from zucai.injuries_storage import relink_injuries
+
+            outcome = relink_injuries(staged)
+            if updated := outcome["linked_rows"]:
+                injury_relink_dirty = True
+                report["injury_relinked_rows"] = report.get("injury_relinked_rows", 0) + updated
+            report["unlinked_injuries_by_reason"] = outcome["unlinked_by_reason"]
+
+        def collect_injury_indexes():
+            started = source.request_count
+            for item in injury_index_units(staged, selection, now):
+                handle(item)
+                count = source.request_count - started
+                if count:
+                    report["injury_index_requests"] = count
+                save_completed(relink_pending_injuries)
+                if stopped:
+                    break
+
         def update_daily_report(failure=None):
             if daily_injuries is not None:
                 daily_injuries["ingested"] = prior_ingested if failure else ingested_injuries()
@@ -1098,7 +1139,7 @@ def collect_batch(
             nonlocal destination, stage, current_archive
             nonlocal checkpoint_number, checkpoint_started, need_admission
             nonlocal saved_requests, saved_fixtures, saved_people_requests, saved_batches
-            nonlocal period_relabel
+            nonlocal injury_relink_dirty, period_relabel
             started_at = monotonic()
             report["requests"] = source.request_count
             if fixture_batch_charge is not None:
@@ -1110,6 +1151,9 @@ def collect_batch(
             report["remaining_quota"] = source.quota.describe()["remaining_quota"]
             if tail:
                 report["observed_utc"] = source.now().isoformat()
+            if any(fixture_proofs.values()):
+                report["technical_same_match"] = fixture_proofs.copy()
+            linkage = link_gaps(staged, source.now())
             if phase is not None or fixture_batch_charge is not None:
                 from zucai.stats_progress import progress
 
@@ -1121,11 +1165,13 @@ def collect_batch(
                     batch_order=fixture_batch_charge is not None,
                     saved=previously_collected,
                 )
+                report["stats_progress"]["link_gaps"] = linkage
             if not daily and any(row["outcome"] == "error" for row in cursor["records"].values()):
                 report["status"] = "partial"
                 if not report.get("reason_codes"):
                     add_issue(report, "all", "all", "COLLECTION_FAILED")
             summary = coverage(cursor, now)
+            summary["link_gaps"] = linkage
             if tail or fixture_batch_charge is not None:
                 summary["fixture_progress"] = report["stats_progress"]
             from zucai.stats_availability import annotate_coverage
@@ -1156,6 +1202,7 @@ def collect_batch(
                 or report["context_updates"]
                 or identity_changed
                 or relabeled
+                or injury_relink_dirty
             )
             needs_release = requests or match_or_fd or restored_scoped_snapshot or previous is None
             if needs_release:
@@ -1272,6 +1319,7 @@ def collect_batch(
                     need_admission = True
                     destination = None
                     period_relabel = None
+                    injury_relink_dirty = False
                     restored_scoped_snapshot.clear()
             report["coverage"] = summary
             stage = "collection"
@@ -1369,9 +1417,32 @@ def collect_batch(
                     handle(item)
             stage = "context_refresh"
             report["context_updates"], report["context_batch_pages_skipped"] = (
-                (0, 0) if tail else refresh_context(staged, raw_root, location)
+                (0, 0)
+                if tail
+                else refresh_context(
+                    staged,
+                    raw_root,
+                    location,
+                    observed_utc=source.now(),
+                    proof_report=fixture_proofs,
+                )
             )
+            if tail:
+                with fixture_originals(frozen.get("raw_archives", ()), release) as read_original:
+                    recheck = retry_fixture_links(
+                        staged, raw_root, read_original=read_original, observed_utc=source.now()
+                    )
+                report["context_updates"] += recheck["index_updates"]
+                for key in fixture_proofs:
+                    fixture_proofs[key] += recheck[key]
+                if recheck["unavailable_originals"]:
+                    report["fixture_link_originals_unavailable"] = recheck["unavailable_by_reason"]
             stage = "collection"
+            relink_pending_injuries()
+            if tail:
+                collect_injury_indexes()
+                if report.get("injury_index_requests"):
+                    relink_pending_injuries()
             injuries_waiting = daily_injuries is not None and phase == "recent"
             if daily_injuries is not None and not injuries_waiting:
                 collect_injuries(injuries)

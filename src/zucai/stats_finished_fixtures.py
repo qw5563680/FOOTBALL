@@ -4,7 +4,7 @@ import json
 import re
 from collections import Counter
 
-from zucai.fixture_batch import batch_parameters, split_block, unpack_batch
+from zucai.fixture_batch import FINISHED, batch_parameters, split_block, unpack_batch
 from zucai.sources.api_common import LocalValidationError
 from zucai.sources.apif_stats import fixture_identity, instant
 from zucai.stats_scope import DETAILS
@@ -42,22 +42,25 @@ def _single_substitution_details(events):
     return numbered
 
 
-def batch_fixture_context(member, fixture_id, context):
+def batch_fixture_context(member, fixture_id, context, *, linked_finished=False):
     """Bind a verified batch member to the indexed or retained fixture identity."""
     identity = fixture_identity(member)
     expected = fixture_identity(context)
     direct = context.get("direct")
-    if direct and isinstance(identity["status"], str) and identity["status"]:
+    trusted_status = (direct and isinstance(identity["status"], str) and identity["status"]) or (
+        linked_finished and expected["status"] not in FINISHED and identity["status"] in FINISHED
+    )
+    if trusted_status:
         expected["status"] = identity["status"]
     if identity != expected or identity["provider_fixture_id"] != fixture_id:
         raise LocalValidationError("批量回答的比赛编号、状态、开球或主客联赛季与已存记录不符")
-    if direct:
+    if trusted_status:
         return dict(context, fixture=dict(context["fixture"], status={"short": identity["status"]}))
     return context
 
 
-def endpoint_view(member, fixture_id, endpoint, context, provenance):
-    context = batch_fixture_context(member, fixture_id, context)
+def endpoint_view(member, fixture_id, endpoint, context, provenance, *, linked_finished=False):
+    context = batch_fixture_context(member, fixture_id, context, linked_finished=linked_finished)
     outcome, payload, _ = split_block(member, fixture_id, endpoint)
     metadata = dict(
         provenance, raw_location=f"{provenance['raw_location']}?fixture={fixture_id}/{endpoint}"

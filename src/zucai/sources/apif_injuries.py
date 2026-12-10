@@ -44,20 +44,22 @@ def parse_injuries(raw, *, league_id, season, captured_utc, daily=False, rejecte
     identifier(season)
     captured = instant(captured_utc)
     doc = json.loads(raw) if isinstance(raw, (bytes, str)) else raw
-    source_rows = envelope(doc, "injuries", {"league": league_id, "season": season})
+    # Validate the response scope as a whole, while retaining row-level failures for audit.
+    checked = doc
+    if isinstance(doc, dict) and isinstance(doc.get("response"), list):
+        checked = dict(
+            doc, response=[row if isinstance(row, dict) else {} for row in doc["response"]]
+        )
+    envelope(checked, "injuries", {"league": league_id, "season": season})
     if set(doc["parameters"]) != {"league", "season"}:
         raise ValueError("伤停页范围必须仅为 league + season")
     result = []
-    for number, row in enumerate(source_rows, 1):
+    for number, row in enumerate(doc["response"], 1):
         fixture_id = None
         try:
-            fixture, league, player, team = (
-                row["fixture"],
-                row["league"],
-                row["player"],
-                row["team"],
-            )
+            fixture = row["fixture"]
             fixture_id = str(identifier(fixture["id"]))
+            league, player, team = row["league"], row["player"], row["team"]
             if identifier(league["id"]) != league_id or identifier(league["season"]) != season:
                 raise ValueError("伤停行联赛季与请求不符")
             kickoff = instant(fixture["date"])
@@ -94,6 +96,11 @@ def parse_injuries(raw, *, league_id, season, captured_utc, daily=False, rejecte
                 dict(row_number=number, provider_fixture_id=fixture_id, reason=str(exc))
             )
     return result
+
+
+def unusable_injury_player(row):
+    player = row["player_id"]
+    return type(player) is not int or player < 1 or row["injury_type"] not in INJURY_TYPES
 
 
 class ApifInjuries(Source[Injury]):

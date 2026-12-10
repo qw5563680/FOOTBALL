@@ -59,6 +59,7 @@ from zucai.stats_direct import (
     validate_direct_context,
     validate_direct_row,
 )
+from zucai.stats_match_identity import has_current_linked_score
 from zucai.stats_schema import migrate_stats
 
 MODELS = {
@@ -230,7 +231,12 @@ def store_rows(session, rows, metadata, *, clocks=None, daily=False):
             raise ValueError("技术数据主客身份与比赛不符")
         if (
             daily
-            and match.status == "finished"
+            and (
+                match.status == "finished"
+                or match.status == "scheduled"
+                and row["provider"] == "apif"
+                and has_current_linked_score(session, match.match_id)
+            )
             and instant(metadata["captured_utc"]) > instant(match.kickoff_utc) + timedelta(hours=2)
         ):
             fields.update(availability_basis="captured", available_utc=metadata["captured_utc"])
@@ -325,7 +331,9 @@ def store_rows(session, rows, metadata, *, clocks=None, daily=False):
     return inserted
 
 
-def link_archive(database, raw_file, *, league_id, season, aliases_path, raw_location=None):
+def link_archive(
+    database, raw_file, *, league_id, season, aliases_path, raw_location=None, observed_utc=None
+):
     from zucai.stats_link import link_fixtures
 
     raw, meta = load_raw(
@@ -342,6 +350,7 @@ def link_archive(database, raw_file, *, league_id, season, aliases_path, raw_loc
             season=season,
             aliases=read_json(aliases_path),
             metadata=meta,
+            observed_utc=observed_utc,
         )
         write_audit(audit, [dict(row, endpoint="fixtures") for row in result["audit"]])
     return {k: v for k, v in result.items() if k != "audit"}
