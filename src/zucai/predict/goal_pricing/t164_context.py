@@ -43,8 +43,11 @@ class MaskedTechnicalCorpus:
     def view(self, *args, **kwargs):
         return [self._mask(row) for row in self.corpus.view(*args, **kwargs)]
 
-    def technical_revisions(self, row):
-        return [(stamp, self._mask(value)) for stamp, value in self.corpus.technical_revisions(row)]
+    def technical_revisions(self, row, **kwargs):
+        return [
+            (stamp, self._mask(value))
+            for stamp, value in self.corpus.technical_revisions(row, **kwargs)
+        ]
 
     def truncated(self, *args, **kwargs):
         return MaskedTechnicalCorpus(self.corpus.truncated(*args, **kwargs), self.excluded)
@@ -79,7 +82,12 @@ class PersonnelAdapter:
             if self.first_strength_cutoff is None or month < self.first_strength_cutoff:
                 self.cache[key] = ((), [])
             else:
-                history = self.corpus.view(month, with_schedule=False, extended_technical=True)
+                profile = (
+                    {"metric_profile": FULL_METRIC_PROFILE} if self.players.full_metrics else {}
+                )
+                history = self.corpus.view(
+                    month, with_schedule=False, extended_technical=True, **profile
+                )
                 rows = self.players.snapshot_rows(history, month)
                 self.cache[key] = (
                     rows,
@@ -122,11 +130,15 @@ class PreparedFold:
     personnel: object
 
     def coefficients(self, trial):
-        return {
-            "team": self.technical.earned_at(self.cutoff).coefficients,
+        earned = self.technical.earned_at(self.cutoff)
+        weights = {
+            "team": earned.coefficients,
             "players": self.personnel.fitted(self.cutoff, trial.regularization).coefficients,
             "candidate": self.fold.coefficients(trial),
         }
+        if earned.metric_profile == FULL_METRIC_PROFILE:
+            weights["team_blank_counts"] = earned.blank_counts
+        return weights
 
     def targets(self, batch, *, frozen_absences=None):
         """Use identities only from callers, enriching them at this one cutoff."""
@@ -170,7 +182,9 @@ def prepare_fold(
     cache = shared.setdefault(key, {})
     if feature_cache is not None:
         feature_cache = feature_cache.setdefault(key, {})
-    history = corpus.view(cutoff, extended_technical=True)
+    full_metrics = metric_profile == FULL_METRIC_PROFILE
+    profile = {"metric_profile": metric_profile} if full_metrics else {}
+    history = corpus.view(cutoff, extended_technical=True, **profile)
     technical = TechnicalFormHistory(
         history, corpus, earned_models=cache.setdefault("earned", {}), metric_profile=metric_profile
     )
@@ -180,7 +194,6 @@ def prepare_fold(
     except AbsenceFitError as exc:
         without_absences, with_absences = exc.baseline, None
     baseline = with_absences or without_absences
-    full_metrics = metric_profile == FULL_METRIC_PROFILE
     if players is None:
         if database is None:
             raise ValueError("T164 准备截点需要只读球员数据来源")

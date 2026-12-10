@@ -33,6 +33,7 @@ _FULL_TEAM_FEATURES = ("yellow_cards", "red_cards", "passes", "free_kicks", "fre
 LEGACY_METRIC_PROFILE = "legacy"
 FULL_METRIC_PROFILE = "full-v1"
 METRIC_PROFILES = (LEGACY_METRIC_PROFILE, FULL_METRIC_PROFILE)
+TEAM_BLANK_METRICS = ("yellow_cards", "red_cards", "offsides")
 STAT_TIERS = ("xg", "api", "fd")
 _EARNED_RIDGE = (1, 3, 10)
 _ABSENCE_FEATURES = ("own", "opponent")
@@ -179,6 +180,8 @@ class EarnedGoals:
     extended: bool = False
     ridge_selection: dict = field(default_factory=dict)
     metric_profile: str = LEGACY_METRIC_PROFILE
+    observed_counts: dict = field(default_factory=dict)
+    blank_counts: dict | None = None
 
     @property
     def coefficients(self):
@@ -191,6 +194,11 @@ class EarnedGoals:
                     zip(names, regression.coefficients[1:].tolist(), strict=True)
                 ),
                 **self.ridge_selection.get(tier, {}),
+                **(
+                    {"observed_counts": self.observed_counts.get(tier, {})}
+                    if self.metric_profile == FULL_METRIC_PROFILE
+                    else {}
+                ),
             }
             for tier, regression in self.regressions.items()
         }
@@ -248,9 +256,20 @@ def fit_earned_goals(rows, cutoff=None, *, extended=False, metric_profile=LEGACY
     """Fit the three evidence cohorts from known current-month training rows."""
     earned_feature_names(extended=extended, metric_profile=metric_profile)
     features, targets, clocks = defaultdict(list), defaultdict(list), defaultdict(list)
+    blank_counts = (
+        {key: dict.fromkeys(("original", "zeroed", "missing"), 0) for key in TEAM_BLANK_METRICS}
+        if metric_profile == FULL_METRIC_PROFILE
+        else None
+    )
     at = None if cutoff is None else utc(cutoff)
     rows = rows if at is None else _visible(rows, at)
     for row in rows:
+        if blank_counts is not None:
+            seen = row.get("team_blank_available_utc")
+            if at is None or (pd.notna(seen) and utc(seen) < at):
+                for key, values in (row.get("team_blank_counts") or {}).items():
+                    for state in ("original", "zeroed", "missing"):
+                        blank_counts[key][state] += values[state]
         if row.get("stat_tier", "none") not in STAT_TIERS:
             continue
         known = row.get("earned_technical_available_utc", row.get("technical_available_utc"))
@@ -270,11 +289,19 @@ def fit_earned_goals(rows, cutoff=None, *, extended=False, metric_profile=LEGACY
                 targets[tier].append(row[f"{side}_goals"])
                 if extended:
                     clocks[tier].append(joined_clock)
-    regressions, ridge_selection = {}, {}
+    regressions, ridge_selection, observed_counts = {}, {}, {}
     for tier in STAT_TIERS:
         if tier in features:
             count = len(features[tier])
             x, y = np.asarray(features[tier]), np.asarray(targets[tier])
+            if metric_profile == FULL_METRIC_PROFILE:
+                observed_counts[tier] = dict(
+                    zip(
+                        earned_feature_names(extended=extended, metric_profile=metric_profile),
+                        np.isfinite(x).sum(axis=0).tolist(),
+                        strict=True,
+                    )
+                )
             if extended:
                 ridge_selection[tier] = _earned_ridge(x, y, clocks[tier])
             regressions[tier] = _fit_poisson(
@@ -290,6 +317,8 @@ def fit_earned_goals(rows, cutoff=None, *, extended=False, metric_profile=LEGACY
         extended,
         ridge_selection,
         metric_profile,
+        observed_counts,
+        blank_counts,
     )
 
 

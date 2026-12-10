@@ -175,8 +175,9 @@ def test_month_start_technical_form_passes_the_full_profile_to_the_real_fit():
     class Corpus:
         first_team_technical_utc = rows[0]["technical_available_utc"]
 
-        def view(self, cutoff, *, with_schedule, extended_technical):
+        def view(self, cutoff, *, with_schedule, extended_technical, metric_profile):
             assert not with_schedule and extended_technical
+            assert metric_profile == model.FULL_METRIC_PROFILE
             return rows
 
     technical = TechnicalFormHistory(rows, Corpus(), metric_profile=model.FULL_METRIC_PROFILE)
