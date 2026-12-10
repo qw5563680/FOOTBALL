@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import subprocess
 from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -467,17 +468,92 @@ def test_t170_replay_uses_local_restores_and_actual_fold_pipeline(
         def single_database(_, *args, people_database):
             return runtime(combined, *args, people_database=combined)
 
-        monkeypatch.setattr(t170_replay, "_runtime", single_database)
         reference = tmp_path / "combined-output"
-        assert run(database, archive, reference, **options) == output
-        for filename in (
+        with monkeypatch.context() as comparison_code:
+            comparison_code.setattr(t170_replay, "_runtime", single_database)
+            assert run(database, archive, reference, **options) == output
+        comparable = (
             "selection.json",
             "goal_pricing_t170-v1.json",
             "predictions.jsonl",
             "references.jsonl",
             "folds.jsonl",
-        ):
+        )
+        for filename in comparable:
             assert (reference / filename).read_bytes() == (out / filename).read_bytes()
+
+        sealed = tmp_path / "frozen"
+        sealed.mkdir()
+        for filename in ("selection.json", "selection.sha256", "goal_pricing_t170-v1.json"):
+            shutil.copyfile(out / filename, sealed / filename)
+        selection_input = {
+            key: receipt[key]
+            for key in (
+                *t170_replay._source_snapshot(
+                    database, archive, base_parameters, reconstruction, data_commit
+                ),
+                "people_manifest_sha256",
+                "frozen_files_sha256",
+                "as_of_utc",
+                "identity",
+                "approval_source",
+            )
+        }
+        replay_path = "src/zucai/predict/goal_pricing/t170_replay.py"
+        prior_code = subprocess.check_output(
+            ["git", "-C", str(Path(__file__).parents[1]), "show", f"HEAD:{replay_path}"]
+        )
+        selection_input["code_files_sha256"][replay_path] = sha256(prior_code).hexdigest()
+        (sealed / "input.json").write_bytes(t170_replay._json(selection_input))
+
+        def forbid_scoring(*args, **kwargs):
+            pytest.fail("A sealed selection must not refit candidates")
+
+        monkeypatch.setattr(t170_replay.Replay, "score_candidates", forbid_scoring)
+        resumed = tmp_path / "resume-evaluation"
+        version_digest = _digest(out / "goal_pricing_t170-v1.json")
+        assert (
+            run(
+                database,
+                archive,
+                resumed,
+                **options,
+                checkpoint=tmp_path / "fresh-checkpoint",
+                frozen_selection=sealed,
+                frozen_selection_sha256=selection,
+                frozen_version_sha256=version_digest,
+            )
+            == output
+        )
+        for filename in comparable:
+            assert (resumed / filename).read_bytes() == (out / filename).read_bytes()
+        assert (
+            json.loads((resumed / "manifest.json").read_bytes())["selection_predecessor"][
+                "files_sha256"
+            ]["selection.json"]
+            == selection
+        )
+
+        with pytest.raises(ValueError, match="选参封存 SHA256 不符"):
+            run(
+                database,
+                archive,
+                tmp_path / "unsealed",
+                **options,
+                frozen_selection=sealed,
+                frozen_selection_sha256="0" * 64,
+                frozen_version_sha256=version_digest,
+            )
+        with pytest.raises(ValueError, match="封存版本文件 SHA256 不符"):
+            run(
+                database,
+                archive,
+                tmp_path / "changed-version",
+                **options,
+                frozen_selection=sealed,
+                frozen_selection_sha256=selection,
+                frozen_version_sha256="0" * 64,
+            )
     expected_profile = FULL_METRIC_PROFILE if base_version == "t164-v1" else LEGACY_METRIC_PROFILE
     assert model.metric_profile == expected_profile
     assert ("metric_profile" in model.document) is (base_version == "t164-v1")

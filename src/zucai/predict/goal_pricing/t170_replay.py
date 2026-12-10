@@ -1,6 +1,8 @@
 """Freeze T170 transfer selection, then rescore the original T164 configuration offline."""
 
 import argparse
+import gc
+import hashlib
 import json
 import logging
 import os
@@ -70,6 +72,7 @@ from zucai.predict.goal_pricing.t170_snapshot import APPROVAL_SNAPSHOT, restore_
 from zucai.predict.goal_pricing.technical import _LocalRelease, read_technical_inputs
 from zucai.predict.goal_pricing.version_parameters import (
     read_version_parameters,
+    validate_version_parameters,
     write_version_parameters,
 )
 from zucai.stats_archive import ROWS_MANIFEST
@@ -83,47 +86,55 @@ INJURIES_AUDIT = "state/audit/injuries_ingest_audit.csv"
 CAPTURE_FOLDER = "state/injuries_captures"
 
 
-def freeze_then_replay(replay, directory, end, *, publish_version=None):
+def freeze_then_replay(replay, directory, end, *, publish_version=None, sealed=None):
     """Persist all choices and their digest before requesting evaluation matches."""
     start, selection_end, end = map(utc, (SELECTION_START, HOLDOUT_START, end))
     if end <= selection_end:
         raise ValueError("T170 回放截止须晚于留出窗口开始")
-    selection_rows = replay.fixtures(start, selection_end)
-    assert_window(selection_rows, start, selection_end)
-    if not selection_rows:
-        raise ValueError("T170 选参没有可用赛果")
-    folds = _folds(selection_rows)
-    selected, loss, rounds = tune_turnover(
-        replay.base.trial, lambda choices: replay.score_candidates(folds, choices)
-    )
-    mode_losses = [trial["log_loss"] for trial in rounds[1]["trials"]]
-    receipt = {
-        "t164_version": replay.base.version,
-        "t164_parameters_sha256": replay.base.sha256,
-        "t164_trial": replay.base.trial,
-        "t164_parameters": replay.base.document["parameters"],
-        "coverage": replay.selection_coverage(folds, selected),
-        "matches": len(selection_rows),
-        "folds": len(folds),
-        "selection_start_utc": start.isoformat(),
-        "selection_end_utc": selection_end.isoformat(),
-        "scoring": "31-bin-90-minute-log-loss",
-        "tolerance": TOLERANCE,
-        "rounds": rounds,
-        "selected": selected.receipt(),
-        "selected_log_loss": loss,
-        "indistinguishable": max(mode_losses) - min(mode_losses) < TOLERANCE,
-    }
-    verify_team_output(receipt)
     selection_file = directory / "selection.json"
-    _save(selection_file, receipt)
-    digest = _digest(selection_file)
-    with (directory / "selection.sha256").open("x", encoding="utf-8", newline="\n") as stream:
-        stream.write(f"{digest}  selection.json\n")
-        stream.flush()
-        os.fsync(stream.fileno())
-    if publish_version is not None:
-        publish_version(receipt, selected, digest)
+    if sealed is None:
+        selection_rows = replay.fixtures(start, selection_end)
+        assert_window(selection_rows, start, selection_end)
+        if not selection_rows:
+            raise ValueError("T170 选参没有可用赛果")
+        folds = _folds(selection_rows)
+        selected, loss, rounds = tune_turnover(
+            replay.base.trial, lambda choices: replay.score_candidates(folds, choices)
+        )
+        mode_losses = [trial["log_loss"] for trial in rounds[1]["trials"]]
+        receipt = {
+            "t164_version": replay.base.version,
+            "t164_parameters_sha256": replay.base.sha256,
+            "t164_trial": replay.base.trial,
+            "t164_parameters": replay.base.document["parameters"],
+            "coverage": replay.selection_coverage(folds, selected),
+            "matches": len(selection_rows),
+            "folds": len(folds),
+            "selection_start_utc": start.isoformat(),
+            "selection_end_utc": selection_end.isoformat(),
+            "scoring": "31-bin-90-minute-log-loss",
+            "tolerance": TOLERANCE,
+            "rounds": rounds,
+            "selected": selected.receipt(),
+            "selected_log_loss": loss,
+            "indistinguishable": max(mode_losses) - min(mode_losses) < TOLERANCE,
+        }
+        verify_team_output(receipt)
+        _save(selection_file, receipt)
+        digest = _digest(selection_file)
+        with (directory / "selection.sha256").open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(f"{digest}  selection.json\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        if publish_version is not None:
+            publish_version(receipt, selected, digest)
+    else:
+        receipt, digest, selected, files = sealed
+        for name, raw in files.items():
+            with (directory / name).open("xb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
     LOG.info("T170 选参已封存 %s，方式 %s，开始留出和全新窗口", digest, selected.mode)
     evaluation = replay.fixtures(selection_end, end)
     assert_window(evaluation, selection_end, end)
@@ -132,6 +143,10 @@ def freeze_then_replay(replay, directory, end, *, publish_version=None):
     comparison = replay.compare(_folds(evaluation), selected, directory)
     if _digest(selection_file) != digest:
         raise ValueError("T170 封存的选定配置发生变化")
+    if sealed is not None and any(
+        _digest(directory / name) != hashlib.sha256(raw).hexdigest() for name, raw in files.items()
+    ):
+        raise ValueError("T170 封存选参或版本文件的字节发生变化")
     return receipt, digest, comparison
 
 
@@ -297,10 +312,15 @@ class Replay(SharedReplay):
             players=self._player_history().truncated(cutoff),
             transfers=self.transfers.truncated(cutoff),
         )
-        changed = self._context(cutoff, choice, corpus=_changed_truth(self.corpus, cutoff))
         cropped = truncated.fold.predict(self.base_trial, truncated.targets(sample))
+        del truncated
+        # Bound-method caches keep a prepared fold alive until cyclic collection.
+        gc.collect()
+        changed = self._context(cutoff, choice, corpus=_changed_truth(self.corpus, cutoff))
         rewritten = [dict(row, **dict.fromkeys(ACTUAL_FIELDS, 7)) for row in sample]
         actual = changed.fold.predict(self.base_trial, changed.targets(rewritten))
+        del changed
+        gc.collect()
         return {
             "sample": [row["match_id"] for row in sample],
             "truncation_mismatches": [
@@ -318,18 +338,34 @@ class Replay(SharedReplay):
 
     def _evaluation_week(self, week, choice):
         cutoff, batch, checked = week
-        _, old_targets, old_prepared = self._old_fold(cutoff, batch)
-        _, old = fit_pair(old_prepared, cutoff, BASELINE)
+        old_rows, old_targets, old_prepared = self._old_fold(cutoff, batch)
+        del old_rows
+        old_without_absences, old = fit_pair(old_prepared, cutoff, BASELINE)
+        old_predictions = [old.predict(row) for row in old_targets]
+        del old_without_absences, old, old_prepared, old_targets
+
         baseline = self._context(cutoff)
         base_targets = baseline.targets(batch)
         base_predictions = baseline.fold.predict(self.base_trial, base_targets)
+        strength_share = fsum(
+            _baseline_strength_share(baseline.fold.baseline, target, prediction)
+            for target, prediction in zip(base_targets, base_predictions, strict=True)
+        )
+        del baseline, base_targets
+        gc.collect()
+
         primary = self._context(cutoff, choice)
         targets = primary.targets(batch)
         selected = primary.fold.predict(self.base_trial, targets)
+        diagnostics = dict(primary.turnover_diagnostics)
+        used_after_cutoff = future_rows_used(primary.history, cutoff)
+        del primary
+        gc.collect()
+
         predictions = {
             "t164": base_predictions,
             "selected": selected,
-            "t148-v1": [old.predict(row) for row in old_targets],
+            "t148-v1": old_predictions,
         }
         for mode in MODES[1:]:
             if mode == choice.mode:
@@ -338,11 +374,15 @@ class Replay(SharedReplay):
                 context = self._context(cutoff, replace(choice, mode=mode))
                 probabilities = context.fold.probabilities(self.base_trial, context.targets(batch))
                 predictions[mode] = [{"probabilities": row} for row in probabilities]
+                del context
+                gc.collect()
         delayed = self._context(cutoff, choice, transfers=self.delayed)
         predictions["delayed"] = [
             {"probabilities": row}
             for row in delayed.fold.probabilities(self.base_trial, delayed.targets(batch))
         ]
+        del delayed
+        gc.collect()
         audit = (
             self._audit(cutoff, batch, choice, selected, checked)
             if checked
@@ -367,18 +407,12 @@ class Replay(SharedReplay):
                     status="实验未验证",
                 )
             )
-        diagnostics = dict(
-            primary.turnover_diagnostics,
-            cutoff_utc=cutoff.isoformat(),
-            matches=len(evidence),
-            strength_share=fsum(
-                _baseline_strength_share(baseline.fold.baseline, target, prediction)
-                for target, prediction in zip(base_targets, base_predictions, strict=True)
-            ),
+        diagnostics.update(
+            cutoff_utc=cutoff.isoformat(), matches=len(evidence), strength_share=strength_share
         )
         audit["transfer_rows_after_cutoff"] = _transfer_future_use(selected, targets, cutoff)
         audit["used_after_cutoff"] = (
-            future_rows_used(primary.history, cutoff)
+            used_after_cutoff
             + _target_future_use(targets, cutoff)
             + audit["transfer_rows_after_cutoff"]
         )
@@ -601,29 +635,142 @@ def _runtime(database, end, base, snapshot, aliases, captured_at, *, people_data
     return Replay(corpus, database, schedule, zones, base, transfers, allowed, placeholders)
 
 
-def _write_version(path, replay, selected, receipt, digest, data_commit, source_pr):
+def _version_document(base, selected, receipt, digest, data_commit, source_pr, weights):
     chosen = selected.receipt()
     players = chosen.pop("player_parameters")
-    if "b" in selected.mode:
-        weights = replay._version_coefficients(selected)
-    else:
-        weights = {}
     turnover = {**chosen, "coefficients": weights, "selection_losses": receipt["rounds"]}
-    if replay.base.trial["personnel_mode"] == "count" and selected.mode != "none":
+    if base.trial["personnel_mode"] == "count" and selected.mode != "none":
         turnover["player_parameters"] = (
             players
             if "b" in selected.mode
             else {"player_half_life_days": players["player_half_life_days"]}
         )
-    document = dict(
-        replay.base.document,
+    return dict(
+        base.document,
         model_version="t170-v1",
         data_commit=data_commit,
         source_pr=source_pr,
         selection_sha256=digest,
         turnover=turnover,
     )
-    return write_version_parameters(path, document)
+
+
+def _write_version(path, replay, selected, receipt, digest, data_commit, source_pr):
+    weights = replay._version_coefficients(selected) if "b" in selected.mode else {}
+    return write_version_parameters(
+        path,
+        _version_document(replay.base, selected, receipt, digest, data_commit, source_pr, weights),
+    )
+
+
+def _frozen_selection(directory, expected_sha, expected_version_sha, source, base, source_pr):
+    """Accept an earlier seal only for an identical input and scoped replay change."""
+    directory = Path(directory).resolve(strict=True)
+    inputs = {}
+    for name in ("input.json", "selection.json", "selection.sha256", "goal_pricing_t170-v1.json"):
+        path = directory / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"T170 封存选参缺少固定文件：{name}")
+        inputs[name] = path.read_bytes()
+
+    previous_raw = inputs.pop("input.json")
+    previous = json.loads(previous_raw)
+    if previous_raw != _json(previous):
+        raise ValueError("T170 旧回放出处清单不是规范冻结记录")
+    old_code, new_code = previous["code_commit"], source["code_commit"]
+    old_hashes, new_hashes = previous["code_files_sha256"], source["code_files_sha256"]
+    replay_path = Path(__file__).resolve().relative_to(SOURCE_ROOT).as_posix()
+    unchanged = set(new_hashes) - {replay_path}
+    code_keys = {"code_commit", "code_files_sha256"}
+    if (
+        not re.fullmatch(r"[0-9a-f]{40}", old_code)
+        or old_hashes.keys() != new_hashes.keys()
+        or any(old_hashes[path] != new_hashes[path] for path in unchanged)
+        or {key: item for key, item in previous.items() if key not in code_keys}
+        != {key: item for key, item in source.items() if key not in code_keys}
+    ):
+        raise ValueError("T170 封存选参的输入、归属、基线或代码不符")
+    git = ["git", "-C", SOURCE_ROOT]
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+    if subprocess.run(
+        [*git, "merge-base", "--is-ancestor", old_code, new_code], env=env
+    ).returncode:
+        raise ValueError("T170 封存选参不是来自当前代码祖先")
+    try:
+        old_source = subprocess.check_output([*git, "show", f"{old_code}:{replay_path}"], env=env)
+    except subprocess.CalledProcessError as exc:
+        raise ValueError("T170 封存选参的旧程序原件不可读") from exc
+    if hashlib.sha256(old_source).hexdigest() != old_hashes[replay_path]:
+        raise ValueError("T170 封存选参的旧程序指纹不符")
+
+    raw = inputs["selection.json"]
+    digest = hashlib.sha256(raw).hexdigest()
+    if (
+        digest != expected_sha
+        or inputs["selection.sha256"] != f"{digest}  selection.json\n".encode()
+    ):
+        raise ValueError("T170 选参封存 SHA256 不符")
+    receipt = json.loads(raw)
+    verify_team_output(receipt)
+    if raw != _json(receipt) or any(
+        receipt[key] != want
+        for key, want in {
+            "t164_version": base.version,
+            "t164_parameters_sha256": base.sha256,
+            "t164_trial": base.trial,
+            "t164_parameters": base.document["parameters"],
+            "selection_start_utc": utc(SELECTION_START).isoformat(),
+            "selection_end_utc": utc(HOLDOUT_START).isoformat(),
+            "scoring": "31-bin-90-minute-log-loss",
+            "tolerance": TOLERANCE,
+        }.items()
+    ):
+        raise ValueError("T170 选参封存的参数、窗口或评分口径不符")
+
+    values = {
+        _json(trial["config"]): trial["log_loss"]
+        for step in receipt["rounds"]
+        for trial in step["trials"]
+    }
+    selected, loss, rounds = tune_turnover(
+        base.trial,
+        lambda candidates: [values[_json(candidate.receipt())] for candidate in candidates],
+    )
+    if (
+        receipt["selected"] != selected.receipt()
+        or receipt["selected_log_loss"] != loss
+        or receipt["rounds"] != rounds
+    ):
+        raise ValueError("T170 封存的选择与候选损失不一致")
+    version_raw = inputs["goal_pricing_t170-v1.json"]
+    if hashlib.sha256(version_raw).hexdigest() != expected_version_sha:
+        raise ValueError("T170 封存版本文件 SHA256 不符")
+    document = validate_version_parameters(json.loads(version_raw), "t170-v1")
+    intended = _version_document(
+        base,
+        selected,
+        receipt,
+        digest,
+        source["data_commit"],
+        source_pr,
+        document["turnover"]["coefficients"],
+    )
+    if (
+        document != intended
+        or version_raw
+        != (
+            json.dumps(document, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
+            + "\n"
+        ).encode()
+    ):
+        raise ValueError("T170 封存版本文件与选定配置或出处不符")
+    predecessor = {
+        "code_commit": old_code,
+        "replay_code_sha256": old_hashes[replay_path],
+        "checkpoint_input_sha256": hashlib.sha256(previous_raw).hexdigest(),
+        "files_sha256": {name: hashlib.sha256(raw).hexdigest() for name, raw in inputs.items()},
+    }
+    return (receipt, digest, selected, inputs), predecessor
 
 
 def _read_comparison(path):
@@ -652,6 +799,9 @@ def run(
     as_of=None,
     checkpoint=None,
     workers=1,
+    frozen_selection=None,
+    frozen_selection_sha256=None,
+    frozen_version_sha256=None,
 ):
     """Rescore a complete verified local personnel snapshot, without changing any input."""
     began = monotonic()
@@ -671,6 +821,12 @@ def run(
         "t164-v1",
     }:
         raise ValueError("T170 需要固定的完整数据提交号和 t164-pre 或 t164-v1 对照")
+    sealed_digests = (frozen_selection_sha256, frozen_version_sha256)
+    if frozen_selection is None:
+        if any(value is not None for value in sealed_digests):
+            raise ValueError("T170 读取封存选参需要固定目录")
+    elif not all(value and re.fullmatch(r"[a-f0-9]{64}", value) for value in sealed_digests):
+        raise ValueError("T170 读取封存选参须提供选参和版本文件的完整 SHA256")
     if not shard_cache.is_dir() or workers <= 0:
         raise ValueError("T170 回放仅接受本地附件和正数并行数")
     source = _source_snapshot(database, archive, base_parameters, reconstruction, data_commit)
@@ -719,6 +875,12 @@ def run(
         )
         if frozen["identity"]["sha256"] != snapshot.approval_sha256:
             raise ValueError("T170 回放实际采用的归属批准表不符")
+        sealed = None
+        if frozen_selection is not None:
+            sealed, predecessor = _frozen_selection(
+                frozen_selection, *sealed_digests, frozen, base, source_pr
+            )
+            frozen["selection_predecessor"] = predecessor
         resume = Checkpoint(Path(checkpoint), frozen) if checkpoint is not None else nullcontext()
         pool = (
             ProcessPoolExecutor(
@@ -733,13 +895,15 @@ def run(
 
         version_path = stage / "goal_pricing_t170-v1.json"
 
-        def publish(receipt, choice, digest):
-            _write_version(version_path, replay, choice, receipt, digest, data_commit, source_pr)
+        def publish(receipt, choice, digest, *, context=replay):
+            _write_version(version_path, context, choice, receipt, digest, data_commit, source_pr)
 
         with threadpool_limits(limits=1), resume as replay.checkpoint, pool as replay.executor:
             selection, digest, comparison = freeze_then_replay(
-                replay, stage, end, publish_version=publish
+                replay, stage, end, publish_version=publish, sealed=sealed
             )
+        del publish, replay
+        gc.collect()
         references = _read_comparison(stage / "references.jsonl")
         with (stage / "predictions.jsonl").open(encoding="utf-8") as stream:
             summary = summarize((json.loads(line) for line in stream), references)
@@ -794,6 +958,9 @@ def main(argv=None):
     parser.add_argument("--as-of")
     parser.add_argument("--aliases", type=Path, help="旧数据提交未归档批准表时使用的固定本地文件")
     parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--frozen-selection", type=Path, help="先前封存选参及出处清单所在目录")
+    parser.add_argument("--frozen-selection-sha256", help="先前日志登记的选参完整 SHA256")
+    parser.add_argument("--frozen-version-sha256", help="先前封存版本参数文件的完整 SHA256")
     parser.add_argument("--workers", type=int, default=1)
     args = vars(parser.parse_args(argv))
     logging.basicConfig(level=logging.INFO)
