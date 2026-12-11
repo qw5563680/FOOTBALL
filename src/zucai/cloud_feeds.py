@@ -55,7 +55,9 @@ from zucai.stats_archive import (
 from zucai.stats_audit import AUDIT_FILE as TECHNICAL_AUDIT
 from zucai.stats_audit import audit_files, is_audit_file
 from zucai.stats_cursor import CURSOR_FILE, cursor_files, is_cursor_file, load_cursor
+from zucai.stats_people_identity import APPROVAL_SNAPSHOT
 from zucai.stats_people_rows import PEOPLE_MANIFEST, read_people_manifest, verify_people_export
+from zucai.stats_scoped_identity import ALIASES as APIF_ALIASES
 
 LOG = logging.getLogger(__name__)
 
@@ -125,6 +127,7 @@ STATE_FILE = (
     r"audit/archive_originals_repairs\.csv|"
     r"alias_candidates/(?:fdorg|apif|jc)\.json|publication/(?:forecast|sfc)_history\.json)"
     rf"|{CANDIDATE_REVIEW_FILE}|{CATALOGUE_FILE}|{re.escape(MISSED_DATES_FILE)}|{re.escape(JC_OTHER_NAME_USES)}"
+    rf"|{re.escape(APPROVAL_SNAPSHOT)}"
 )
 VIEW = """
 WITH triples AS (
@@ -501,7 +504,7 @@ def export_feeds(
         key = "state/" + path.relative_to(state).as_posix()
         if (
             path.is_file()
-            and key not in (ROWS_MANIFEST, *HISTORY_FILES)
+            and key not in (ROWS_MANIFEST, APPROVAL_SNAPSHOT, *HISTORY_FILES)
             and re.fullmatch(STATE_FILE, key)
             and not _technical_state_key(key)
         ):
@@ -510,6 +513,11 @@ def export_feeds(
             (archive / key).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, archive / key)
             files.append(key)
+    if PEOPLE_MANIFEST in files:
+        target = archive / APPROVAL_SNAPSHOT
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(APIF_ALIASES, target)
+        files.append(APPROVAL_SNAPSHOT)
     for key, path in technical.items():
         if technical_hashes[key] != known.get(key):
             target = archive / key
@@ -764,6 +772,7 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             "state/audit/apif_people_probes.csv",
             "state/audit/apif_people_probe_assets.csv",
             PEOPLE_MANIFEST,
+            APPROVAL_SNAPSHOT,
             "state/stats_coverage.json",
             "state/nations_league.json",
             FD_COLLECTION_FILE,

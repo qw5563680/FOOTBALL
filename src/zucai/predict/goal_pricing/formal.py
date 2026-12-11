@@ -17,6 +17,7 @@ from zucai.models import Match, Odds
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing import MODEL_NAME, MODEL_VERSION, daily
 from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE
+from zucai.predict.goal_pricing.t170_snapshot import PeopleSnapshotError, restore_people_snapshot
 from zucai.predict.goal_pricing.technical import (
     TechnicalRestoreError,
     _LocalRelease,
@@ -25,6 +26,7 @@ from zucai.predict.goal_pricing.technical import (
 from zucai.predict.model_definitions import FROZEN_DEFINITION_FIELDS
 from zucai.report.batch import BACKUP_NO_MARKET, HALF_SHARE_NOT_ESTIMABLE, _market
 from zucai.sources.base import _atomic_write
+from zucai.stats_release import ReleaseStore
 
 LOG = logging.getLogger(__name__)
 ABSENCE_VERSION = "t148-v1"
@@ -96,7 +98,7 @@ def _selected_model(document, requested_version):
 def _model_metadata(document, history, model, version):
     sources = Counter(row["source"] for row in history)
     availability = Counter(row["available_source"] for row in history)
-    return {
+    metadata = {
         "model_name": MODEL_NAME,
         "model_version": version,
         "league": FORMAL_TRAINING_KEY,
@@ -114,6 +116,9 @@ def _model_metadata(document, history, model, version):
         "technical_training_matches": document["technical_training_matches"],
         **_EXPERIMENT,
     }
+    if "people_manifest_sha256" in document:
+        metadata["people_manifest_sha256"] = document["people_manifest_sha256"]
+    return metadata
 
 
 def _team_strengths(row, model, mean_attack, mean_defense):
@@ -154,7 +159,7 @@ def _formal_row(base, row, model, means, version):
     )
     if "absences" in row:
         result["absences"] = row["absences"]
-    for key in ("t164_inputs", "t164_fit"):
+    for key in ("t164_inputs", "t164_fit", "t170_inputs"):
         if key in row:
             result[key] = row[key]
     if reason:
@@ -208,6 +213,7 @@ def build_formal_batches(
     generated_utc=None,
     absences=None,
     version_parameters=None,
+    people_snapshot=None,
 ):
     """Calculate an attachment once, then build the formal projection of one available version."""
     _require_version(requested_version, version_parameters)
@@ -230,6 +236,8 @@ def build_formal_batches(
 
         builder = t164_daily.build_attachments
         extra = dict(requested_version=requested_version, version_parameters=version_parameters)
+        if people_snapshot is not None:
+            extra["people_snapshot"] = people_snapshot
     documents = builder(
         database,
         batches,
@@ -325,6 +333,8 @@ def _capture_absences(database, batches, run_id, *, generated_utc=None, allow_at
 
 def compute_request(request, *, release=None):
     """Run in a private directory so the caller can bound all download and fit work."""
+    from zucai.predict.goal_pricing.version_parameters import is_turnover_version
+
     started = perf_counter()
     version = request["requested_version"]
     metric_profile = _require_version(version, request.get("version_parameters"))
@@ -342,6 +352,16 @@ def compute_request(request, *, release=None):
     )
     restore_seconds = perf_counter() - started
     batches, run_id = request["batches"], request["run_id"]
+    details = {}
+    if is_turnover_version(version):
+        details["people_snapshot"] = restore_people_snapshot(
+            database,
+            Path(request["technical_manifest"]).parent.parent,
+            release=release if release is not None else ReleaseStore(),
+            shard_cache=request.get("shard_cache"),
+            expected_feed_sha256=request["feed_manifest_sha256"],
+            daily_cutoff=min(utc(batch["as_of_utc"]) for batch in batches),
+        )
     absences = request.get("absences")
     if _supports_absences() and absences is None:
         absences = _capture_absences(
@@ -366,6 +386,7 @@ def compute_request(request, *, release=None):
             if "version_parameters" in request
             else {}
         ),
+        **details,
     )
     return {
         "formal_batches": formal,
@@ -387,7 +408,7 @@ def main(argv=None):
         raise FileExistsError(args.out)
     try:
         result = compute_request(json.loads(args.request.read_bytes()))
-    except (TechnicalRestoreError, FormalGoalPricingError) as exc:
+    except (TechnicalRestoreError, PeopleSnapshotError, FormalGoalPricingError) as exc:
         LOG.warning("进球定价正式计算未完成（%s）：%s", exc.reason_code, exc)
         result = {"reason_code": exc.reason_code}
     _atomic_write(

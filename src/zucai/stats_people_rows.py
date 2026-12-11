@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 import zstandard
 
+from zucai.sources.apif_stats import instant
 from zucai.sources.base import _atomic_write
 from zucai.stats_archive import validate_asset
 from zucai.stats_people_store import PEOPLE_COLUMNS, migrate_people
@@ -245,8 +246,12 @@ def publish_people_rows(database, out, *, release, tag, run_id, raw_archives=(),
     return block
 
 
-def restore_people_rows(database, archive=None, *, release, shard_cache=None):
-    """Install a verified snapshot atomically. The daily prediction flow skips it."""
+class PeopleCaptureCutoffError(ValueError):
+    """A shard contains a capture at or after the frozen prediction cutoff."""
+
+
+def restore_people_rows(database, archive=None, *, release, shard_cache=None, captured_before=None):
+    """Install a verified snapshot atomically, optionally enforcing the capture cutoff."""
     database = Path(database).absolute()
     block = read_people_manifest(database.parent)
     if archive is not None:
@@ -261,6 +266,7 @@ def restore_people_rows(database, archive=None, *, release, shard_cache=None):
         return result
     if not database.is_file():
         raise ValueError("人员技术档案需要已有数据库")
+    cutoff = instant(captured_before) if captured_before is not None else None
     from zucai.db import get_engine
 
     with TemporaryDirectory(prefix="stats-people-restore-", dir=database.parent) as temp:
@@ -282,6 +288,7 @@ def restore_people_rows(database, archive=None, *, release, shard_cache=None):
                 fields = ",".join(columns)
                 marks = ",".join("?" for _ in columns)
                 id_index = columns.index("id")
+                captured_index = columns.index("captured_utc")
                 shard = block["shards"].get(table)
                 if not shard:
                     if db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
@@ -289,6 +296,8 @@ def restore_people_rows(database, archive=None, *, release, shard_cache=None):
                     continue
                 with _read_rows(shard, working, release, shard_cache) as rows:
                     for row in rows:
+                        if cutoff is not None and instant(row[captured_index]) >= cutoff:
+                            raise PeopleCaptureCutoffError("人员表含不早于当班截点的采集记录")
                         old = db.execute(
                             f"SELECT {fields} FROM {table} WHERE id=?", (row[id_index],)
                         ).fetchone()

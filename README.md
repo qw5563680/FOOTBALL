@@ -122,6 +122,7 @@ T157 第一段离线回放用 `PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_T
 判定只看至少一侧有真实赛前名单的比赛。加 `--reference` 可另算使用事后名单的参考表，其结果偏乐观。
 
 T164 完整版用 `python -m zucai.predict.goal_pricing.t164_replay --help` 查看固定归档的离线回放参数。
+T170 转会用 `python -m zucai.predict.goal_pricing.t170_replay --help` 查看固定数据及本地人员分片的离线回放参数。
 
 T180 在已恢复技术行的数据库副本上重标统计时段可运行 `zucai stats relabel-periods --db <副本> --raw-archives <已下载的原件包目录>`。
 

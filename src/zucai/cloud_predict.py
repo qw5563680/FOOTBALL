@@ -367,7 +367,12 @@ def _stage_formal_goal_pricing(
     version_parameters=None,
 ):
     from zucai.predict.goal_pricing.formal import attach_formal_market
+    from zucai.predict.goal_pricing.t170_snapshot import (
+        PERSONNEL_RESTORE_REASONS,
+        PeopleSnapshotError,
+    )
     from zucai.predict.goal_pricing.technical import TechnicalRestoreError
+    from zucai.predict.goal_pricing.version_parameters import is_turnover_version
     from zucai.publication_history import git_read
 
     directory = stage / "goal-pricing"
@@ -375,7 +380,7 @@ def _stage_formal_goal_pricing(
     database_sha, feed_sha = result["database_sha256"], result["feed_manifest_sha256"]
     try:
         manifest, manifest_hash = _goal_pricing_technical_source(
-            archive, result, directory, restore=True
+            archive, result, directory, restore=True, turnover=is_turnover_version(version)
         )
         code_sha = os.environ.get("GITHUB_SHA")
         if not code_sha:
@@ -397,6 +402,8 @@ def _stage_formal_goal_pricing(
             request["shard_cache"] = str(cache)
         if version_parameters is not None:
             request["version_parameters"] = version_parameters
+        if is_turnover_version(version):
+            request["feed_manifest_sha256"] = feed_sha
         remaining = deadline - perf_counter()
         if remaining <= 0:
             raise _FormalGoalFailed("goal_pricing_timeout")
@@ -406,6 +413,7 @@ def _stage_formal_goal_pricing(
 
             if reason not in (
                 TECHNICAL_RESTORE_REASONS
+                | PERSONNEL_RESTORE_REASONS.keys()
                 | {
                     "goal_pricing_version_unavailable",
                     "goal_pricing_parameters_missing",
@@ -432,7 +440,7 @@ def _stage_formal_goal_pricing(
                 entry["absences_path"] = relative
             adapted.append(batch)
         return adapted
-    except TechnicalRestoreError as exc:
+    except (TechnicalRestoreError, PeopleSnapshotError) as exc:
         raise _FormalGoalFailed(
             exc.reason_code, database_sha=database_sha, feed_sha=feed_sha
         ) from exc
@@ -1303,7 +1311,7 @@ def record_experiment_unavailable(archive, run_id, production_state, *, reason):
     )
 
 
-def _goal_pricing_technical_source(archive, run, directory, *, restore):
+def _goal_pricing_technical_source(archive, run, directory, *, restore, turnover=False):
     from zucai.predict.goal_pricing.technical import TechnicalRestoreError
     from zucai.publication_history import git_read
     from zucai.stats_archive import ROWS_MANIFEST
@@ -1342,7 +1350,31 @@ def _goal_pricing_technical_source(archive, run, directory, *, restore):
         raise TechnicalRestoreError(
             "technical_data_invalid", str(exc), manifest_sha256=manifest_sha
         ) from exc
+    if turnover and restore:
+        _stage_turnover_sidecars(archive, commit, directory, feed_raw, files)
     return directory / ROWS_MANIFEST, manifest_sha
+
+
+def _stage_turnover_sidecars(archive, commit, directory, feed_raw, files):
+    from zucai.predict.goal_pricing.t170_snapshot import PeopleSnapshotError, snapshot_keys
+    from zucai.publication_history import git_read
+
+    for key in snapshot_keys(files):
+        destination = directory / key
+        try:
+            raw = (
+                destination.read_bytes()
+                if destination.exists()
+                else git_read(archive, "show", f"{commit}:{key}")
+            )
+            if sha256(raw).hexdigest() != files[key]:
+                raise ValueError(f"正式冻结的转会数据文件哈希不符：{key}")
+            if not destination.exists():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(raw)
+        except (OSError, ValueError) as exc:
+            raise PeopleSnapshotError("turnover_data_invalid") from exc
+    (directory / "feed_manifest.json").write_bytes(feed_raw)
 
 
 def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None, release=None):
