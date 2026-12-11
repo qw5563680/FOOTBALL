@@ -51,7 +51,7 @@
   "run": "48891910226-1",
   "event_name": "workflow_run",
   "operation": "stats-tail",
-  "created_utc": "2026-12-11T23:33:23.448876+00:00",
+  "created_utc": "2026-12-11T23:45:42.200601+00:00",
   "counts": {
     "teams": 6728,
     "matches": 149974,
@@ -61,7 +61,7 @@
   },
   "technical_data": {
     "checksum_asset": {
-      "name": "SHA256SUMS-48891910226-1-cp-001",
+      "name": "SHA256SUMS-48891910226-1-cp-002",
       "sha256": "3c5bd7ef9b6334e13a3a09af3f35c997e41c285878bad3b0e1b88139e59e5587",
       "size": 104281,
       "tag": "stats-raw-202612-5"
@@ -5928,6 +5928,18 @@
         "sha256": "961da66372a598f36ccb11e56e2f3feb84697d900181861e9e82336a917d3397",
         "size": 9283,
         "tag": "stats-raw-202612-5"
+      },
+      {
+        "checksum_asset": {
+          "name": "SHA256SUMS-raw-48891910226-1-cp-002",
+          "sha256": "a5f80d1165453b973eb41ed5fe191f8b772e640d4141e472a7584dadf06f29fc",
+          "size": 101,
+          "tag": "stats-raw-202612-5"
+        },
+        "name": "stats-raw-48891910226-1-cp-002.zip",
+        "sha256": "06bb445ce25bab3ea8c10413bb2c57d0b54ad76f6c4568886ac2f729dc2d7ecd",
+        "size": 134498,
+        "tag": "stats-raw-202612-5"
       }
     ],
     "row_shards": [
@@ -11739,24 +11751,24 @@
       },
       "release_usage": {
         "tag": "stats-raw-202612-5",
-        "used": 171
+        "used": 174
       }
     },
     "stats_tail": {
-      "requests": 1,
+      "requests": 3,
       "downloaded_files": 0,
       "inserted": 5,
       "linked_existing": 0,
-      "rejected_rows": 1,
+      "rejected_rows": 41,
       "errors": [],
       "run_id": "48891910226-1",
-      "observed_utc": "2026-12-11T23:22:42.886481+00:00",
+      "observed_utc": "2026-12-11T23:34:39.562306+00:00",
       "mode": "tail",
       "resume": true,
       "fixture_batch": {
         "charge": 1,
-        "requests": 1,
-        "quota_units": 1
+        "requests": 3,
+        "quota_units": 3
       },
       "requests_by_beijing_day": {
         "2026-12-05": 7953,
@@ -11766,7 +11778,7 @@
         "2026-12-09": 7451,
         "2026-12-10": 1293,
         "2026-12-11": 144,
-        "2026-12-12": 110
+        "2026-12-12": 112
       },
       "identity": {
         "operation": "reconcile_fd_aliases",
@@ -11792,7 +11804,9 @@
         "provider_team_id_not_in_fixture": 1
       },
       "reason_codes": [
-        "RESPONSE_INVALID"
+        "RESPONSE_INVALID",
+        "FIXTURE_NOT_FINISHED",
+        "FIXTURE_CONTEXT_MISSING"
       ],
       "issues": [
         {
@@ -11809,6 +11823,46 @@
           "provider": "apif",
           "endpoint": "lineups",
           "code": "RESPONSE_INVALID"
+        },
+        {
+          "provider": "apif",
+          "endpoint": "statistics",
+          "code": "FIXTURE_NOT_FINISHED"
+        },
+        {
+          "provider": "apif",
+          "endpoint": "events",
+          "code": "FIXTURE_NOT_FINISHED"
+        },
+        {
+          "provider": "apif",
+          "endpoint": "lineups",
+          "code": "FIXTURE_NOT_FINISHED"
+        },
+        {
+          "provider": "apif",
+          "endpoint": "players",
+          "code": "FIXTURE_NOT_FINISHED"
+        },
+        {
+          "provider": "apif",
+          "endpoint": "statistics",
+          "code": "FIXTURE_CONTEXT_MISSING"
+        },
+        {
+          "provider": "apif",
+          "endpoint": "events",
+          "code": "FIXTURE_CONTEXT_MISSING"
+        },
+        {
+          "provider": "apif",
+          "endpoint": "lineups",
+          "code": "FIXTURE_CONTEXT_MISSING"
+        },
+        {
+          "provider": "apif",
+          "endpoint": "players",
+          "code": "RESPONSE_INVALID"
         }
       ],
       "fixtures_by_beijing_day": {
@@ -11819,9 +11873,9 @@
         "2026-12-11": 2244,
         "2026-12-12": 1828
       },
-      "remaining_quota": 7342,
+      "remaining_quota": 7340,
       "stats_progress": {
-        "observed_utc": "2026-12-11T23:22:43.190188+00:00",
+        "observed_utc": "2026-12-11T23:34:39.909832+00:00",
         "current": {
           "fixtures": 7755,
           "collected": {
@@ -11895,11 +11949,14 @@
       "release_tag": "stats-raw-202612-5",
       "release_usage": {
         "tag": "stats-raw-202612-5",
-        "used": 171
+        "used": 174
       },
-      "checkpoints_committed": 1,
-      "saved_requests": 1,
+      "checkpoints_committed": 2,
+      "saved_requests": 3,
       "saved_fixtures": 0,
+      "people": {
+        "teams_in_scope": 2537
+      },
       "tail_status": "partial"
     },
     "apif_backfill": {
@@ -12584,7 +12641,7 @@
     "state/alias_candidates/apif.json": "35b08a35bef8dcd9275a1ad462192c33f1e3cf28a039a46ed99f9e168f93c427",
     "state/alias_candidates/fdorg.json": "18224584e3be24cde427356452123a2514e83eae9212b17c33403005c3a67df2",
     "state/alias_candidates/jc.json": "c953df43256429c89ada1913157f3f4912d37ce6e59ce98d459783721b642f28",
-    "state/api_football_quota.json": "2ff7e550dbbf04caea964d19562e5646f1872bb5aebf6f9e3c911a05edb40941",
+    "state/api_football_quota.json": "42b755d059db7398efc8756364a8eb5df90152e8b7550076fc456da0ca5fdc37",
     "state/apif_fixture_index.jsonl": "97f27052edb812276bc1a259a57c0dd70d8d1f327070090d2fd7bc1a8f219218",
     "state/audit/apif_cross_day_decisions.csv": "698f917b1adca2308f9a6da00d012995261ef1c27fa96acb32dca3129bb0fca1",
     "state/audit/apif_cup_aliases.csv": "84bc6ec0a9f3914efc690ce6eaec96062214959ea39c2fb492d781af4aba150a",
@@ -12640,7 +12697,7 @@
     "state/audit/stats_ingest_audit/000003.csv": "87cb7812c3dcc1853cf2e62fe69dc52b932d5675992b0ea0595331c109a16490",
     "state/audit/stats_ingest_audit/000004.csv": "8152ce1b8c8580a2f890a8416c79f543bcbfa5b63772d22f3af393ba7d0b352b",
     "state/audit/stats_ingest_audit/000005.csv": "4f09cd34a551d42ea3fbfe061af6809d3c1acc73eade47daedd36d7fcb2b2562",
-    "state/audit/stats_ingest_audit/000006.csv": "547606bf9e2efcd5a5fa95a3ce6784938d5be88121945255a2874a8115d30e1a",
+    "state/audit/stats_ingest_audit/000006.csv": "97384f35ed982a8a63552dbdc9f76a64a75e861e974526b94e5dfb21ae379dd4",
     "state/audit/stats_link_audit.csv": "d9e8fc287250ce507735667fafe470b33c11fea3056ef4c23e5c370c7923e6f4",
     "state/catalogue/43539439430-1/apif-meta.json": "e54c138361ba595d4378febfbafc89068ef44cdfd0726ac09f5095d9eaa2333b",
     "state/catalogue/43539439430-1/apif-raw.json": "173c44cd57bc04a0df30b56105dbe9ac077cdbb123e4e1145b7f620342f5d27a",
@@ -20138,9 +20195,9 @@
     "state/stats_backfill_cursor/apif-102-2025.json": "ef3401c34d0f29cf25458672dcea82785e6c140ce7a80c20e9008bb1c5b82af9",
     "state/stats_backfill_cursor/apif-102-2026.json": "e1764f39e1c24b11ce930c8110e62c90517d0dc88f9d82ac928212c5628b63c6",
     "state/stats_backfill_cursor/apif-103-2022.json": "6bae3017820b4a4afb96760061bd4c9bf8631ff694d958eae1820e69f84fb0a1",
-    "state/stats_backfill_cursor/apif-103-2023.json": "2d9b7037c144184f8b0999a448a097a21824b81aea812e72bc9d25bc64da9e3c",
-    "state/stats_backfill_cursor/apif-103-2024.json": "f45a2d16c76e97f91b9bc0b0305f3a3e1e0a70ba543c50f9487087d47e780474",
-    "state/stats_backfill_cursor/apif-103-2025.json": "e4229989cec1f8042e6e747b3b3a0ce02de5bed46abcff410a617d25090ea992",
+    "state/stats_backfill_cursor/apif-103-2023.json": "5cb1ab33c227efdaeeabff4540d3ae77e2353601089b2e328c63460f67963743",
+    "state/stats_backfill_cursor/apif-103-2024.json": "89ad967b54afe4f7df0c0989fc7a30ac5d136983cd8f63c39023df2f2c4017c1",
+    "state/stats_backfill_cursor/apif-103-2025.json": "ff110d3cfa50ad668e45b40fba6af11c2e7974c604f144b7d3935fe6d75c4016",
     "state/stats_backfill_cursor/apif-103-2026.json": "2b25540921cb73d972c4a4c0501483dc48c2943f3f53665e92b45d3f5bed30a9",
     "state/stats_backfill_cursor/apif-104-2023.json": "e4b46fb4f96ffaa6e6a0ffe8fd1be9994dfc88067ff0083c54870fe1c60d29cb",
     "state/stats_backfill_cursor/apif-104-2024.json": "c10c1daf5d5db946cf221397b0c6d4a85fd7d7d0745c0028f6bba6bf28df01f7",
@@ -20152,9 +20209,9 @@
     "state/stats_backfill_cursor/apif-105-2026.json": "6197c498cfaa8d6078acd4f48863c7f3cb082da03b05e8ea9bb13306259a5843",
     "state/stats_backfill_cursor/apif-105-2027.json": "ac519b19d88075d9fb42bb5210e3819c6a61fca3bb76647b636213cd422dc2bf",
     "state/stats_backfill_cursor/apif-113-2022.json": "a7e85e87f141b29d92bf9c166ab18719fcd5f161b8ef1ae82d562850e18d63b1",
-    "state/stats_backfill_cursor/apif-113-2023.json": "2a3e77584715ccd305d5e694ce327470fdc8784ac29ab1117fe43296236dd240",
-    "state/stats_backfill_cursor/apif-113-2024.json": "a096376385f14079e8855197b028a22864aae626e94b5e4005fe734a6ab9f478",
-    "state/stats_backfill_cursor/apif-113-2025.json": "d494015bc54deef481e66748c3c63514f87d1016e1b7b3e1fb83a3e5fe64fbc4",
+    "state/stats_backfill_cursor/apif-113-2023.json": "a83237dd76125d28a6baa961e3b8a6c7a1fba3833c9102f107717a9930ca4de5",
+    "state/stats_backfill_cursor/apif-113-2024.json": "04d36f1b9247f18eca5c2ad47b0f9bbdab50fcccaf3c8e13085bea717c361c6e",
+    "state/stats_backfill_cursor/apif-113-2025.json": "831173f029d05f6f85bfbd3cd8f0ed3512f819138032c78062f91ff851a68e6a",
     "state/stats_backfill_cursor/apif-113-2026.json": "c14ee3412173910db2bdd40528545622b644538da37708e963558229f3ebcef6",
     "state/stats_backfill_cursor/apif-114-2023.json": "e1bc70e7e3a35f44e026a95ff754fbd6d521df87aa0fcf5c6cbd44fd821808c8",
     "state/stats_backfill_cursor/apif-114-2024.json": "786e033b40b3ddcfd062b4f45e83db16f698c4d06f3a25f1b264ec0cbe4081f0",
@@ -20236,9 +20293,9 @@
     "state/stats_backfill_cursor/apif-244-2025.json": "5a85399967784a93638deb8b37eeacd5f018382ad5ada4ef1b84feebbc73e36b",
     "state/stats_backfill_cursor/apif-244-2026.json": "45dded197b1e2276e754e8a13549e18e4051b78e271e020fe85e432a3ccde0a9",
     "state/stats_backfill_cursor/apif-253-2022.json": "c75a9b78e4dc754c55a24d2ed9bd271a6d8184953de47709ead1feb50b88856a",
-    "state/stats_backfill_cursor/apif-253-2023.json": "a272dff53595b2d00e823bc52badbaf1959d70e3cc9156bd7c98fee26c1fda14",
-    "state/stats_backfill_cursor/apif-253-2024.json": "a89b82e6dea48e770bae6c84cf1f758255b4d24eeef2a5ac61130fe36a3366d4",
-    "state/stats_backfill_cursor/apif-253-2025.json": "dc9ad39bcc2e9f5a32fe1f04b83906109a2bf1d9a8acd6622db9108101ac1fbd",
+    "state/stats_backfill_cursor/apif-253-2023.json": "160a7298f22e23ed17f899100210fb7b3181d88a6607230fc5970e6d1c918564",
+    "state/stats_backfill_cursor/apif-253-2024.json": "4df6a051bf9fc7008cafabd3fb8e6a958d4a4874fcebbb948d4e6d23ba07ddee",
+    "state/stats_backfill_cursor/apif-253-2025.json": "8247a42b6db66838c65cc4c11ed90cb7c9890f23035e8b6db0b7fde384f3d204",
     "state/stats_backfill_cursor/apif-253-2026.json": "da1c2316a1d6b74f5f6f17e1ed4b92551f7bb6b25f4e650a045957fa3378162f",
     "state/stats_backfill_cursor/apif-292-2023.json": "f04d8ba145a8b39531ba7081330631ae76bd95963e848c2d1a8fa6bb2309bdfb",
     "state/stats_backfill_cursor/apif-292-2024.json": "79f2aed91ac95761041394b21ac7ce5f7d56f12040c2f60d84b646067eafc285",
@@ -20438,10 +20495,10 @@
     "state/stats_backfill_cursor/fd-SP1-2024.json": "2dd5a586066ffcaeff9e53467fa71be29b3e03c58317c87bf7159428c39d8dcc",
     "state/stats_backfill_cursor/fd-SP1-2025.json": "960026b9abfaa95303ea88940595741d5b9f54abe9e9e16b2345e846f8dd4317",
     "state/stats_backfill_cursor/fd-SP1-2026.json": "bf169198cb434cdbcea36946a9a0f71ac07e5e95d2061339c7e3a007a51007d5",
-    "state/stats_backfill_cursor/meta.json": "035e121611292366af39275b5e145443f3ee92896ba1be67747c2bec17a675e7",
-    "state/stats_coverage.json": "6a43962d01bdada40802b0deca9636df12750a0e1724300c874ce12892abcc25",
+    "state/stats_backfill_cursor/meta.json": "cff137862e271d14ca493beb58bec3fbd984fc93ea0c7d188a5dfaee024b2727",
+    "state/stats_coverage.json": "9cdd63ae7b8111774ed8fa3899cba20a06bcfc4bdf373f85c92cbf83d8f04add",
     "state/stats_people_rows_manifest.json": "2efbb6a649418babb1394bbf87c48be118c1711bc8aead7120ff49e075ceb058",
-    "state/stats_rows_manifest.json": "886128fb70adf6d8c8beca01fdc62bad13a11a26de4b3be6558abfc8e6994d42",
+    "state/stats_rows_manifest.json": "9852873d2a369efd4143c83e7d7f7240a87936f22dbd637bd6f27037b377ffe2",
     "state/teams.jsonl": "a0972a3647e6c03237d95fbf698517d5b0bd46420e5112230cd9b1a5836fea8a",
     "state/unmatched_teams.csv": "637fa73ee52ed2bff6d695f2214eb78a46c74daacbea705fb989675b32f8c004"
   },
