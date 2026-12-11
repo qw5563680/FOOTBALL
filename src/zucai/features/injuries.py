@@ -9,10 +9,12 @@ from pathlib import Path
 
 from sqlalchemy import inspect, select
 
+from zucai.injuries_identity import compatible_injury_bindings, direct_injury_bindings
 from zucai.injuries_storage import (
     AUDIT_NAME,
     RECEIPT_VERSION,
     read_capture_receipt,
+    unresolved_capture_identity,
     verify_capture_row,
 )
 from zucai.league_registry import provider_config
@@ -20,7 +22,7 @@ from zucai.models import ApifFixtureIndex, Match, MatchInjury, MatchLineup
 from zucai.result_source_groups import merge_known_result_groups
 from zucai.result_source_links import load_result_links
 from zucai.sources.api_football import LEAGUES
-from zucai.sources.apif_injuries import INJURY_TYPES
+from zucai.sources.apif_injuries import unusable_injury_player
 from zucai.sources.apif_stats import instant
 from zucai.sources.football_data import read_json
 from zucai.stats_client import INJURY_LEAGUES
@@ -76,9 +78,8 @@ def _injury_pages(directory):
             fixtures, incomplete = payload["fixtures"], False
         except (OSError, ValueError, KeyError, TypeError, EOFError):
             fixtures, incomplete = {}, True
-        row["detail"] = dict(
-            detail, fixtures=fixtures, page_errors=detail["page_errors"] + int(incomplete)
-        )
+        row["detail"] = dict(detail, fixtures=fixtures)
+        row["unusable"] = incomplete or row["outcome"] != "ingested"
         pages.append(row)
     return pages
 
@@ -118,6 +119,9 @@ class InjuryFeatures:
         }
         self._team_binding_cache = (None, {})
         self.injuries = {row["id"]: row for row in _read_rows(session, MatchInjury, tables)}
+        self.direct_indices = (
+            tuple(direct_injury_bindings(session).values()) if self.injuries else ()
+        )
         self._session = session
         self._has_lineups = MatchLineup.__tablename__ in tables
         self._fixture_lineups = {}
@@ -159,12 +163,15 @@ class InjuryFeatures:
                 left, right = self._group(game["match_id"]), self._group(other["match_id"])
                 self.groups[max(left, right)] = min(left, right)
         self.index_groups = defaultdict(list)
+        self.direct_index_groups = defaultdict(list)
         self.histories = defaultdict(list)
         self.page_scopes = defaultdict(list)
         self.lineup_capture_groups = defaultdict(list)
         self.group_clocks = {}
         for row in self.indices:
             self.index_groups[self._group(row["match_id"])].append(row)
+        for row in self.direct_indices:
+            self.direct_index_groups[self._group(row["match_id"])].append(row)
         for row in self.matches.values():
             group = self._group(row["match_id"])
             kickoff = instant(row["kickoff_utc"])
@@ -193,9 +200,12 @@ class InjuryFeatures:
             view.groups = dict(self.groups)
             merge_known_result_groups(view.groups, self.matches, links, cutoff)
             view.index_groups = defaultdict(list)
+            view.direct_index_groups = defaultdict(list)
             view.group_clocks = {}
             for row in self.indices:
                 view.index_groups[view._group(row["match_id"])].append(row)
+            for row in self.direct_indices:
+                view.direct_index_groups[view._group(row["match_id"])].append(row)
             for row in self.matches.values():
                 group = view._group(row["match_id"])
                 kickoff = instant(row["kickoff_utc"])
@@ -205,9 +215,17 @@ class InjuryFeatures:
         return self._proof_views[links]
 
     def _index(self, game, cutoff=None):
-        candidates = self.index_groups.get(self._group(game["match_id"]), [])
+        group = self._group(game["match_id"])
+        candidates = self.index_groups.get(group, [])
         if cutoff is not None:
             candidates = [row for row in candidates if instant(row["captured_utc"]) < cutoff]
+        direct = self.direct_index_groups.get(group, [])
+        if not candidates:
+            candidates = direct
+        elif len(candidates) == len(direct) == 1 and not compatible_injury_bindings(
+            candidates[0], direct[0]
+        ):
+            return None, "fixture_identity_mismatch"
         if len(candidates) != 1:
             return (
                 None,
@@ -303,7 +321,7 @@ class InjuryFeatures:
             replay_assumption=REPLAY_ASSUMPTION if mode == "backfill_replay" else None,
         )
         detail = page["detail"]
-        if detail["page_errors"]:
+        if page["unusable"]:
             return None, provenance, "incomplete_capture"
         if detail["empty"]:
             return None, provenance, "empty_capture"
@@ -323,27 +341,29 @@ class InjuryFeatures:
             return [], provenance, "fixture_absent_from_capture"
         if snapshot["conflicts"]:
             return [], provenance, "same_day_content_conflict"
-        if snapshot["rejected"]:
-            return [], provenance, "incomplete_capture"
-        if snapshot["unresolved"]:
+        if unresolved_capture_identity(snapshot, self.injuries):
             return [], provenance, "unresolved_injury_identity"
         members = self._capture_members(page, snapshot)
         if members is None:
             return [], provenance, "capture_rows_missing"
         replay_at = kickoff - timedelta(microseconds=1)
+        accepted = []
         for row in members:
             side = row["side"]
             if (
                 side not in {"home", "away"}
                 or row["provider_fixture_id"] != index["provider_fixture_id"]
-                or row["match_id"] != index["match_id"]
+                or row["match_id"] is None
+                or self._group(row["match_id"]) != self._group(index["match_id"])
                 or row["team_id"] != index[side + "_team_id"]
                 or row["provider_team_id"] != index[side + "_provider_id"]
-                or row["player_id"] is None
-                or row["injury_type"] not in INJURY_TYPES
             ):
                 return [], provenance, "unresolved_injury_identity"
-        return self._available_snapshot(members, provenance, cutoff, mode, replay_at)
+            if not unusable_injury_player(row):
+                accepted.append(row)
+        if not accepted:
+            return [], provenance, "incomplete_capture"
+        return self._available_snapshot(accepted, provenance, cutoff, mode, replay_at)
 
     def _capture_members(self, page, snapshot):
         rows = {}
@@ -364,9 +384,16 @@ class InjuryFeatures:
         return list(rows.values())
 
     def _available_snapshot(self, rows, provenance, cutoff, mode, replay_at):
+        observed = instant(provenance["captured_utc"])
         for row in rows:
-            if mode == "strict" and row["availability_basis"] == "backfilled":
-                return [], provenance, "backfilled_not_known"
+            if mode == "strict":
+                backfilled = row["availability_basis"] == "backfilled"
+                if observed >= min(cutoff, instant(row["fixture_kickoff_utc"])):
+                    reason = "backfilled_not_known" if backfilled else "not_known_before_cutoff"
+                    return [], provenance, reason
+                # This daily receipt proves the row was observed again before the match.
+                if backfilled:
+                    continue
             _, reason = self._row_available(row, cutoff, mode, replay_at)
             if reason:
                 return [], provenance, reason
@@ -442,6 +469,14 @@ class InjuryFeatures:
             row[key] is not None for row in indexed_rows for key in ("match_id", "team_id", "side")
         )
         bindings = self._known_team_bindings(cutoff)
+        if index and index.get("direct"):
+            direct_bindings = {
+                index[f"{side}_provider_id"]: {index[f"{side}_team_id"]}
+                for side in ("home", "away")
+            }
+            if any(bindings.get(key, set()) - teams for key, teams in direct_bindings.items()):
+                return [], indexed_id, None, "read_time_team_identity_ambiguous"
+            bindings = {**bindings, **direct_bindings}
         target_sides = {game[side + "_team_id"]: side for side in ("home", "away")}
         kickoff = instant(game["kickoff_utc"])
         candidates, failures = self._read_time_candidates(
@@ -469,12 +504,7 @@ class InjuryFeatures:
         snapshot = snapshots[fixture_id]
         if snapshot["conflicts"]:
             return [], fixture_id, None, "same_day_content_conflict"
-        if snapshot["rejected"]:
-            return [], fixture_id, None, "incomplete_capture"
-        if any(
-            not isinstance(item, dict) or item.get("reasons") != ["fixture_index_missing"]
-            for item in snapshot["unresolved"]
-        ):
+        if unresolved_capture_identity(snapshot, self.injuries):
             return [], fixture_id, None, "unresolved_injury_identity"
 
         if use_index:
@@ -483,7 +513,15 @@ class InjuryFeatures:
                 for side in ("home", "away")
             }
         rows, reason = self._bind_fixture_rows(fixtures[fixture_id], game, index, bindings)
-        path = "index" if use_index else "index+read_time" if index else "read_time"
+        path = (
+            "direct"
+            if index and index.get("direct")
+            else "index"
+            if use_index
+            else "index+read_time"
+            if index
+            else "read_time"
+        )
         return rows, fixture_id, path, reason
 
     def _bind_fixture_rows(self, members, game, index, bindings):
@@ -492,8 +530,6 @@ class InjuryFeatures:
         target_sides = {game[side + "_team_id"]: side for side in ("home", "away")}
         kickoff = instant(game["kickoff_utc"])
         for row in members:
-            if row["player_id"] is None or row["injury_type"] not in INJURY_TYPES:
-                return [], "unresolved_injury_identity"
             if abs(instant(row["fixture_kickoff_utc"]) - kickoff) > KICKOFF_TOLERANCE:
                 return [], "read_time_kickoff_mismatch"
             mapping = bindings.get(row["provider_team_id"], set())
@@ -512,7 +548,8 @@ class InjuryFeatures:
                 or (row["match_id"] is not None and self._group(row["match_id"]) != group)
             ):
                 return [], "read_time_identity_conflict"
-            rows.append(dict(row, match_id=game["match_id"], team_id=team_id, side=side))
+            if not unusable_injury_player(row):
+                rows.append(dict(row, match_id=game["match_id"], team_id=team_id, side=side))
         return rows, None if rows else "incomplete_capture"
 
     def _strict_scope(self, game, *, catalogue_scope):
@@ -528,10 +565,14 @@ class InjuryFeatures:
         return None
 
     def _strict_snapshot(self, game, cutoff, kickoff, *, catalogue_scope=False):
+        index, index_reason = self._index(game, cutoff)
         scope = self._strict_scope(game, catalogue_scope=catalogue_scope)
+        if scope is None and catalogue_scope and index:
+            captured_scope = index["provider_league_id"], index["season"]
+            if captured_scope in self.page_scopes:
+                scope = captured_scope
         if scope is None:
             return [], {}, "no_injury_source_for_league", None
-        index, index_reason = self._index(game, cutoff)
         if index_reason and index_reason != "fixture_identity_missing":
             return [], {}, index_reason, None
         if index and (index["provider_league_id"], index["season"]) != scope:

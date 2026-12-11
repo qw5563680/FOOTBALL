@@ -13,9 +13,10 @@ from zucai.injuries_storage import (
     AUDIT_NAME,
     RECEIPT_VERSION,
     read_capture_receipt,
+    unresolved_capture_identity,
     verify_capture_row,
 )
-from zucai.sources.apif_injuries import INJURY_TYPES
+from zucai.sources.apif_injuries import unusable_injury_player
 from zucai.sources.apif_stats import instant
 from zucai.stats_storage import read_audit
 
@@ -36,7 +37,6 @@ class Page:
         metadata = self.detail
         if (
             self.row["outcome"] != "ingested"
-            or metadata["page_errors"]
             or not self.asset
             or self.asset["sha256"] != metadata["receipt_sha256"]
             or self.asset["size"] != metadata["receipt_bytes"]
@@ -162,12 +162,9 @@ def _fixture_roster(page, injuries, fixture, basis, verify_identity, *, with_pla
     snapshot = fixtures.get(fixture["provider_fixture_id"])
     if snapshot is None:
         return UNKNOWN_COUNTS, "fixture_absent", 0, UNKNOWN_COUNTS
-    if snapshot["rejected"] or snapshot["conflicts"]:
+    if snapshot["conflicts"] or (snapshot["rejected"] and not verify_identity):
         return unavailable
-    if verify_identity and any(
-        not isinstance(item, dict) or item.get("reasons") != ["fixture_index_missing"]
-        for item in snapshot["unresolved"]
-    ):
+    if verify_identity and unresolved_capture_identity(snapshot, injuries):
         return unavailable
     indexed_kickoff = instant(fixture["kickoff_utc"]) if verify_identity else None
     side_by_id = {fixture[f"{side}_provider_id"]: side for side in ("home", "away")}
@@ -199,18 +196,25 @@ def _fixture_roster(page, injuries, fixture, basis, verify_identity, *, with_pla
             or row["provider_fixture_id"] != fixture["provider_fixture_id"]
             or row["league"] != fixture["league"]
             or row["provider_season"] != fixture["season"]
-            or type(player) is not int
-            or player < 1
-            or row["injury_type"] not in INJURY_TYPES
         ):
             return unavailable
         current = (row["match_id"], row["team_id"], row["side"])
-        expected = (fixture["match_id"], fixture[f"{side}_team_id"], side)
+        equivalent = fixture.get("equivalent_match_id") if isinstance(fixture, dict) else None
+        expected_id = (
+            equivalent
+            if equivalent is not None and equivalent == row["match_id"]
+            else fixture["match_id"]
+        )
+        expected = (expected_id, fixture[f"{side}_team_id"], side)
         if current != expected and not (
             (basis == "captured" or (verify_identity and page.detail["daily"]))
             and current == (None, None, None)
         ):
             return unavailable
+        if unusable_injury_player(row):
+            if not verify_identity:
+                return unavailable
+            continue
         listed.add(side)
         verified_rows.add(entry["row_id"])
         if row["injury_type"] == "Missing Fixture":

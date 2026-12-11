@@ -97,7 +97,6 @@ def test_isolated_receipt_requires_its_audit_catalogue(injury_database):
         ("fixture_collision", "read_time_fixture_ambiguous"),
         ("clock", "read_time_kickoff_mismatch"),
         ("third_team", "read_time_unexpected_team"),
-        ("player_missing", "unresolved_injury_identity"),
     ],
 )
 def test_read_time_uncertainty_never_returns_partial_counts(injury_database, variant, reason):
@@ -116,8 +115,6 @@ def test_read_time_uncertainty_never_returns_partial_counts(injury_database, var
             row["fixture"]["date"] = "2024-09-10T16:00:00Z"
     elif variant == "third_team":
         data["response"][-1]["team"]["id"] = 3
-    elif variant == "player_missing":
-        data["response"][0]["player"]["id"] = None
     ingest(injury_database, data=data)
     result = build(injury_database)
     for side in ("home", "away"):
@@ -206,12 +203,16 @@ def test_unapproved_league_reports_no_injury_source(injury_database):
     assert result["home"]["missing_n"]["missing_reason"] == "no_injury_source_for_league"
 
 
-def test_backfilled_rows_are_not_treated_as_known_by_later_daily_page(injury_database):
+def test_later_daily_page_supplies_its_own_pregame_clock_for_unchanged_rows(injury_database):
     ingest(injury_database, daily=False, captured=CAPTURE)
     ingest(injury_database, captured="2024-09-09T11:00:00Z")
     result = build(injury_database)
-    assert result["home"]["missing_n"]["missing_reason"] == "backfilled_not_known"
-    assert result["home"]["missing_n"]["value"] is None
+    assert result["home"]["missing_n"]["value"] == 2
+    assert result["away"]["missing_n"]["value"] == 1
+    assert result["page"]["collected_utc"] == "2024-09-09T11:00:00+00:00"
+    assert (
+        build(injury_database, as_of="2024-09-09T11:00:00Z")["home"]["missing_n"]["value"] is None
+    )
     assert build(injury_database, mode="backfill_replay")["home"]["missing_n"]["value"] == 2
 
 

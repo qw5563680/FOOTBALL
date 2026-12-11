@@ -3,7 +3,7 @@
 from datetime import timedelta
 from math import ceil
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from zucai.db import get_engine, session_scope
 from zucai.models import Match, MatchEvent, MatchLineup, MatchStat
@@ -11,7 +11,7 @@ from zucai.sources.apif_stats import instant
 from zucai.sources.football_data import LEAGUES_PATH, read_json
 from zucai.sources.sporttery import BEIJING
 from zucai.stats_direct import direct_league_id, technical_competitions, technical_season
-from zucai.stats_match_identity import verified_match_groups
+from zucai.stats_match_identity import linked_completed_matches, verified_match_groups
 from zucai.stats_schedule import (
     EMPTY_CIRCUIT_REASON,
     fixture_season_region,
@@ -26,7 +26,7 @@ _LABELS = dict(statistics="球队统计", events="比赛事件", lineups="首发
 _UNAVAILABLE = {EMPTY_CIRCUIT_REASON, "目录标注不提供", "T30 实测 unsupported；待人工复核"}
 
 
-def _stored_observations(session, now, leagues):
+def _stored_observations(session, now, leagues, linked_finished):
     for model in (MatchStat, MatchEvent, MatchLineup):
         query = (
             select(
@@ -39,7 +39,7 @@ def _stored_observations(session, now, leagues):
             )
             .join(Match, Match.match_id == model.match_id)
             .where(
-                Match.status == "finished",
+                or_(Match.status == "finished", Match.match_id.in_(linked_finished)),
                 Match.kickoff_utc < now,
                 Match.league.in_(leagues),
                 model.captured_utc <= now,
@@ -82,7 +82,8 @@ def progress(database, selection, cursor, now, *, batch_order=False, saved=None)
     try:
         with session_scope(engine) as session:
             groups = verified_match_groups(session, as_of=now)
-            stored = list(_stored_observations(session, now, leagues))
+            linked_finished = linked_completed_matches(session, as_of=now)
+            stored = list(_stored_observations(session, now, leagues, linked_finished))
     finally:
         engine.dispose()
 
@@ -243,4 +244,20 @@ def progress_line(summary, tail_report, at):
         line += f"；上一次补采提前结束（{stop}）"
     elif tail.get("tail_status") in {"partial", "failed", "failure", "cancelled"}:
         line += "；上一次补采未完成"
+    gaps = snapshot.get("link_gaps")
+    if isinstance(gaps, dict):
+        fixtures = gaps.get("unlinked_fixtures")
+        injuries = gaps.get("unlinked_injury_fixtures")
+        reasons = gaps.get("unlinked_fixtures_by_reason")
+        if type(fixtures) is int and fixtures >= 0 and isinstance(reasons, dict):
+            detail = "、".join(
+                f"{reason} {count:,}"
+                for reason, count in reasons.items()
+                if isinstance(reason, str) and type(count) is int and count > 0
+            )
+            line += f"；接口比赛未对上 {fixtures:,} 场"
+            if detail:
+                line += f"（{detail}）"
+        if type(injuries) is int and injuries >= 0:
+            line += f"；伤停未挂上 {injuries:,} 场"
     return line + "。"
