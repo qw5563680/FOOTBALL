@@ -2,7 +2,7 @@
 
 import re
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from functools import cache
@@ -64,6 +64,35 @@ def _competition_kinds():
     return kinds
 
 
+@cache
+def _verified_competitions():
+    registry = load_registry()
+    kinds = _competition_kinds().copy()
+    aliases = defaultdict(set)
+    for competition in registry["competitions"]:
+        name = competition["project_name"]
+        if competition["master_fields"]["赛事类型"] == "国家队":
+            kinds.setdefault(name, "national")
+        if name not in kinds:
+            continue
+        for mapping in competition["mappings"]:
+            if mapping["status"] != "verified":
+                continue
+            entry = registry["providers"][mapping["provider"]][mapping["code"]]
+            if entry["status"] == "verified":
+                aliases[entry["config"]["league"]].add(name)
+    names = {}
+    for alias, choices in aliases.items():
+        categories = {kinds[name] for name in choices}
+        if len(categories) == 1:
+            kinds.setdefault(alias, categories.pop())
+        if len(choices) == 1:
+            canonical = next(iter(choices))
+            if kinds[canonical] in _DRAW_KINDS and kinds.get(alias) == kinds[canonical]:
+                names[alias] = canonical
+    return kinds, names
+
+
 def read_schedule_rounds(session):
     """Project only the schedule round from the archived provider fixture index."""
     if not inspect(session.get_bind()).has_table(ApifFixtureIndex.__tablename__):
@@ -122,13 +151,13 @@ class _Fixture:
         return self.kickoff, self.match_id
 
 
-def _schedule_groups(fixtures, rounds):
+def _schedule_groups(fixtures, rounds, names):
     pairs = defaultdict(list)
     for row in fixtures.values() if isinstance(fixtures, Mapping) else fixtures:
         label = row.get("round_name") or rounds.get(row["match_id"])
         kickoff = utc(row["kickoff_utc"])
         f = _Fixture(row["match_id"], kickoff, row["league"], row["home_id"], row["away_id"], label)
-        pairs[(f.league, f.kickoff, f.home, f.away)].append(f)
+        pairs[(names.get(f.league, f.league), f.kickoff, f.home, f.away)].append(f)
     canonical, aliases = [], {}
     for members in pairs.values():
         labels = {f.round_name for f in members if f.round_name}
@@ -142,11 +171,15 @@ def _schedule_groups(fixtures, rounds):
 class MotivationSchedule:
     """Schedule identities only, intentionally ignoring results, prices and status fields."""
 
-    def __init__(self, fixtures, zones, rounds=None):
+    def __init__(self, fixtures, zones, rounds=None, *, full_profile=False):
         self._zones = zones
         self._zone_leagues = {league for league, _ in zones}
-        self._league_kinds = _competition_kinds()
-        canonical, self._aliases = _schedule_groups(fixtures, rounds or {})
+        self._league_kinds, self._competition_names = (
+            _verified_competitions() if full_profile else (_competition_kinds(), {})
+        )
+        self._calendar_cups = {self.competition(name) for name in _CALENDAR_CUPS}
+        self._unknown_kind = "unknown" if full_profile else "other"
+        canonical, self._aliases = _schedule_groups(fixtures, rounds or {}, self._competition_names)
         seen = defaultdict(int)
         approved = []
         for fixture in canonical:
@@ -174,15 +207,42 @@ class MotivationSchedule:
     def kind(self, league):
         if league in self._zone_leagues:
             return "league"
-        return self._league_kinds.get(league, "other")
+        return self._league_kinds.get(league, self._unknown_kind)
+
+    def competition(self, league):
+        return self._competition_names.get(league, league)
+
+    def cup_season(self, kickoff, league):
+        name = self.competition(league)
+        return str(kickoff.year) if name in self._calendar_cups else _cup_season(kickoff, name)
+
+    def competition_coverage(self, fixtures, *, direct_matches=()):
+        counts = Counter(row["league"] for row in fixtures.values())
+        rounds = self.rounds
+        classified, unclassified = [], []
+        for league, matches in sorted(counts.items()):
+            kind = self.kind(league)
+            if kind == "unknown":
+                unclassified.append(dict(league=league, matches=matches))
+            else:
+                classified.append(dict(league=league, kind=kind, matches=matches))
+        missing_rounds = sum(
+            rounds.get(match_id) in (None, "conflicting archived rounds")
+            for match_id in direct_matches
+        )
+        return dict(
+            competitions=classified,
+            unclassified=unclassified,
+            direct_missing_rounds=missing_rounds,
+        )
 
     def _index(self, fixtures):
         self._fixtures = fixtures
         self._by_id = {f.match_id: f for f in fixtures}
         teams, draws, cup_leagues = defaultdict(list), defaultdict(list), defaultdict(set)
         for fixture in fixtures:
-            league = fixture.league
-            cup = self.kind(league) in _DRAW_KINDS
+            league = self.competition(fixture.league)
+            cup = self.kind(fixture.league) in _DRAW_KINDS
             for team in fixture.sides:
                 teams[team].append(fixture)
                 if cup:
@@ -204,7 +264,7 @@ class MotivationSchedule:
         }
 
     def _first_of_cup(self, fixture, cutoff, team):
-        stamps, rows = self._draws[team, fixture.league]
+        stamps, rows = self._draws[team, self.competition(fixture.league)]
         index = bisect_left(stamps, cutoff)
         return (
             index < len(rows)
@@ -255,7 +315,7 @@ class MotivationSchedule:
         if index == len(rows):
             return None
         first = rows[index]
-        if _cup_season(first.kickoff, league) == season and self._proof(first, cutoff):
+        if self.cup_season(first.kickoff, league) == season and self._proof(first, cutoff):
             return first
         return None
 
@@ -269,6 +329,9 @@ class MotivationSchedule:
             self._aliases,
         )
         cropped._zone_leagues = self._zone_leagues
+        cropped._unknown_kind = self._unknown_kind
+        cropped._competition_names = self._competition_names
+        cropped._calendar_cups = self._calendar_cups
         cropped._index([f for f in self._fixtures if f.kickoff < cutoff or self._proof(f, cutoff)])
         return cropped
 
@@ -283,7 +346,7 @@ class CupResultHistory:
         self.schedule = schedule
         events, teams = defaultdict(list), defaultdict(set)
         for row in known_results:
-            league = row["league"]
+            league = schedule.competition(row["league"])
             if schedule.kind(league) not in {"uefa", "cup"} or row.get("available_utc") is None:
                 continue
             kickoff, available = utc(row["kickoff_utc"]), utc(row["available_utc"])
@@ -297,7 +360,7 @@ class CupResultHistory:
                 )
             elif label != fixture.round_name:
                 fixture = replace(fixture, round_name=label)
-            season = _cup_season(kickoff, league)
+            season = schedule.cup_season(kickoff, league)
             known = max(available, kickoff)
             events[league, season].append((known, fixture))
             for team in fixture.sides:
@@ -344,7 +407,7 @@ class CupResultHistory:
             kind = self.schedule.kind(league)
             if kind not in {"uefa", "cup"}:
                 continue
-            season = _cup_season(kickoff, league)
+            season = self.schedule.cup_season(kickoff, league)
             if self._known((team, league, season), at) or self.schedule.known_future(
                 team, league, season, at
             ):

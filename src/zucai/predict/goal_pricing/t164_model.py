@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from time import perf_counter
 
 import numpy as np
+import pandas as pd
 
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.model import _absence_values, score_matrix
@@ -11,7 +12,6 @@ from zucai.predict.goal_pricing.same_level_form import WINDOWS
 from zucai.predict.goal_pricing.t157_model import (
     SHRINKAGES,
     SIDES,
-    _context_features,
     _current_baseline,
     _fit_correction,
 )
@@ -45,6 +45,11 @@ _PERSONNEL_FIELDS = {
         "lineup_other_defense",
     ),
 }
+_FULL_COUNTS = ("count_own_attack", "count_other_defense")
+_FULL_KNOWN = ("absence_own_known", "absence_other_known")
+_FULL_UNSEEN = ("absence_own_unseen", "absence_other_unseen")
+_FULL_WEIGHTED_KNOWN = ("weighted_own_known", "weighted_other_known")
+_FULL_LINEUP_KNOWN = ("lineup_own_known", "lineup_other_known")
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,13 +96,13 @@ class Trial:
         return "t157-a" if self.variant == "t164-a" else "t157-b"
 
 
-def _form_values(form):
+def _form_values(form, *, full=False):
     windows = [form[side]["windows"] for side in SIDES]
     domestic = form["kind"] == "league"
     reference = [not domestic and form[side]["reference_only"] for side in SIDES]
     result = {}
     for family, (attack, defense, count) in _FORM_FIELDS.items():
-        ratios, counts = [], []
+        ratios, counts, unknown = [], [], []
         for own, other in (windows, windows[::-1]):
             values = [
                 pair[field]
@@ -108,8 +113,19 @@ def _form_values(form):
                 [np.log(max(value, 1e-8)) if value is not None else 0 for value in values]
             )
             counts.append([side[size][count] / size for side in (own, other) for size in WINDOWS])
+            if full:
+                observed = "earned_count" if family == "earned" else "count"
+                unknown.append(
+                    [
+                        float(pair[field] is None or pair[observed] == 0)
+                        for size in WINDOWS
+                        for pair, field in ((own[size], attack), (other[size], defense))
+                    ]
+                )
         active = ~np.asarray(reference)[:, None]
         result[family] = (np.where(active, ratios, 0.0), np.where(active, counts, 0.0))
+        if full:
+            result[family] = (*result[family], np.where(active, unknown, 0.0))
     shortage = 1 - min(side[WINDOWS[-1]]["count"] for side in windows) / WINDOWS[-1]
     return result, shortage, domestic, reference
 
@@ -117,7 +133,8 @@ def _form_values(form):
 def _form_columns(values, families):
     ratios = [values[family][0] for family in families]
     counts = [values[family][1] for family in families]
-    return np.column_stack((*ratios, *counts))
+    unknown = [values[family][2] for family in families if len(values[family]) == 3]
+    return np.column_stack((*ratios, *counts, *unknown))
 
 
 def _known(value):
@@ -163,6 +180,82 @@ def _turnover_columns(evidence):
     return output
 
 
+def _full_personnel_fields(mode):
+    unknown = _FULL_KNOWN
+    if mode != "count":
+        unknown += _FULL_UNSEEN + _FULL_WEIGHTED_KNOWN
+    if mode == "lineup":
+        unknown += _FULL_LINEUP_KNOWN
+    signals = _FULL_COUNTS + (_PERSONNEL_FIELDS[mode] if mode != "count" else ())
+    return unknown, signals
+
+
+def _full_absence_counts(row, at, *, training):
+    """A training roster must be known at fit time, a target roster before kickoff."""
+    clean = {}
+    kickoff = utc(row["kickoff_utc"])
+    for side in SIDES:
+        key = f"{side}_absence"
+        item = row.get(key) or {}
+        stamp = item.get("captured_utc")
+        available = item.get("available_utc")
+        if pd.isna(available):
+            continue
+        known = utc(available)
+        source = item.get("source")
+        if training and source == "backfilled":
+            usable = known < at
+        elif source != "captured" or pd.isna(stamp):
+            continue
+        else:
+            visible_at = max(utc(stamp), known)
+            usable = visible_at < at if training else visible_at <= at and visible_at < kickoff
+        if usable:
+            clean[key] = item
+    return _absence_values(clean)
+
+
+def _full_personnel_columns(mode, counts, evidence, *, use_absences, disabled):
+    absent = use_absences and "absence_count" not in disabled
+    weighted = use_absences and not {"weighted_absence", "player_strength"} & disabled
+    lineup = not {"lineup_strength", "player_strength"} & disabled
+    signals = _personnel_columns(mode, counts, evidence, use_absences=weighted)
+    raw_counts = _personnel_columns("count", counts, evidence, use_absences=absent)
+    output = []
+    for i, side in enumerate(SIDES):
+        other = SIDES[1 - i]
+        known = [
+            float(np.isfinite(value) and (absent or (weighted and mode != "count")))
+            for value in counts[i]
+        ]
+        if mode != "count":
+            known.extend(
+                float(
+                    (evidence.get(team, {}).get("absence_unseen_players_n") or 0) if weighted else 0
+                )
+                for team in (side, other)
+            )
+            known.extend(
+                (
+                    float(weighted and evidence.get(side, {}).get("absence_attack") is not None),
+                    float(weighted and evidence.get(other, {}).get("absence_defense") is not None),
+                )
+            )
+        if mode == "lineup":
+            known.extend(
+                (
+                    float(lineup and evidence.get(side, {}).get("lineup_attack_delta") is not None),
+                    float(
+                        lineup and evidence.get(other, {}).get("lineup_defense_delta") is not None
+                    ),
+                )
+            )
+            if not lineup:
+                signals[i][-2:] = (0.0, 0.0)
+        output.append([*known, *raw_counts[i], *(signals[i] if mode != "count" else ())])
+    return output
+
+
 class CandidateFold(FormCandidateFold):
     """Fit corrections from pregame rows and use the same inputs for archived forecasts."""
 
@@ -181,6 +274,10 @@ class CandidateFold(FormCandidateFold):
         turnover_config=None,
         turnover_cache_key=None,
         turnover_timings=None,
+        training_parameters=None,
+        full_profile=False,
+        captured_training_only=False,
+        disabled_features=(),
     ):
         super().__init__(
             rows,
@@ -190,9 +287,15 @@ class CandidateFold(FormCandidateFold):
             zones,
             feature_cache=feature_cache,
             form_history=technical,
+            training_parameters=training_parameters,
+            full_context=full_profile,
+            disabled_features=disabled_features,
         )
+        self.full_profile = full_profile
+        self.captured_training_only = captured_training_only
         self.personnel = personnel
         self._personnel_arrays = {}
+        self._training_player_absence_counts = {}
         self._target_batch_full = None
         self._target_inputs = {}
         self.turnover = turnover
@@ -208,7 +311,10 @@ class CandidateFold(FormCandidateFold):
     def _training_form(self, trial):
         key = (trial.shrinkage, trial.opponent_adjusted)
         if key not in self._form_arrays:
-            columns = {family: ([], []) for family in _FORM_FIELDS}
+            columns = {
+                family: tuple([] for _ in range(2 + int(self.full_profile)))
+                for family in _FORM_FIELDS
+            }
             shortages, leagues, references = [], [], []
             for row in self.rows:
                 at = row["kickoff_utc"]
@@ -227,7 +333,9 @@ class CandidateFold(FormCandidateFold):
                     values, shortage, domestic, reference = cached[1]
                 else:
                     form = self._form_for(trial, row, at, include_match_ids=False)
-                    values, shortage, domestic, reference = _form_values(form)
+                    values, shortage, domestic, reference = _form_values(
+                        form, full=self.full_profile
+                    )
                     if self.feature_cache is not None:
                         self.feature_cache[cache_key] = (
                             identity,
@@ -251,7 +359,21 @@ class CandidateFold(FormCandidateFold):
         values, shortages, leagues, references = self._form_arrays[key]
         return _form_columns(values, trial.families), shortages, leagues, references
 
-    def _personnel(self, row, at, trial):
+    def _personnel(self, row, at, trial, *, training=False):
+        roster = {}
+        if self.full_profile and training:
+            roster = {
+                "training_cutoff": self.cutoff,
+                "captured_training_only": self.captured_training_only,
+            }
+        elif self.full_profile and "absence_roster" in row:
+            counts = _full_absence_counts(row, at, training=False)[0]
+            roster = {
+                "absence_roster": {
+                    side: row["absence_roster"].get(side) if np.isfinite(count) else None
+                    for side, count in zip(SIDES, counts, strict=True)
+                }
+            }
         return self.personnel.features(
             row,
             at,
@@ -259,25 +381,40 @@ class CandidateFold(FormCandidateFold):
             regularization=trial.regularization,
             half_life_days=trial.player_half_life_days,
             shrinkage_minutes=90 * trial.player_shrinkage_matches,
+            **roster,
+        )
+
+    def _personnel_columns(self, mode, row, at, evidence, *, use_absences, training=False):
+        if self.full_profile:
+            return _full_personnel_columns(
+                mode,
+                _full_absence_counts(row, at, training=training),
+                evidence,
+                use_absences=use_absences,
+                disabled=self.disabled_features,
+            )
+        return _personnel_columns(
+            mode, _absence_values(row, at), evidence, use_absences=use_absences
         )
 
     def _training_personnel(self, trial):
         key = (trial.personnel_mode, trial.player_parameters)
         if key not in self._personnel_arrays:
             values = []
+            roster_counts = dict(captured=0, backfilled=0)
             first_possible = getattr(
                 self.personnel, "first_strength_cutoff", self.rows[0]["kickoff_utc"]
             )
             for row in self.rows:
                 at = utc(row["kickoff_utc"])
-                if trial.personnel_mode != "count" and (
+                has_personnel = trial.personnel_mode != "count" and not (
                     first_possible is None or at < first_possible
-                ):
+                )
+                if not self.full_profile and trial.personnel_mode != "count" and not has_personnel:
                     values.extend([[0.0] * len(_PERSONNEL_FIELDS[trial.personnel_mode])] * 2)
                     continue
-                counts = _absence_values(row, at)
                 evidence = {}
-                if trial.personnel_mode != "count":
+                if has_personnel:
                     person_key = (
                         "personnel",
                         trial.player_parameters,
@@ -286,19 +423,39 @@ class CandidateFold(FormCandidateFold):
                         row["away_id"],
                         at,
                     )
+                    if self.full_profile:
+                        person_key += (self.cutoff, self.captured_training_only)
                     evidence = (
                         self.feature_cache.get(person_key)
                         if self.feature_cache is not None
                         else None
                     )
                     if evidence is None:
-                        evidence = self._personnel(row, at, trial)
+                        evidence = self._personnel(row, at, trial, training=True)
                         if self.feature_cache is not None:
                             self.feature_cache[person_key] = evidence
+                    if self.full_profile:
+                        for side in SIDES:
+                            slot = evidence.get(side) or {}
+                            source = (slot.get("absence_evidence") or {}).get("source")
+                            if (
+                                source in roster_counts
+                                and slot.get("absence_players_n") is not None
+                            ):
+                                roster_counts[source] += 1
                 values.extend(
-                    _personnel_columns(trial.personnel_mode, counts, evidence, use_absences=True)
+                    self._personnel_columns(
+                        trial.personnel_mode,
+                        row,
+                        self.cutoff if self.full_profile else at,
+                        evidence,
+                        use_absences=True,
+                        training=True,
+                    )
                 )
             self._personnel_arrays[key] = np.asarray(values)
+            if self.full_profile and trial.personnel_mode != "count":
+                self._training_player_absence_counts[key] = roster_counts
         return self._personnel_arrays[key]
 
     def _training_turnover(self):
@@ -325,6 +482,12 @@ class CandidateFold(FormCandidateFold):
             self.turnover_timings["training_transfers"] = perf_counter() - started
         return self._turnover_array
 
+    def training_player_absence_counts(self, trial):
+        """Return the counted roster sources for this fitted personnel configuration."""
+        return self._training_player_absence_counts.get(
+            (trial.personnel_mode, trial.player_parameters)
+        )
+
     def fit(self, trial):
         if trial not in self._fit:
             form, shortages, league, references = self._training_form(trial)
@@ -333,7 +496,13 @@ class CandidateFold(FormCandidateFold):
                 self._training_context(trial.motivation, references),
                 self._training_personnel(trial),
             ]
-            positive = len(_PERSONNEL_FIELDS[trial.personnel_mode])
+            ratio_count = 2 * len(WINDOWS) * len(trial.families)
+            positive_personnel = (
+                _full_personnel_fields(trial.personnel_mode)[1]
+                if self.full_profile
+                else _PERSONNEL_FIELDS[trial.personnel_mode]
+            )
+            positive = len(positive_personnel)
             if self._use_turnover_strength:
                 columns.append(self._training_turnover())
                 positive += len(TURNOVER_FIELDS)
@@ -351,8 +520,8 @@ class CandidateFold(FormCandidateFold):
                     shortages[pick],
                     variant=trial.former_variant,
                     league=domestic,
-                    ratio_columns=2 * len(WINDOWS) * len(trial.families),
-                    form_columns=form.shape[1],
+                    ratio_columns=ratio_count,
+                    form_columns=2 * ratio_count,
                     positive_tail=positive,
                 )
                 for domestic, pick in ((True, league), (False, ~league))
@@ -365,7 +534,11 @@ class CandidateFold(FormCandidateFold):
             return {"fallback": "no_training_for_scope"}
         width = 2 * len(WINDOWS)
         counts_start = width * len(trial.families)
-        personnel_fields = _PERSONNEL_FIELDS[trial.personnel_mode]
+        personnel_fields = (
+            sum(_full_personnel_fields(trial.personnel_mode), ())
+            if self.full_profile
+            else _PERSONNEL_FIELDS[trial.personnel_mode]
+        )
         turnover_width = len(TURNOVER_FIELDS) if self._use_turnover_strength else 0
         personnel_end = len(part.slopes) - turnover_width
         result = {
@@ -432,6 +605,22 @@ class CandidateFold(FormCandidateFold):
                     entry["turnover"] = self.turnover.features(
                         row, at, threshold=threshold, discount=discount, evidence=all_evidence
                     )
+                if self.full_profile and all_evidence:
+                    counts = _full_absence_counts(row, at, training=False)[0]
+                    entry.update(
+                        absence={
+                            side: {
+                                "known": bool(np.isfinite(count)),
+                                "missing_n": int(count) if np.isfinite(count) else None,
+                            }
+                            for side, count in zip(SIDES, counts, strict=True)
+                        },
+                        coach={
+                            side: (row.get(f"{side}_context") or {}).get("coach_state", "unknown")
+                            for side in SIDES
+                        },
+                        neutral_venue=bool(row.get("neutral_venue")),
+                    )
                 rows.append(entry)
             self._target_inputs[key] = rows
         return self._target_inputs[key]
@@ -444,13 +633,16 @@ class CandidateFold(FormCandidateFold):
         inputs = self._inputs(trial, targets, all_evidence=retain_evidence)
         for row, entry in zip(targets, inputs, strict=True):
             at = min(self.cutoff, utc(row["kickoff_utc"]))
-            form, shortage, domestic, reference = _form_values(entry["form"])
+            form, shortage, domestic, reference = _form_values(
+                entry["form"], full=self.full_profile
+            )
             columns = [
                 _form_columns(form, trial.families),
-                _context_features(row, entry["motivation"], trial.motivation, reference),
-                _personnel_columns(
+                self._context_features(row, entry["motivation"], trial.motivation, reference),
+                self._personnel_columns(
                     trial.personnel_mode,
-                    _absence_values(row, at),
+                    row,
+                    at,
                     entry["personnel"],
                     use_absences=use_absences,
                 ),

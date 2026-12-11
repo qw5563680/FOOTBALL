@@ -5,7 +5,7 @@ import inspect
 import json
 import logging
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from math import exp, fsum
 from pathlib import Path
 from time import perf_counter
@@ -16,6 +16,7 @@ from zucai.absences import record_formal_usage
 from zucai.models import Match, Odds
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing import MODEL_NAME, MODEL_VERSION, daily
+from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE
 from zucai.predict.goal_pricing.t170_snapshot import PeopleSnapshotError, restore_people_snapshot
 from zucai.predict.goal_pricing.technical import (
     TechnicalRestoreError,
@@ -63,9 +64,9 @@ def _require_version(version, version_parameters=None):
     if isinstance(version, str) and VERSION.fullmatch(version):
         try:
             if version_parameters is None:
-                read_version_parameters(version)
+                document = read_version_parameters(version).document
             else:
-                validate_version_parameters(version_parameters["document"], version)
+                document = validate_version_parameters(version_parameters["document"], version)
         except FileNotFoundError as exc:
             raise FormalGoalPricingError(
                 "goal_pricing_parameters_missing", "新版本参数文件缺失"
@@ -74,7 +75,7 @@ def _require_version(version, version_parameters=None):
             raise FormalGoalPricingError(
                 "goal_pricing_parameters_invalid", "新版本参数文件校验失败"
             ) from exc
-        return
+        return document.get("metric_profile")
     if version != MODEL_VERSION and (version != ABSENCE_VERSION or not _supports_absences()):
         raise FormalGoalPricingError(
             "goal_pricing_version_unavailable", f"尚无可用的进球定价版本 {version}"
@@ -261,7 +262,11 @@ def build_formal_batches(
         by_id = {row["match_id"]: row for row in selected["predictions"]}
         frozen = dict(batch)
         frozen.pop("model_definition_schema", None)
+        frozen.pop("metric_profile", None)
         frozen["formal_model"], frozen["formal_model_version"] = MODEL_NAME, requested_version
+        metric_profile = (document.get("version_parameters") or {}).get("metric_profile")
+        if metric_profile == FULL_METRIC_PROFILE:
+            frozen["metric_profile"] = metric_profile
         frozen["models"] = [_model_metadata(document, history, model, requested_version)]
         frozen["predictions"] = [
             _formal_row(row, by_id[row["match_id"]], model, means, requested_version)
@@ -295,14 +300,24 @@ def attach_formal_market(session, batch):
             row["market"] = market
 
 
-def _capture_absences(database, batches, run_id, *, generated_utc=None):
+def _capture_absences(database, batches, run_id, *, generated_utc=None, allow_at_cutoff=False):
     from zucai.absences import make_apif_document
     from zucai.parlay import archive as parlay_archive
 
+    # The common reader is exclusive on microsecond archive timestamps. Read
+    # through the fit timestamp in FULL, then validate against the actual batch.
+    lookup = (
+        [
+            dict(batch, as_of_utc=(utc(batch["as_of_utc"]) + timedelta(microseconds=1)).isoformat())
+            for batch in batches
+        ]
+        if allow_at_cutoff
+        else batches
+    )
     if capture_views := getattr(parlay_archive, "capture_injury_views", None):
-        captures, catalogue = capture_views(database, batches, catalogue_scope=True)
+        captures, catalogue = capture_views(database, lookup, catalogue_scope=True)
     else:
-        captures, catalogue = parlay_archive.capture_injuries(database, batches), {}
+        captures, catalogue = parlay_archive.capture_injuries(database, lookup), {}
     completed = generated_utc or datetime.now(UTC)
     return {
         batch["batch_id"]: make_apif_document(
@@ -310,6 +325,7 @@ def _capture_absences(database, batches, run_id, *, generated_utc=None):
             run_id,
             captures.get(batch["batch_id"], {}) | catalogue.get(batch["batch_id"], {}),
             generated_utc=completed,
+            **({"allow_at_cutoff": True} if allow_at_cutoff else {}),
         )
         for batch in batches
     }
@@ -321,7 +337,7 @@ def compute_request(request, *, release=None):
 
     started = perf_counter()
     version = request["requested_version"]
-    _require_version(version, request.get("version_parameters"))
+    metric_profile = _require_version(version, request.get("version_parameters"))
     if release is None and (cache := request.get("shard_cache")) is not None:
         release = _LocalRelease(Path(cache))
     database = Path(request["restored_database"])
@@ -349,7 +365,11 @@ def compute_request(request, *, release=None):
     absences = request.get("absences")
     if _supports_absences() and absences is None:
         absences = _capture_absences(
-            database, batches, run_id, generated_utc=request.get("generated_utc")
+            database,
+            batches,
+            run_id,
+            generated_utc=request.get("generated_utc"),
+            **({"allow_at_cutoff": True} if metric_profile == FULL_METRIC_PROFILE else {}),
         )
     formal, documents = build_formal_batches(
         database,

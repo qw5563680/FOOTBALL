@@ -6,6 +6,7 @@ from math import isfinite, isnan
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from test_t164_players import _AT, _MONTH, _PAST, _store, _write_labels
 from test_t164_players import injury_database as injury_database
@@ -58,9 +59,11 @@ def test_all_17_fields_follow_their_per_90_units_and_source_spelling():
     assert FULL_PLAYER_FEATURES == (*PLAYER_FEATURES, *NEW)
     values = _per90(RAW, 7, "G", 45, full_metrics=True)
     assert dict(zip(NEW, values[len(PLAYER_FEATURES) :], strict=True)) == {
-        key: value * 2 for key, value in NEW.items()
+        key: value if key in {"substitute", "captain"} else value * 2 for key, value in NEW.items()
     }
-    np.testing.assert_array_equal(values[: len(PLAYER_FEATURES)], _per90(RAW, 7, "G", 45))
+    legacy = _per90(RAW, 7, "G", 45)
+    assert values[0] == 7 and legacy[0] == 14
+    np.testing.assert_array_equal(values[1 : len(PLAYER_FEATURES)], legacy[1:])
     assert "number" not in FULL_PLAYER_FEATURES and "shirt_number" not in FULL_PLAYER_FEATURES
 
 
@@ -73,7 +76,25 @@ def test_nulls_are_missing_and_only_goalkeepers_count_penalty_saves():
         assert full["goals_conceded"] == 3
     raw = {**RAW, "games": {"substitute": None, "captain": True}}
     full = _metrics(_per90(raw, 7, "G", 30, full_metrics=True))
-    assert isnan(full["substitute"]) and full["captain"] == 3
+    assert isnan(full["substitute"]) and full["captain"] == 1
+
+
+def test_short_appearance_keeps_rating_and_flags_but_scales_counts():
+    short = _per90(RAW, "6.5", "F", 10, full_metrics=True)
+    assert _metrics(short)["rating"] == 6.5
+    assert _metrics(short)["substitute"] == 1
+    assert _metrics(short)["passes_accurate"] == 315
+    appearances = [
+        _Appearance(1, 10, "F", short, False),
+        _Appearance(2, 90, "F", _per90(RAW, 5, "F", 90, full_metrics=True), True),
+        *[
+            _Appearance(pid, 90, "F", _per90(RAW, None, "F", 90, full_metrics=True), True)
+            for pid in range(3, 12)
+        ],
+    ]
+    vector = _metrics(_team_vector(appearances, full_metrics=True))
+    assert vector["rating"] == pytest.approx(5 + 6.5 * 10 / 90)
+    assert vector["passes_accurate"] == pytest.approx(385)
 
 
 def _player(player_id, minutes, *, substitute, captain, position="F", low=False):

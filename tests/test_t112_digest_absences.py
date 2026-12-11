@@ -2,8 +2,11 @@ import hashlib
 import json
 from datetime import UTC, datetime
 
-from zucai.absences import make_apif_document, validate_web_document
+import pytest
+
+from zucai.absences import make_apif_document, validate_apif_document, validate_web_document
 from zucai.digest_absences import section
+from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE, LEGACY_METRIC_PROFILE
 
 MATCH_ID = "jc:12"
 CUTOFF = "2026-12-02T04:00:00+00:00"
@@ -122,10 +125,14 @@ def _reader(feature_count=1):
     }
 
 
-def _apif(root, reader):
+def _apif(root, reader, *, allow_at_cutoff=None):
     path = DIRECTORY + "/absences.json"
     document = make_apif_document(
-        BATCH, RUN, {MATCH_ID: reader} if reader is not None else {}, generated_utc=GENERATED
+        BATCH,
+        RUN,
+        {MATCH_ID: reader} if reader is not None else {},
+        generated_utc=GENERATED,
+        allow_at_cutoff=allow_at_cutoff,
     )
     sha = _freeze(root, path, document)
     manifest = {
@@ -215,6 +222,36 @@ def test_cutoff_and_daily_enable_are_strict(tmp_path):
 def test_absences_attachment_requires_publication(tmp_path):
     _, manifest, _ = _apif(tmp_path, _reader())
     assert _render(tmp_path, manifest, {}) == ([], {})
+
+
+def test_frozen_full_profile_preserves_cutoff_roster_in_digest(tmp_path):
+    reader = _reader()
+    reader["page"]["collected_utc"] = CUTOFF
+    reader["sides"]["home"]["records"][0]["captured_utc"] = CUTOFF
+    path, manifest, pubs = _apif(tmp_path, reader, allow_at_cutoff=True)
+    document = json.loads((tmp_path / path).read_bytes())
+    selected = dict(
+        BATCH,
+        generated_utc=GENERATED,
+        formal_model="goal-pricing",
+        formal_model_version="t164-v2",
+    )
+    frozen = dict(selected, metric_profile=FULL_METRIC_PROFILE)
+    assert validate_apif_document(document, frozen, RUN) == document
+    for batch in (selected, dict(selected, metric_profile=LEGACY_METRIC_PROFILE)):
+        with pytest.raises(ValueError, match="缺阵冻结文件"):
+            validate_apif_document(document, batch, RUN)
+
+    _, hashes = section(
+        tmp_path,
+        NOW,
+        manifest=manifest,
+        publications=pubs,
+        latest={MATCH_ID: MATCH},
+        planned_days=["2026-12-02"],
+        batches=[("2026-12-02", MATCH["forecast_path"], frozen)],
+    )
+    assert hashes == {path: manifest["files"][path]}
 
 
 def test_unconfirmed_or_sfc_only_batch_does_not_hide_published_jc_exclusions(tmp_path):

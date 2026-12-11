@@ -6,7 +6,9 @@ from datetime import timedelta
 from time import perf_counter
 
 import numpy as np
+import pandas as pd
 
+from zucai.absences import LISTED
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.daily import _target_absences
 from zucai.predict.goal_pricing.known_schedule import MotivationSchedule
@@ -18,6 +20,83 @@ from zucai.predict.goal_pricing.model import (
     fit_pair,
     turnover_change_counts,
 )
+from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
+
+_SIDES = ("home", "away")
+_INCLUSIVE = pd.Timedelta(nanoseconds=1)
+
+
+def full_history(corpus, cutoff, *, neutral_venues, captured_training_only=False):
+    """Use T148 training availability, with a pregame-only comparison arm."""
+    cutoff = utc(cutoff)
+    rows = corpus.view(cutoff, extended_technical=True, metric_profile=FULL_METRIC_PROFILE)
+    for row in rows:
+        for side in _SIDES:
+            key = f"{side}_absence"
+            if captured_training_only and (row.get(key) or {}).get("source") == "backfilled":
+                row[key] = dict(listed=False, missing_n=None, reason="roster_not_visible")
+        if not any((row.get(f"{side}_absence") or {}).get("listed") for side in _SIDES):
+            if "absence_roster_rows" in row:
+                row["absence_roster_rows"] = 0
+    return [neutral_venues.apply(row) for row in rows]
+
+
+def _full_frozen_absences(target, frozen, cutoff):
+    page = frozen.get("page") or {}
+    seen = page.get("collected_utc")
+    if pd.isna(seen):
+        return target
+    captured = utc(seen)
+    if captured > cutoff or captured >= target["kickoff_utc"]:
+        return target
+    roster = {}
+    target = dict(target)
+    for side in _SIDES:
+        row = frozen.get(side) or {}
+        listed = row.get("status") == LISTED
+        target[f"{side}_absence"] = dict(
+            listed=listed,
+            missing_n=row.get("missing_n") if listed else None,
+            source="captured" if listed else None,
+            available_utc=captured if listed else None,
+            captured_utc=seen if listed else None,
+            raw_sha256=page.get("raw_sha256"),
+            raw_location=page.get("raw_location"),
+            reason=None if listed else row.get("reason_code"),
+        )
+        roster[side] = (
+            tuple(
+                sorted(
+                    {
+                        int(player_id)
+                        for record in row.get("records", ())
+                        if record.get("status") == "确定缺阵"
+                        and isinstance(player_id := record.get("player_id"), str)
+                        and player_id.isascii()
+                        and player_id.isdecimal()
+                        and 0 < len(player_id) <= 15
+                        and int(player_id) > 0
+                    }
+                )
+            )
+            if listed
+            else None
+        )
+    target["absence_roster"] = roster
+    return target
+
+
+def full_targets(corpus, cutoff, fixtures, *, history, neutral_venues, frozen_absences=None):
+    cutoff = utc(cutoff)
+    targets = corpus.targets(cutoff, fixtures, history=history, metric_profile=FULL_METRIC_PROFILE)
+    targets = corpus.target_absences(cutoff + _INCLUSIVE, targets, absence_mode="cutoff")
+    if frozen_absences is not None:
+        targets = [
+            _full_frozen_absences(row, frozen_absences.get(row["match_id"], {}), cutoff)
+            for row in targets
+        ]
+    return [neutral_venues.apply(row) for row in targets]
+
 
 _TURNOVER_THRESHOLDS = (0.35, 0.25, 0.15)
 _TURNOVER_FIELDS = ("regularization", "player_shrinkage_matches", "player_half_life_days")
@@ -61,12 +140,13 @@ class MaskedTechnicalCorpus:
 class DailySchedule(MotivationSchedule):
     """Current schedule is frozen evidence; earlier training still uses replay rules."""
 
-    def __init__(self, fixtures, zones, rounds, *, cutoff):
-        super().__init__(fixtures, zones, rounds)
+    def __init__(self, fixtures, zones, rounds, *, cutoff, full_profile=False):
+        super().__init__(fixtures, zones, rounds, full_profile=full_profile)
         self.cutoff = utc(cutoff)
+        self.full_profile = full_profile
 
     def _proof(self, fixture, cutoff):
-        if utc(cutoff) == self.cutoff:
+        if not self.full_profile and utc(cutoff) == self.cutoff:
             return "frozen_daily_schedule"
         return super()._proof(fixture, cutoff)
 
@@ -152,6 +232,7 @@ class PreparedFold:
     receipts: dict
     technical: object
     personnel: object
+    neutral_venues: NeutralVenues | None = None
 
     @property
     def turnover(self):
@@ -189,6 +270,15 @@ class PreparedFold:
 
     def targets(self, batch, *, frozen_absences=None):
         """Use identities only from callers, enriching them at this one cutoff."""
+        if self.neutral_venues is not None:
+            return full_targets(
+                self.corpus,
+                self.cutoff,
+                batch,
+                history=self.history,
+                neutral_venues=self.neutral_venues,
+                frozen_absences=frozen_absences,
+            )
         targets = self.corpus.targets(self.cutoff, batch, history=self.history)
         targets = self.corpus.target_absences(self.cutoff, targets, absence_mode="cutoff")
         if frozen_absences is not None:
@@ -245,9 +335,11 @@ def _turnover_adapter(transfer_history, turnover, trial, personnel):
     ), (id(transfer_history), player_parameters)
 
 
-def _turnover_baseline(history, cutoff, parameters, earned, cache, dates, discount):
+def _turnover_baseline(
+    history, cutoff, parameters, earned, cache, dates, discount, *, training_context
+):
     baselines = cache.setdefault("t170_long_term_baselines", {})
-    key = cutoff, parameters, tuple(sorted(dates.items())), discount
+    key = cutoff, parameters, tuple(sorted(dates.items())), discount, training_context
     if key not in baselines:
         if len(baselines) >= 32:
             baselines.pop(next(iter(baselines)))
@@ -278,6 +370,9 @@ def prepare_fold(
     turnover_history=None,
     turnover=None,
     trial=None,
+    neutral_venues=None,
+    captured_training_only=False,
+    disabled_features=(),
 ):
     from zucai.predict.goal_pricing.t164_model import CandidateFold
     from zucai.predict.goal_pricing.technical_form import TechnicalFormHistory
@@ -295,8 +390,14 @@ def prepare_fold(
     if feature_cache is not None:
         feature_cache = feature_cache.setdefault(key, {})
     full_metrics = metric_profile == FULL_METRIC_PROFILE
-    profile = {"metric_profile": metric_profile} if full_metrics else {}
-    history = corpus.view(cutoff, extended_technical=True, **profile)
+    if full_metrics:
+        venues = neutral_venues if neutral_venues is not None else NeutralVenues.read()
+        history = full_history(
+            corpus, cutoff, neutral_venues=venues, captured_training_only=captured_training_only
+        )
+    else:
+        venues = None
+        history = corpus.view(cutoff, extended_technical=True)
     technical = TechnicalFormHistory(
         history, corpus, earned_models=cache.setdefault("earned", {}), metric_profile=metric_profile
     )
@@ -322,7 +423,21 @@ def prepare_fold(
             timings["change_dates"] = perf_counter() - started
             if dates:
                 discount = turnover["discount"]
-        baseline = _turnover_baseline(history, cutoff, parameters, earned, cache, dates, discount)
+        training_context = (
+            (captured_training_only, tuple(sorted(venues.editions.items())), venues.fixtures)
+            if venues is not None
+            else ()
+        )
+        baseline = _turnover_baseline(
+            history,
+            cutoff,
+            parameters,
+            earned,
+            cache,
+            dates,
+            discount,
+            training_context=training_context,
+        )
         receipts["discounted_training_matches"] = (
             int(np.count_nonzero(turnover_change_counts(history, cutoff, dates))) if dates else 0
         )
@@ -339,6 +454,10 @@ def prepare_fold(
         turnover_config=turnover,
         turnover_cache_key=adapter_key,
         turnover_timings=timings,
+        training_parameters=parameters if full_metrics else None,
+        full_profile=full_metrics,
+        captured_training_only=captured_training_only,
+        disabled_features=disabled_features if full_metrics else (),
     )
     technical_count = int(
         np.isfinite(earned.targets(history, require_technical=True)).any(axis=1).sum()
@@ -354,4 +473,5 @@ def prepare_fold(
         receipts,
         technical,
         personnel,
+        venues,
     )

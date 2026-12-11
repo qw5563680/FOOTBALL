@@ -7,12 +7,16 @@ from math import isfinite
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.replay import HOLDOUT_START as _HOLDOUT_START
 from zucai.predict.goal_pricing.replay import SELECTION_START as _SELECTION_START
-from zucai.predict.goal_pricing.selection import TOLERANCE
+from zucai.predict.goal_pricing.selection import COORDINATES, TOLERANCE
 
 SELECTION_START = datetime.fromisoformat(_SELECTION_START).astimezone(UTC)
 HOLDOUT_START = datetime.fromisoformat(_HOLDOUT_START).astimezone(UTC)
 FRESH_START = datetime(2026, 12, 5, tzinfo=UTC)
 VARIANTS = ("t164-a", "t164-b")
+FULL_BASE_COORDINATES = (
+    ("half_life_days", (*COORDINATES[0][1], 1095, 1460)),
+    *COORDINATES[1:],
+)
 
 # Each coordinate is evaluated on the same selection matches and frozen once.
 # The order first fixes form and motivation, then personnel and its parameters.
@@ -92,3 +96,12 @@ def tune_trials(trial_type, score_candidates):
 def choose_candidate(selected, losses):
     a, b = VARIANTS
     return a if losses[selected[a]] - losses[selected[b]] < TOLERANCE else b
+
+
+def selection_edges(parameters):
+    fields = {"half_life_days", "coach_discount", "season_discount"}
+    return [
+        dict(parameter=field, value=getattr(parameters, field))
+        for field, candidates in FULL_BASE_COORDINATES
+        if field in fields and getattr(parameters, field) in (min(candidates), max(candidates))
+    ]

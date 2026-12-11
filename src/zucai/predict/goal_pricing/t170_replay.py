@@ -40,17 +40,18 @@ from zucai.predict.goal_pricing.known_schedule import (
     read_schedule_rounds,
 )
 from zucai.predict.goal_pricing.league_standings import ZONES_PATH, read_league_zones
-from zucai.predict.goal_pricing.model import fit_pair
+from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE, fit_pair
 from zucai.predict.goal_pricing.replay import AUDIT_SIZE, _digest, _folds, _json, _read_session
 from zucai.predict.goal_pricing.same_level_form import WINDOWS, competition_kind
 from zucai.predict.goal_pricing.selection import TOLERANCE
 from zucai.predict.goal_pricing.t157_model import _current_baseline
-from zucai.predict.goal_pricing.t157_replay import _changed_truth, _target_future_use
+from zucai.predict.goal_pricing.t157_replay import _changed_truth
 from zucai.predict.goal_pricing.t164_context import prepare_fold
 from zucai.predict.goal_pricing.t164_model import Trial
 from zucai.predict.goal_pricing.t164_replay import (
     ACTUAL_FIELDS,
     Checkpoint,
+    _actual_roster_future_use,
     _init_worker,
     _known_picks,
     _save,
@@ -304,12 +305,15 @@ class Replay(SharedReplay):
 
     def _audit(self, cutoff, batch, choice, selected, checked):
         sample = [batch[index] for index in checked]
+        visibility = (
+            {"inclusive_absences": True} if self.metric_profile == FULL_METRIC_PROFILE else {}
+        )
         truncated = self._context(
             cutoff,
             choice,
-            corpus=self.corpus.truncated(cutoff),
+            corpus=self.corpus.truncated(cutoff, **visibility),
             schedule=self.schedule.truncated(cutoff),
-            players=self._player_history().truncated(cutoff),
+            players=self._player_history().truncated(cutoff, **visibility),
             transfers=self.transfers.truncated(cutoff),
         )
         cropped = truncated.fold.predict(self.base_trial, truncated.targets(sample))
@@ -413,9 +417,13 @@ class Replay(SharedReplay):
         audit["transfer_rows_after_cutoff"] = _transfer_future_use(selected, targets, cutoff)
         audit["used_after_cutoff"] = (
             used_after_cutoff
-            + _target_future_use(targets, cutoff)
+            + self._target_future_use(targets, cutoff)
             + audit["transfer_rows_after_cutoff"]
         )
+        if self.metric_profile == FULL_METRIC_PROFILE:
+            audit["used_after_cutoff"] += _actual_roster_future_use(
+                (selected,), targets, cutoff, full=True
+            )
         return evidence, diagnostics, audit
 
     def compare(self, folds, selected, directory):
@@ -617,7 +625,12 @@ def _runtime(database, end, base, snapshot, aliases, captured_at, *, people_data
     engine = _read_session(database)
     try:
         with Session(engine) as session:
-            schedule = MotivationSchedule(corpus._fixtures, zones, read_schedule_rounds(session))
+            schedule = MotivationSchedule(
+                corpus._fixtures,
+                zones,
+                read_schedule_rounds(session),
+                full_profile=base.metric_profile == FULL_METRIC_PROFILE,
+            )
     finally:
         engine.dispose()
     people_engine = _read_session(people_database)

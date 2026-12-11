@@ -175,6 +175,11 @@ def _validate_formal_goal(document, batch, run):
         or models[0].get("technical_manifest_sha256") != document.get("technical_manifest_sha256")
         or models[0].get("technical_training_matches") != document.get("technical_training_matches")
         or models[0].get("people_manifest_sha256") != document.get("people_manifest_sha256")
+        or (
+            "metric_profile" in batch
+            and batch["metric_profile"]
+            != (document.get("version_parameters") or {}).get("metric_profile")
+        )
     ):
         raise ValueError("进球定价正式模型版本、状态或数据快照与附件不符")
     evidence = {row["match_id"]: row for row in selected["predictions"]}

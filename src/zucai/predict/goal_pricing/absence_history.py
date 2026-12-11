@@ -170,7 +170,12 @@ class AbsenceHistory:
                 evidence = _evidence(page)
                 for fixture, index in fixtures.items():
                     backfills[fixture] = _observation(
-                        page, evidence, injuries, index, _next_monday(index["kickoff_utc"])
+                        page,
+                        evidence,
+                        injuries,
+                        index,
+                        _next_monday(index["kickoff_utc"]),
+                        with_players=with_players,
                     )
         return cls(indices, captures, backfills)
 
@@ -310,4 +315,16 @@ class AbsenceHistory:
         obs, _, _ = self._picked(index, latest_at, cutoff, "cutoff")
         return (obs.player_ids if obs is not None else UNKNOWN_COUNTS), self.cells(
             row, cutoff, mode="cutoff"
+        )
+
+    def training_players(self, row, cutoff, *, captured_only=False):
+        """Read player IDs on the same strict availability clock as training counts."""
+        index, reason = self._index(row)
+        if index is None:
+            return UNKNOWN_COUNTS, _unknown(reason)
+        latest_at = min(cutoff, row["kickoff_utc"], index["kickoff_utc"])
+        mode = "cutoff" if captured_only else "training"
+        obs, _, _ = self._picked(index, latest_at, cutoff, mode)
+        return (obs.player_ids if obs is not None else UNKNOWN_COUNTS), self.cells(
+            row, cutoff, mode=mode
         )

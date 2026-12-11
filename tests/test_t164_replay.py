@@ -92,6 +92,20 @@ def test_holdout_and_fresh_are_opened_only_after_selection_hash_is_written(tmp_p
     assert selected["primary"] == "t164-b"
     assert selected.get("metric_profile", LEGACY_METRIC_PROFILE) == profile
     assert all(item["coordinate"] != "metric_profile" for item in selected["candidate_rounds"])
+    half_lives = {
+        row["parameters"]["half_life_days"]
+        for row in selected["base_trials"]
+        if row["coordinate"] == "half_life_days"
+    }
+    if profile == FULL_METRIC_PROFILE:
+        assert half_lives == {90, 180, 270, 365, 540, 730, 1095, 1460}
+        assert selected["selection_edges"] == [
+            dict(parameter="season_discount", value=1.0),
+            dict(parameter="coach_discount", value=1.0),
+        ]
+    else:
+        assert half_lives == {90, 180, 270, 365, 540, 730}
+        assert "selection_edges" not in selected
     assert digest in (tmp_path / "selection.sha256").read_text()
 
 
