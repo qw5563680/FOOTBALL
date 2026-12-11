@@ -99,7 +99,11 @@ def _cell(value=None, *, reason=None, n=0, evidence=None, provenance=None, **ext
 
 
 class InjuryFeatures:
-    """Read rows and their archived capture receipts into an immutable working view."""
+    """Read rows and their archived capture receipts into a working view.
+
+    Line-up rows are the exception: the table holds every backfilled season, so only
+    the fixtures a previous-match lookup names are read, each on first use.
+    """
 
     def __init__(self, session):
         bind = session.get_bind()
@@ -118,11 +122,9 @@ class InjuryFeatures:
         self.direct_indices = (
             tuple(direct_injury_bindings(session).values()) if self.injuries else ()
         )
-        self.lineups = [
-            row
-            for row in _read_rows(session, MatchLineup, tables)
-            if row["provider"] == "apif" and row["endpoint"] == "lineups"
-        ]
+        self._session = session
+        self._has_lineups = MatchLineup.__tablename__ in tables
+        self._fixture_lineups = {}
         database = bind.engine.url.database
         directory = (
             Path(database).parent / "state/audit" if database and database != ":memory:" else None
@@ -164,7 +166,6 @@ class InjuryFeatures:
         self.direct_index_groups = defaultdict(list)
         self.histories = defaultdict(list)
         self.page_scopes = defaultdict(list)
-        self.lineup_groups = defaultdict(list)
         self.lineup_capture_groups = defaultdict(list)
         self.group_clocks = {}
         for row in self.indices:
@@ -182,8 +183,6 @@ class InjuryFeatures:
         for row in self.pages:
             detail = row["detail"]
             self.page_scopes[detail["provider_league_id"], detail["provider_season"]].append(row)
-        for row in self.lineups:
-            self.lineup_groups[row["provider_fixture_id"]].append(row)
         for row in self.lineup_receipts:
             self.lineup_capture_groups[row["provider_fixture_id"]].append(row)
 
@@ -239,6 +238,32 @@ class InjuryFeatures:
         ):
             return None, "fixture_identity_mismatch"
         return row, None
+
+    def _lineups(self, fixture_id):
+        rows = self._fixture_lineups.get(fixture_id)
+        if rows is None:
+            rows = []
+            if self._has_lineups:
+                table = MatchLineup.__table__
+                # Ascending id is the order the former whole-table read returned.
+                query = (
+                    select(table)
+                    .where(
+                        table.c.provider == "apif",
+                        table.c.endpoint == "lineups",
+                        table.c.provider_fixture_id == fixture_id,
+                    )
+                    .order_by(table.c.id)
+                )
+                if self._session.in_transaction():
+                    rows = [dict(row) for row in self._session.execute(query).mappings()]
+                else:
+                    # A view kept after its unit of work ended reads on a connection of its
+                    # own, so the caller's session is not reopened behind its back.
+                    with self._session.get_bind().engine.connect() as connection:
+                        rows = [dict(row) for row in connection.execute(query).mappings()]
+            self._fixture_lineups[fixture_id] = rows
+        return rows
 
     @staticmethod
     def _row_available(row, cutoff, mode, replay_at):
@@ -612,7 +637,7 @@ class InjuryFeatures:
             if mode == "backfill_replay" or instant(row["captured_utc"]) < cutoff
         ]
         rows_by_key = defaultdict(list)
-        for row in self.lineup_groups.get(fixture_id, []):
+        for row in self._lineups(fixture_id):
             rows_by_key[row["record_key"]].append(row)
         kickoff = instant(previous["kickoff_utc"])
         latest = self.group_clocks.get(self._group(previous["match_id"]), (kickoff, kickoff))[1]
