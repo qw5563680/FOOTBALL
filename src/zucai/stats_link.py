@@ -7,7 +7,7 @@ from datetime import timedelta
 
 from sqlalchemy import select
 
-from zucai.models import ApifFixtureIndex, Match
+from zucai.models import ApifFixtureIndex, Match, Result
 from zucai.sources.api_football import APIF_INDEX_LEAGUE_IDS, LEAGUES
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
 from zucai.sources.apif_ingest import _Teams
@@ -15,7 +15,13 @@ from zucai.sources.apif_reconcile import _formal_entry
 from zucai.sources.apif_stats import PARSER_VERSION, envelope, fixture_identity, instant
 from zucai.sources.fd_ingest import normalize_team
 from zucai.sources.football_data import read_json
-from zucai.stats_match_identity import matches_provider_fixture, verified_match_groups
+from zucai.stats_match_identity import (
+    MatchWindows,
+    has_bound_team,
+    matches_provider_fixture,
+    record_technical_links,
+    verified_match_groups,
+)
 
 INDEX_REQUEST_LEAGUES = APIF_INDEX_LEAGUE_IDS
 CALENDAR_LEAGUES = {292, 113, 103, 244, 253, 169}
@@ -35,7 +41,85 @@ def provider_season(kickoff, league_id):
     raise ValueError("联赛的供应商赛季规则未配置")
 
 
-def link_fixtures(session, raw, *, league_id, season, aliases, metadata, config=None):
+def reconcile_technical_match_links(session, observed_utc):
+    """Recover proofs for retained APIF fixtures and existing technical index targets."""
+    from zucai.stats_direct import direct_league_id, technical_season
+
+    games = {match.match_id: match for match in session.scalars(select(Match))}
+    indexes = list(session.scalars(select(ApifFixtureIndex)))
+    anchors = {row.match_id: (row.provider_fixture_id, instant(row.kickoff_utc)) for row in indexes}
+    indexed = {row.provider_fixture_id for row in indexes}
+    for game in games.values():
+        if game.source != "apif" or game.status == "cancelled":
+            continue
+        fixture = game.match_id.removeprefix("apif:")
+        if (
+            fixture in indexed
+            or not fixture.isascii()
+            or not fixture.isdecimal()
+            or fixture[0] == "0"
+        ):
+            continue
+        kickoff = instant(game.kickoff_utc)
+        league_id = direct_league_id(game.league)
+        season = technical_season(kickoff, league_id) if league_id is not None else None
+        if season is not None and season >= 2022:
+            anchors[game.match_id] = (fixture, kickoff)
+    groups = verified_match_groups(session, as_of=observed_utc)
+    scores = set(
+        session.scalars(select(Result.match_id).join(Match).where(Match.status == "finished"))
+    )
+    windows = MatchWindows(games.values())
+    report = dict(proofs=0, same_match_groups=0, double_scored_groups=0)
+    seen = set()
+    for match_id, (fixture, kickoff) in anchors.items():
+        game = games[match_id]
+        peers = windows.nearby(game.home_team_id, game.away_team_id, kickoff)
+        members = frozenset(peers)
+        if (
+            match_id not in members
+            or members in seen
+            or not members & scores
+            or not any(peer.source == "jc" for peer in peers.values())
+            or not matches_provider_fixture(members, fixture)
+            or any(anchors[key][0] != fixture for key in members & anchors.keys())
+            or set().union(*(groups.get(key, {key}) for key in members)) != members
+            or len({groups.get(key, frozenset({key})) for key in members}) == 1
+            or not windows.exact(list(peers.values()), fixture_kickoff=kickoff)
+            or any(
+                peer.source in {"apif", "fdorg"}
+                and not all(
+                    has_bound_team(session, peer, team)
+                    for team in (peer.home_team_id, peer.away_team_id)
+                )
+                for peer in peers.values()
+            )
+        ):
+            continue
+        seen.add(members)
+        try:
+            proofs = record_technical_links(session, peers.values(), observed_utc)
+        except ValueError:
+            continue  # Existing conflicting source claims retain their previous evidence.
+        if proofs:
+            report["proofs"] += proofs
+            report["same_match_groups"] += 1
+            report["double_scored_groups"] += len(members & scores) >= 2
+    return report
+
+
+def link_fixtures(
+    session,
+    raw,
+    *,
+    league_id,
+    season,
+    aliases,
+    metadata,
+    config=None,
+    observed_utc=None,
+    only_fixtures=None,
+):
     config = read_json(LEAGUES) if config is None else config
     if str(league_id) not in config:
         raise ValueError("索引联赛未配置")
@@ -48,6 +132,7 @@ def link_fixtures(session, raw, *, league_id, season, aliases, metadata, config=
     ).hexdigest()
     matches = list(session.scalars(select(Match).where(Match.league == league)))
     groups = verified_match_groups(session)
+    windows = None
 
     def group(match_id):
         return groups.get(match_id, frozenset({match_id}))
@@ -83,7 +168,8 @@ def link_fixtures(session, raw, *, league_id, season, aliases, metadata, config=
             if provider_season(identity["kickoff_utc"], league_id) != season:
                 raise ValueError("fixture 开球不在声明的供应商联赛赛季")
         except ValueError as exc:
-            record_audit(fixture_id, "候选不全", str(exc))
+            if only_fixtures is None or str(fixture_id) in only_fixtures:
+                record_audit(fixture_id, "候选不全", str(exc))
             continue
         prepared.append(identity)
         contexts[fixture_id] = {key: row[key] for key in ("fixture", "league", "teams")}
@@ -92,6 +178,8 @@ def link_fixtures(session, raw, *, league_id, season, aliases, metadata, config=
     )
     for identity in prepared:
         fixture_id = identity["provider_fixture_id"]
+        if only_fixtures is not None and fixture_id not in only_fixtures:
+            continue
         if ids[fixture_id] != 1:
             record_audit(fixture_id, "多对一", "同一响应含重复 fixture ID")
             continue
@@ -164,12 +252,38 @@ def link_fixtures(session, raw, *, league_id, season, aliases, metadata, config=
         ]
         preferred_candidates = []
         old = previous.get(fixture_id)
+        proposed = None
+        member_ids = set().union(*(group(m.match_id) for m in direct))
+        if (
+            observed_utc is not None
+            and len(direct) > 1
+            and not reverse
+            and not conflict
+            and len({group(m.match_id) for m in direct}) > 1
+            and {m.match_id for m in direct} == member_ids
+            and any(m.source == "jc" for m in direct)
+            and all(
+                m.source != "fdorg"
+                or (
+                    has_bound_team(session, m, m.home_team_id)
+                    and has_bound_team(session, m, m.away_team_id)
+                )
+                for m in direct
+            )
+            and matches_provider_fixture(member_ids, fixture_id)
+            and set(m.source for m in direct) <= {"apif", "fdorg", "jc", "fd"}
+            and any(m.source in {"apif", "fdorg"} for m in direct)
+        ):
+            if windows is None:
+                windows = MatchWindows(session.scalars(select(Match)))
+            if windows.exact(direct, fixture_kickoff=kickoff):
+                proposed = direct
         if (
             len(direct) > 1
             and not reverse
             and not conflict
             and len({m.source for m in direct}) == len(direct)
-            and len({group(m.match_id) for m in direct}) == 1
+            and (len({group(m.match_id) for m in direct}) == 1 or proposed is not None)
         ):
             coalesced[fixture_id] = [m.match_id for m in direct]
             # Previously attached technical rows keep their immutable target.
@@ -204,7 +318,8 @@ def link_fixtures(session, raw, *, league_id, season, aliases, metadata, config=
             )
             continue
         match = direct[0]
-        if not matches_provider_fixture(groups.get(match.match_id, ()), fixture_id):
+        members = frozenset(member_ids) if proposed else group(match.match_id)
+        if not matches_provider_fixture(members, fixture_id):
             record_audit(
                 fixture_id,
                 "同窗冲突",
@@ -229,18 +344,18 @@ def link_fixtures(session, raw, *, league_id, season, aliases, metadata, config=
                 fixture_id, "同窗冲突", "既有索引禁止重指向", [old.match_id, match.match_id]
             )
             continue
-        if claimed[group(match.match_id)] - {fixture_id}:
+        if set().union(*(claimed[group(member)] for member in members)) - {fixture_id}:
             record_audit(
                 fixture_id, "多对一", "同场组件已被其他 fixture 占用", group(match.match_id)
             )
             continue
         if preferred_candidates:
             preferred[fixture_id] = preferred_candidates
-        planned.append((identity, match, sides, evidence, old))
-    counts = Counter(group(match.match_id) for _, match, _, _, _ in planned)
-    linked, unchanged = 0, 0
-    for identity, match, sides, evidence, old in planned:
-        if counts[group(match.match_id)] > 1:
+        planned.append((identity, match, sides, evidence, old, members, proposed))
+    counts = Counter(member for *_, members, _ in planned for member in members)
+    linked, unchanged, proofs, same_match_groups, double_scored_groups = 0, 0, 0, 0, 0
+    for identity, match, sides, evidence, old, members, proposed in planned:
+        if any(counts[member] > 1 for member in members):
             record_audit(
                 identity["provider_fixture_id"],
                 "多对一",
@@ -248,7 +363,22 @@ def link_fixtures(session, raw, *, league_id, season, aliases, metadata, config=
                 group(match.match_id),
             )
             continue
-        elif old:
+        if proposed:
+            try:
+                added = record_technical_links(session, proposed, observed_utc)
+                if added:
+                    proofs += added
+                    same_match_groups += 1
+                    scored = session.scalars(
+                        select(Result.match_id)
+                        .join(Match)
+                        .where(Result.match_id.in_(members), Match.status == "finished")
+                    )
+                    double_scored_groups += len(list(scored)) >= 2
+            except ValueError as exc:
+                record_audit(identity["provider_fixture_id"], "同窗冲突", str(exc), members)
+                continue
+        if old:
             unchanged += 1
         else:
             fields = {key: value for key, value in identity.items() if key != "status"}
@@ -286,9 +416,16 @@ def link_fixtures(session, raw, *, league_id, season, aliases, metadata, config=
                 outcome="linked",
             )
     session.flush()
-    return dict(
+    result = dict(
         linked=linked,
         unchanged=unchanged,
         rejected=sum(row["outcome"] == "rejected" for row in audit),
         audit=audit,
     )
+    if observed_utc is not None:
+        result.update(
+            proofs=proofs,
+            same_match_groups=same_match_groups,
+            double_scored_groups=double_scored_groups,
+        )
+    return result

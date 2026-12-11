@@ -767,6 +767,7 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             "state/audit/fdorg_relink.csv",
             "state/audit/archive_originals_repairs.csv",
             "state/audit/injuries_ingest_audit.csv",
+            "state/audit/injuries_relink_audit.csv",
             "state/audit/stats_link_audit.csv",
             "state/audit/apif_people_probes.csv",
             "state/audit/apif_people_probe_assets.csv",

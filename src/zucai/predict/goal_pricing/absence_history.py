@@ -9,6 +9,7 @@ from pathlib import Path
 import pandas as pd
 from sqlalchemy import inspect, select
 
+from zucai.injuries_identity import INDEX_FIELDS, compatible_injury_bindings, direct_injury_bindings
 from zucai.models import ApifFixtureIndex, MatchInjury
 from zucai.predict.base import utc
 from zucai.stats_match_identity import matches_provider_fixture
@@ -23,18 +24,6 @@ from zucai.t110_absence_pages import (
 SIDES = ("home", "away")
 TARGET_MODES = ("strict", "cutoff")
 OPTIMISTIC_REFERENCE = "optimistic_reference"
-_INDEX_FIELDS = (
-    "match_id",
-    "provider_fixture_id",
-    "league",
-    "provider_league_id",
-    "season",
-    "kickoff_utc",
-    "home_team_id",
-    "away_team_id",
-    "home_provider_id",
-    "away_provider_id",
-)
 _ROW_FIELDS = (
     "id",
     "match_id",
@@ -153,12 +142,21 @@ class AbsenceHistory:
             return cls()
         indices = {
             row["match_id"]: dict(row, kickoff_utc=utc(row["kickoff_utc"]))
-            for row in _rows(session, ApifFixtureIndex, _INDEX_FIELDS)
+            for row in _rows(session, ApifFixtureIndex, INDEX_FIELDS)
         }
+        injuries = {row["id"]: row for row in _rows(session, MatchInjury, _ROW_FIELDS)}
+        if injuries:
+            indexed = {row["provider_fixture_id"]: row for row in indices.values()}
+            for match_id, row in direct_injury_bindings(session).items():
+                other = indexed.get(row["provider_fixture_id"])
+                if other is None:
+                    indices[match_id] = dict(row, kickoff_utc=utc(row["kickoff_utc"]))
+                elif compatible_injury_bindings(other, row):
+                    other["equivalent_match_id"] = match_id
+                    indices.setdefault(match_id, other)
         if not indices:
             return cls()
         pages = read_pages(root, {row["league"] for row in indices.values()})
-        injuries = {row["id"]: row for row in _rows(session, MatchInjury, _ROW_FIELDS)}
         by_scope = defaultdict(dict)
         for row in indices.values():
             by_scope[_scope(row)][row["provider_fixture_id"]] = row
@@ -221,10 +219,14 @@ class AbsenceHistory:
 
     def _index(self, row):
         members = row.get("member_ids", (row["match_id"],))
-        indices = [self.indices[item] for item in members if item in self.indices]
+        indices = {
+            self.indices[item]["provider_fixture_id"]: self.indices[item]
+            for item in members
+            if item in self.indices
+        }
         if len(indices) != 1:
             return None, "fixture_identity_ambiguous" if indices else "fixture_identity_missing"
-        (index,) = indices
+        (index,) = indices.values()
         if (
             row["league"] != index["league"]
             or any(row[f"{side}_id"] != index[f"{side}_team_id"] for side in SIDES)
@@ -238,16 +240,25 @@ class AbsenceHistory:
         fixture = index["provider_fixture_id"]
         times, pages = self.captures.get(_scope(index), ((), ()))
         position = bisect_left(times, latest_at) - 1
+        backfill_allowed = mode in ("training", OPTIMISTIC_REFERENCE)
+        failed_capture = None
         if position >= 0:
             capture = pages[position]
             if capture.evidence is None:
-                return None, None, "ambiguous_capture_time"
-            if capture.counts is None:
-                obs = _Observation(UNKNOWN_COUNTS, "unusable", times[position], capture.evidence)
-                return obs, "captured", None
-            if fixture in capture.counts:
-                return capture.counts[fixture], "captured", None
-        if mode not in ("training", OPTIMISTIC_REFERENCE):
+                failed_capture = (None, None, "ambiguous_capture_time")
+            else:
+                obs = (
+                    _Observation(UNKNOWN_COUNTS, "unusable", times[position], capture.evidence)
+                    if capture.counts is None
+                    else capture.counts.get(fixture)
+                )
+                if obs is not None:
+                    if obs.reason != "unusable":
+                        return obs, "captured", None
+                    failed_capture = (obs, "captured", None)
+        if not backfill_allowed:
+            if failed_capture is not None:
+                return failed_capture
             return (
                 None,
                 None,
@@ -255,7 +266,10 @@ class AbsenceHistory:
             )
         backfill = self.backfills.get(fixture)
         if backfill is not None and (mode == OPTIMISTIC_REFERENCE or backfill.available < cutoff):
-            return backfill, "backfilled", None
+            if failed_capture is None or backfill.reason not in {"unusable", "fixture_absent"}:
+                return backfill, "backfilled", None
+        if failed_capture is not None:
+            return failed_capture
         return None, None, "capture_receipt_missing"
 
     def cells(self, row, cutoff, *, mode="strict"):
