@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
 
+import pandas as pd
 from sqlalchemy.orm import Session
 
 from zucai.absences import validate_apif_document
@@ -12,6 +13,7 @@ from zucai.predict.goal_pricing import daily
 from zucai.predict.goal_pricing.history import load_corpus
 from zucai.predict.goal_pricing.known_schedule import read_schedule_rounds
 from zucai.predict.goal_pricing.league_standings import read_league_zones
+from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE
 from zucai.predict.goal_pricing.national_targets import route_national_target
 from zucai.predict.goal_pricing.replay import _read_session
 from zucai.predict.goal_pricing.t164_context import DailySchedule, prepare_fold
@@ -24,17 +26,24 @@ from zucai.predict.goal_pricing.version_parameters import (
 _EVIDENCE = {"t164_inputs", "t164_fit"}
 
 
-def _absences(target, without, with_absences):
+def _absences(target, without, with_absences, *, full_profile=False):
     sides = {}
     for side in ("home", "away"):
         old = target.get(f"{side}_absence") or {}
-        listed = old.get("listed") is True
+        listed = (
+            with_absences["t164_inputs"]["absence"][side]["known"]
+            if full_profile
+            else old.get("listed") is True
+        )
         count = old.get("missing_n") if listed else None
+        captured = old.get("captured_utc") if count is not None else None
+        if full_profile and captured is not None:
+            captured = utc(captured).isoformat()
         sides[side] = dict(
             missing_n=count,
             effective_missing_n=min(count, 10) if count is not None else None,
             source="captured" if count is not None else None,
-            captured_utc=old.get("captured_utc") if count is not None else None,
+            captured_utc=captured,
             expected_goals_delta=with_absences[f"expected_{side}_goals"]
             - without[f"expected_{side}_goals"],
         )
@@ -86,7 +95,9 @@ def _rows(context, batch, trial, version, frozen, exclusions):
             }
             row.update({key: base.get(key) for key in fields})
             variant = dict(row, **{key: actual.get(key) for key in fields})
-            variant["absences"] = _absences(target, row, variant)
+            variant["absences"] = _absences(
+                target, row, variant, full_profile=context.neutral_venues is not None
+            )
         else:
             variant = dict(row, absences=None)
         actual_rows.append(variant)
@@ -141,7 +152,13 @@ def build_attachments(
                 corpus,
                 cutoff,
                 parameters=config.parameters,
-                schedule=DailySchedule(corpus._fixtures, zones, rounds, cutoff=cutoff),
+                schedule=DailySchedule(
+                    corpus._fixtures,
+                    zones,
+                    rounds,
+                    cutoff=cutoff,
+                    full_profile=config.metric_profile == FULL_METRIC_PROFILE,
+                ),
                 zones=zones,
                 database=database,
                 component_cache=cache,
@@ -152,7 +169,13 @@ def build_attachments(
             contexts[cutoff] = context, perf_counter() - started if measure else None
         context, fit_seconds = contexts[cutoff]
         frozen = (absences or {}).get(batch["batch_id"])
-        frozen = validate_apif_document(frozen, batch, run_id)["matches"] if frozen else None
+        frozen = (
+            validate_apif_document(
+                frozen, batch, run_id, allow_at_cutoff=config.metric_profile == FULL_METRIC_PROFILE
+            )["matches"]
+            if frozen
+            else None
+        )
         started = perf_counter()
         rows, actual = _rows(
             context,
@@ -256,6 +279,10 @@ def validate_attachment(document, batch, run_id):
             raise ValueError("完整版未生成时不可保留部分预测")
         return document
     cutoff = utc(document["as_of_utc"])
+    full_profile = (document.get("version_parameters") or {}).get(
+        "metric_profile"
+    ) == FULL_METRIC_PROFILE
+    absence_cutoff = cutoff + pd.Timedelta(nanoseconds=1) if full_profile else cutoff
     if (
         actual.keys() != daily._VARIANT_FIELDS
         or actual["status"] != "complete"
@@ -269,7 +296,10 @@ def validate_attachment(document, batch, run_id):
         if (
             not daily._valid_row(row, cutoff, variant=True)
             or any(row[key] != base[key] for key in common)
-            or (row["status"] == "predicted" and not daily._valid_absence_effect(row, base, cutoff))
+            or (
+                row["status"] == "predicted"
+                and not daily._valid_absence_effect(row, base, absence_cutoff)
+            )
         ):
             raise ValueError("完整版伤停逐场记录与不带伤停结果不符")
     return document

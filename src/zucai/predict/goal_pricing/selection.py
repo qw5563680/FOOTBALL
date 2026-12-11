@@ -17,10 +17,10 @@ COORDINATES = (
 TOLERANCE = 0.0005
 
 
-def select_parameters(score_candidates):
+def select_parameters(score_candidates, *, coordinates=COORDINATES):
     start = current = Parameters()
     trials = []
-    for index, (name, values) in enumerate((*COORDINATES, COORDINATES[0]), start=1):
+    for index, (name, values) in enumerate((*coordinates, coordinates[0]), start=1):
         LOG.info("T142 选参第 %d 轮 %s，比较 %d 个值", index, name, len(values))
         candidates = tuple(replace(current, **{name: value}) for value in values)
         losses = tuple(float(value) for value in score_candidates(candidates))

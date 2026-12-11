@@ -1,0 +1,256 @@
+"""Define paired, single-feature comparisons on the frozen selection window."""
+
+from dataclasses import dataclass, replace
+
+from zucai.predict.base import utc
+from zucai.predict.goal_pricing.model import (
+    Parameters,
+    _known_coach_changes,
+)
+from zucai.predict.goal_pricing.t164_model import Trial
+from zucai.predict.goal_pricing.t164_selection import FULL_BASE_COORDINATES
+from zucai.predict.seasons import season_bounds, season_for
+
+SIDES = ("home", "away")
+_MISSING_EVIDENCE = {
+    "absence_count": "缺截点前已核对的赛前伤停名单",
+    "weighted_absence": "缺截点前的缺阵球员身份或实力与出场份额",
+    "lineup_strength": "缺截点前可用的首发或可比较的球员实力",
+    "player_strength": "缺在训练截点前可用的球员数据或目标人员名单",
+    "next_match": "缺截点前能核实的下一场赛程",
+    "standings": "缺当时的积分形势或已登记的赛制分区",
+    "cup_status": "缺当时可核实的欧战或杯赛进度",
+    "opponent_adjusted": "缺可以用于修正的同级别近况",
+    "neutral_venue": "缺这批比赛适用的已批准中立场条目",
+    "strict_training_absence": "缺可知时间早于训练截点的补录伤停名单",
+    "strict_training_weighted_absence": "缺可知时间早于训练截点的补录伤停名单",
+    "coach_discount": "缺能确认换帅并定位折扣范围的教练历史",
+    "season_discount": "缺截点前可用的旧赛季赛果",
+    "half_life": "缺截点前可用的历史赛果",
+}
+
+
+@dataclass(frozen=True)
+class Arm:
+    parameters: Parameters
+    trial: Trial
+    disabled: tuple[str, ...] = ()
+    captured_training_only: bool = False
+    use_neutral_venues: bool = True
+
+    def fit_key(self):
+        return self.parameters, self.disabled, self.captured_training_only, self.use_neutral_venues
+
+
+@dataclass(frozen=True)
+class Comparison:
+    label: str
+    use: Arm
+    without: Arm
+    enabled: bool
+
+
+def _last_round_scores(base_trials, coordinate):
+    scores = {}
+    for row in base_trials:
+        if row["coordinate"] == coordinate:
+            scores[row["parameters"][coordinate]] = row["log_loss"]
+    return scores
+
+
+def comparison_plan(parameters, trial, base_trials, *, neutral_empty):
+    chosen = Arm(parameters, trial)
+    result = {}
+    for key, label, mode, enabled in (
+        ("absence_count", "伤停人数", "count", trial.personnel_mode == "count"),
+        ("weighted_absence", "按人算缺阵", "weighted", trial.personnel_mode != "count"),
+        ("lineup_strength", "首发实力差", "lineup", trial.personnel_mode == "lineup"),
+        ("player_strength", "球员实力", "weighted", trial.personnel_mode != "count"),
+    ):
+        if key in {"weighted_absence", "player_strength"} and enabled:
+            mode = trial.personnel_mode
+        use = replace(chosen, trial=replace(trial, personnel_mode=mode))
+        result[key] = Comparison(label, use, replace(use, disabled=(key,)), enabled)
+    for key, label, level in (
+        ("next_match", "动力／下一场", 1),
+        ("standings", "动力／积分榜形势", 2),
+        ("cup_status", "动力／欧战与杯赛状态", 3),
+    ):
+        use = replace(chosen, trial=replace(trial, motivation=max(trial.motivation, level)))
+        result[key] = Comparison(
+            label, use, replace(use, disabled=(key,)), trial.motivation >= level
+        )
+    result["opponent_adjusted"] = Comparison(
+        "对手强弱修正",
+        replace(chosen, trial=replace(trial, opponent_adjusted=True)),
+        replace(chosen, trial=replace(trial, opponent_adjusted=False)),
+        trial.opponent_adjusted,
+    )
+    neutral_control = chosen if neutral_empty else replace(chosen, use_neutral_venues=False)
+    result["neutral_venue"] = Comparison("中立场", chosen, neutral_control, not neutral_empty)
+    count_only = trial.personnel_mode == "count"
+    result["strict_training_absence"] = Comparison(
+        "训练伤停使用赛后补采名单" + ("（人数）" if count_only else "（人数和按人算缺阵）"),
+        chosen,
+        replace(chosen, captured_training_only=True),
+        True,
+    )
+    if count_only:
+        weighted = replace(chosen, trial=replace(trial, personnel_mode="weighted"))
+        result["strict_training_weighted_absence"] = Comparison(
+            "训练伤停使用赛后补采名单（人数和按人算缺阵）",
+            weighted,
+            replace(weighted, captured_training_only=True),
+            False,
+        )
+    for key, label in (("coach_discount", "换帅折扣"), ("season_discount", "换季折扣")):
+        scores = _last_round_scores(base_trials, key)
+        active = getattr(parameters, key)
+        tested = (
+            active if active != 1 else min((n for n in scores if n != 1), key=scores.__getitem__)
+        )
+        result[key] = Comparison(
+            f"{label}（{tested:g}／关闭）",
+            replace(chosen, parameters=replace(parameters, **{key: tested})),
+            replace(chosen, parameters=replace(parameters, **{key: 1.0})),
+            active != 1,
+        )
+    scores = _last_round_scores(base_trials, "half_life_days")
+    for days in FULL_BASE_COORDINATES[0][1]:
+        reference = min((n for n in scores if n != days), key=scores.__getitem__)
+        result[f"half_life_{days}"] = Comparison(
+            f"半衰期 {days} 天（对照 {reference:g} 天）",
+            replace(chosen, parameters=replace(parameters, half_life_days=days)),
+            replace(chosen, parameters=replace(parameters, half_life_days=reference)),
+            parameters.half_life_days == days,
+        )
+    return result
+
+
+def _training_coverage(history, cutoff):
+    leagues = {row["league"] for row in history}
+    start = {league: season_bounds(season_for(cutoff, league), league)[0] for league in leagues}
+    changes = _known_coach_changes(sorted(history, key=lambda row: row["kickoff_utc"]), cutoff)
+    clubs, previous_season, backfilled_absences, changed_teams = set(), set(), set(), set()
+    for row in history:
+        kickoff = utc(row["kickoff_utc"])
+        for side in SIDES:
+            team = row[f"{side}_id"]
+            clubs.add(team)
+            if kickoff < start[row["league"]]:
+                previous_season.add(team)
+            if team in changes and kickoff < changes[team][0]:
+                changed_teams.add(team)
+            absence = row.get(f"{side}_absence") or {}
+            if absence.get("source") == "backfilled" and absence.get("missing_n") is not None:
+                backfilled_absences.add(team)
+    return clubs, previous_season, backfilled_absences, changed_teams
+
+
+def _availability(target, inputs, training, neutral_venues):
+    teams = {target[f"{side}_id"] for side in SIDES}
+    clubs, previous_season, backfilled_absences, changed_teams = training
+    personnel = inputs["personnel"]
+    motivation = inputs["motivation"]
+    weighted = any((slot or {}).get("absence_attack") is not None for slot in personnel.values())
+    lineup = any((slot or {}).get("lineup_attack_delta") is not None for slot in personnel.values())
+    backfilled_training = bool(teams & backfilled_absences)
+    return {
+        "absence_count": any(slot["known"] for slot in inputs["absence"].values()),
+        "weighted_absence": weighted,
+        "lineup_strength": lineup,
+        "player_strength": weighted or lineup,
+        "next_match": any(slot.get("next_match") is not None for slot in motivation.values()),
+        "standings": any(
+            value is not None
+            for slot in motivation.values()
+            for value in (slot.get("standings") or {}).values()
+        ),
+        "cup_status": any(
+            value is not None
+            for slot in motivation.values()
+            for value in (slot.get("cup_status") or {}).values()
+        ),
+        "opponent_adjusted": any(
+            window.get("attack_ratio") is not None or window.get("earned_attack_ratio") is not None
+            for side in SIDES
+            for window in inputs["form"][side]["windows"].values()
+        ),
+        "neutral_venue": neutral_venues.classify(target) is not None,
+        "strict_training_absence": backfilled_training,
+        "strict_training_weighted_absence": backfilled_training,
+        "coach_discount": bool(teams & changed_teams),
+        "season_discount": bool(teams & previous_season),
+        "half_life": bool(teams & clubs),
+    }
+
+
+def measure_arms(prepare, batch, arms, neutral_venues, *, training_absence_counts=None):
+    groups = {}
+    for arm in arms:
+        groups.setdefault(arm.fit_key(), []).append(arm)
+    for group in groups.values():
+        context = prepare(group[0])
+        targets = context.targets(batch)
+        training = _training_coverage(context.history, context.cutoff)
+        for arm in group:
+            predictions = context.fold.predict(arm.trial, targets)
+            if training_absence_counts is not None and arm in training_absence_counts:
+                training_absence_counts[arm] = context.fold.training_player_absence_counts(
+                    arm.trial
+                )
+            evidence = []
+            for target, prediction in zip(targets, predictions, strict=True):
+                inputs = prediction["t164_inputs"]
+                evidence.append(
+                    (
+                        prediction["probabilities"],
+                        _availability(target, inputs, training, neutral_venues),
+                        inputs["personnel"],
+                    )
+                )
+            yield arm, evidence
+
+
+def paired_rows(batch, plan, measure, selected):
+    arms = dict.fromkeys(arm for pair in plan.values() for arm in (pair.use, pair.without))
+    predictions = dict(measure(arms))
+    selected_evidence = predictions[selected]
+    output = []
+    for i, fixture in enumerate(batch):
+        comparisons = {}
+        for key, pair in plan.items():
+            prediction, coverage, _ = predictions[pair.use][i]
+            field = "half_life" if key.startswith("half_life_") else key
+            comparisons[key] = dict(
+                label=pair.label,
+                covered=coverage[field],
+                enabled=pair.enabled,
+                use=prediction,
+                without=predictions[pair.without][i][0],
+                missing=_MISSING_EVIDENCE[field] if not coverage[field] else None,
+            )
+        imputation = {}
+        for label in (
+            "absence_players_n",
+            "absence_imputed_players_n",
+            "absence_unseen_players_n",
+            "lineup_players_n",
+            "lineup_imputed_players_n",
+        ):
+            imputation[label] = sum(
+                (person or {}).get(label) or 0 for person in selected_evidence[i][2].values()
+            )
+        output.append(
+            dict(
+                match_id=fixture["match_id"],
+                kickoff_utc=utc(fixture["kickoff_utc"]).isoformat(),
+                actual={
+                    field: fixture.get(field)
+                    for field in ("home_goals", "away_goals", "ht_home_goals", "ht_away_goals")
+                },
+                comparisons=comparisons,
+                imputation=imputation,
+            )
+        )
+    return output
