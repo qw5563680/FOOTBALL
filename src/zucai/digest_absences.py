@@ -71,7 +71,7 @@ def _json_bytes(archive, path):
     return json.loads(content), hashlib.sha256(content).hexdigest()
 
 
-def _apif(archive, match, run, path, formal, publications, files, now, cache):
+def _apif(archive, match, run, path, parent, publications, files, now, cache):
     if path is None:
         return None
     receipt = publications.get(path)
@@ -84,7 +84,11 @@ def _apif(archive, match, run, path, formal, publications, files, now, cache):
         cache_key = (path, match["batch_id"], match["as_of_utc"])
         if cache_key not in cache:
             document, sha = _json_bytes(archive, path)
-            batch = {k: match[k] for k in ("batch_id", "as_of_utc")} | formal.fields()
+            batch = {k: match[k] for k in ("batch_id", "as_of_utc")} | frozen_formal_model(
+                parent
+            ).fields()
+            if "metric_profile" in parent:
+                batch["metric_profile"] = parent["metric_profile"]
             if sha != files[path] or _instant(document["generated_utc"]) > published:
                 return None
             cache[cache_key] = validate_apif_document(document, batch, run), sha
@@ -292,14 +296,15 @@ def section(
     ):
         path = match["forecast_path"]
         run_id, absence_path, run = entries.get(path, (None, None, {}))
-        formal = frozen_formal_model(parents.get(path, run))
+        parent = parents.get(path, run)
+        formal = frozen_formal_model(parent)
         has_goal_rows |= formal.name == GOAL_PRICING
         apif = _apif(
             archive,
             match,
             run_id,
             absence_path,
-            formal,
+            parent,
             publications,
             manifest.get("files", {}),
             now,

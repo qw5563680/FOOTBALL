@@ -1093,7 +1093,7 @@ backfilled/null available 保持原样；旧冻结预测与账户不回写。原
 | --- | --- |
 | league.id / season | 对照请求范围与现有赛事配置，league / provider_season |
 | fixture.id / date | provider_fixture_id / fixture_kickoff_utc；无有效日期拒绝并审计，不猜开球 |
-| team.id | provider_team_id；仅沿 apif_fixture_index 找 match_id / team_id / side，未关联留 NULL |
+| team.id | provider_team_id；T181 沿已核验的索引或已入库的直连比赛校验 match_id / team_id / side，未关联留 NULL |
 | player.id / name | player_id / player_name；没有 ID 不按名字补绑定，名字或原因缺失保留 NULL |
 | player.type | injury_type 原文，Missing Fixture / Questionable 分别计缺阵/存疑；未知类型保留并审计，不塞进已知类别 |
 | player.reason | 原文 reason，未知不推断伤势严重程度或影响权重 |
@@ -1112,6 +1112,14 @@ capture<截点才用，并保留原标记。训练 backfill_replay 另列“历�
 覆盖率单列 captured/backfilled 存储版本数、已关联数和关联率；原件行数、去重后行数与有效特征场数是不同数字。
 新增只读解析与实验不代表伤停已经用于正式预测。连续7天捕获覆盖和44次历史回填实测由 Claude 后续回填。
 实验协议 v2 同时报告 strict 与 backfill_replay 目标表，后者显式假设最近归档名单赛前已知，不能混为严格赛前证据；主候选仅用缺阵人数差，首发交集作为有阵容子集附加分析。
+
+#### T181 赛程编号补齐
+
+现有 `fixtures?league&season` 请求仅在日报后补采中覆盖经批准的伤停对照缺口。美职 `253`、瑞超 `113`、
+挪超 `103` 的 2022 至 2026 赛季，以及欧罗巴 `3` 的 2026 赛季，合计最多 16 个赛季范围的一次成功请求。
+实际请求只在有尚未尝试对照的未挂伤停时加入队列，失败重试遵循补采规则。端点与季页权限沿用既有
+Pro 实测（美职、瑞超、挪超运行 `41597683219`，欧罗巴运行 `41597368373`）。接口季页只提供比赛编号和身份原件，
+球队仍须有正式编号证据，赛果入口与赛果可知时间规矩保持原有行为。
 
 ### T32 技术数据调度、配额与覆盖率（离线实现；2026-11-04 首批真实验收见下表）
 

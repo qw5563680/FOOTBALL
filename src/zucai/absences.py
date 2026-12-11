@@ -23,7 +23,7 @@ UNAVAILABLE = "未取得"
 NOT_MENTIONED = "来源未提及"
 PLAYER_STATUSES = {"确定缺阵", "存疑", "复出可用"}
 APIF_STATUS = {"Missing Fixture": "确定缺阵", "Questionable": "存疑"}
-IDENTITY_PATHS = {"index", "index+read_time", "read_time", None}
+IDENTITY_PATHS = {"index", "index+read_time", "read_time", "direct", None}
 APIF_SIDE_STATUSES = {LISTED, OTHER_SIDE_LISTED, MATCH_NOT_LISTED, UNAVAILABLE}
 SIDE_FIELDS = {"status", "reason_code", "missing_n", "questionable_n", "records"}
 PAGE_FIELDS = {"collected_utc", "raw_sha256", "raw_location"}
@@ -624,12 +624,12 @@ def _valid_formal_usage(matches, batch):
 
 
 def validate_apif_document(document, batch, run_id, *, allow_at_cutoff=None):
-    if allow_at_cutoff is None:
-        allow_at_cutoff = (
-            batch.get("formal_model") == "goal-pricing"
-            and batch.get("formal_model_version") == "t164-v1"
-        )
     try:
+        if allow_at_cutoff is None and "metric_profile" in batch:
+            from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE
+
+            full_profile = batch["metric_profile"] == FULL_METRIC_PROFILE
+            allow_at_cutoff = full_profile and model_uses_absences(frozen_formal_model(batch))
         valid = (
             _record_keys(document, APIF_FIELDS)
             and type(document["schema_version"]) is int

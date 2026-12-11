@@ -176,18 +176,17 @@ def _full_absence_counts(row, at, *, training):
         item = row.get(key) or {}
         stamp = item.get("captured_utc")
         available = item.get("available_utc")
-        if pd.isna(stamp) or pd.isna(available):
+        if pd.isna(available):
             continue
-        captured, known = utc(stamp), utc(available)
+        known = utc(available)
         source = item.get("source")
-        if training:
-            usable = source in {"captured", "backfilled"} and max(captured, known) < at
+        if training and source == "backfilled":
+            usable = known < at
+        elif source != "captured" or pd.isna(stamp):
+            continue
         else:
-            usable = (
-                source == "captured"
-                and max(captured, known) <= at
-                and max(captured, known) < kickoff
-            )
+            visible_at = max(utc(stamp), known)
+            usable = visible_at < at if training else visible_at <= at and visible_at < kickoff
         if usable:
             clean[key] = item
     return _absence_values(clean)

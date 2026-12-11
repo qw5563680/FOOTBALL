@@ -150,9 +150,6 @@ def test_same_day_revision_selects_exact_content_before_each_cutoff(injury_datab
     [
         ("empty", "empty_capture"),
         ("other_fixture", "fixture_absent_from_capture"),
-        ("unlinked", "unresolved_injury_identity"),
-        ("unknown_type", "unresolved_injury_identity"),
-        ("invalid_row", "incomplete_capture"),
     ],
 )
 def test_latest_incomplete_capture_never_means_healthy_zero(injury_database, variant, reason):
@@ -164,17 +161,32 @@ def test_latest_incomplete_capture_never_means_healthy_zero(injury_database, var
         for row in data["response"]:
             row["fixture"]["id"] = 999
             row["team"]["id"] += 2
-    elif variant == "unlinked":
-        data["response"][0]["player"]["id"] = None
-    elif variant == "unknown_type":
-        data["response"][0]["player"]["type"] = "Unknown Provider Status"
-    else:
-        data["response"][0]["fixture"]["date"] = "not-a-time"
     ingest(injury_database, data=data, captured="2024-09-10T10:00:00Z")
     row = build(injury_database)
     assert row["home"]["missing_n"]["value"] is None
     assert row["home"]["missing_n"]["missing_reason"] == reason
     assert injury_inputs(row)[0]["missing_diff"] is None
+
+
+@pytest.mark.parametrize("variant", ("unknown_type", "invalid_row", "non_object", "missing_player"))
+def test_player_local_error_keeps_other_rows_on_the_latest_page(injury_database, variant):
+    setup_complete(injury_database)
+    data = document()
+    damaged = data["response"][0]
+    if variant == "unknown_type":
+        damaged["player"]["type"] = "Unknown Provider Status"
+    elif variant == "invalid_row":
+        damaged["fixture"]["date"] = "not-a-time"
+    elif variant == "non_object":
+        data["response"][0] = "invalid"
+    else:
+        damaged["player"]["id"] = None
+    observed = ingest(injury_database, data=data, captured="2024-09-10T10:00:00Z")
+    assert observed["rejected"] == 1
+    row = build(injury_database)
+    assert row["home"]["missing_n"]["value"] == 1
+    assert row["away"]["missing_n"]["value"] == 1
+    assert row["page"]["collected_utc"] == "2024-09-10T10:00:00+00:00"
 
 
 def test_absent_team_and_missing_receipt_remain_null(injury_database):

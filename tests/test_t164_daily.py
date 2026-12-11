@@ -22,12 +22,12 @@ from zucai.predict.goal_pricing.version_parameters import (
 )
 
 
-@pytest.mark.parametrize("version", ["t164-pre", "t164-v1"])
+@pytest.mark.parametrize("version", ["t164-pre", "t164-v2"])
 def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs(
     daily_database, tmp_path, version
 ):
     params = dict(selected_document(), model_version=version)
-    if version == "t164-v1":
+    if version == "t164-v2":
         params["metric_profile"] = FULL_METRIC_PROFILE
     path = tmp_path / f"goal_pricing_{version}.json"
     write_version_parameters(path, params)
@@ -50,9 +50,10 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
     batch, doc = batches[shell["batch_id"]], docs[shell["batch_id"]]
     assert doc["schema_version"] == 4 and doc["params_sha256"] == config.sha256
     assert doc["version_parameters"] == params
+    assert batch.get("metric_profile") == params.get("metric_profile")
     row = next(row for row in batch["predictions"] if row["match_id"] == KNOWN)
     fields = {"form", "motivation", "personnel"}
-    if version == "t164-v1":
+    if version == "t164-v2":
         fields.update(("absence", "coach", "neutral_venue"))
     assert row["status"] == "predicted" and row["t164_inputs"].keys() == fields
     assert row["model_version"] == version
@@ -66,7 +67,7 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
 
     def capture(*args, **kwargs):
         context = original(*args, **kwargs)
-        profile = FULL_METRIC_PROFILE if version == "t164-v1" else LEGACY_METRIC_PROFILE
+        profile = config.metric_profile
         assert context.technical.earned_at(CUT).metric_profile == profile
         assert context.personnel.players.full_metrics == (profile == FULL_METRIC_PROFILE)
         predict = context.fold.predict

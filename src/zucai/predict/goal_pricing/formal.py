@@ -254,7 +254,11 @@ def build_formal_batches(
         by_id = {row["match_id"]: row for row in selected["predictions"]}
         frozen = dict(batch)
         frozen.pop("model_definition_schema", None)
+        frozen.pop("metric_profile", None)
         frozen["formal_model"], frozen["formal_model_version"] = MODEL_NAME, requested_version
+        metric_profile = (document.get("version_parameters") or {}).get("metric_profile")
+        if metric_profile == FULL_METRIC_PROFILE:
+            frozen["metric_profile"] = metric_profile
         frozen["models"] = [_model_metadata(document, history, model, requested_version)]
         frozen["predictions"] = [
             _formal_row(row, by_id[row["match_id"]], model, means, requested_version)

@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 import zstandard
 
 from zucai.injuries_archive import install_receipts, prepare_receipts, publish_receipts
+from zucai.injuries_storage import valid_followup_attachment
 from zucai.stats_archive import (
     INDEX_FILE,
     ROW_TABLES,
@@ -261,6 +262,12 @@ def _apply(
                         last = columns.index("last_captured_utc")
                         if existing[last] >= expected[last]:
                             expected[last] = existing[last]
+                        if list(existing) != expected and valid_followup_attachment(
+                            dict(zip(columns, expected, strict=True)),
+                            dict(zip(columns, existing, strict=True)),
+                        ):
+                            # check_stats independently authenticated the newly attached identity.
+                            expected = list(existing)
                     if list(existing) != expected and not (
                         verify_only
                         and period_relabel is not None

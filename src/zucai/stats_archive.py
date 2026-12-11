@@ -12,6 +12,14 @@ from sqlalchemy import JSON
 
 from zucai.fd_stats_links import fd_link_authorizes, validate_fd_links
 from zucai.injuries_archive import check_published
+from zucai.injuries_identity import (
+    INDEX_FIELDS,
+    MATCH_FIELDS,
+    binding_side,
+    compatible_injury_bindings,
+    direct_injury_binding,
+    retained_injury_league_id,
+)
 from zucai.sources.base import _atomic_write
 from zucai.stats_direct import DirectArchiveIdentity, direct_row_season
 from zucai.stats_release import validate_name, validate_tag
@@ -198,21 +206,17 @@ def check_stats(db, *, rows=True):
 def check_injuries(db):
     """Unlinked injuries are retained; partial or inconsistent links are rejected."""
     if db.execute("""SELECT 1 FROM match_injuries r
-        LEFT JOIN apif_fixture_index i ON i.provider_fixture_id=r.provider_fixture_id
         LEFT JOIN matches m ON m.match_id=r.match_id
         WHERE r.version < 1 OR r.provider <> 'apif'
         OR r.captured_day <> substr(r.captured_utc,1,10)
         OR r.last_captured_utc < r.captured_utc
         OR length(r.content_sha256)<>64 OR r.record_key=''
         OR (r.match_id IS NULL) <> (r.team_id IS NULL)
-        OR (r.match_id IS NOT NULL AND (i.provider_fixture_id IS NULL OR m.match_id IS NULL
-            OR r.provider_team_id IS NULL OR r.side IS NULL
-            OR r.match_id<>i.match_id OR r.league<>i.league OR r.provider_season<>i.season
-            OR abs(julianday(r.fixture_kickoff_utc)-julianday(i.kickoff_utc))>0.125
-            OR NOT ((r.side='home' AND r.provider_team_id=i.home_provider_id
-                    AND r.team_id=i.home_team_id)
-                OR (r.side='away' AND r.provider_team_id=i.away_provider_id
-                    AND r.team_id=i.away_team_id))))
+        OR (r.match_id IS NOT NULL AND (m.match_id IS NULL OR r.provider_team_id IS NULL
+            OR r.side IS NULL OR r.league<>m.league
+            OR abs(julianday(r.fixture_kickoff_utc)-julianday(m.kickoff_utc))>0.125
+            OR NOT ((r.side='home' AND r.team_id=m.home_team_id)
+                OR (r.side='away' AND r.team_id=m.away_team_id))))
         OR r.captured_before_kickoff <> (julianday(r.captured_utc)<julianday(r.fixture_kickoff_utc))
         OR r.availability_basis NOT IN ('captured','backfilled')
         OR (r.availability_basis='backfilled' AND r.available_utc IS NOT NULL)
@@ -221,6 +225,58 @@ def check_injuries(db):
             OR julianday(r.captured_utc)>=julianday(r.fixture_kickoff_utc)))
         LIMIT 1""").fetchone():
         raise ValueError("伤停身份、版本或可知时间校验失败")
+    _check_direct_injuries(db)
+
+
+def _check_direct_injuries(db):
+    matches = ",".join(f"m.{key}" for key in MATCH_FIELDS)
+    direct = db.execute(f"""
+        SELECT {matches},r.provider_fixture_id,r.provider_season,r.fixture_kickoff_utc,
+            r.provider_team_id,r.side,r.raw_value
+        FROM match_injuries r JOIN matches m ON m.match_id=r.match_id
+        LEFT JOIN apif_fixture_index i ON i.provider_fixture_id=r.provider_fixture_id
+        WHERE i.provider_fixture_id IS NULL OR r.match_id<>i.match_id OR r.league<>i.league
+        OR r.provider_season<>i.season
+        OR abs(julianday(r.fixture_kickoff_utc)-julianday(i.kickoff_utc))>0.125
+        OR NOT ((r.side='home' AND r.provider_team_id=i.home_provider_id
+                AND r.team_id=i.home_team_id)
+            OR (r.side='away' AND r.provider_team_id=i.away_provider_id
+                AND r.team_id=i.away_team_id))
+    """)
+    teams, checked = None, {}
+    for values in direct:
+        match = dict(zip(MATCH_FIELDS, values[: len(MATCH_FIELDS)], strict=True))
+        fixture, season, kickoff, team, side, raw = values[len(MATCH_FIELDS) :]
+        match_id = match["match_id"]
+        if match_id not in checked:
+            if teams is None:
+                teams = DirectArchiveIdentity(db).teams
+            binding = direct_injury_binding(match, teams)
+            index = db.execute(
+                f"SELECT {','.join(INDEX_FIELDS)} FROM apif_fixture_index "
+                "WHERE provider_fixture_id=?",
+                (fixture,),
+            ).fetchone()
+            if binding is None or (
+                index is not None
+                and not compatible_injury_bindings(
+                    binding, dict(zip(INDEX_FIELDS, index, strict=True))
+                )
+            ):
+                raise ValueError("直连伤停与比赛身份或索引校验失败")
+            checked[match_id] = binding
+        binding = checked[match_id]
+        league_id = retained_injury_league_id(json.loads(raw), fixture, season, kickoff, team)
+        expected, _ = binding_side(
+            binding,
+            league=match["league"],
+            league_id=league_id,
+            season=season,
+            kickoff=kickoff,
+            team=team,
+        )
+        if expected is None or side != expected or binding["provider_fixture_id"] != fixture:
+            raise ValueError("直连伤停与比赛身份、主客或时段校验失败")
 
 
 def export_stats(db, archive, source=None):

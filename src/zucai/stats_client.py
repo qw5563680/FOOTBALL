@@ -4,11 +4,13 @@ import time
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 
+from zucai.sources.api_common import LocalValidationError
 from zucai.sources.api_football import API, ApiFootball
 from zucai.sources.apif_quota import QuotaExceeded
 from zucai.sources.apif_stats import instant
 from zucai.stats_scope import (
     DETAILS,
+    INJURY_INDEX_SEASONS,
     LEGACY_DETAIL_LEAGUES,
     LEGACY_INJURY_LEAGUES,
     TECHNICAL_LEAGUES,
@@ -211,7 +213,9 @@ class StatsClient(ApiFootball):
             self._quota_recheck_in_progress = False
             self.limiter.preflight = preflight
 
-    def fetch(self, endpoint, *, league_id, season, fixture_id=None, kickoff_utc=None):
+    def fetch(
+        self, endpoint, *, league_id, season, fixture_id=None, kickoff_utc=None, injury_index=False
+    ):
         if (
             type(league_id) is not int
             or league_id not in TECHNICAL_LEAGUES
@@ -219,7 +223,17 @@ class StatsClient(ApiFootball):
             or not 2022 <= season <= self.now().year + 1
         ):
             raise ValueError("技术请求联赛季超出允许范围")
-        if endpoint == "fixtures":
+        if injury_index:
+            if (
+                endpoint != "fixtures"
+                or fixture_id is not None
+                or season not in INJURY_INDEX_SEASONS.get(league_id, ())
+                or season > self.now().year
+                or self.batch_preflight is None
+            ):
+                raise LocalValidationError("伤停对照索引仅用于已批准范围的日报后补采")
+            params, resource = {"league": str(league_id), "season": str(season)}, endpoint
+        elif endpoint == "fixtures":
             params = self.index_scope(league_id=league_id, season=season)
             resource = endpoint
         elif endpoint == "injuries":
@@ -246,7 +260,7 @@ class StatsClient(ApiFootball):
             raise StatsStopped("已达 max_requests，本批停止")
         self.last_http = None
         inherited_preflight = self.limiter.preflight
-        batch_preflight = self.batch_preflight if endpoint in DETAILS else None
+        batch_preflight = self.batch_preflight if endpoint in DETAILS or injury_index else None
         if kickoff_utc is not None and endpoint != "lineups":
             raise ValueError("赛前窗口仅用于 lineups")
         kickoff = instant(kickoff_utc) if kickoff_utc is not None else None

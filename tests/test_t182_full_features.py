@@ -105,7 +105,7 @@ def test_full_worker_freezes_actual_equal_clock_receipt_and_archive_reads_it(inj
     assert full["matches"]["fd:target"]["home"]["missing_n"] == 2
     assert utc(full["matches"]["fd:target"]["page"]["collected_utc"]) == utc(INJURY_CAPTURE)
     published = dict(batch, formal_model="goal-pricing", formal_model_version="t164-v1")
-    assert validate_apif_document(full, published, RUN) == full
+    assert validate_apif_document(full, dict(published, metric_profile=FULL), RUN) == full
     for version in ("t148-v1", "t164-pre"):
         with pytest.raises(ValueError, match="缺阵冻结文件"):
             validate_apif_document(full, dict(published, formal_model_version=version), RUN)
@@ -144,7 +144,12 @@ def test_full_daily_frozen_roster_changes_rates_and_matches_replay_at_exact_cuto
         assert (
             validate_apif_document(
                 frozen,
-                dict(BATCH, formal_model="goal-pricing", formal_model_version="t164-v1"),
+                dict(
+                    BATCH,
+                    formal_model="goal-pricing",
+                    formal_model_version="t164-v1",
+                    metric_profile=FULL,
+                ),
                 RUN,
             )
             == frozen
@@ -176,29 +181,44 @@ def test_full_daily_frozen_roster_changes_rates_and_matches_replay_at_exact_cuto
     assert forecasts[0] < forecasts[1]
 
 
-def test_full_training_only_uses_backfill_captured_by_fit_and_targets_exclude_it():
-    row = dict(_row(0), kickoff_utc=utc(_row(0)["kickoff_utc"]))
-    cutoff = row["kickoff_utc"] + timedelta(days=30)
-    row.update(
-        home_absence=_cell(3, cutoff - timedelta(days=1), source="backfilled"),
-        away_absence=_cell(4, cutoff + timedelta(days=1), source="backfilled", available=cutoff),
-    )
-
-    class Corpus:
-        def view(self, at, **kwargs):
-            assert kwargs["metric_profile"] == FULL and at == cutoff
-            return [dict(row)]
-
+def test_full_training_uses_backfill_after_effective_time_before_actual_capture(injury_database):
+    captured = "2026-12-04T08:00:00Z"
+    ingest(injury_database, daily=False, captured=captured)
+    _finish(injury_database)
+    _seal(injury_database)
+    corpus = history.load_corpus(injury_database, with_absences=True)
+    cutoff = utc("2024-09-16T12:00:01Z")
     venues = NeutralVenues.read()
-    [ordinary] = full_history(Corpus(), cutoff, neutral_venues=venues)
-    [pregame] = full_history(Corpus(), cutoff, neutral_venues=venues, captured_training_only=True)
-    assert ordinary["home_absence"]["listed"] and not ordinary["away_absence"]["listed"]
+
+    [ordinary] = full_history(corpus, cutoff, neutral_venues=venues)
+    [pregame] = full_history(corpus, cutoff, neutral_venues=venues, captured_training_only=True)
+    home = ordinary["home_absence"]
+    assert home["source"] == "backfilled" and home["missing_n"] == 2
+    assert home["available_utc"] == utc("2024-09-16T12:00:00Z") < cutoff
+    assert home["captured_utc"] == utc(captured) > cutoff
     assert not pregame["home_absence"]["listed"]
+    assert pregame["absence_roster_rows"] == 0
     assert np.isnan(t164_model._full_absence_counts(ordinary, cutoff, training=False)).all()
-    assert t164_model._full_absence_counts(ordinary, cutoff, training=True)[0][0] == 3
+    assert t164_model._full_absence_counts(ordinary, cutoff, training=True)[0][0] == 2
+    assert full_history(corpus.truncated(cutoff), cutoff, neutral_venues=venues) == [ordinary]
 
 
-def test_later_season_backfill_does_not_hide_a_verified_earlier_roster(injury_database):
+@pytest.mark.parametrize("seconds_before", (0, 1))
+def test_full_training_rejects_backfill_at_or_before_its_effective_time(
+    injury_database, seconds_before
+):
+    # Even a page already in the archive cannot bypass the following Monday clock.
+    ingest(injury_database, daily=False, captured="2024-09-12T14:00:00Z")
+    _finish(injury_database)
+    _seal(injury_database)
+    corpus = history.load_corpus(injury_database, with_absences=True)
+    cutoff = utc("2024-09-16T12:00:00Z") - timedelta(seconds=seconds_before)
+    [row] = full_history(corpus, cutoff, neutral_venues=NeutralVenues.read())
+    assert not row["home_absence"]["listed"]
+    assert np.isnan(t164_model._full_absence_counts(row, cutoff, training=True)).all()
+
+
+def test_full_training_uses_same_verified_backfill_revision_as_t148(injury_database):
     early = "2024-09-12T14:00:00Z"
     late = "2024-09-20T14:00:00Z"
     ingest(injury_database, daily=False, captured=early)
@@ -215,15 +235,15 @@ def test_later_season_backfill_does_not_hide_a_verified_earlier_roster(injury_da
 
     early_fit, later_fit = utc("2024-09-17T00:00:00Z"), utc("2024-09-21T00:00:00Z")
     first = target_row(corpus, early_fit)
-    assert first["home_absence"]["missing_n"] == 2
-    assert first["home_absence"]["captured_utc"] == utc(early)
-    assert target_row(corpus, later_fit)["home_absence"]["missing_n"] == 0
+    assert first["home_absence"]["missing_n"] == 0
+    assert first["home_absence"]["captured_utc"] == utc(late)
+    assert target_row(corpus, later_fit)["home_absence"] == first["home_absence"]
     assert (
         target_row(corpus.truncated(early_fit), early_fit)["home_absence"] == first["home_absence"]
     )
     assert not target_row(corpus, early_fit, captured_training_only=True)["home_absence"]["listed"]
     legacy = next(row for row in corpus.view(early_fit) if row["match_id"] == "fd:target")
-    assert legacy["home_absence"]["captured_utc"] == utc(late)
+    assert legacy["home_absence"] == first["home_absence"]
 
 
 @pytest.mark.parametrize("late", ("cutoff", "kickoff"))

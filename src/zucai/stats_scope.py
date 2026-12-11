@@ -12,6 +12,12 @@ LEGACY_DETAIL_LEAGUES = frozenset(
     {2, 3, 848, 98, 292, 188, 113, 103, 244, 119, 253, 169, 39, 140, 135, 78, 61, 88, 94}
 )
 LEGACY_INJURY_LEAGUES = frozenset({39, 140, 135, 78, 61, 88, 119, 113, 103, 253, 188})
+INJURY_INDEX_SEASONS = {
+    103: range(2022, 2027),
+    113: range(2022, 2027),
+    253: range(2022, 2027),
+    3: (2026,),
+}
 DETAILS = ("statistics", "events", "lineups", "players")
 TECHNICAL_LEAGUES = LEGACY_DETAIL_LEAGUES | frozenset(
     int(code)

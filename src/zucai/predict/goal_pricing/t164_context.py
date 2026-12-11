@@ -25,20 +25,13 @@ _INCLUSIVE = pd.Timedelta(nanoseconds=1)
 
 
 def full_history(corpus, cutoff, *, neutral_venues, captured_training_only=False):
-    """Use the existing training roster view, gated by actual receipt availability."""
+    """Use T148 training availability, with a pregame-only comparison arm."""
     cutoff = utc(cutoff)
     rows = corpus.view(cutoff, extended_technical=True, metric_profile=FULL_METRIC_PROFILE)
     for row in rows:
         for side in _SIDES:
             key = f"{side}_absence"
-            cell = row.get(key) or {}
-            captured = cell.get("captured_utc")
-            source = cell.get("source")
-            if source in {"captured", "backfilled"} and (
-                pd.isna(captured)
-                or utc(captured) >= cutoff
-                or (captured_training_only and source == "backfilled")
-            ):
+            if captured_training_only and (row.get(key) or {}).get("source") == "backfilled":
                 row[key] = dict(listed=False, missing_n=None, reason="roster_not_visible")
         if not any((row.get(f"{side}_absence") or {}).get("listed") for side in _SIDES):
             if "absence_roster_rows" in row:

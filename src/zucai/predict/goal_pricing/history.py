@@ -16,19 +16,13 @@ from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import Session
 
 from zucai.cross_day_decisions import load_decisions
-from zucai.models import Match, MatchEvent, MatchInjury, MatchLineup, MatchStat, Result, Team
+from zucai.models import Match, MatchEvent, MatchLineup, MatchStat, Result, Team
 from zucai.predict import availability
 from zucai.predict.base import availability_sources, utc
 from zucai.predict.goal_pricing.absence_history import (
-    _ROW_FIELDS,
     OPTIMISTIC_REFERENCE,
     TARGET_MODES,
     AbsenceHistory,
-    _evidence,
-    _next_monday,
-    _observation,
-    _rows,
-    _scope,
 )
 from zucai.predict.goal_pricing.model import (
     FULL_METRIC_PROFILE,
@@ -45,7 +39,6 @@ from zucai.source_result_quarantine import exclude_pending_fd_overlaps, pending_
 from zucai.sources.fd_apif_counterpart import read_archive_training_claims
 from zucai.stats_audit import AUDIT_FILE, iter_audit
 from zucai.stats_match_identity import matches_provider_fixture
-from zucai.t110_absence_pages import latest_page, read_pages
 
 CONSERVATIVE = "conservative"
 THREE_HOURS = "three_hours"
@@ -501,46 +494,6 @@ class _Schedule:
         return context
 
 
-class _BackfillAsOf:
-    """Select the season's complete backfill as it stood at a FULL fit cutoff."""
-
-    def __init__(self, pages, injuries):
-        self.pages = {}
-        self.injuries = injuries
-        self.verified = {}
-        for (*scope, daily), candidates in pages.items():
-            if daily:
-                continue
-            by_stamp = defaultdict(list)
-            for page in candidates:
-                by_stamp[utc(page.stamp)].append((page, injuries))
-            times = tuple(sorted(by_stamp))
-            self.pages[tuple(scope)] = (
-                times,
-                tuple(latest_page(by_stamp[stamp])[0] for stamp in times),
-            )
-
-    def cells(self, history, fixture, cutoff):
-        index, _ = history._index(fixture)
-        if index is None:
-            return None
-        available = _next_monday(index["kickoff_utc"])
-        if available >= cutoff:
-            return None
-        times, pages = self.pages.get(_scope(index), ((), ()))
-        position = bisect_left(times, cutoff) - 1
-        if position < 0 or (page := pages[position]) is None:
-            return None
-        fixture_id = index["provider_fixture_id"]
-        key = page.detail["receipt_sha256"], fixture_id
-        if key not in self.verified:
-            self.verified[key] = _observation(
-                page, _evidence(page), self.injuries, index, available
-            )
-        selected = AbsenceHistory(history.indices, backfills={fixture_id: self.verified[key]})
-        return selected.cells(fixture, cutoff, mode="training")
-
-
 class HistoryCorpus:
     """One offline archive scan with independent training and target-time views."""
 
@@ -628,22 +581,6 @@ class HistoryCorpus:
         self._event_page_loader = lambda: _read_event_pages(absence_root)
         self._absences = AbsenceHistory.read(session, root=absence_root) if with_absences else None
 
-        def load_as_of_backfills():
-            if absence_root is None or not getattr(self._absences, "indices", None):
-                return None
-            leagues = {row["league"] for row in self._absences.indices.values()}
-            pages = read_pages(absence_root, leagues)
-
-            def stored(reader):
-                return {row["id"]: row for row in _rows(reader, MatchInjury, _ROW_FIELDS)}
-
-            if session.in_transaction():
-                return _BackfillAsOf(pages, stored(session))
-            with Session(bind) as reader:
-                return _BackfillAsOf(pages, stored(reader))
-
-        self._as_of_backfill_loader = load_as_of_backfills
-
     def _eligible_results(self, cutoff):
         if self._results.empty:
             return self._results
@@ -694,28 +631,6 @@ class HistoryCorpus:
     @cached_property
     def _event_pages(self):
         return self._event_page_loader()
-
-    @cached_property
-    def _as_of_backfills(self):
-        return self._as_of_backfill_loader()
-
-    def _training_absences(self, row, cutoff, *, full_profile):
-        cells = self._absences.cells(row, cutoff, mode="training")
-        if not full_profile:
-            return cells
-        for side in _SIDES:
-            cell = cells.get(f"{side}_absence") or {}
-            if cell.get("source") == "captured" or (
-                cell.get("source") == "backfilled" and utc(cell["captured_utc"]) < cutoff
-            ):
-                return cells
-        if (
-            isinstance(self._absences, AbsenceHistory)
-            and self._absences.indices
-            and (backfills := self._as_of_backfills) is not None
-        ):
-            return backfills.cells(self._absences, row, cutoff) or cells
-        return cells
 
     def _full_team_stats(self, members, cutoff, policy, numeric):
         latest = _latest(self._full_statistics, members, cutoff, policy)
@@ -950,11 +865,7 @@ class HistoryCorpus:
                 metric_profile=metric_profile,
             )
             if self._absences is not None:
-                row.update(
-                    self._training_absences(
-                        row, cutoff, full_profile=metric_profile == FULL_METRIC_PROFILE
-                    )
-                )
+                row.update(self._absences.cells(row, cutoff, mode="training"))
         if not with_schedule:
             return rows
         schedule = _Schedule(rows, full_profile=metric_profile == FULL_METRIC_PROFILE)
@@ -1036,7 +947,6 @@ class HistoryCorpus:
             fixture: [page for page in pages if page[0] < cutoff]
             for fixture, pages in self._event_pages.items()
         }
-        cropped._as_of_backfill_loader = lambda: self._as_of_backfills
         absence_cutoff = cutoff + pd.Timedelta(nanoseconds=1) if inclusive_absences else cutoff
         cropped._absences = (
             self._absences.truncated(absence_cutoff) if self._absences is not None else None
