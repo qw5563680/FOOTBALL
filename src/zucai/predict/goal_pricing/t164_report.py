@@ -214,7 +214,7 @@ def _selection_data(selection, manifest):
         f"选参窗口共 {selection['n']:,} 场。覆盖是该项在截点前有有效输入的比例。",
         "每列依次为「用」「不用」「用减不用」的同场 Log Loss 和配对场数，差为负表示用了更准。",
         "训练使用事后补到的伤停名单，学出的分量可能偏乐观。"
-        "另列训练只用开赛前名单的对照。目标比赛只使用截点内的赛前名单。",
+        "人数和按人算缺阵均参加训练只用开赛前名单的对照。目标比赛只使用截点内的赛前名单。",
         "回放按周冻结截点，周截点之后到开球之前取得的名单不会进入该周预测。",
         "",
         "| 功能 | 覆盖 | 胜平负 | 比分 | 半全场 | 总进球 | 结论 |",
@@ -234,6 +234,25 @@ def _selection_data(selection, manifest):
         lines.append("")
         for item in edges:
             lines.append(f"- `{item['parameter']}` 选中 {item['value']}，顶到候选边界。")
+    if counts := selection.get("training_player_absence_counts"):
+        lines.extend(
+            (
+                "",
+                "### 训练按人算缺阵读到的名单",
+                "",
+                "每折以实际读到球员名单的队次计数，包含已知零缺阵。",
+                "",
+                "| 训练截点（UTC） | 使用补录组 · 赛前采集 | 使用补录组 · 事后补录 "
+                "| 仅赛前名单组 · 赛前采集 | 仅赛前名单组 · 事后补录 |",
+                "| --- | ---: | ---: | ---: | ---: |",
+            )
+        )
+        for fold in counts:
+            use, captured_only = fold["use"], fold["captured_only"]
+            lines.append(
+                f"| {fold['cutoff_utc']} | {use['captured']:,} | {use['backfilled']:,} | "
+                f"{captured_only['captured']:,} | {captured_only['backfilled']:,} |"
+            )
     return [*lines, ""]
 
 

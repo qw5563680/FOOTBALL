@@ -249,6 +249,7 @@ class CandidateFold(FormCandidateFold):
         feature_cache=None,
         training_parameters=None,
         full_profile=False,
+        captured_training_only=False,
         disabled_features=(),
     ):
         super().__init__(
@@ -264,8 +265,10 @@ class CandidateFold(FormCandidateFold):
             disabled_features=disabled_features,
         )
         self.full_profile = full_profile
+        self.captured_training_only = captured_training_only
         self.personnel = personnel
         self._personnel_arrays = {}
+        self._training_player_absence_counts = {}
         self._target_batch_full = None
         self._target_inputs = {}
 
@@ -320,9 +323,14 @@ class CandidateFold(FormCandidateFold):
         values, shortages, leagues, references = self._form_arrays[key]
         return _form_columns(values, trial.families), shortages, leagues, references
 
-    def _personnel(self, row, at, trial):
+    def _personnel(self, row, at, trial, *, training=False):
         roster = {}
-        if self.full_profile and "absence_roster" in row:
+        if self.full_profile and training:
+            roster = {
+                "training_cutoff": self.cutoff,
+                "captured_training_only": self.captured_training_only,
+            }
+        elif self.full_profile and "absence_roster" in row:
             counts = _full_absence_counts(row, at, training=False)[0]
             roster = {
                 "absence_roster": {
@@ -357,6 +365,7 @@ class CandidateFold(FormCandidateFold):
         key = (trial.personnel_mode, trial.player_parameters)
         if key not in self._personnel_arrays:
             values = []
+            roster_counts = dict(captured=0, backfilled=0)
             first_possible = getattr(
                 self.personnel, "first_strength_cutoff", self.rows[0]["kickoff_utc"]
             )
@@ -378,15 +387,26 @@ class CandidateFold(FormCandidateFold):
                         row["away_id"],
                         at,
                     )
+                    if self.full_profile:
+                        person_key += (self.cutoff, self.captured_training_only)
                     evidence = (
                         self.feature_cache.get(person_key)
                         if self.feature_cache is not None
                         else None
                     )
                     if evidence is None:
-                        evidence = self._personnel(row, at, trial)
+                        evidence = self._personnel(row, at, trial, training=True)
                         if self.feature_cache is not None:
                             self.feature_cache[person_key] = evidence
+                    if self.full_profile:
+                        for side in SIDES:
+                            slot = evidence.get(side) or {}
+                            source = (slot.get("absence_evidence") or {}).get("source")
+                            if (
+                                source in roster_counts
+                                and slot.get("absence_players_n") is not None
+                            ):
+                                roster_counts[source] += 1
                 values.extend(
                     self._personnel_columns(
                         trial.personnel_mode,
@@ -398,7 +418,15 @@ class CandidateFold(FormCandidateFold):
                     )
                 )
             self._personnel_arrays[key] = np.asarray(values)
+            if self.full_profile and trial.personnel_mode != "count":
+                self._training_player_absence_counts[key] = roster_counts
         return self._personnel_arrays[key]
+
+    def training_player_absence_counts(self, trial):
+        """Return the counted roster sources for this fitted personnel configuration."""
+        return self._training_player_absence_counts.get(
+            (trial.personnel_mode, trial.player_parameters)
+        )
 
     def fit(self, trial):
         if trial not in self._fit:

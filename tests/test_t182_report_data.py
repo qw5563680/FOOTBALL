@@ -157,6 +157,7 @@ def test_report_additions_leave_legacy_layout_intact_and_use_frozen_counts(tmp_p
     assert "最终回放使用的数据" not in text
     assert "各项数据在选参窗口" not in text
     assert "球员实力填补" not in text
+    assert "训练按人算缺阵读到的名单" not in text
 
     row["predictions"]["t164-a"]["t164_inputs"] = dict(
         personnel={
@@ -172,6 +173,13 @@ def test_report_additions_leave_legacy_layout_intact_and_use_frozen_counts(tmp_p
     _write(models, [row])
     report = summarize(models, references, primary="t164-a")
     report["selection_data"] = summarize_selection([_selection_row("support")])
+    report["selection_data"]["training_player_absence_counts"] = [
+        {
+            "cutoff_utc": "2026-03-09T00:00:00+00:00",
+            "use": {"captured": 5, "backfilled": 12},
+            "captured_only": {"captured": 5, "backfilled": 0},
+        }
+    ]
     manifest.update(
         data_prerequisites=data_prerequisites(
             {"direct_unknown_period": PERIODS}, {}, neutral_empty=True
@@ -187,6 +195,8 @@ def test_report_additions_leave_legacy_layout_intact_and_use_frozen_counts(tmp_p
     assert text.index("最终回放使用的数据") < text.index("各项数据在选参窗口")
     assert "用上了" in text and "数据说没用" in text and "没数据（缺赛前首发）" in text
     assert "训练使用事后补到的伤停名单" in text and "回放按周冻结截点" in text
+    assert "人数和按人算缺阵均参加训练只用开赛前名单的对照" in text
+    assert "| 2026-03-09T00:00:00+00:00 | 5 | 12 | 5 | 0 |" in text
     assert "首发球员填补 2 / 11 人次（18.2%）" in text
     assert "缺阵球员填补 1 / 2 人次（50.0%）" in text
     assert "未知赛事 | 未归类 | 2" in text

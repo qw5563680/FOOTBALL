@@ -683,7 +683,7 @@ class PlayerHistory:
             self._fixtures,
             links,
             self._absences.truncated(
-                at + _NANOSECOND if inclusive_absences else at, actual_only=True
+                at + _NANOSECOND if inclusive_absences else at, actual_only=not self.full_metrics
             ),
             captures,
             full_metrics=self.full_metrics,
@@ -1102,6 +1102,8 @@ class PlayerFold:
         lineup_matches=10,
         score_as_of=None,
         absence_roster=None,
+        training_cutoff=None,
+        captured_training_only=False,
     ):
         """Use fixed as-of skills while separately checking target XI and injury evidence."""
         kickoff = utc(target["kickoff_utc"])
@@ -1123,10 +1125,19 @@ class PlayerFold:
         )
         members = self.history._members(target, at)
         fixture = dict(target, member_ids=members, kickoff_utc=kickoff)
-        # FULL considers a page captured at the batch clock, and the absence
-        # history still caps that lookup strictly before actual kickoff.
-        absence_at = at + _NANOSECOND if self.history.full_metrics else at
-        absent, absence_evidence = self.history._absences.players(fixture, absence_at)
+        if self.history.full_metrics and training_cutoff is not None:
+            # Training rows already carry the verified members used for the count.
+            # The squad and lineup lookup above still uses the match's own clock.
+            absent, absence_evidence = self.history._absences.training_players(
+                dict(target, kickoff_utc=kickoff),
+                utc(training_cutoff),
+                captured_only=captured_training_only,
+            )
+        else:
+            # FULL considers a page captured at the batch clock, and the absence
+            # history still caps that lookup strictly before actual kickoff.
+            absence_at = at + _NANOSECOND if self.history.full_metrics else at
+            absent, absence_evidence = self.history._absences.players(fixture, absence_at)
         result = {}
         for side, missing in zip(SIDES, absent, strict=True):
             team = fixture[f"{side}_id"]

@@ -12,9 +12,16 @@ from sqlalchemy import update
 from test_injuries_storage import CAPTURE, KICKOFF, document, ingest
 from test_injuries_storage import injury_database as injury_database
 from test_t110_absence_pages import _page, _seal
+from test_t148_absence_history import _finish
 from zucai.db import get_engine, session_scope
 from zucai.models import MatchLineup, Result
+from zucai.predict.goal_pricing.absence_history import AbsenceHistory
+from zucai.predict.goal_pricing.absence_replay import BASELINE
 from zucai.predict.goal_pricing.history import load_corpus
+from zucai.predict.goal_pricing.known_schedule import MotivationSchedule
+from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE
+from zucai.predict.goal_pricing.t164_context import prepare_fold
+from zucai.predict.goal_pricing.t164_model import Trial
 from zucai.predict.goal_pricing.t164_players import (
     PLAYER_FEATURES,
     PlayerHistory,
@@ -34,6 +41,8 @@ _MONTH = "2024-09-01T00:00:00Z"
 _PAST = "2024-08-20T15:00:00Z"
 _TARGET = "fd:target"
 _HOME, _AWAY = range(10, 21), range(20, 31)
+_BACKFILL_AVAILABLE = pd.Timestamp("2024-09-16T12:00:00Z")
+_BACKFILL_CAPTURE = "2026-12-04T08:00:00Z"
 
 
 def _store(database, endpoint, fixture, response, captured, *, daily=True):
@@ -321,6 +330,101 @@ def test_later_injury_page_and_unverified_old_archive_do_not_enter_model(injury_
     assert [entry["player_id"] for entry in later["absence_players"]] == [10, 12]
     assert later["absence_evidence"]["captured_utc"] == "2024-09-10T11:01:00+00:00"
     assert later["absence_attack"] == pytest.approx(2 / 22)
+
+
+def test_training_player_ids_follow_effective_time_and_count_only_keeps_its_data(injury_database):
+    ingest(injury_database, daily=False, captured=_BACKFILL_CAPTURE)
+    _finish(injury_database)
+    _seal(injury_database)
+    row = load_corpus(injury_database).fixture(_TARGET)
+    engine = get_engine(injury_database)
+    try:
+        with session_scope(engine) as session:
+            count_only = AbsenceHistory.read(session)
+            detailed = AbsenceHistory.read(session, with_players=True)
+    finally:
+        engine.dispose()
+
+    for delta in (pd.Timedelta(seconds=-1), pd.Timedelta(0)):
+        ids, cells = detailed.training_players(row, _BACKFILL_AVAILABLE + delta)
+        assert ids == (None, None)
+        assert all(not cells[f"{side}_absence"]["listed"] for side in ("home", "away"))
+
+    cutoff = _BACKFILL_AVAILABLE + pd.Timedelta(seconds=1)
+    ids, cells = detailed.training_players(row, cutoff)
+    assert ids == ((10, 12), (20,))
+    assert cells == count_only.cells(row, cutoff, mode="training")
+    assert cells["home_absence"]["available_utc"] == _BACKFILL_AVAILABLE
+    assert cells["home_absence"]["captured_utc"] == pd.Timestamp(_BACKFILL_CAPTURE) > cutoff
+    assert all(item.player_ids == (None, None) for item in count_only.backfills.values())
+    assert detailed.players(row, cutoff)[0] == (None, None)
+    assert detailed.training_players(row, cutoff, captured_only=True)[0] == (None, None)
+
+
+def test_training_players_prefer_a_verified_pregame_list_with_zero_missing(injury_database):
+    _, questionable, _, away = document()["response"]
+    ingest(injury_database, data=_page(questionable, away), captured=CAPTURE)
+    ingest(injury_database, daily=False, captured=_BACKFILL_CAPTURE)
+    _seal(injury_database)
+    history = PlayerHistory.read(injury_database, full_metrics=True)._absences
+    row = load_corpus(injury_database).fixture(_TARGET)
+    cutoff = _BACKFILL_AVAILABLE + pd.Timedelta(seconds=1)
+
+    for captured_only in (False, True):
+        ids, cells = history.training_players(row, cutoff, captured_only=captured_only)
+        assert ids == ((), (20,))
+        assert cells["home_absence"]["missing_n"] == 0
+        assert cells["home_absence"]["source"] == "captured"
+
+
+def test_weighted_training_isolates_cutoffs_and_the_pregame_control(injury_database):
+    _past_players(injury_database)
+    ingest(injury_database, daily=False, captured=_BACKFILL_CAPTURE)
+    _finish(injury_database)
+    _seal(injury_database)
+    corpus = load_corpus(injury_database, with_absences=True)
+    archive = PlayerHistory.read(injury_database, full_metrics=True)
+    schedule = MotivationSchedule(corpus._fixtures, {}, {}, full_profile=True)
+    component_cache, feature_cache = {}, {}
+    trial = Trial("t164-b", 10, False, 0, "goals", "weighted", 10)
+    late = _BACKFILL_AVAILABLE + pd.Timedelta(seconds=1)
+
+    def prepare(cutoff, *, captured_only=False, truncate=False):
+        active = corpus.truncated(cutoff) if truncate else corpus
+        players = archive.truncated(cutoff, inclusive_absences=True) if truncate else archive
+        return prepare_fold(
+            active,
+            cutoff,
+            parameters=BASELINE,
+            schedule=schedule,
+            zones={},
+            players=players,
+            component_cache=component_cache,
+            feature_cache=feature_cache,
+            metric_profile=FULL_METRIC_PROFILE,
+            captured_training_only=captured_only,
+        )
+
+    def training(cutoff, **options):
+        fold = prepare(cutoff, **options).fold
+        values = fold._training_personnel(trial)
+        i = next(i for i, row in enumerate(fold.rows) if row["match_id"] == _TARGET)
+        return values[i * 2 : i * 2 + 2], fold.training_player_absence_counts(trial)
+
+    # Populate the shared cache with the later roster before reading the early fold.
+    included, after_counts = training(late)
+    early, early_counts = training(_BACKFILL_AVAILABLE)
+    captured_only, control_counts = training(late, captured_only=True)
+    rebuilt, rebuilt_counts = training(late, truncate=True)
+    np.testing.assert_array_equal(early, captured_only)
+    np.testing.assert_array_equal(included, rebuilt)
+    assert included[0, -2] < 0 and early[0, -2] == captured_only[0, -2] == 0
+    assert after_counts == rebuilt_counts == {"captured": 0, "backfilled": 2}
+    assert early_counts == control_counts == {"captured": 0, "backfilled": 0}
+    np.testing.assert_array_equal(training(late)[0], included)
+    target = corpus.fixture(_TARGET)
+    target_evidence = prepare(late).fold._personnel(target, target["kickoff_utc"], trial)
+    assert all(side["absence_players_n"] is None for side in target_evidence.values())
 
 
 def test_full_archived_player_roster_uses_the_exact_batch_clock(injury_database):

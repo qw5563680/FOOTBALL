@@ -22,7 +22,8 @@ _MISSING_EVIDENCE = {
     "cup_status": "缺当时可核实的欧战或杯赛进度",
     "opponent_adjusted": "缺可以用于修正的同级别近况",
     "neutral_venue": "缺这批比赛适用的已批准中立场条目",
-    "strict_training_absence": "缺训练截点前已补到的历史伤停名单",
+    "strict_training_absence": "缺可知时间早于训练截点的补录伤停名单",
+    "strict_training_weighted_absence": "缺可知时间早于训练截点的补录伤停名单",
     "coach_discount": "缺能确认换帅并定位折扣范围的教练历史",
     "season_discount": "缺截点前可用的旧赛季赛果",
     "half_life": "缺截点前可用的历史赛果",
@@ -87,12 +88,21 @@ def comparison_plan(parameters, trial, base_trials, *, neutral_empty):
     )
     neutral_control = chosen if neutral_empty else replace(chosen, use_neutral_venues=False)
     result["neutral_venue"] = Comparison("中立场", chosen, neutral_control, not neutral_empty)
+    count_only = trial.personnel_mode == "count"
     result["strict_training_absence"] = Comparison(
-        "训练伤停使用赛后补采名单",
+        "训练伤停使用赛后补采名单" + ("（人数）" if count_only else "（人数和按人算缺阵）"),
         chosen,
         replace(chosen, captured_training_only=True),
         True,
     )
+    if count_only:
+        weighted = replace(chosen, trial=replace(trial, personnel_mode="weighted"))
+        result["strict_training_weighted_absence"] = Comparison(
+            "训练伤停使用赛后补采名单（人数和按人算缺阵）",
+            weighted,
+            replace(weighted, captured_training_only=True),
+            False,
+        )
     for key, label in (("coach_discount", "换帅折扣"), ("season_discount", "换季折扣")):
         scores = _last_round_scores(base_trials, key)
         active = getattr(parameters, key)
@@ -144,6 +154,7 @@ def _availability(target, inputs, training, neutral_venues):
     motivation = inputs["motivation"]
     weighted = any((slot or {}).get("absence_attack") is not None for slot in personnel.values())
     lineup = any((slot or {}).get("lineup_attack_delta") is not None for slot in personnel.values())
+    backfilled_training = bool(teams & backfilled_absences)
     return {
         "absence_count": any(slot["known"] for slot in inputs["absence"].values()),
         "weighted_absence": weighted,
@@ -166,14 +177,15 @@ def _availability(target, inputs, training, neutral_venues):
             for window in inputs["form"][side]["windows"].values()
         ),
         "neutral_venue": neutral_venues.classify(target) is not None,
-        "strict_training_absence": bool(teams & backfilled_absences),
+        "strict_training_absence": backfilled_training,
+        "strict_training_weighted_absence": backfilled_training,
         "coach_discount": bool(teams & changed_teams),
         "season_discount": bool(teams & previous_season),
         "half_life": bool(teams & clubs),
     }
 
 
-def measure_arms(prepare, batch, arms, neutral_venues):
+def measure_arms(prepare, batch, arms, neutral_venues, *, training_absence_counts=None):
     groups = {}
     for arm in arms:
         groups.setdefault(arm.fit_key(), []).append(arm)
@@ -183,6 +195,10 @@ def measure_arms(prepare, batch, arms, neutral_venues):
         training = _training_coverage(context.history, context.cutoff)
         for arm in group:
             predictions = context.fold.predict(arm.trial, targets)
+            if training_absence_counts is not None and arm in training_absence_counts:
+                training_absence_counts[arm] = context.fold.training_player_absence_counts(
+                    arm.trial
+                )
             evidence = []
             for target, prediction in zip(targets, predictions, strict=True):
                 inputs = prediction["t164_inputs"]

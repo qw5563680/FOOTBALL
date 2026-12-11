@@ -1,9 +1,14 @@
 from collections import Counter
+from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 from zucai.predict.goal_pricing.known_schedule import MotivationSchedule
+from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
+from zucai.predict.goal_pricing.replay import _folds
 from zucai.predict.goal_pricing.selection import select_parameters
 from zucai.predict.goal_pricing.t164_model import Trial
+from zucai.predict.goal_pricing.t164_replay import Replay
 from zucai.predict.goal_pricing.t164_selection import FULL_BASE_COORDINATES, SELECTION_START
 from zucai.predict.goal_pricing.t182_selection_audit import Arm, comparison_plan, paired_rows
 
@@ -94,3 +99,62 @@ def test_plan_pairs_use_one_change_and_never_remeasures_identical_arms():
     assert row["imputation"]["absence_imputed_players_n"] == 1
     assert row["comparisons"]["neutral_venue"]["missing"]
     assert row["comparisons"]["half_life_1095"]["covered"]
+
+
+def test_count_winner_still_checks_weighted_training_rosters_once_per_fold():
+    parameters, base_trials = select_parameters(
+        lambda candidates: [p.half_life_days for p in candidates],
+        coordinates=FULL_BASE_COORDINATES,
+    )
+    count_trial = Trial("t164-a", 10, True, 3, "both", "count", 10)
+    plan = comparison_plan(parameters, count_trial, base_trials, neutral_empty=True)
+    assert plan["strict_training_absence"].use.trial == count_trial
+    pair = plan["strict_training_weighted_absence"]
+    assert pair.use.trial == replace(count_trial, personnel_mode="weighted")
+    assert pair.without == replace(pair.use, captured_training_only=True)
+    assert not pair.enabled
+    fixtures = [_fixture(f"case:{i}", "英超", day, 1, 2) for i, day in enumerate((4, 5, 11, 12))]
+    observed = Counter()
+
+    def prepare(cutoff, _parameters, *, captured_training_only, **_options):
+        def predict(_trial, targets):
+            inputs = {
+                "form": {side: {"windows": {}} for side in ("home", "away")},
+                "motivation": {},
+                "personnel": {},
+                "absence": {},
+            }
+            return [{"probabilities": {}, "t164_inputs": inputs} for _ in targets]
+
+        def counts(trial):
+            assert trial == pair.use.trial
+            observed[cutoff, captured_training_only] += 1
+            return {"captured": 4, "backfilled": 0 if captured_training_only else 3}
+
+        return SimpleNamespace(
+            history=[],
+            cutoff=cutoff,
+            targets=lambda batch: batch,
+            fold=SimpleNamespace(predict=predict, training_player_absence_counts=counts),
+        )
+
+    replay = object.__new__(Replay)
+    replay.neutral_venues = NeutralVenues()
+    replay.executor = replay.checkpoint = None
+    replay.fixtures = lambda *_: fixtures
+    replay._new_fold = prepare
+    evidence = replay.selection_data(parameters, count_trial, base_trials)
+    assert evidence["n"] == len(fixtures)
+    cutoffs = [cutoff for cutoff, _ in _folds(fixtures)]
+    assert len(cutoffs) == 2
+    assert evidence["training_player_absence_counts"] == [
+        {
+            "cutoff_utc": cutoff.isoformat(),
+            "use": {"captured": 4, "backfilled": 3},
+            "captured_only": {"captured": 4, "backfilled": 0},
+        }
+        for cutoff in cutoffs
+    ]
+    assert observed == Counter(
+        {(cutoff, strict): 1 for cutoff in cutoffs for strict in (False, True)}
+    )

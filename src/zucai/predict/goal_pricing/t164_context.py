@@ -310,6 +310,7 @@ def prepare_fold(
         feature_cache=feature_cache,
         training_parameters=parameters if full_metrics else None,
         full_profile=full_metrics,
+        captured_training_only=captured_training_only,
         disabled_features=disabled_features if full_metrics else (),
     )
     technical_count = int(

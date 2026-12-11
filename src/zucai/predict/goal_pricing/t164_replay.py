@@ -553,11 +553,20 @@ class Replay:
                 disabled_features=arm.disabled,
             )
 
-        return paired_rows(
+        comparison = plan.get("strict_training_weighted_absence", plan["strict_training_absence"])
+        counts = dict.fromkeys((comparison.use, comparison.without))
+        rows = paired_rows(
             batch,
             plan,
-            lambda arms: measure_arms(prepare_arm, batch, arms, self.neutral_venues),
+            lambda arms: measure_arms(
+                prepare_arm, batch, arms, self.neutral_venues, training_absence_counts=counts
+            ),
             selected,
+        )
+        return rows, dict(
+            cutoff_utc=cutoff.isoformat(),
+            use=counts[comparison.use],
+            captured_only=counts[comparison.without],
         )
 
     def selection_data(self, parameters, selected, base_trials):
@@ -566,11 +575,16 @@ class Replay:
         plan = comparison_plan(parameters, selected, base_trials, neutral_empty=neutral_empty)
         matches = self.fixtures(SELECTION_START, HOLDOUT_START)
         assert_window(matches, SELECTION_START, HOLDOUT_START)
-        return summarize_selection(
-            row
-            for week in self._weeks("_selection_data_week", _folds(matches), plan, chosen)
-            for row in week
-        )
+        training_absence_counts = []
+
+        def rows():
+            for week, counts in self._weeks("_selection_data_week", _folds(matches), plan, chosen):
+                training_absence_counts.append(counts)
+                yield from week
+
+        summary = summarize_selection(rows())
+        summary["training_player_absence_counts"] = training_absence_counts
+        return summary
 
     def _verify_fold(self, cutoff, batch, params, variants, observed, sample, audit):
         visibility = (
