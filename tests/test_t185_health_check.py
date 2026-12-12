@@ -212,6 +212,15 @@ def test_archive_counts_and_stable_output(injury_database, tmp_path, capsys):
     assert doc["red_lines"]["violations"] == 0
     assert doc["training_matches"] == 6
     assert len(doc["targets"]) == 2
+    report = (tmp_path / "health.md").read_text(encoding="utf-8")
+    assert "主队伤停·缺少整页采集凭证 3" in report
+    assert "伤停·没有挂接比赛 1" in report
+    assert "伤停·没有可用输入 1" in report
+    assert "capture_receipt_missing" not in report
+    assert "| 2024 | 训练场数 | — | — | 6 | — |" in report
+    # Compare every numeric leaf from a real CLI output, including each feature family.
+    all_counts = changes({"schema_version": 1}, doc).replace("fd:target", "")
+    assert not any(char.isascii() and char.isalpha() for char in all_counts)
     second = _run(db, tmp_path / "repeat", batch=batch)
     for snapshot in doc, second:
         snapshot.pop("resources")
@@ -230,6 +239,54 @@ def test_archive_counts_and_stable_output(injury_database, tmp_path, capsys):
     second["training_matches"] += 1
     diff = changes(doc, second)
     assert len(diff.splitlines()) == 3 and "训练场数 | 6 | 7" in diff
+
+
+def test_compare_chinese_labels_for_counts_reasons_and_features(tmp_path, capsys):
+    before = {
+        "schema_version": 1,
+        "training_matches": 5,
+        "archive": {"unlinked_injuries": {"matches": 2, "rows": 7}},
+        "resources": {"peak_bytes": 123},
+    }
+    after = {
+        "schema_version": 1,
+        "training_matches": 6,
+        "archive": {
+            "unlinked_injuries": {"matches": 1, "rows": 7, "by_league": {"英超": {"matches": 1}}},
+            "links": {"since_registered": {"temporary_by_league": {"英超": 2}}},
+            "teams": {"by_year": {"2024": {"matches": 4}}},
+            "years": {"2024": {"stats_linked": 2}},
+        },
+        "training": {
+            "years": {"2024": {"matches": 6}},
+            "absence_reasons": {"home": {"capture_receipt_missing": 3}},
+            "linked_drops": {"2024": {"absence.no_usable_input": 1}},
+        },
+        "features": {"2024": {"player.shots_on_target": {"missing": 3}}},
+        "target_counts": {"2024": {"next_match_missing": 1}},
+        "targets": [{"match_id": "jc:123", "side": "away", "absence": {"count": 2}}],
+        "paths": {"matches": [{"match_id": "jc:123", "max_difference": 0.01}]},
+    }
+    for name, data in (("before", before), ("after", after)):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "health.json").write_text(json.dumps(data), encoding="utf-8")
+    assert health_check.main(["--compare", str(tmp_path / "before"), str(tmp_path / "after")]) == 0
+    table = capsys.readouterr().out
+    assert "| 库内 / 伤停未挂接 / 场数 | 2 | 1 |" in table
+    assert "| 训练场数 | 5 | 6 |" in table
+    assert "| 训练 / 年份 / 2024 / 训练场数 | — | 6 |" in table
+    assert "按赛事 / 英超 / 场数" in table
+    assert "按年份 / 2024 / 场数" in table
+    assert "最后一条拒绝但后来已登记 / 身份临时按赛事 / 英超" in table
+    assert "伤停原因 / 主队 / 缺少整页采集凭证" in table
+    assert "挂接后未单独进入训练 / 2024 / 伤停·没有可用输入" in table
+    assert "球员·射正 / 空值数" in table
+    assert "技术统计（已挂接）" in table and "下一场（缺失）" in table
+    assert "jc:123 / 客队 / 伤停 / 缺阵人数" in table
+    assert "逐场 / jc:123 / 概率最大差" in table
+    assert not any(char.isascii() and char.isalpha() for char in table.replace("jc:123", ""))
+    assert len(table.splitlines()) == 15
 
 
 @pytest.mark.parametrize("violation", ["market", "future", "target"])
