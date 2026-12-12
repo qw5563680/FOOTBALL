@@ -1687,7 +1687,7 @@ def main():
     if args.command in {"reconcile", "scoped-reconcile", "canonical-apply"}:
         from zucai.identity_trial import verify_merge_restore
 
-        verify_merge_restore(target, meta.get("technical_data"))
+        verify_merge_restore(target, meta.get("technical_data"), args.run_id)
     manifest = export_feeds(
         target,
         archive,

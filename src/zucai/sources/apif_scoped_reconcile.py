@@ -10,11 +10,11 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import select, text
 
 from zucai.db import get_engine, session_scope
 from zucai.league_registry import load_registry
-from zucai.models import ApifFixtureIndex, Base, Match, Team
+from zucai.models import ApifFixtureIndex, Match, Team
 from zucai.national_match_links import national_jc_candidate
 from zucai.national_team_scope import NATIONS, RENAMED_NATIONAL_PREFIX
 from zucai.nations import SENIOR_CATEGORY, senior_approval
@@ -34,6 +34,7 @@ from zucai.sources.apif_identity_guard import (
     write_guard_audit,
 )
 from zucai.sources.apif_ingest import _Teams
+from zucai.sources.apif_move import IdentityMove, apply_moves, delete_if_unused
 from zucai.sources.apif_national_identity import (
     conflicting_national_ids,
     scoped_national_aliases,
@@ -41,6 +42,7 @@ from zucai.sources.apif_national_identity import (
 )
 from zucai.sources.apif_reconcile import _formal_entry, _references, write_audit
 from zucai.sources.base import _atomic_write
+from zucai.sources.teams import normalize_team
 
 _APPLIED = {
     "scoped_identity_merged",
@@ -301,7 +303,7 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None, notice_appro
                                 allow_rename=new_national,
                             )
                         _formal_entry(session, aliases, league, key)
-                        target = teams.one(entry["canonical"])
+                        target = teams.one(normalize_team(entry["canonical"]))
                         rename = new_national and target is None
                         if named is not None and (named is not temporary or named is not target):
                             raise ValueError("已定名国家队的接口编号或规范行冲突")
@@ -323,26 +325,6 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None, notice_appro
                         same_row = target is temporary and new_national
                         if same_row and binding in target.aliases:
                             continue
-                        for table in () if same_row else Base.metadata.sorted_tables:
-                            if table.name == "matches" or (
-                                new_national and table is ApifFixtureIndex.__table__
-                            ):
-                                continue
-                            columns = [
-                                c
-                                for c in table.columns
-                                if any(fk.target_fullname == "teams.id" for fk in c.foreign_keys)
-                            ]
-                            if (
-                                columns
-                                and session.execute(
-                                    select(table)
-                                    .where(or_(*(c == temporary.id for c in columns)))
-                                    .limit(1)
-                                ).first()
-                                is not None
-                            ):
-                                raise ValueError("临时身份有附属统计或身份快照引用，须专项核对")
                         references = _references(session, temporary.id, league)
                         if any(m.source != "apif" for m in references):
                             raise ValueError("临时身份被非 APIF 比赛引用")
@@ -360,11 +342,8 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None, notice_appro
                                 row["reason"] = "本赛事比赛未通过获批开球范围或身份核验"
                                 audit.append(row)
                             continue
-                        indexes = []
                         if new_national:
-                            indexes = _scoped_fixture_indexes(
-                                session, games, league, code, temporary, key
-                            )
+                            _scoped_fixture_indexes(session, games, league, code, temporary, key)
                             source = json.loads(row["alias_source"])
                             source["canonical_team_row_id"] = target.id
                             if rename:
@@ -385,33 +364,52 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None, notice_appro
                             )
                             audit.append(row)
                             continue
-                        plans.append((temporary, target, binding, games, row, indexes))
+                        if not new_national:
+                            # Legacy unverified index shells are not authority to rekey.
+                            for index, _side in _scoped_fixture_indexes(
+                                session, games, league, code, temporary, key
+                            ):
+                                if not index.evidence:
+                                    raise ValueError("已有接口快照缺少核对证据")
+                        conflicts = set()
+                        if not new_national:
+                            from zucai.sources.fd_ingest import WINDOW
+                            from zucai.sources.fd_verify import _utc
+
+                            existing = _references(session, target.id, league)
+                            conflicts = {
+                                m.match_id
+                                for m in games
+                                if any(
+                                    abs(_utc(m.kickoff_utc) - _utc(other.kickoff_utc)) <= WINDOW
+                                    for other in existing
+                                )
+                            }
+                        plans.append(
+                            IdentityMove(
+                                temporary, target, binding, games, row, conflicts, [], scoped=True
+                            )
+                        )
                     except ValueError as exc:
                         row["reason"] = str(exc)
                         audit.append(row)
-                # One projected snapshot, never per-team iteration order.
-                projected = {}
-                for temporary, target, _binding, games, _row, _indexes in plans:
-                    for game in games:
-                        pair = projected.setdefault(
-                            game.match_id, [game.home_team_id, game.away_team_id]
-                        )
-                        for side in (0, 1):
-                            if pair[side] == temporary.id:
-                                pair[side] = target.id
-                if any(pair[0] == pair[1] for pair in projected.values()):
-                    raise ValueError("投影后主客球队相同；事务回滚")
-                for _temporary, target, binding, games, row, indexes in plans:
-                    for game in games:
-                        game.home_team_id, game.away_team_id = projected[game.match_id]
-                        moved.add(game.match_id)
-                    for index, side in indexes:
-                        setattr(index, f"{side}_team_id", target.id)
-                    if binding not in target.aliases:
-                        target.aliases.append(binding)
-                    row.update(matches_rekeyed=len(games), reason="scoped_identity_merged")
+                projected = set()
+                completed = []
+                for plan, ok in apply_moves(session, plans):
+                    row = plan.row
                     audit.append(row)
-                session.flush()
+                    if not ok:
+                        for mid in sorted(plan.conflicts):
+                            report["pending_links"].append(
+                                dict(
+                                    match_id=mid, league=league, reason=row["reason"], candidates=[]
+                                )
+                            )
+                        continue
+                    projected.update(game.match_id for game in plan.games)
+                    completed.append(plan)
+                    row.update(matches_rekeyed=len(plan.games), reason="scoped_identity_merged")
+                moved.update(projected)
                 # Re-check stored authorized pairs too: a JC row can arrive after migration.
                 current = _Teams(session, aliases)
                 authorized = {}
@@ -428,7 +426,7 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None, notice_appro
                                 current, key, entry, national_conflicts, session=session
                             )
                         _formal_entry(session, aliases, league, key)
-                        target = current.one(entry["canonical"])
+                        target = current.one(normalize_team(entry["canonical"]))
                         if (
                             target is not None
                             and (league, key) not in current.collisions
@@ -468,12 +466,17 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None, notice_appro
                 for mid in sorted(link_ids):
                     _jc_link(session, session.get(Match, mid), report, relinks)
                 # Shared provisional rows in other competitions remain intact.
-                for temporary, *_ in plans:
-                    if not _references(session, temporary.id):
-                        session.delete(temporary)
+                for plan in completed:
+                    delete_if_unused(session, plan.temporary, plan.row)
                 session.flush()
             for mid in sorted(national_links):
                 _jc_link(session, session.get(Match, mid), report, relinks, national=True)
+            if (
+                not moved
+                and not report["linked"]
+                and not any(r["reason"] in _APPLIED for r in audit)
+            ):
+                session.rollback()
             if audit:
                 write_audit(audit_path, audit)
             write_guard_audit(guard_path, guard_rows, operation="scoped-reconcile", run_id=run_id)

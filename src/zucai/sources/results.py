@@ -270,6 +270,7 @@ def apply_result(
     seen: datetime,
     assume: timedelta | None = None,
     *,
+    apif_teams=None,
     aliases=None,
     alias_candidates=None,
     other_name_uses=None,
@@ -279,7 +280,19 @@ def apply_result(
     if game.status == "finished" and seen <= game.kickoff_utc:
         raise ValueError(f"{game.match_id} 完赛比分的采集不晚于开球")
     provider = game.match_id.split(":")[0]
-    if provider == "jc":
+    if apif_teams is not None:
+        # APIF has already materialized both numeric bindings. A second
+        # normalization by display name can silently create another team.
+        home, away = apif_teams
+        if (
+            provider != "apif"
+            or (home.name, away.name) != (game.home, game.away)
+            or home not in session
+            or away not in session
+            or home.id == away.id
+        ):
+            raise ValueError("接口主客身份与已解析的赛果不符")
+    elif provider == "jc":
         home, away = resolve_teams(
             session,
             game,

@@ -58,6 +58,14 @@ def row_snapshot(db, tables=ROW_TABLES, *, original_teams=None):
             row = list(sql_row)
             if team_pos is not None and row[id_pos] in old_teams:
                 row[team_pos] = old_teams[row[id_pos]]
+                if table == "match_injuries":
+                    from zucai.injuries_storage import injury_content_sha256
+
+                    columns = STATS_COLUMNS[table]
+                    row[columns.index("content_sha256")] = injury_content_sha256(
+                        json.loads(row[columns.index("raw_value")]),
+                        {key: row[columns.index(key)] for key in ("match_id", "team_id", "side")},
+                    )
             digest.update(
                 (json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
             )

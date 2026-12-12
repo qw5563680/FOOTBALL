@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import logging
+from collections import defaultdict
 from copy import deepcopy
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from zucai.sources.apif_identity_guard import (
     write_guard_audit,
 )
 from zucai.sources.apif_ingest import _Teams
+from zucai.sources.apif_move import IdentityMove, apply_moves, delete_if_unused
 from zucai.sources.base import _atomic_write
 from zucai.sources.cup_identity import CUP_LEAGUES, _assert_same_team
 from zucai.sources.fd_ingest import WINDOW, _canonical
@@ -105,10 +107,10 @@ def _coverage(session):
     return history_metrics(teams, games)
 
 
-def _formal_entry(session, aliases, league, key):
+def _formal_entry(session, aliases, league, key, *, lookup=None):
     """Only a formal active same-provider ID authorizes cross-league history moves."""
     known = {}
-    teams = _Teams(session, aliases)  # Exact names/aliases only; never calls resolve.
+    teams = lookup or _Teams(session, aliases)  # Exact names/aliases only; never calls resolve.
     for source_league in sorted(aliases):
         canonical = _canonical(aliases, source_league, key)
         if canonical is None:
@@ -320,11 +322,20 @@ def reconcile(database, run_id):
                 for t in session.scalars(select(Team).order_by(Team.id))
                 if PROVISIONAL.fullmatch(t.name)
             ]
+            pending = []
+            competitions = defaultdict(set)
+            for home, away, league in session.execute(
+                select(Match.home_team_id, Match.away_team_id, Match.league)
+            ):
+                competitions[home].add(league)
+                competitions[away].add(league)
+            lookups = {provider: _Teams(session, aliases) for provider, aliases in formal.items()}
             for temporary in provisional:
                 provider, key = PROVISIONAL.fullmatch(temporary.name).groups()
                 aliases = formal[provider]
-                all_games = _references(session, temporary.id)
-                leagues = sorted({m.league for m in all_games})
+                all_games = _references(session, temporary.id) if provider == "fdorg" else []
+                lookup = lookups[provider]
+                leagues = sorted(competitions[temporary.id])
                 plans, targets = [], {}
                 existing_by_target_league = {}
                 blocked = False
@@ -351,7 +362,7 @@ def reconcile(database, run_id):
                         reason="",
                     )
                     try:
-                        entry, origins = _formal_entry(session, aliases, league, key)
+                        entry, origins = _formal_entry(session, aliases, league, key, lookup=lookup)
                         if entry is None:
                             report["unresolved_pairs"] += 1
                             blocked = True
@@ -383,6 +394,12 @@ def reconcile(database, run_id):
                             and _canonical(aliases, league, key) is None
                         ):
                             raise ValueError("目标联赛正式别名未传播")
+                        target_entry = aliases.get(league, {}).get(key, {})
+                        if (
+                            target_entry.get("status") == "proposed"
+                            and "binding_scope" in target_entry
+                        ):
+                            raise ValueError("目标赛事对照待批准")
                         games = _references(session, temporary.id, league)
                         if provider == "apif":
                             audit_database_exclusions(
@@ -409,9 +426,9 @@ def reconcile(database, run_id):
                             continue
                         if canonical.casefold().startswith(("apif:", "fdorg:")):
                             raise ValueError("规范队名使用了来源 ID 保留前缀")
-                        resolved = deepcopy(aliases)
+                        resolved = dict(aliases)
                         resolved[league] = entries
-                        teams = _Teams(session, resolved)
+                        teams = lookup if league in origins else _Teams(session, resolved)
                         if (league, key) in teams.collisions:
                             raise ValueError("同一规范球队对应多个生效的来源球队 ID")
                         target = teams.one(canonical)
@@ -438,6 +455,27 @@ def reconcile(database, run_id):
                             raise ValueError(f"临时身份被非 {provider.upper()} 比赛引用")
                         existing = _references(session, target.id, league)
                         existing_by_target_league[target.id, league] = existing
+                        if provider == "apif":
+                            conflicts = set()
+                            try:
+                                links = _jc_links(session, games, existing, temporary.id, target.id)
+                            except ValueError:
+                                conflicts = {
+                                    m.match_id
+                                    for m in games
+                                    if any(
+                                        abs(_utc(m.kickoff_utc) - _utc(other.kickoff_utc)) <= WINDOW
+                                        for other in existing
+                                    )
+                                }
+                                links = []
+                            pending.append(
+                                IdentityMove(
+                                    temporary, target, binding, games, row, conflicts, links
+                                )
+                            )
+                            audits[provider].append(row)
+                            continue
                         links = _jc_links(session, games, existing, temporary.id, target.id)
                         plans.append((target, binding, games, links, row))
                     except ValueError as exc:
@@ -525,10 +563,57 @@ def reconcile(database, run_id):
                         reason="merged_and_linked" if links else "merged",
                     )
                 if temporary.id in merged and not _references(session, temporary.id):
-                    session.delete(temporary)
-                    report["deleted_teams"] += 1
-                    session.flush()
+                    report["deleted_teams"] += delete_if_unused(session, temporary, plans[-1][4])
+            completed = {}
+            # Feeds contain the fixture index but not necessarily the technical
+            # rows themselves. T154 and the frozen reader both receive this
+            # manifest-bound audit, never an unfrozen sidecar.
+            redirects = []
+            external = (database.parent / "state/stats_rows_manifest.json").exists()
+            for plan, ok in apply_moves(session, pending):
+                if not ok:
+                    report["skipped_conflicts"] += 1
+                    report["status"] = "partial"
+                    continue
+                for game, counterpart in plan.links:
+                    counterpart.counterpart_id = game.match_id
+                    relinks.append(
+                        dict(
+                            api_id=game.match_id,
+                            jc_id=counterpart.match_id,
+                            league=game.league,
+                            api_kickoff_utc=game.kickoff_utc,
+                            jc_kickoff_utc=counterpart.kickoff_utc,
+                            outcome="linked",
+                            reason="reconcile",
+                            candidates=[counterpart.match_id],
+                        )
+                    )
+                merged.add(plan.temporary.id)
+                rekeyed.update(m.match_id for m in plan.games)
+                plan.row.update(
+                    matches_rekeyed=len(plan.games),
+                    reason="merged_and_linked"
+                    if plan.links or json.loads(plan.row["alias_source"]).get("verified_groups")
+                    else "merged",
+                )
+                evidence = json.loads(plan.row["alias_source"])
+                if external or evidence.get("technical_rows"):
+                    evidence["canonical_team_row_id"] = plan.target.id
+                    redirects.append(
+                        dict(
+                            plan.row,
+                            reason="ordinary_identity_merged",
+                            alias_source=json.dumps(evidence, ensure_ascii=False, sort_keys=True),
+                        )
+                    )
+                completed[plan.temporary.id] = plan
+            for plan in completed.values():
+                report["deleted_teams"] += delete_if_unused(session, plan.temporary, plan.row)
             report["coverage_after"] = _coverage(session)
+            if not merged:
+                # A rejected savepoint must not increment SQLite's change counter.
+                session.rollback()
             for provider, rows in audits.items():
                 audit_path = database.parent / f"state/audit/{provider}_identity_merges.csv"
                 if not rows and not audit_path.exists():
@@ -537,6 +622,12 @@ def reconcile(database, run_id):
                     audit_path.read_bytes() if audit_path.exists() else None
                 )
                 write_audit(audit_path, rows)
+            if redirects:
+                audit_path = database.parent / "state/audit/apif_scoped_identity_merges.csv"
+                previous_audits[audit_path] = (
+                    audit_path.read_bytes() if audit_path.exists() else None
+                )
+                write_audit(audit_path, redirects)
             for provider, decisions in guard_rows.items():
                 if not decisions:
                     continue

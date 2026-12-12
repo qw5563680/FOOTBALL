@@ -1,12 +1,14 @@
 """Retry rejected technical fixture links using the same archived originals."""
 
+import csv
 import hashlib
 import json
 import re
+import sqlite3
 import zipfile
 import zlib
 from collections import Counter, defaultdict
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
@@ -119,17 +121,81 @@ def _matches_receipt(original, receipts):
         return False
 
 
-def retry_fixture_links(database, raw_root, *, read_original=None, observed_utc):
+def _identity_version(database):
+    from zucai.stats_context import CONFIG_ROOT
+
+    aliases = json.loads((CONFIG_ROOT / "team_aliases/api_football.json").read_bytes())
+    # Ignore formatting, incidental FD aliases and unrelated new fixtures.
+    # Include canonical names even before their first APIF binding is written.
+    names = {
+        entry.get("canonical")
+        for records in aliases.values()
+        for entry in records.values()
+        if isinstance(entry, dict)
+    }
+    temporary = {f"apif:team:{key}" for entries in aliases.values() for key in entries}
+    teams = []
+    with closing(sqlite3.connect(database)) as db:
+        for tid, name, raw in db.execute("SELECT id,name,aliases FROM teams ORDER BY id"):
+            labels = sorted(x for x in json.loads(raw) if x.startswith("apif:") or x in names)
+            if labels or name in names or name in temporary:
+                teams.append((tid, name, labels))
+
+    # A partial move can leave both the provisional team and a previously
+    # bound canonical row in place. The executed audit still proves a change.
+    from zucai.stats_failures import SCOPED_AUDIT
+    from zucai.stats_people_identity import ORDINARY_AUDIT
+
+    for relative in (ORDINARY_AUDIT, SCOPED_AUDIT):
+        audit = database.parent / relative
+        if audit.exists():
+            with audit.open(encoding="utf-8", newline="") as stream:
+                teams.extend(
+                    (row["run_id"], row["league"], row["team_id"], row["matches_rekeyed"])
+                    for row in csv.DictReader(stream)
+                    if row.get("reason")
+                    in {"merged", "merged_and_linked", "scoped_identity_merged"}
+                )
+
+    def digest(value):
+        return hashlib.sha256(
+            json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+
+    return dict(aliases_sha256=digest(aliases), teams_sha256=digest(teams))
+
+
+def _registered(database):
+    with closing(sqlite3.connect(database)) as db:
+        return {fid for (fid,) in db.execute("SELECT provider_fixture_id FROM apif_fixture_index")}
+
+
+def retry_fixture_links(database, raw_root, *, read_original=None, observed_utc, queue_ids=None):
     """Recover links using archived receipts, retaining unresolved evidence by reason."""
     database, raw_root = Path(database), Path(raw_root)
     latest = latest_fixture_audit(database, observed_utc)
+    coverage = database.parent / "state/stats_coverage.json"
+    summary = json.loads(coverage.read_bytes()) if coverage.exists() else {}
+    previous = summary.get("identity_recheck", {})
+    registered = _registered(database)
+    pending = {
+        key
+        for key, row in latest.items()
+        if key not in registered and row["outcome"] == "rejected" and row["reason"] == "身份临时"
+    }
+    if pending:
+        version = _identity_version(database)
+        if all(previous.get(key) == value for key, value in version.items()):
+            pending.clear()
     grouped = defaultdict(list)
-    for row in latest.values():
-        if row["outcome"] == "rejected" and row["reason"] in RETRY_REASONS:
+    for key, row in latest.items():
+        if key in pending or (row["outcome"] == "rejected" and row["reason"] in RETRY_REASONS):
             grouped[row["raw_location"]].append(row)
     with transaction(database, "stats_link_audit.csv") as (session, _):
         report = reconcile_technical_match_links(session, observed_utc)
     names, filters, unavailable = {}, {}, Counter()
+    # A retained apif: match can already be queued without a fixture index.
+    before = queue_ids() if pending and queue_ids else set()
     with TemporaryDirectory(prefix="stats-retry-fixtures-", dir=database.parent) as temp:
         root = Path(temp)
         for location, receipts in grouped.items():
@@ -155,6 +221,27 @@ def retry_fixture_links(database, raw_root, *, read_original=None, observed_utc)
             proof_report=report,
             previous_receipts=latest,
         )
+    if pending:
+        from zucai.sources.base import _atomic_write
+
+        attempted = pending.intersection(set().union(*filters.values()))
+        newly_linked = attempted & _registered(database)
+        after = queue_ids() if newly_linked and queue_ids else set()
+        receipt = dict(
+            **_identity_version(database),
+            checked_utc=observed_utc.isoformat(),
+            attempted=len(attempted),
+            registered=len(newly_linked),
+            rejected=len(attempted - newly_linked),
+            missing_originals=sorted(pending - attempted),
+            new_queue_fixtures=len(newly_linked & (after - before)),
+        )
+        summary["identity_recheck"] = receipt
+        _atomic_write(
+            coverage,
+            (json.dumps(summary, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode(),
+        )
+        report["identity_recheck"] = receipt
     return dict(
         **report,
         index_updates=updated,
