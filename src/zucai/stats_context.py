@@ -169,6 +169,10 @@ def refresh_context(
                 groups[(identity["provider_league_id"], identity["season"])].append(row)
         with transaction(database, "stats_link_audit.csv") as (session, audit):
             for (league, season), rows in groups.items():
+                if only_fixtures is not None and not any(
+                    str(row["fixture"]["id"]) in only_fixtures for row in rows
+                ):
+                    continue  # A multi-league date page can have few pending identities.
                 # This is an in-memory filtered view of a verified date/league original.
                 view = dict(
                     get="fixtures",
@@ -239,7 +243,7 @@ def refresh_context(
                                 endpoint="fixtures",
                                 outcome="linked",
                                 reason="replayed_fixture_link",
-                                detail="用原件和当前比赛身份重新核对",
+                                detail="已登记，用原件和当前比赛身份重新核对",
                                 candidates=[index.match_id],
                                 league=index.league,
                                 season=index.season,

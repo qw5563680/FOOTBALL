@@ -1,5 +1,24 @@
 # 数据源说明
 
+## T186 同编号球队的合并提案
+
+`python -m zucai.identity_splits` 只读恢复库中的球队、比赛、赛果和技术记录，
+按 `data/team_aliases/api_football.json`、`data/identity_categories.json` 及
+`data/identity_reviews/t68-team-categories.json` 核实已有绑定、赛事类别和适用范围。
+请使用已恢复技术分片的库，另指定一个新的输出目录。
+
+- `owners.md` 每队一行，列赛事、场数、比赛例子与不提案原因。
+- `proposals.json` 按接口编号与目标赛事拆分，保留正式和临时球队行号、绑定与类别出处、逐场编号、
+  主客及时间。`technical` 数有全场统计的比赛，`any_detail` 另计包含半场统计、事件或阵容的覆盖。
+- `approvals.proposed.json` 沿用 T68 的赛事与编号结构。条目保持 `proposed`，批准人、批准时刻与批准 PR 留空。
+  Claude 核对且所有者批准后，单独提交数据 PR，将经批准的条目连同真实批准信息写入正式对照表。
+  该文件不会自动导入。适用赛事和有效日期不能超过证据范围。
+
+普通合并记录在 `state/audit/apif_identity_merges.csv`，范围合并记录在
+`state/audit/apif_scoped_identity_merges.csv`。涉及技术分片的普通合并在后者另留
+`ordinary_identity_merged` 凭据，供 T154 试恢复和冻结读取共同核对。
+赛程重核沿用归档原件与 `stats_link_audit.csv`，不重新请求赛程，也不改变伤停原始观察时间。
+
 ## T109 DeepSeek 赛前事实
 
 T109 用同一 Chat Completions 接口的搜索工具。研究请求只挂 `deepseek_web_search`，补救请求只整理原文。

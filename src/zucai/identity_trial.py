@@ -1,5 +1,7 @@
 """Check archived technical rows against a proposed identity change before export."""
 
+import csv
+import json
 import logging
 import os
 import shutil
@@ -43,7 +45,38 @@ def _rejection(details, error):
     return "\n".join(lines)
 
 
-def verify_merge_restore(database, block):
+def _technical_audit(database, run_id, counts):
+    """Record observed shard counts without rewriting the trial's authority."""
+    from zucai.sources.apif_reconcile import write_audit
+    from zucai.stats_people_identity import ORDINARY_AUDIT
+
+    if not counts or not run_id:
+        return
+    path = database.parent / ORDINARY_AUDIT
+    updated = []
+    ordinary = set()
+    for filename in (path, database.parent / SCOPED_AUDIT):
+        if not filename.exists():
+            continue
+        with filename.open(encoding="utf-8", newline="") as stream:
+            for row in csv.DictReader(stream):
+                key = row["league"], row["team_id"], row["provisional_team_row_id"]
+                if row["reason"] in {"merged", "merged_and_linked"}:
+                    ordinary.add(key[:2])
+                elif row["reason"] != "scoped_identity_merged" or key[:2] in ordinary:
+                    continue
+                if row["run_id"] != run_id or key not in counts:
+                    continue
+                evidence = json.loads(row["alias_source"])
+                evidence.setdefault("technical_rows", {}).update(counts[key])
+                updated.append(
+                    dict(row, alias_source=json.dumps(evidence, ensure_ascii=False, sort_keys=True))
+                )
+    if updated:
+        write_audit(path, updated)
+
+
+def verify_merge_restore(database, block, run_id=None):
     """Use the original shard manifest and this operation's staged team audit."""
     if block is None:
         _summary("归档未包含技术数据，发布前检查通过。")
@@ -89,6 +122,7 @@ def verify_merge_restore(database, block):
                     shard_cache=Path(temp) / "history-shards",
                     diagnostics=diagnostics,
                 )
+                _technical_audit(database, run_id, diagnostics.get("merged_technical"))
     except Exception as exc:
         message = _rejection(diagnostics, exc)
         _summary(message)

@@ -1171,6 +1171,14 @@ def collect_batch(
                 if not report.get("reason_codes"):
                     add_issue(report, "all", "all", "COLLECTION_FAILED")
             summary = coverage(cursor, now)
+            from zucai.identity_splits import split_counts
+
+            summary["split_identities"] = split_counts(staged)
+            prior_coverage = state / "stats_coverage.json"
+            if prior_coverage.exists():
+                prior = json.loads(prior_coverage.read_bytes())
+                if "identity_recheck" in prior:
+                    summary["identity_recheck"] = prior["identity_recheck"]
             summary["link_gaps"] = linkage
             if tail or fixture_batch_charge is not None:
                 summary["fixture_progress"] = report["stats_progress"]
@@ -1427,11 +1435,38 @@ def collect_batch(
                     proof_report=fixture_proofs,
                 )
             )
+
+            def detail_queue():
+                return resume_units(
+                    match_units(
+                        staged,
+                        selection,
+                        now,
+                        daily=daily,
+                        phase=phase,
+                        current_first=include_people,
+                        batch_order=fixture_batch_charge is not None,
+                    ),
+                    cursor,
+                    resume,
+                    daily=daily,
+                    fixture_ordered=daily,
+                )
+
+            def queue_ids():
+                return {item["fixture_id"] for item, _ in detail_queue()}
+
             if tail:
                 with fixture_originals(frozen.get("raw_archives", ()), release) as read_original:
                     recheck = retry_fixture_links(
-                        staged, raw_root, read_original=read_original, observed_utc=source.now()
+                        staged,
+                        raw_root,
+                        read_original=read_original,
+                        observed_utc=source.now(),
+                        queue_ids=queue_ids,
                     )
+                if "identity_recheck" in recheck:
+                    report["identity_recheck"] = recheck["identity_recheck"]
                 report["context_updates"] += recheck["index_updates"]
                 for key in fixture_proofs:
                     fixture_proofs[key] += recheck[key]
@@ -1446,21 +1481,7 @@ def collect_batch(
             injuries_waiting = daily_injuries is not None and phase == "recent"
             if daily_injuries is not None and not injuries_waiting:
                 collect_injuries(injuries)
-            fixture_queue = resume_units(
-                match_units(
-                    staged,
-                    selection,
-                    now,
-                    daily=daily,
-                    phase=phase,
-                    current_first=include_people,
-                    batch_order=fixture_batch_charge is not None,
-                ),
-                cursor,
-                resume,
-                daily=daily,
-                fixture_ordered=daily,
-            )
+            fixture_queue = detail_queue()
             if tail and (include_people or period_rechecks):
                 # Release the queue reader before restoring the staged SQLite sidecars.
                 collect_tail_queue(list(fixture_queue))

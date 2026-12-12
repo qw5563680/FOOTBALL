@@ -207,7 +207,7 @@ def link_fixtures(
         try:
             for side in ("home", "away"):
                 pid = str(identity[f"{side}_provider_id"])
-                formal, origins = _formal_entry(session, aliases, league, pid)
+                formal, origins = _formal_entry(session, aliases, league, pid, lookup=lookup)
                 if formal and not binding_scope_allows(
                     formal, league, kickoff_utc=identity["kickoff_utc"].isoformat()
                 ):
