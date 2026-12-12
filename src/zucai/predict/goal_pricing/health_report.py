@@ -1,0 +1,518 @@
+"""Stable Chinese views of full-model diagnostics and numeric changes."""
+
+from collections import Counter
+
+from zucai.digest_absences import REASONS as ABSENCE_REASONS
+from zucai.predict.goal_pricing.same_level_form import WINDOWS
+from zucai.predict.goal_pricing.t178_coefficients import PLAYER_LABELS, TEAM_LABELS
+
+LABELS = {
+    **ABSENCE_REASONS,
+    **TEAM_LABELS,
+    **{f"player.{name}": f"球员·{label}" for name, label in PLAYER_LABELS.items()},
+    "schema_version": "格式版本",
+    "trial": "模型设定",
+    "motivation": "比赛动力档位",
+    "player_half_life_days": "球员半衰期天数",
+    "player_shrinkage_matches": "球员收缩场数",
+    "regularization": "正则化强度",
+    "shrinkage": "近况收缩场数",
+    "stats": "技术统计",
+    "xg": "预期进球档",
+    "api": "接口档",
+    "fd": "射门角球档",
+    "none": "无技术统计",
+    "players": "球员技术",
+    "coach": "教练",
+    "events": "事件",
+    "lineup": "首发",
+    "pregame": "赛前首发",
+    "postgame": "开球后首发",
+    "absence": "伤停",
+    "standings": "积分形势",
+    "form": "近况",
+    "next_match": "下一场",
+    "neutral": "中立场",
+    "matches": "场数",
+    "rows": "行数",
+    "sides": "队次",
+    "home": "主队",
+    "away": "客队",
+    "year": "年份",
+    "team": "球队",
+    "team_id": "球队编号",
+    "technical_tiers": "技术档位",
+    "event_pages": "有事件记录的场数",
+    "windows": "近况窗口",
+    "earned": "有应得进球的场数",
+    "reference_only": "只作参考",
+    "absence_home": "主队伤停",
+    "absence_away": "客队伤停",
+    "years": "年份",
+    "training": "训练",
+    "archive": "库内",
+    "targets": "目标",
+    "target_counts": "目标队次",
+    "training_matches": "训练场数",
+    "absence_reasons": "伤停原因",
+    "listed": "有名单",
+    "unknown": "未知",
+    "None": "原因未记录",
+    "captured": "赛前采集",
+    "backfilled": "赛后补采",
+    "daily_backfilled": "每日补采",
+    "unusable": "名单不可用",
+    "fixture_absent": "名单中没有本场",
+    "no_usable_count": "缺阵人数不可用",
+    "roster_not_visible": "截点前名单不可见",
+    "missing_available_utc": "缺少可用时间",
+    "unknown_availability_basis": "可用时间依据不明",
+    "most_missing": "缺项最多的赛事",
+    "unlinked": "原件未挂接",
+    "linked_drops": "挂接后未单独进入训练",
+    "no_match": "没有挂接比赛",
+    "team_mismatch": "球队不匹配",
+    "outside_training": "训练范围外",
+    "not_pregame_xi": "不符合赛前首发条件",
+    "different_tier_or_unavailable": "档位不同或不可用",
+    "no_usable_input": "没有可用输入",
+    "same_match": "同场合并",
+    "no_visible_90_minute_stats": "缺少截点前可用的常规时间统计",
+    "no_usable_page": "没有可用整页",
+    "not_marked_neutral": "未标记为中立场",
+    "no_unique_proven_schedule": "没有唯一可核实的赛程",
+    "no_table_at_cutoff": "截点时没有积分榜",
+    "no_coach_id": "缺少教练编号",
+    "no_eligible_appearance": "没有符合条件的出场记录",
+    "no_verified_pregame_xi": "缺少已核实的赛前首发",
+    "missing_identity": "缺少比赛身份",
+    "not_before_kickoff": "已到开球时间",
+    "competition_not_in_training": "训练中没有该赛事",
+    "red_lines": "红线",
+    "results": "赛果",
+    "technical": "技术数据",
+    "team_blanks": "球队统计空值",
+    "after_cutoff": "训练越界",
+    "target_after_cutoff": "目标越界",
+    "monday_backfills": "按周一可知的补录",
+    "official_lineups": "赛前确认首发队次",
+    "violations": "违规数",
+    "duplicates": "重复",
+    "same_order": "同主客同日",
+    "reversed": "主客对调",
+    "teams": "球队",
+    "split": "重号球队数",
+    "temporary": "身份临时",
+    "any_detail": "有统计、事件或阵容的场数",
+    "by_year": "按年份",
+    "by_league": "按赛事",
+    "by_reason": "按原因",
+    "temporary_by_league": "身份临时按赛事",
+    "incorrect_teams": "技术行球队不在比赛双方中",
+    "match_stats": "球队统计",
+    "match_events": "比赛事件",
+    "match_lineups": "阵容",
+    "links": "接口登记",
+    "unresolved": "未登记",
+    "since_registered": "最后一条拒绝但后来已登记",
+    "unlinked_injuries": "伤停未挂接",
+    "coaches": "教练",
+    "records": "记录数",
+    "same_name_id_pairs": "同队同名不同编号对数",
+    "transitions": "相邻两场编号变化次数",
+    "same_name_transitions": "相邻两场同名换编号次数",
+    "transitions_by_year": "按年统计编号变化次数",
+    "same_name_by_year": "按年统计同名换编号次数",
+    "coach_changed": "换帅",
+    "coach_unchanged": "未换帅",
+    "coach_unknown": "教练状态未知",
+    "changed": "换帅",
+    "unchanged": "未换帅",
+    "features": "特征",
+    "context": "场况",
+    "rest_days": "休息天数",
+    "recent14": "近14天场数",
+    "season_games": "赛季场数",
+    "new_coach_first_five": "新教练前五场",
+    "coach_state": "教练状态",
+    "own_goals": "乌龙球",
+    "penalties": "点球",
+    "missing_n": "缺阵人数",
+    "official": "官方确认",
+    "neutral_venue": "中立场",
+    "attack_ratio": "进攻比率",
+    "defense_ratio": "防守比率",
+    "played": "已赛场数",
+    "remaining": "剩余场数",
+    "points": "积分",
+    "rank": "排名",
+    "gap_leader": "榜首分差",
+    "gap_europe": "欧战区分差",
+    "gap_relegation": "降级区分差",
+    "season_progress": "赛季进度",
+    "leader_pressure": "争冠压力",
+    "europe_pressure": "欧战资格压力",
+    "relegation_pressure": "保级压力",
+    "mathematically_no_stakes": "理论上已无争夺目标",
+    "no_stakes": "无争夺目标权重",
+    "days": "间隔天数",
+    "kind": "赛事类型",
+    "reasons": "原因",
+    "missing": "空值数",
+    "missing_fraction": "空值比例",
+    "count": "总数",
+    "reconciliation": "对账",
+    "goals": "进球",
+    "checked": "可比数",
+    "different": "差异数",
+    "metadata": "基础信息",
+    "corpus": "加载数据",
+    "history": "历史比赛",
+    "total": "合计",
+    "paths": "每日与回放对照",
+    "max_difference": "概率最大差",
+    "over_tolerance": "超出容差的场数",
+}
+
+
+def _label(key):
+    if key in LABELS:
+        return LABELS[key]
+    for suffix, description in (("_linked", "已挂接"), ("_missing", "缺失")):
+        metric = key.removesuffix(suffix)
+        if metric != key and metric in LABELS:
+            return f"{LABELS[metric]}（{description}）"
+    parts = key.split(".")
+    if len(parts) == 3 and parts[0] == "form":
+        return f"近{parts[1]}场·{LABELS.get(parts[2], parts[2])}"
+    return "·".join(LABELS.get(part, part) for part in parts)
+
+
+def _change_label(path):
+    parts = []
+    for index, name in enumerate(path):
+        parent = path[index - 1] if index else None
+        # Match identifiers and league names are data, even when they resemble a field.
+        if parent in {"targets", "matches", "by_league", "temporary_by_league"} or (
+            path[:2] == ("training", "most_missing") and index == 3
+        ):
+            parts.append(name)
+        elif name == "matches" and path[0] == "training":
+            parts.append("训练场数")
+        elif name == "matches" and parent == "paths":
+            parts.append("逐场")
+        elif name == "count" and parent == "absence":
+            parts.append("缺阵人数")
+        else:
+            parts.append(_label(name))
+    return " / ".join(parts)
+
+
+def _flatten(data, prefix=()):
+    if isinstance(data, dict):
+        for key, value in data.items():
+            yield from _flatten(value, (*prefix, key))
+    elif isinstance(data, list):
+        for i, value in enumerate(data):
+            if isinstance(value, dict) and "match_id" in value:
+                path = (*prefix, value["match_id"])
+                if "side" in value:
+                    path = (*path, value["side"])
+                yield from _flatten(value, path)
+            elif isinstance(value, dict):
+                yield from _flatten(value, (*prefix, str(i)))
+    elif type(data) in (int, float):
+        yield prefix, data
+
+
+def changes(before, after):
+    if before["schema_version"] != after["schema_version"]:
+        raise ValueError("体检格式版本不一致")
+    rows = ["| 项目 | 改前 | 改后 |", "| --- | ---: | ---: |"]
+    left, right = map(lambda data: dict(_flatten(data)), (before, after))
+    for key in sorted(left.keys() | right.keys()):
+        if key[0] != "resources" and left.get(key) != right.get(key):
+            label = _change_label(key)
+            rows.append(f"| {label} | {left.get(key, '—')} | {right.get(key, '—')} |")
+    return "\n".join(rows) + "\n"
+
+
+def _counts(values, *, label=_label):
+    return "，".join(f"{label(k)} {v}" for k, v in sorted(values.items())) or "无"
+
+
+def _funnel(doc):
+    lines = [
+        "## 2 采集、挂接、训练和目标",
+        "",
+        "原始页按库内比赛数，训练按截点可见的同场记录。"
+        "目标按本批队次统计，技术档位、事件和球员指最近 20 场窗口内有该类记录，可同时命中多档。"
+        "中立场只计明确标记。赛前首发训练栏要求有可核实的 11 人名单。横线表示该阶段不适用。",
+        "",
+        "| UTC 年 | 项目 | 采到 | 挂上 | 训练读到 | 目标读到 |",
+        "|---|---|---:|---:|---:|---:|",
+    ]
+    raw = doc["archive"]["years"]
+    training = doc["training"]["years"]
+    targets = doc["target_counts"]
+    for year in sorted(set(raw) | set(training) | set(targets)):
+        source = raw.get(year, {})
+        train = training.get(year, {})
+        batch = targets.get(year, {})
+        for key in (
+            "matches",
+            "stats",
+            "xg",
+            "api",
+            "fd",
+            "none",
+            "events",
+            "coach",
+            "players",
+            "lineup",
+            "pregame",
+            "postgame",
+            "absence",
+            "absence_home",
+            "absence_away",
+            "standings",
+            "next_match",
+            "form",
+            "reference_only",
+            "neutral",
+        ):
+            captured = key in {
+                "stats",
+                "xg",
+                "api",
+                "fd",
+                "events",
+                "coach",
+                "players",
+                "lineup",
+                "pregame",
+                "postgame",
+                "absence",
+            }
+            a = source.get(key, 0) if captured else "—"
+            b = source.get(key + "_linked", 0) if captured else "—"
+            c = train.get(key, 0) if key not in {"postgame", "lineup"} else "—"
+            d = (
+                batch.get(key, 0)
+                if key
+                in {
+                    "form",
+                    "stats",
+                    "xg",
+                    "api",
+                    "fd",
+                    "players",
+                    "events",
+                    "pregame",
+                    "absence",
+                    "standings",
+                    "next_match",
+                    "coach",
+                    "neutral",
+                    "reference_only",
+                }
+                else "—"
+            )
+            label = LABELS["training_matches" if key == "matches" else key]
+            lines.append(f"| {year} | {label} | {a} | {b} | {c} | {d} |")
+    for stage, label in (("unlinked", "原件未挂接"), ("linked_drops", "挂接后未单独进入训练")):
+        lines.extend(["", label + "的原因按年份统计。", ""])
+        for year, counts in sorted(doc["training"][stage].items()):
+            lines.append(f"- {year} 年 {_counts(counts)}")
+        if not doc["training"][stage]:
+            lines.append("无")
+    lines.extend(["", "训练行未读到的原因按年份统计。", ""])
+    for year, reasons in sorted(doc["training"]["reasons"].items()):
+        lines.append(f"- {year} 年 {_counts(reasons)}")
+    lines.extend(["", "最近四年缺项最多的赛事，每项最多列 20 个。", ""])
+    for name, counts in sorted(doc["training"]["most_missing"].items()):
+        lines.append(f"- {_label(name)} {_counts(counts, label=str)}")
+    return lines
+
+
+def render(doc):
+    audit = doc["red_lines"]
+    archive = doc["archive"]
+    lines = ["# 新模型输入体检", ""]
+    if audit["violations"]:
+        lines.extend([f"**红线违规 {audit['violations']}，请检查第 4 项。**", ""])
+    lines.extend(
+        [
+            f"批次 {doc['batch_id']}，截点 {doc['as_of_utc']}。"
+            f"训练 {doc['training_matches']} 场，目标 {len(doc['targets'])} 队次。",
+            "",
+            f"代码 `{doc['code_commit']}`，数据库 SHA256 `{doc['database_sha256']}`。",
+            "",
+            "## 1 读取清单",
+            "",
+            "数据库表 " + "、".join(sorted(doc["inventory"]["tables"])) + "。",
+            "",
+            "完整指标按读取可用性统计，是否进入所选配置由参数决定。",
+            "",
+            "、".join(doc["inventory"]["features"]),
+            "",
+            *_funnel(doc),
+            "",
+            "## 3 特征与对账",
+            "",
+            "| 年份 | 特征 | 缺失 / 分母 | 空值比例 |",
+            "| --- | --- | ---: | ---: |",
+        ]
+    )
+    for year, values in sorted(doc["features"].items()):
+        for key, v in sorted(values.items()):
+            ratio = f"{v['missing_fraction']:.2%}" if v["count"] else "—"
+            lines.append(f"| {year} | {_label(key)} | {v['missing']} / {v['count']} | {ratio} |")
+    for code, label in (("empty", "全年空值"), ("constant", "全年常数")):
+        for year, values in sorted(doc["features"].items()):
+            names = [_label(k) for k, v in sorted(values.items()) if v["state"] == code]
+            lines.extend(["", f"{year} {label} " + ("、".join(names) or "无")])
+    lines.extend(["", "仅核对有完整记录的场次或队次。", ""])
+    for key, v in sorted(doc["reconciliation"].items()):
+        lines.append(f"- {_label(key)} 可比 {v['checked']}，差异 {v.get('different', 0)}")
+    lines.extend(
+        [
+            "",
+            "## 4 时间与市场红线",
+            "",
+            f"- 各项最晚可知时间 {_counts(audit['latest_utc'])}",
+            f"- 训练越界 {_counts(audit['after_cutoff'])}",
+            f"- 目标越界 {_counts(audit['target_after_cutoff'])}",
+            f"- 周一补录口径 {_counts(audit['monday_backfills'])}",
+            f"- 赛前确认首发队次 {_counts(audit['official_lineups'])}",
+            "- 市场字段 " + ("、".join(audit["market_fields"]) or "无"),
+            "",
+            "## 5 重复和身份",
+            "",
+            "同主客同日 "
+            + str(doc["duplicates"]["same_order"]["count"])
+            + " 对，主客对调 "
+            + str(doc["duplicates"]["reversed"]["count"])
+            + " 对。",
+        ]
+    )
+    coaches = archive["coaches"]
+    teams = archive["teams"]
+    lines.extend(
+        [
+            "",
+            f"教练 {coaches['records']} 条，同队同名不同编号 {coaches['same_name_id_pairs']} 对。"
+            f"相邻两场编号变化 {coaches['transitions']} 次，其中"
+            f"姓名相符 {coaches['same_name_transitions']} 次。",
+            "",
+            f"临时球队 {teams['temporary']} 个，重号 {teams['split']} 个。"
+            f"涉及赛果 {teams['matches']} 场，有球队统计 {teams['technical']} 场。"
+            f"连仅有事件或阵容的也计入，共 {teams['any_detail']} 场。",
+            "",
+            "技术行球队不在双方中 " + _counts(archive["incorrect_teams"]) + "。",
+            "",
+        ]
+    )
+    for key, label in (("by_year", "年份"), ("by_league", "赛事")):
+        lines.append(f"重号涉及的比赛按{label}分列，每项为有赛果场数 / 其中有技术场数。")
+        lines.extend(
+            [
+                "",
+                "，".join(
+                    f"{name} {v['matches']}/{v['technical']}"
+                    for name, v in sorted(teams[key].items())
+                )
+                or "无",
+                "",
+            ]
+        )
+    if not archive["links"]["audit_present"]:
+        lines.extend(["未找到接口登记审计，以下登记数仅表示本次没有可统计的记录。", ""])
+    for kind, label in (("unresolved", "未登记"), ("since_registered", "最后一条拒绝但后来已登记")):
+        group = archive["links"][kind]
+        lines.extend(
+            [
+                f"{label} {group['total']} 场，其中身份临时 {group['temporary']} 场。"
+                + _counts(group["by_reason"]),
+                "",
+            ]
+        )
+        lines.extend(
+            [
+                "按赛事 " + _counts(group["by_league"], label=str),
+                "",
+                "其中身份临时 " + _counts(group["temporary_by_league"], label=str),
+                "",
+            ]
+        )
+    injuries = archive["unlinked_injuries"]
+    lines.extend(
+        [
+            f"伤停未挂接 {injuries['matches']} 场、{injuries['rows']} 行。",
+            "",
+            "按赛事（场数 / 行数） "
+            + (
+                "，".join(
+                    f"{k} {v['matches']}/{v['rows']}"
+                    for k, v in sorted(injuries["by_league"].items())
+                )
+                or "无"
+            ),
+            "",
+            "## 6 目标逐队",
+            "",
+            "| 比赛 | 球队 | 近况场数 / 有技术（6、10、15、20） | 伤停 | 教练 "
+            "| 下一场 | 排名 | 首发 |",
+            "|---|---|---|---|---|---|---|---|",
+        ]
+    )
+    for row in doc["targets"]:
+        windows = "，".join(
+            f"{w['count']}/{w['technical']}" for w in (row["windows"][str(n)] for n in WINDOWS)
+        )
+        cell = row["absence"]
+        roster = (
+            f"{cell['count']} 人 {_label(cell['source'] or 'unknown')} {cell['captured']}"
+            if cell["listed"]
+            else _label(cell["reason"] or "unknown")
+        )
+        upcoming = (row["next_match"] or {}).get("match_id", "—")
+        rank = (row["standings"] or {}).get("rank", "—")
+        lines.append(
+            f"| {row['match_id']} | {_label(row['side'])} {row['team']} | {windows} | {roster} | "
+            f"{_label(row['coach'])} | {upcoming} | {rank} | {'有' if row['lineup'] else '—'} |"
+        )
+    missing = Counter()
+    for values in doc["target_counts"].values():
+        missing.update(
+            {k.removesuffix("_missing"): v for k, v in values.items() if k.endswith("_missing")}
+        )
+    lines.extend(
+        [
+            "",
+            "目标缺项队次 " + _counts(missing),
+            "",
+            "排除 "
+            + _counts(
+                {match: _label(reason) for match, reason in doc["excluded"].items()}, label=str
+            ),
+            "",
+            "## 7 资源",
+            "",
+            "各段耗时（秒） " + _counts(doc["resources"]["seconds"]),
+            "",
+            f"进程峰值 {doc['resources']['peak_bytes'] / 1e9:.3f} GB。",
+            "",
+            "## 8 每天与回放路径",
+            "",
+        ]
+    )
+    if doc["paths"] is None:
+        lines.append("未启用 --paths。")
+    else:
+        for row in doc["paths"]["matches"]:
+            lines.append(
+                f"- {row['match_id']} 概率最大差 {row['max_difference']:.12g}，差异字段 "
+                + ("、".join(row["different_fields"]) or "无")
+            )
+    return "\n".join(lines) + "\n"
