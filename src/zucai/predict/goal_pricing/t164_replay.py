@@ -264,6 +264,18 @@ def _presence(inputs):
     return lineup, technical
 
 
+def _target_evidence_counts(archive, targets, predictions, cutoff):
+    counts = dict(exact_fallback=0, after_cutoff=0, next_known=0, next_unknown=0)
+    for target, prediction in zip(targets, predictions, strict=True):
+        receipt = archive.identity_receipt(target, cutoff)
+        for name in ("exact_fallback", "after_cutoff"):
+            counts[name] += bool(receipt.get(name))
+        for side in ("home", "away"):
+            next_match = _inputs(prediction)["motivation"][side]["next_match"]
+            counts["next_known" if next_match is not None else "next_unknown"] += 1
+    return counts
+
+
 def _full_target_future_use(targets, cutoff):
     return sum(
         any(
@@ -373,13 +385,21 @@ class Replay:
         from zucai.predict.goal_pricing.technical_form import TechnicalFormHistory
 
         key = ("components", id(self.corpus), (), self.metric_profile)
+        if self.metric_profile == FULL_METRIC_PROFILE:
+            key += (self._player_history().cache_token,)
         cache = self.component_cache.setdefault(key, {})
-        return TechnicalFormHistory(
+        technical = TechnicalFormHistory(
             (),
             self.corpus,
             earned_models=cache.setdefault("earned", {}),
             metric_profile=self.metric_profile,
         )
+        if self.metric_profile == FULL_METRIC_PROFILE:
+            from zucai.predict.goal_pricing.t164_context import PersonnelAdapter
+
+            personnel = PersonnelAdapter(self.corpus, self._player_history(), technical, cache)
+            personnel.attach_snapshot_reader()
+        return technical
 
     def prepare_technical(self):
         technical = self._technical_history()
@@ -431,7 +451,14 @@ class Replay:
         if corpus is None and not excluded_team_features:
             features = self.feature_cache
             if sum(map(len, features.values())) >= MAX_FEATURE_CACHE_ENTRIES:
-                features.clear()
+                if self.metric_profile == FULL_METRIC_PROFILE:
+                    for entries in features.values():
+                        personnel = entries.get("personnel_lru")
+                        entries.clear()
+                        if personnel is not None:
+                            entries["personnel_lru"] = personnel
+                else:
+                    features.clear()
         if self.metric_profile == FULL_METRIC_PROFILE:
             options.setdefault("neutral_venues", self.neutral_venues)
         return prepare_fold(
@@ -708,6 +735,10 @@ class Replay:
             ),
             team_ablation_identical_before_first_monthly_training=same_team_inputs,
         )
+        if self.metric_profile == FULL_METRIC_PROFILE:
+            audit["target_evidence"] = _target_evidence_counts(
+                self.corpus._absences.full, targets, predictions[primary], cutoff
+            )
         if checked:
             self._verify_fold(cutoff, batch, parameters, variants, predictions, checked, audit)
         evidence = []
@@ -781,6 +812,10 @@ class Replay:
                     for key in ("sample", "truncation_mismatches", "outcome_mismatches"):
                         audit[key].extend(week_audit[key])
                     audit["used_after_cutoff"] += week_audit["used_after_cutoff"]
+                    if "target_evidence" in week_audit:
+                        totals = audit.setdefault("target_evidence", {})
+                        for name, count in week_audit["target_evidence"].items():
+                            totals[name] = totals.get(name, 0) + count
                     if week_audit["team_ablation_identical_before_first_monthly_training"]:
                         audit["team_ablation_reused_cutoffs_utc"].append(cutoff.isoformat())
                     offset += len(rows)

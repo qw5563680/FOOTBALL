@@ -1,11 +1,13 @@
 """Full, point-in-time goal-pricing candidates shared by replay and daily inference."""
 
+from collections import OrderedDict
 from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
 
 from zucai.predict.base import utc
+from zucai.predict.goal_pricing.absence_history import BACKFILL_SOURCES
 from zucai.predict.goal_pricing.model import _absence_values, score_matrix
 from zucai.predict.goal_pricing.same_level_form import WINDOWS
 from zucai.predict.goal_pricing.t157_model import (
@@ -38,6 +40,15 @@ _PERSONNEL_FIELDS = {
         "lineup_other_defense",
     ),
 }
+# Across folds keep two or more player configurations independently of form entries.
+MAX_PERSONNEL_CACHE_ENTRIES = 250_000
+_TRAINING_INPUTS = (
+    "absence_attack",
+    "absence_defense",
+    "absence_unseen_players_n",
+    "lineup_attack_delta",
+    "lineup_defense_delta",
+)
 _FULL_COUNTS = ("count_own_attack", "count_other_defense")
 _FULL_KNOWN = ("absence_own_known", "absence_other_known")
 _FULL_UNSEEN = ("absence_own_unseen", "absence_other_unseen")
@@ -180,7 +191,7 @@ def _full_absence_counts(row, at, *, training):
             continue
         known = utc(available)
         source = item.get("source")
-        if training and source == "backfilled":
+        if training and source in BACKFILL_SOURCES:
             usable = known < at
         elif source != "captured" or pd.isna(stamp):
             continue
@@ -269,6 +280,13 @@ class CandidateFold(FormCandidateFold):
         self.personnel = personnel
         self._personnel_arrays = {}
         self._training_player_absence_counts = {}
+        self.personnel_cache_hits = 0
+        self.personnel_cache_misses = 0
+        self._personnel_cache = (
+            feature_cache.setdefault("personnel_lru", OrderedDict())
+            if full_profile and feature_cache is not None
+            else None
+        )
         self._target_batch_full = None
         self._target_inputs = {}
 
@@ -361,6 +379,53 @@ class CandidateFold(FormCandidateFold):
             mode, _absence_values(row, at), evidence, use_absences=use_absences
         )
 
+    def _training_evidence(self, trial, row, at):
+        key = (
+            "personnel",
+            trial.player_parameters,
+            row["match_id"],
+            row["home_id"],
+            row["away_id"],
+            at,
+        )
+        if not self.full_profile:
+            if self.feature_cache is None:
+                return self._personnel(row, at, trial, training=True)
+            if key not in self.feature_cache:
+                self.feature_cache[key] = self._personnel(row, at, trial, training=True)
+            return self.feature_cache[key]
+
+        cache = self._personnel_cache
+        if cache is not None:
+            # Training history already applied strict Monday availability. The
+            # same roster is stable throughout a fold series on one frozen corpus.
+            visible = any(
+                (cell := row.get(f"{side}_absence") or {}).get("source") in BACKFILL_SOURCES
+                and utc(cell["available_utc"]) < self.cutoff
+                for side in SIDES
+            )
+            key += (visible, self.captured_training_only, row.get("member_ids", ()))
+            if key in cache:
+                cache.move_to_end(key)
+                self.personnel_cache_hits += 1
+                return cache[key]
+        self.personnel_cache_misses += 1
+        evidence = self._personnel(row, at, trial, training=True)
+        if cache is None:
+            return evidence
+        # Never retain the full player list and its evidence for each fold/setting.
+        compact = {}
+        for side, slot in evidence.items():
+            compact[side] = {
+                **{field: slot.get(field) for field in _TRAINING_INPUTS},
+                "absence_players_n": slot.get("absence_players_n"),
+                "absence_evidence": {"source": (slot.get("absence_evidence") or {}).get("source")},
+            }
+        cache[key] = compact
+        if len(cache) > MAX_PERSONNEL_CACHE_ENTRIES:
+            cache.popitem(last=False)
+        return compact
+
     def _training_personnel(self, trial):
         key = (trial.personnel_mode, trial.player_parameters)
         if key not in self._personnel_arrays:
@@ -379,29 +444,13 @@ class CandidateFold(FormCandidateFold):
                     continue
                 evidence = {}
                 if has_personnel:
-                    person_key = (
-                        "personnel",
-                        trial.player_parameters,
-                        row["match_id"],
-                        row["home_id"],
-                        row["away_id"],
-                        at,
-                    )
-                    if self.full_profile:
-                        person_key += (self.cutoff, self.captured_training_only)
-                    evidence = (
-                        self.feature_cache.get(person_key)
-                        if self.feature_cache is not None
-                        else None
-                    )
-                    if evidence is None:
-                        evidence = self._personnel(row, at, trial, training=True)
-                        if self.feature_cache is not None:
-                            self.feature_cache[person_key] = evidence
+                    evidence = self._training_evidence(trial, row, at)
                     if self.full_profile:
                         for side in SIDES:
                             slot = evidence.get(side) or {}
                             source = (slot.get("absence_evidence") or {}).get("source")
+                            if source in BACKFILL_SOURCES:
+                                source = "backfilled"
                             if (
                                 source in roster_counts
                                 and slot.get("absence_players_n") is not None

@@ -4,7 +4,7 @@ import json
 import re
 import sqlite3
 from bisect import bisect_left, insort
-from collections import defaultdict
+from collections import defaultdict, deque
 from copy import copy
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
@@ -28,7 +28,9 @@ from zucai.predict.goal_pricing.model import (
     FULL_METRIC_PROFILE,
     LEGACY_METRIC_PROFILE,
     TEAM_BLANK_METRICS,
+    coach_name_key,
     earned_feature_names,
+    same_coach,
 )
 from zucai.predict.pooled import SOURCES, _known_training_history, source_eligible_history
 from zucai.predict.seasons import season_bounds, season_for
@@ -38,6 +40,7 @@ from zucai.result_source_links import load_result_links
 from zucai.source_result_quarantine import exclude_pending_fd_overlaps, pending_fd_identity_overlaps
 from zucai.sources.fd_apif_counterpart import read_archive_training_claims
 from zucai.stats_audit import AUDIT_FILE, iter_audit
+from zucai.stats_link import SOURCE_PRIORITY
 from zucai.stats_match_identity import matches_provider_fixture
 
 CONSERVATIVE = "conservative"
@@ -246,6 +249,12 @@ def _coach_value(row):
     return coach_id if type(coach_id) is int and coach_id > 0 else None
 
 
+def _full_coach_value(row):
+    coach = _coach_value(row)
+    if coach is not None:
+        return coach, coach_name_key(row.value["coach"].get("name"))
+
+
 def _read_observations(
     session,
     fixtures,
@@ -447,7 +456,8 @@ class _Schedule:
                 coach = row.get(f"{side}_coach_id")
                 if coach is not None:
                     known = max(row["available_utc"], row[f"{side}_coach_available_utc"])
-                    coaches.append((known, row["kickoff_utc"], row[f"{side}_id"], coach))
+                    name = row.get(f"{side}_coach_name_key", "") if full_profile else ""
+                    coaches.append((known, row["kickoff_utc"], row[f"{side}_id"], (coach, name)))
         self._coach_queue = iter(sorted(coaches))
         self._coach_next = next(self._coach_queue, None)
         self._played = defaultdict(list)
@@ -474,11 +484,11 @@ class _Schedule:
         if coaches:
             since, latest = coaches[-1]
             for date, coach in reversed(coaches[:-1]):
-                if coach != latest:
+                if not same_coach(coach, latest):
                     # Match with the newly observed coach is its first appearance.
                     new = len(played) - bisect_left(played, since) < 5
                     break
-                since = date
+                since, latest = date, coach
         context = dict(
             rest_days=(kickoff - played[-1]).total_seconds() / 86400 if played else None,
             recent14=len(played) - bisect_left(played, kickoff - _14_DAYS),
@@ -492,6 +502,42 @@ class _Schedule:
                 new_coach_first_five=None if state == "unknown" else new,
             )
         return context
+
+
+def _full_training_rows(rows):
+    """Resolve same-score observations only after both scores are known at the fold."""
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row["home_id"], row["away_id"], row["kickoff_utc"]].append(row)
+    excluded = set()
+    previous = defaultdict(deque)
+    for home, away, kickoff in groups:
+        reverse = previous.get((away, home))
+        if reverse:
+            while reverse and kickoff - reverse[0] > 2 * _3_HOURS:
+                reverse.popleft()
+            for other in reverse:
+                excluded.update(((away, home, other), (home, away, kickoff)))
+        previous[home, away].append(kickoff)
+
+    selected = []
+    for key, group in groups.items():
+        if key in excluded:
+            continue
+        if len(group) == 1:
+            selected.append(group[0])
+            continue
+        if len({(row["home_goals"], row["away_goals"]) for row in group}) > 1:
+            continue
+        best = min(group, key=lambda row: (SOURCE_PRIORITY.get(row["source"], 99), row["match_id"]))
+        best["result_equivalents"] = tuple(
+            (row["match_id"], row["league"], row["available_utc"])
+            for row in group
+            if row is not best
+        )
+        best["member_ids"] = tuple(sorted({item for row in group for item in row["member_ids"]}))
+        selected.append(best)
+    return sorted(selected, key=lambda row: (row["kickoff_utc"], row["match_id"]))
 
 
 class HistoryCorpus:
@@ -566,7 +612,7 @@ class HistoryCorpus:
                     fixtures,
                     MatchLineup,
                     (MatchLineup.value,),
-                    _coach_value,
+                    _full_coach_value,
                     MatchLineup.endpoint == "lineups",
                     MatchLineup.role == "team",
                     require_regular_time=False,
@@ -727,7 +773,10 @@ class HistoryCorpus:
             row[f"{side}_stats"] = statistics[side]
             row[f"{side}_stat_tier"] = tier
             row[f"{side}_events"] = events_by_side[side]
-            row[f"{side}_coach_id"] = coach[0].value if coach is not None else None
+            identity = coach[0].value if coach is not None else None
+            if full_profile:
+                identity, row[f"{side}_coach_name_key"] = identity or (None, "")
+            row[f"{side}_coach_id"] = identity
             row[f"{side}_coach_available_utc"] = coach[1] if coach is not None else None
         row["stat_tier"] = max(tiers, key=("none", "fd", "api", "xg").index)
         technical_clocks = [seen for _, seen in (*stats, *events)]
@@ -779,14 +828,21 @@ class HistoryCorpus:
         match_id = row["match_id"]
         earned_feature_names(extended=True, metric_profile=metric_profile)
         return self._cached_technical_revisions(
-            match_id, tuple(row.get("member_ids", (match_id,))), metric_profile
+            match_id,
+            tuple(row.get("member_ids", (match_id,))),
+            metric_profile,
+            tuple(row.get("result_equivalents", ()))
+            if metric_profile == FULL_METRIC_PROFILE
+            else (),
         )
 
     @cached_property
     def _cached_technical_revisions(self):
         return lru_cache(maxsize=32768)(self._technical_revisions)
 
-    def _technical_revisions(self, match_id, members, metric_profile=LEGACY_METRIC_PROFILE):
+    def _technical_revisions(
+        self, match_id, members, metric_profile=LEGACY_METRIC_PROFILE, equivalents=()
+    ):
         available = {
             item.conservative
             for evidence in (self._statistics, self._events)
@@ -813,6 +869,7 @@ class HistoryCorpus:
             for link in self._technical_links.get(left, ())
             if link[0] == left and link[1] in members
         )
+        available.update(known for _, _, known in equivalents)
         for left, right, known in links:
             available.update(self._fixtures[key]["kickoff_utc"] for key in (left, right))
             if known is not None:
@@ -821,7 +878,11 @@ class HistoryCorpus:
         revisions = []
         for known in sorted(available):
             cutoff = known + pd.Timedelta(nanoseconds=1)
-            group = _groups(self._fixtures, links, cutoff).get(match_id, (match_id,))
+            groups = _groups(self._fixtures, links, cutoff)
+            group = groups.get(match_id, (match_id,))
+            for other, _, observed in equivalents:
+                if observed < cutoff:
+                    group = tuple(sorted(set(group).union(groups.get(other, (other,)))))
             version = {"member_ids": group}
             self._add_technical(
                 version,
@@ -856,6 +917,8 @@ class HistoryCorpus:
         earned_feature_names(extended=extended_technical, metric_profile=metric_profile)
         cutoff = utc(as_of)
         rows = self._known_results(cutoff)
+        if metric_profile == FULL_METRIC_PROFILE:
+            rows = _full_training_rows(rows)
         for row in rows:
             self._add_technical(
                 row,
@@ -865,7 +928,8 @@ class HistoryCorpus:
                 metric_profile=metric_profile,
             )
             if self._absences is not None:
-                row.update(self._absences.cells(row, cutoff, mode="training"))
+                archive = self._absence_reader(metric_profile)
+                row.update(archive.cells(row, cutoff, mode="training"))
         if not with_schedule:
             return rows
         schedule = _Schedule(rows, full_profile=metric_profile == FULL_METRIC_PROFILE)
@@ -989,7 +1053,9 @@ class HistoryCorpus:
                 target[f"{side}_context"] = schedule.context(target, side)
             targets[index] = target
         return (
-            self.target_absences(at, targets, absence_mode=absence_mode)
+            self.target_absences(
+                at, targets, absence_mode=absence_mode, metric_profile=metric_profile
+            )
             if absence_mode is not None
             else targets
         )
@@ -1002,21 +1068,29 @@ class HistoryCorpus:
         cropped._absences = self._absences.truncated(utc(as_of), actual_only=True)
         return cropped
 
-    def target_absences(self, as_of, targets, *, absence_mode="strict"):
+    def _absence_reader(self, metric_profile):
+        if metric_profile == FULL_METRIC_PROFILE and isinstance(self._absences, AbsenceHistory):
+            return self._absences.full
+        return self._absences
+
+    def target_absences(
+        self, as_of, targets, *, absence_mode="strict", metric_profile=LEGACY_METRIC_PROFILE
+    ):
         """Attach only real pregame captures, or enforce the narrower audit cutoff."""
         if absence_mode not in TARGET_MODES:
             raise ValueError("未知的进球定价伤停回放口径")
-        return self._target_absences(as_of, targets, absence_mode)
+        return self._target_absences(as_of, targets, absence_mode, metric_profile)
 
     def optimistic_reference_absences(self, as_of, targets):
         """Attach hindsight observations for an explicitly enabled offline reference."""
         return self._target_absences(as_of, targets, OPTIMISTIC_REFERENCE)
 
-    def _target_absences(self, as_of, targets, mode):
+    def _target_absences(self, as_of, targets, mode, metric_profile=LEGACY_METRIC_PROFILE):
         if self._absences is None:
             raise ValueError("未读取归档伤停名单")
         cutoff = utc(as_of)
-        return [dict(row, **self._absences.cells(row, cutoff, mode=mode)) for row in targets]
+        archive = self._absence_reader(metric_profile)
+        return [dict(row, **archive.cells(row, cutoff, mode=mode)) for row in targets]
 
 
 def load_corpus(database, *, with_absences=False):
