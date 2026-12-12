@@ -96,6 +96,8 @@ T146 随新竞彩批次冻结 `web_facts.json`，保存截点前可见的联网�
 
 ## 快速开始
 
+T185 离线体检用 `python -m zucai.predict.goal_pricing.health_check --database <只读库> --batch <冻结批次目录> --parameters data/model/goal_pricing_t164-pre.json --out <输出目录>`。加 `--paths` 对照每日和回放，单用 `--compare <旧输出目录> <新输出目录>` 列出变化。
+
 T142 进球定价离线回放使用 `python -m zucai.predict.goal_pricing.replay --db <静态库> --out <新目录> --as-of <UTC截点>`。
 
 T147 每班正式预测及现有实验落盘后，在正式冻结库的隔离副本中按同一数据提交的清单恢复技术行，再计算 `goal_pricing.json`。
