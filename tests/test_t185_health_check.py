@@ -192,6 +192,8 @@ def test_archive_counts_and_stable_output(injury_database, tmp_path, capsys):
     assert archived["links"]["since_registered"]["temporary_by_league"] == {"英超": 1}
     assert archived["teams"]["split"] == 1
     assert archived["teams"]["matches"] == 2
+    assert archived["teams"]["technical"] == 1
+    assert archived["teams"]["any_detail"] == 2
     assert archived["incorrect_teams"]["match_stats"] == 1
     assert archived["unlinked_injuries"]["matches"] == 1
     assert doc["duplicates"]["same_order"]["count"] == 1

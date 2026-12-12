@@ -73,13 +73,13 @@ def duplicate_games(history):
     return {key: dict(count=len(items), pairs=sorted(items)) for key, items in pairs.items()}
 
 
-def _identity(db, cutoff, technical):
+def _identity(db, cutoff, technical, any_detail):
     temporary = {}
     formal = set()
     for team, name, aliases in db.execute("SELECT id,name,aliases FROM teams"):
         if match := re.fullmatch(r"apif:team:([1-9]\d*)", name):
             temporary[team] = match[1]
-        elif not name.startswith(("fdorg:team:", "fd:")):
+        elif not name.startswith(("apif:", "fdorg:", "fd:", "jc:")):
             for alias in json.loads(aliases or "[]"):
                 if match := re.fullmatch(r"apif:.+:team:([1-9]\d*)", alias):
                     formal.add(match[1])
@@ -94,11 +94,13 @@ def _identity(db, cutoff, technical):
             for counts in (by_year[kickoff[:4]], by_league[league]):
                 counts["matches"] += 1
                 counts["technical"] += int(match in technical)
+                counts["any_detail"] += int(match in any_detail)
     return dict(
         temporary=len(temporary),
         split=len(split),
         matches=sum(c["matches"] for c in by_year.values()),
         technical=sum(c["technical"] for c in by_year.values()),
+        any_detail=sum(c["any_detail"] for c in by_year.values()),
         by_year=by_year,
         by_league=by_league,
     )
@@ -132,13 +134,16 @@ def inventory(db, database, cutoff, linked_inputs):
     years = defaultdict(Counter)
     incorrect = {}
     technical = set()
+    any_detail = set()
     for table in TECHNICAL:
         incorrect[table] = db.execute(f"""
             SELECT count(*) FROM {table} t LEFT JOIN matches m USING(match_id)
             WHERE m.match_id IS NULL OR t.team_id NOT IN (m.home_team_id,m.away_team_id)
         """).fetchone()[0]
-        technical.update(row[0] for row in db.execute(f"SELECT DISTINCT match_id FROM {table}"))
-    # One raw match can have more than one page, provider or availability class.
+
+    # Split-team coverage counts match_stats. Keep the union (including
+    # event-only and lineup-only matches) separately, without counting revisions.
+    any_detail.update(row[0] for row in db.execute("SELECT DISTINCT match_id FROM match_lineups"))
     for match, year, api, xg, fd, linked in db.execute("""
         SELECT t.match_id,substr(m.kickoff_utc,1,4),max(t.provider='apif'),
                max(t.provider='apif' AND t.stat_key='expected_goals' AND t.value IS NOT NULL),
@@ -146,6 +151,8 @@ def inventory(db, database, cutoff, linked_inputs):
         FROM match_stats t JOIN matches m USING(match_id) GROUP BY t.match_id
     """):
         tier = "xg" if xg else "api" if api else "fd" if fd else "none"
+        technical.add(match)
+        any_detail.add(match)
         years[year]["stats"] += 1
         years[year][tier] += 1
         years[year]["stats_linked"] += linked
@@ -170,6 +177,7 @@ def inventory(db, database, cutoff, linked_inputs):
                    max(t.team_id IN (m.home_team_id,m.away_team_id))
             FROM {table} t JOIN matches m USING(match_id) WHERE {condition} GROUP BY t.match_id
         """):
+            any_detail.add(match)
             years[year][key] += 1
             if linked:
                 years[year][key + "_linked"] += 1
@@ -213,7 +221,7 @@ def inventory(db, database, cutoff, linked_inputs):
     return dict(
         years=years,
         incorrect_teams=incorrect,
-        teams=_identity(db, cutoff, technical),
+        teams=_identity(db, cutoff, technical, any_detail),
         coaches=_coaches(db),
         links=_links(db, database),
         unlinked_injuries=unlinked,

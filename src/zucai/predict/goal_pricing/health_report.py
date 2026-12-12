@@ -239,7 +239,8 @@ def render(doc):
             f"姓名相符 {coaches['same_name_transitions']} 次。",
             "",
             f"临时球队 {teams['temporary']} 个，重号 {teams['split']} 个。"
-            f"涉及赛果 {teams['matches']} 场，带技术数据 {teams['technical']} 场。",
+            f"涉及赛果 {teams['matches']} 场，有球队统计 {teams['technical']} 场。"
+            f"连仅有事件或阵容的也计入，共 {teams['any_detail']} 场。",
             "",
             "技术行球队不在双方中 " + _counts(archive["incorrect_teams"]) + "。",
             "",
