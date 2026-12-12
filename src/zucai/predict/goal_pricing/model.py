@@ -1,5 +1,6 @@
 """Fit the score-only and technical-data stages of the offline goal model."""
 
+import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from math import log
@@ -326,6 +327,23 @@ def mix_targets(actual, earned, weight):
     return actual.copy() if weight == 0 else (1 - weight) * actual + weight * earned
 
 
+def coach_name_key(name):
+    """Compare adjacent coach observations only within the same team's timeline."""
+    if not isinstance(name, str):
+        return ""
+    words = "".join(
+        c
+        for c in unicodedata.normalize("NFD", name.lower())
+        if not unicodedata.combining(c) and c != "."
+    ).split()
+    return words[0][0] + words[-1] if words else ""
+
+
+def same_coach(left, right):
+    # The optional name key is projected on full-profile rows only.
+    return left[0] == right[0] or bool(left[1] and left[1] == right[1])
+
+
 def _known_coach_changes(rows, cutoff):
     previous = {}
     changes = {}
@@ -337,9 +355,10 @@ def _known_coach_changes(rows, cutoff):
             if pd.isna(coach) or pd.isna(seen) or utc(seen) >= cutoff:
                 continue
             old = previous.get(team)
-            if old is not None and coach != old:
+            identity = coach, row.get(f"{side}_coach_name_key")
+            if old is not None and not same_coach(old, identity):
                 changes[team] = (kickoff, utc(seen))
-            previous[team] = coach
+            previous[team] = identity
     return changes
 
 

@@ -3,6 +3,7 @@
 from dataclasses import dataclass, replace
 
 from zucai.predict.base import utc
+from zucai.predict.goal_pricing.absence_history import BACKFILL_SOURCES
 from zucai.predict.goal_pricing.model import (
     Parameters,
     _known_coach_changes,
@@ -142,7 +143,7 @@ def _training_coverage(history, cutoff):
             if team in changes and kickoff < changes[team][0]:
                 changed_teams.add(team)
             absence = row.get(f"{side}_absence") or {}
-            if absence.get("source") == "backfilled" and absence.get("missing_n") is not None:
+            if absence.get("source") in BACKFILL_SOURCES and absence.get("missing_n") is not None:
                 backfilled_absences.add(team)
     return clubs, previous_season, backfilled_absences, changed_teams
 
