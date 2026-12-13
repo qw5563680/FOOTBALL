@@ -98,6 +98,7 @@ class TechnicalFormHistory(FormHistory):
         super().__init__(rows)
         self.corpus = corpus
         self.metric_profile = metric_profile
+        self.on_month_fit = None
         self.earned_models = {} if earned_models is None else earned_models
         # In-memory corpora used by callers can omit this optimization hint.
         first = getattr(corpus, "first_team_technical_utc", pd.Timestamp.min)
@@ -136,6 +137,8 @@ class TechnicalFormHistory(FormHistory):
             self.earned_models[month] = fit_earned_goals(
                 rows, cutoff=month, extended=True, metric_profile=self.metric_profile
             )
+            if self.on_month_fit is not None and rows:
+                self.on_month_fit(month, rows, self.earned_models[month])
         return self.earned_models[month]
 
     def _has_possible_technical(self, cutoff):

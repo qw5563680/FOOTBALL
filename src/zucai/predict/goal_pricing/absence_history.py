@@ -4,13 +4,14 @@ import json
 from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 import pandas as pd
 from sqlalchemy import inspect, select
 
 from zucai.injuries_identity import INDEX_FIELDS, compatible_injury_bindings, direct_injury_bindings
-from zucai.models import ApifFixtureIndex, MatchInjury
+from zucai.models import ApifFixtureIndex, Match, MatchInjury
 from zucai.predict.base import utc
 from zucai.stats_match_identity import matches_provider_fixture
 from zucai.t110_absence_pages import (
@@ -22,6 +23,7 @@ from zucai.t110_absence_pages import (
 )
 
 SIDES = ("home", "away")
+BACKFILL_SOURCES = ("backfilled", "daily_backfilled")
 TARGET_MODES = ("strict", "cutoff")
 OPTIMISTIC_REFERENCE = "optimistic_reference"
 _ROW_FIELDS = (
@@ -119,13 +121,67 @@ def _unknown(reason):
     return {f"{side}_absence": _cell(reason=reason) for side in SIDES}
 
 
+@dataclass(frozen=True, slots=True)
+class _TrainingPage:
+    """Already verified daily receipt, projected for T110's stricter bound-row check."""
+
+    stamp: object
+    fixtures: dict
+    detail: dict
+
+
+def _historical_daily(pages):
+    """Validate original receipts first, then use the training-only membership rules."""
+    groups = defaultdict(list)
+    for page in pages:
+        groups[page.stamp].append((page, None))
+    for stamp in sorted(groups, reverse=True):
+        page, _ = latest_page(groups[stamp])
+        if page is None:
+            return None
+        if page.fixtures is not None:
+            return page
+    return None
+
+
 class AbsenceHistory:
     """Keep verified capture observations apart from assumed historical availability."""
 
-    def __init__(self, indices=None, captures=None, backfills=None):
+    def __init__(
+        self,
+        indices=None,
+        captures=None,
+        backfills=None,
+        daily_backfills=None,
+        *,
+        full_profile=False,
+    ):
         self.indices = indices or {}
         self.captures = captures or {}
         self.backfills = backfills or {}
+        self.daily_backfills = daily_backfills or {}
+        self.full_profile = full_profile
+
+    @cached_property
+    def full(self):
+        if self.full_profile:
+            return self
+        return AbsenceHistory(
+            self.indices, self.captures, self.backfills, self.daily_backfills, full_profile=True
+        )
+
+    @cached_property
+    def _by_identity(self):
+        groups = defaultdict(dict)
+        for index in self.indices.values():
+            identity = (
+                index["league"],
+                index.get("match_kickoff", index["kickoff_utc"]),
+                index["home_team_id"],
+                index["away_team_id"],
+            )
+            groups[identity][index["provider_fixture_id"]] = index
+        return groups
 
     @classmethod
     def read(cls, session, *, root=None, with_players=False):
@@ -142,7 +198,7 @@ class AbsenceHistory:
             return cls()
         indices = {
             row["match_id"]: dict(row, kickoff_utc=utc(row["kickoff_utc"]))
-            for row in _rows(session, ApifFixtureIndex, INDEX_FIELDS)
+            for row in _rows(session, ApifFixtureIndex, (*INDEX_FIELDS, "captured_utc"))
         }
         injuries = {row["id"]: row for row in _rows(session, MatchInjury, _ROW_FIELDS)}
         if injuries:
@@ -160,7 +216,12 @@ class AbsenceHistory:
         by_scope = defaultdict(dict)
         for row in indices.values():
             by_scope[_scope(row)][row["provider_fixture_id"]] = row
-        captures, backfills = {}, {}
+        # Match the daily path's exact clock on the stored fixture, not the
+        # provider index clock (which may contain a separately verified offset).
+        for key, kickoff in session.execute(select(Match.match_id, Match.kickoff_utc)):
+            if key in indices and indices[key]["match_id"] == key:
+                indices[key]["match_kickoff"] = utc(kickoff)
+        captures, backfills, daily_backfills = {}, {}, {}
         for scope, fixtures in by_scope.items():
             captures[scope] = cls._captures(
                 pages.get((*scope, True), ()), injuries, fixtures, with_players=with_players
@@ -177,7 +238,25 @@ class AbsenceHistory:
                         _next_monday(index["kickoff_utc"]),
                         with_players=with_players,
                     )
-        return cls(indices, captures, backfills)
+            daily = _historical_daily(pages.get((*scope, True), ()))
+            if daily is not None:
+                evidence = _evidence(daily)
+                # This is training-only. Keep the real receipt as evidence and
+                # apply the same membership checks as an ordinary backfill.
+                historical = _TrainingPage(daily.stamp, daily.fixtures, dict(daily=False))
+                for fixture in daily.fixtures.keys() & fixtures.keys():
+                    index = fixtures[fixture]
+                    if evidence.captured <= index["kickoff_utc"] or fixture in backfills:
+                        continue
+                    daily_backfills[fixture] = _observation(
+                        historical,
+                        evidence,
+                        injuries,
+                        index,
+                        _next_monday(index["kickoff_utc"]),
+                        with_players=with_players,
+                    )
+        return cls(indices, captures, backfills, daily_backfills)
 
     @staticmethod
     def _captures(pages, injuries, fixtures, *, with_players=False):
@@ -220,7 +299,16 @@ class AbsenceHistory:
                 fixture: item for fixture, item in self.backfills.items() if item.available < cutoff
             }
         )
-        return AbsenceHistory(self.indices, captures, backfills)
+        daily = (
+            {}
+            if actual_only
+            else {
+                key: item for key, item in self.daily_backfills.items() if item.available < cutoff
+            }
+        )
+        return AbsenceHistory(
+            self.indices, captures, backfills, daily, full_profile=self.full_profile
+        )
 
     def _index(self, row):
         members = row.get("member_ids", (row["match_id"],))
@@ -229,11 +317,23 @@ class AbsenceHistory:
             for item in members
             if item in self.indices
         }
+        if not indices and self.full_profile:
+            key = (row["league"], row["kickoff_utc"], row["home_id"], row["away_id"])
+            indices = self._by_identity.get(key, {})
         if len(indices) != 1:
             return None, "fixture_identity_ambiguous" if indices else "fixture_identity_missing"
         (index,) = indices.values()
         if (
-            row["league"] != index["league"]
+            (
+                row["league"] != index["league"]
+                and not (
+                    self.full_profile
+                    and any(
+                        match == index["match_id"] and league == index["league"]
+                        for match, league, _ in row.get("result_equivalents", ())
+                    )
+                )
+            )
             or any(row[f"{side}_id"] != index[f"{side}_team_id"] for side in SIDES)
             or abs(row["kickoff_utc"] - index["kickoff_utc"]) > KICKOFF_TOLERANCE
             or not matches_provider_fixture(members, index["provider_fixture_id"])
@@ -273,9 +373,26 @@ class AbsenceHistory:
         if backfill is not None and (mode == OPTIMISTIC_REFERENCE or backfill.available < cutoff):
             if failed_capture is None or backfill.reason not in {"unusable", "fixture_absent"}:
                 return backfill, "backfilled", None
+        if self.full_profile and mode == "training":
+            daily = self.daily_backfills.get(fixture)
+            if daily is not None and daily.available < cutoff:
+                return daily, "daily_backfilled", None
         if failed_capture is not None:
             return failed_capture
         return None, None, "capture_receipt_missing"
+
+    def identity_receipt(self, row, cutoff):
+        index, _ = self._index(row)
+        if index is None:
+            return {}
+        captured = index.get("captured_utc")
+        return dict(
+            exact_fallback=not any(
+                member in self.indices for member in row.get("member_ids", (row["match_id"],))
+            ),
+            after_cutoff=captured is not None and utc(captured) > cutoff,
+            provider_fixture_id=index["provider_fixture_id"],
+        )
 
     def cells(self, row, cutoff, *, mode="strict"):
         index, reason = self._index(row)

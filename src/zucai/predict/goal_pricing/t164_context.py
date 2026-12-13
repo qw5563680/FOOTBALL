@@ -3,6 +3,7 @@
 from collections import Counter
 from dataclasses import dataclass
 from datetime import timedelta
+from functools import partial
 from time import perf_counter
 
 import numpy as np
@@ -10,6 +11,7 @@ import pandas as pd
 
 from zucai.absences import LISTED
 from zucai.predict.base import utc
+from zucai.predict.goal_pricing.absence_history import BACKFILL_SOURCES
 from zucai.predict.goal_pricing.daily import _target_absences
 from zucai.predict.goal_pricing.known_schedule import MotivationSchedule
 from zucai.predict.goal_pricing.model import (
@@ -33,7 +35,7 @@ def full_history(corpus, cutoff, *, neutral_venues, captured_training_only=False
     for row in rows:
         for side in _SIDES:
             key = f"{side}_absence"
-            if captured_training_only and (row.get(key) or {}).get("source") == "backfilled":
+            if captured_training_only and (row.get(key) or {}).get("source") in BACKFILL_SOURCES:
                 row[key] = dict(listed=False, missing_n=None, reason="roster_not_visible")
         if not any((row.get(f"{side}_absence") or {}).get("listed") for side in _SIDES):
             if "absence_roster_rows" in row:
@@ -89,7 +91,9 @@ def _full_frozen_absences(target, frozen, cutoff):
 def full_targets(corpus, cutoff, fixtures, *, history, neutral_venues, frozen_absences=None):
     cutoff = utc(cutoff)
     targets = corpus.targets(cutoff, fixtures, history=history, metric_profile=FULL_METRIC_PROFILE)
-    targets = corpus.target_absences(cutoff + _INCLUSIVE, targets, absence_mode="cutoff")
+    targets = corpus.target_absences(
+        cutoff + _INCLUSIVE, targets, absence_mode="cutoff", metric_profile=FULL_METRIC_PROFILE
+    )
     if frozen_absences is not None:
         targets = [
             _full_frozen_absences(row, frozen_absences.get(row["match_id"], {}), cutoff)
@@ -151,6 +155,37 @@ class DailySchedule(MotivationSchedule):
         return super()._proof(fixture, cutoff)
 
 
+def _remember_snapshot(players, cache, first_strength_cutoff, month, history, model):
+    """Share one compact player row per result across all UTC months."""
+    key = ("player_snapshot", month)
+    if key in cache or first_strength_cutoff is None or month < first_strength_cutoff:
+        return
+    rows = players.snapshot_rows(history, month)
+    earned = model.targets(rows, require_technical=True)
+    registry = cache.setdefault("player_rows", {})
+    compact = []
+    for row in rows:
+        identity = row["match_id"], row["member_ids"], row.get("result_equivalents", ())
+        if identity not in registry:
+            registry[identity] = {
+                name: row[name]
+                for name in (
+                    "match_id",
+                    "kickoff_utc",
+                    "available_utc",
+                    "home_id",
+                    "away_id",
+                    "home_goals",
+                    "away_goals",
+                    "league",
+                    "result_equivalents",
+                )
+                if name in row
+            }
+        compact.append(registry[identity])
+    cache[key] = compact, earned
+
+
 class PersonnelAdapter:
     def __init__(self, corpus, players, technical, cache):
         self.corpus, self.players, self.technical, self.cache = corpus, players, technical, cache
@@ -161,18 +196,37 @@ class PersonnelAdapter:
             else None
         )
 
+    def attach_snapshot_reader(self):
+        # Avoid a reference cycle retaining the previous fold's whole corpus.
+        self.technical.on_month_fit = partial(
+            _remember_snapshot, self.players, self.cache, self.first_strength_cutoff
+        )
+
     def _snapshot(self, month):
         key = ("player_snapshot", month)
         if key not in self.cache:
             if self.first_strength_cutoff is None or month < self.first_strength_cutoff:
                 self.cache[key] = ((), [])
             else:
-                profile = (
-                    {"metric_profile": FULL_METRIC_PROFILE} if self.players.full_metrics else {}
-                )
-                history = self.corpus.view(
-                    month, with_schedule=False, extended_technical=True, **profile
-                )
+                if self.players.full_metrics:
+                    model = self.technical.earned_at(month)
+                    if key not in self.cache:
+                        history = self.corpus.view(
+                            month,
+                            with_schedule=False,
+                            extended_technical=True,
+                            metric_profile=FULL_METRIC_PROFILE,
+                        )
+                        _remember_snapshot(
+                            self.players,
+                            self.cache,
+                            self.first_strength_cutoff,
+                            month,
+                            history,
+                            model,
+                        )
+                    return self.cache[key]
+                history = self.corpus.view(month, with_schedule=False, extended_technical=True)
                 rows = self.players.snapshot_rows(history, month)
                 self.cache[key] = (
                     rows,
@@ -186,7 +240,13 @@ class PersonnelAdapter:
         if key not in self.cache:
             rows, earned = self._snapshot(month)
             self.cache[key] = self.players.fit(month, rows, earned, ridge=regularization)
-        return self.cache[key]
+        fitted = self.cache[key]
+        if self.players.full_metrics:
+            active = self.cache.get("active_player_fit")
+            if active is not None and active is not fitted:
+                active.clear_squads()
+            self.cache["active_player_fit"] = fitted
+        return fitted
 
     def squads(
         self, cutoff, *, regularization, half_life_days, shrinkage_minutes, lineup_matches=10
@@ -386,10 +446,13 @@ def prepare_fold(
         corpus = MaskedTechnicalCorpus(corpus, excluded)
     key = ("components", source_identity, excluded, metric_profile)
     shared = {} if component_cache is None else component_cache
+    full_metrics = metric_profile == FULL_METRIC_PROFILE
+    if full_metrics:
+        players = _players(players, database, full_metrics=True)
+        key += (players.cache_token,)
     cache = shared.setdefault(key, {})
     if feature_cache is not None:
         feature_cache = feature_cache.setdefault(key, {})
-    full_metrics = metric_profile == FULL_METRIC_PROFILE
     if full_metrics:
         venues = neutral_venues if neutral_venues is not None else NeutralVenues.read()
         history = full_history(
@@ -401,6 +464,9 @@ def prepare_fold(
     technical = TechnicalFormHistory(
         history, corpus, earned_models=cache.setdefault("earned", {}), metric_profile=metric_profile
     )
+    if full_metrics:
+        personnel = PersonnelAdapter(corpus, players, technical, cache)
+        personnel.attach_snapshot_reader()
     earned = technical.earned_at(cutoff)
     counts = Counter(row[f"{side}_id"] for row in history for side in ("home", "away"))
     receipts = {"monthly_cutoff_utc": cutoff.normalize().replace(day=1).isoformat()}
@@ -410,9 +476,9 @@ def prepare_fold(
     timings = {}
     if turnover_history is None:
         baseline = _long_term(history, cutoff, parameters, earned)
-    personnel = PersonnelAdapter(
-        corpus, _players(players, database, full_metrics=full_metrics), technical, cache
-    )
+    if not full_metrics:
+        players = _players(players, database, full_metrics=False)
+        personnel = PersonnelAdapter(corpus, players, technical, cache)
     if turnover_history is not None:
         adapter, adapter_key = _turnover_adapter(turnover_history, turnover, trial, personnel)
         dates, discount = {}, 1.0
