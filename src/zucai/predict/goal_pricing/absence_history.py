@@ -10,6 +10,7 @@ from pathlib import Path
 import pandas as pd
 from sqlalchemy import inspect, select
 
+from zucai.features.injuries import InjuryPages
 from zucai.injuries_identity import INDEX_FIELDS, compatible_injury_bindings, direct_injury_bindings
 from zucai.models import ApifFixtureIndex, Match, MatchInjury
 from zucai.predict.base import utc
@@ -40,6 +41,8 @@ _ROW_FIELDS = (
     "fixture_kickoff_utc",
     "captured_utc",
     "last_captured_utc",
+    "available_utc",
+    "availability_basis",
     "raw_sha256",
     "record_key",
     "version",
@@ -122,8 +125,8 @@ def _unknown(reason):
 
 
 @dataclass(frozen=True, slots=True)
-class _TrainingPage:
-    """Already verified daily receipt, projected for T110's stricter bound-row check."""
+class _VerifiedPage:
+    """Verified daily receipt projected for T110 roster checks."""
 
     stamp: object
     fixtures: dict
@@ -144,6 +147,91 @@ def _historical_daily(pages):
     return None
 
 
+class _ReadTimePages(InjuryPages):
+    """Project frozen receipts into the daily reader only when fixture lookup failed."""
+
+    def __init__(self, indices, *, with_players):
+        super().__init__(indices, {})
+        self.with_players = with_players
+
+    def add(self, page, injuries):
+        scope = page.detail["provider_league_id"], page.detail["provider_season"]
+        self.page_scopes[scope].append(
+            dict(page.row, detail=page.detail, frozen=page, unusable=page.fixtures is None)
+        )
+        # Retain only daily row references. The large decoded receipts can be evicted.
+        for snapshot in (page.fixtures or {}).values():
+            for entry in snapshot["entries"]:
+                key = entry.get("row_id") if isinstance(entry, dict) else None
+                if type(key) is int and key in injuries:
+                    self.injuries[key] = injuries[key]
+
+    def truncated(self, cutoff):
+        cropped = _ReadTimePages(
+            tuple(row for row in self.indices if utc(row["captured_utc"]) < cutoff),
+            with_players=self.with_players,
+        )
+        cropped.injuries = {
+            key: row for key, row in self.injuries.items() if utc(row["captured_utc"]) < cutoff
+        }
+        for scope, pages in self.page_scopes.items():
+            cropped.page_scopes[scope] = [p for p in pages if p["frozen"].stamp < cutoff]
+        return cropped
+
+    def resolve(self, target, cutoff):
+        game = dict(
+            match_id=target["match_id"],
+            league=target["league"],
+            kickoff_utc=target["kickoff_utc"],
+            home_team_id=target["home_id"],
+            away_team_id=target["away_id"],
+        )
+        scope = self._strict_scope(game, catalogue_scope=True)
+        if scope is None:
+            return None
+        kickoff = game["kickoff_utc"]
+        limit = min(cutoff, kickoff)
+        page, provenance, reason = self._capture_page(scope, limit, "strict", kickoff)
+        if reason:
+            return None
+        frozen = page["frozen"]
+        fixtures = frozen.fixtures
+        frozen.__dict__.pop("fixtures", None)
+        if fixtures is None:
+            return None
+        selected = dict(page, detail=dict(page["detail"], fixtures=fixtures))
+        # Full targets include a receipt at the fold clock (+1 ns). Team bindings
+        # must be strictly older than the fold, on the archive's microsecond clock.
+        bindings_before = utc(limit).floor("us")
+        rows, fixture, _, reason = self._strict_fixture(
+            selected, game, None, bindings_before, scope
+        )
+        if reason:
+            return None
+        rows, _, reason = self._available_snapshot(rows, provenance, limit, "strict", None)
+        if reason:
+            return None
+        providers = {row["side"]: row["provider_team_id"] for row in rows}
+        index = dict(
+            game,
+            provider_fixture_id=fixture,
+            season=scope[1],
+            home_provider_id=providers.get("home"),
+            away_provider_id=providers.get("away"),
+        )
+        # Use the same frozen roster verification, counts and IDs as an indexed target.
+        proof = _VerifiedPage(frozen.stamp, fixtures, frozen.detail)
+        obs = _observation(
+            proof,
+            _evidence(frozen),
+            self.injuries,
+            index,
+            utc(frozen.stamp),
+            with_players=self.with_players,
+        )
+        return (fixture, obs) if obs.reason in {"one_side", "both_listed"} else None
+
+
 class AbsenceHistory:
     """Keep verified capture observations apart from assumed historical availability."""
 
@@ -155,19 +243,26 @@ class AbsenceHistory:
         daily_backfills=None,
         *,
         full_profile=False,
+        read_time=None,
     ):
         self.indices = indices or {}
         self.captures = captures or {}
         self.backfills = backfills or {}
         self.daily_backfills = daily_backfills or {}
         self.full_profile = full_profile
+        self._read_time = read_time
 
     @cached_property
     def full(self):
         if self.full_profile:
             return self
         return AbsenceHistory(
-            self.indices, self.captures, self.backfills, self.daily_backfills, full_profile=True
+            self.indices,
+            self.captures,
+            self.backfills,
+            self.daily_backfills,
+            full_profile=True,
+            read_time=self._read_time,
         )
 
     @cached_property
@@ -200,6 +295,8 @@ class AbsenceHistory:
             row["match_id"]: dict(row, kickoff_utc=utc(row["kickoff_utc"]))
             for row in _rows(session, ApifFixtureIndex, (*INDEX_FIELDS, "captured_utc"))
         }
+        # Direct fixture bindings must never teach the read-time team mapping.
+        read_time = _ReadTimePages(tuple(indices.values()), with_players=with_players)
         injuries = {row["id"]: row for row in _rows(session, MatchInjury, _ROW_FIELDS)}
         if injuries:
             indexed = {row["provider_fixture_id"]: row for row in indices.values()}
@@ -212,7 +309,8 @@ class AbsenceHistory:
                     indices.setdefault(match_id, other)
         if not indices:
             return cls()
-        pages = read_pages(root, {row["league"] for row in indices.values()})
+        leagues = {row["league"] for row in indices.values()}
+        pages = read_pages(root, leagues | {row["league"] for row in injuries.values()})
         by_scope = defaultdict(dict)
         for row in indices.values():
             by_scope[_scope(row)][row["provider_fixture_id"]] = row
@@ -224,7 +322,11 @@ class AbsenceHistory:
         captures, backfills, daily_backfills = {}, {}, {}
         for scope, fixtures in by_scope.items():
             captures[scope] = cls._captures(
-                pages.get((*scope, True), ()), injuries, fixtures, with_players=with_players
+                pages.get((*scope, True), ()),
+                injuries,
+                fixtures,
+                with_players=with_players,
+                read_time=read_time,
             )
             page, _ = latest_page((page, injuries) for page in pages.get((*scope, False), ()))
             if page is not None:
@@ -243,7 +345,7 @@ class AbsenceHistory:
                 evidence = _evidence(daily)
                 # This is training-only. Keep the real receipt as evidence and
                 # apply the same membership checks as an ordinary backfill.
-                historical = _TrainingPage(daily.stamp, daily.fixtures, dict(daily=False))
+                historical = _VerifiedPage(daily.stamp, daily.fixtures, dict(daily=False))
                 for fixture in daily.fixtures.keys() & fixtures.keys():
                     index = fixtures[fixture]
                     if evidence.captured <= index["kickoff_utc"] or fixture in backfills:
@@ -256,10 +358,16 @@ class AbsenceHistory:
                         _next_monday(index["kickoff_utc"]),
                         with_players=with_players,
                     )
-        return cls(indices, captures, backfills, daily_backfills)
+        # A league can have a daily page before it has its own fixture index.
+        for (league, code, season, daily), group in pages.items():
+            if daily and (league, code, season) not in by_scope:
+                for page in group:
+                    read_time.add(page, injuries)
+                    page.__dict__.pop("fixtures", None)
+        return cls(indices, captures, backfills, daily_backfills, read_time=read_time)
 
     @staticmethod
-    def _captures(pages, injuries, fixtures, *, with_players=False):
+    def _captures(pages, injuries, fixtures, *, with_players=False, read_time=None):
         by_time = defaultdict(list)
         for page in pages:
             by_time[utc(page.stamp)].append((page, injuries))
@@ -267,6 +375,11 @@ class AbsenceHistory:
         captures = []
         for captured in times:
             page, _ = latest_page(by_time[captured])
+            if read_time is not None:
+                for candidate, _ in by_time[captured]:
+                    read_time.add(candidate, injuries)
+                    if candidate is not page:
+                        candidate.__dict__.pop("fixtures", None)
             if page is None:
                 captures.append(_Capture(None, {}))
                 continue
@@ -307,7 +420,12 @@ class AbsenceHistory:
             }
         )
         return AbsenceHistory(
-            self.indices, captures, backfills, daily, full_profile=self.full_profile
+            self.indices,
+            captures,
+            backfills,
+            daily,
+            full_profile=self.full_profile,
+            read_time=self._read_time.truncated(cutoff) if self._read_time else None,
         )
 
     def _index(self, row):
@@ -381,31 +499,49 @@ class AbsenceHistory:
             return failed_capture
         return None, None, "capture_receipt_missing"
 
+    def _fallback(self, row, cutoff, reason):
+        if self.full_profile and reason == "fixture_identity_missing" and self._read_time:
+            return self._read_time.resolve(row, cutoff)
+        return None
+
     def identity_receipt(self, row, cutoff):
-        index, _ = self._index(row)
+        index, reason = self._index(row)
         if index is None:
-            return {}
+            match = self._fallback(row, cutoff + pd.Timedelta(nanoseconds=1), reason)
+            if match is None:
+                return {}
+            return dict(
+                exact_fallback=False,
+                after_cutoff=False,
+                read_time=True,
+                provider_fixture_id=match[0],
+            )
         captured = index.get("captured_utc")
         return dict(
             exact_fallback=not any(
                 member in self.indices for member in row.get("member_ids", (row["match_id"],))
             ),
             after_cutoff=captured is not None and utc(captured) > cutoff,
+            read_time=False,
             provider_fixture_id=index["provider_fixture_id"],
         )
 
-    def cells(self, row, cutoff, *, mode="strict"):
+    def _lookup(self, row, cutoff, mode):
         index, reason = self._index(row)
         if index is None:
-            return _unknown(reason)
-        # Replay targets use their own kickoff for actual captures. The training
-        # view and cutoff-only audit also require the capture before the fit clock.
-        latest_at = min(row["kickoff_utc"], index["kickoff_utc"])
-        if mode in ("training", "cutoff"):
-            latest_at = min(latest_at, cutoff)
-        obs, source, reason = self._picked(index, latest_at, cutoff, mode)
-        if obs is None:
-            return _unknown(reason)
+            match = self._fallback(row, cutoff, reason) if mode == "cutoff" else None
+            if match is None:
+                return None, _unknown(reason)
+            fixture, obs = match
+            source = "captured"
+        else:
+            fixture = index["provider_fixture_id"]
+            latest_at = min(row["kickoff_utc"], index["kickoff_utc"])
+            if mode in ("training", "cutoff"):
+                latest_at = min(latest_at, cutoff)
+            obs, source, reason = self._picked(index, latest_at, cutoff, mode)
+            if obs is None:
+                return None, _unknown(reason)
         cells = {
             f"{side}_absence": _cell(
                 count,
@@ -415,24 +551,21 @@ class AbsenceHistory:
                 source=source,
                 available=obs.available,
                 page=obs.page,
-                fixture=index["provider_fixture_id"],
+                fixture=fixture,
             )
             for side, count in zip(SIDES, obs.counts, strict=True)
         }
         if mode == "training":
             cells["absence_roster_rows"] = obs.roster_rows
-        return cells
+        return obs, cells
+
+    def cells(self, row, cutoff, *, mode="strict"):
+        return self._lookup(row, cutoff, mode)[1]
 
     def players(self, row, cutoff):
         """Read a verified per-side roster from a page observed strictly before cutoff."""
-        index, reason = self._index(row)
-        if index is None:
-            return UNKNOWN_COUNTS, _unknown(reason)
-        latest_at = min(cutoff, row["kickoff_utc"], index["kickoff_utc"])
-        obs, _, _ = self._picked(index, latest_at, cutoff, "cutoff")
-        return (obs.player_ids if obs is not None else UNKNOWN_COUNTS), self.cells(
-            row, cutoff, mode="cutoff"
-        )
+        obs, cells = self._lookup(row, cutoff, "cutoff")
+        return (obs.player_ids if obs is not None else UNKNOWN_COUNTS), cells
 
     def training_players(self, row, cutoff, *, captured_only=False):
         """Read player IDs on the same strict availability clock as training counts."""

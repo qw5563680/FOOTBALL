@@ -264,11 +264,13 @@ def _presence(inputs):
     return lineup, technical
 
 
-def _target_evidence_counts(archive, targets, predictions, cutoff):
-    counts = dict(exact_fallback=0, after_cutoff=0, next_known=0, next_unknown=0)
+def _target_evidence_counts(archive, targets, predictions, cutoff, *, receipts=None):
+    counts = dict(exact_fallback=0, after_cutoff=0, read_time=0, next_known=0, next_unknown=0)
     for target, prediction in zip(targets, predictions, strict=True):
         receipt = archive.identity_receipt(target, cutoff)
-        for name in ("exact_fallback", "after_cutoff"):
+        if receipts is not None:
+            receipts.append(receipt)
+        for name in ("exact_fallback", "after_cutoff", "read_time"):
             counts[name] += bool(receipt.get(name))
         for side in ("home", "away"):
             next_match = _inputs(prediction)["motivation"][side]["next_match"]
@@ -735,9 +737,14 @@ class Replay:
             ),
             team_ablation_identical_before_first_monthly_training=same_team_inputs,
         )
+        identities = []
         if self.metric_profile == FULL_METRIC_PROFILE:
             audit["target_evidence"] = _target_evidence_counts(
-                self.corpus._absences.full, targets, predictions[primary], cutoff
+                self.corpus._absences.full,
+                targets,
+                predictions[primary],
+                cutoff,
+                receipts=identities,
             )
         if checked:
             self._verify_fold(cutoff, batch, parameters, variants, predictions, checked, audit)
@@ -762,6 +769,8 @@ class Replay:
                     status="实验未验证",
                 )
             )
+            if identities:
+                evidence[-1]["identity_receipt"] = identities[index]
         return evidence, coefficients, audit
 
     def compare(self, folds, parameters, variants, primary, directory):

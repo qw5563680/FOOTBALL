@@ -5,10 +5,11 @@ import sqlite3
 from collections import defaultdict
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from functools import cached_property
 from pathlib import Path
 
+from zucai.injuries_identity import KICKOFF_TOLERANCE
 from zucai.injuries_storage import (
     AUDIT_NAME,
     RECEIPT_VERSION,
@@ -21,7 +22,6 @@ from zucai.sources.apif_stats import instant
 from zucai.stats_storage import read_audit
 
 UNKNOWN_COUNTS = (None, None)
-KICKOFF_TOLERANCE = timedelta(hours=3)
 
 
 @dataclass(frozen=True)
