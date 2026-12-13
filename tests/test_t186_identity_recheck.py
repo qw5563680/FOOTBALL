@@ -160,3 +160,20 @@ def test_already_registered_temporary_rejection_is_not_replayed(batch, pending):
     assert latest_fixture_audit(database, NOW)[FIXTURE]["reason"] == "身份临时"
     assert not link_gaps(database, NOW)["unlinked_fixtures"]
     assert "identity_recheck" not in retry_fixture_links(database, root, observed_utc=NOW)
+
+
+def test_fixture_recheck_cannot_borrow_identity_with_local_provisional_games(batch, pending):
+    database, *_ = batch
+    root = database.parent / "raw"
+    engine = get_engine(database)
+    with session_scope(engine) as session:
+        session.add(Team(id=4, name="apif:team:1", aliases=[]))
+        session.flush()
+        session.add(_match("apif", "87531", kickoff=NOW, home=4))
+    engine.dispose()
+    pending.write_bytes((FIX / "t31/aliases.json").read_bytes())
+    result = retry_fixture_links(database, root, observed_utc=NOW)
+    assert result["identity_recheck"]["rejected"] == 1
+    row = latest_fixture_audit(database, NOW)[FIXTURE]
+    assert row["reason"] == "身份临时" and "缺本赛事生效条目" in row["detail"]
+    assert link_gaps(database, NOW)["unlinked_injury_fixtures"] == 1

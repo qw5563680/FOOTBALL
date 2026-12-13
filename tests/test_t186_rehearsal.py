@@ -82,6 +82,14 @@ def test_no_borrowing_an_unscoped_alias_from_another_league(request):
     _save(path, aliases)
     assert reconcile(db, "no")["merged_teams"] == 0
     assert _audit(db)[0]["reason"] == "本赛事没有批准条目"
+    aliases[TARGET][PID] = dict(canonical="甲队", binding_scope=SCOPE, status="proposed")
+    _save(path, aliases)
+    original = path.read_bytes()
+    report = propose(db, NOW, aliases_path=path)
+    assert not report["entries"] and report["rejected"][0]["reason"] == "目标赛事对照待批准"
+    assert not reconcile(db, "pending")["merged_teams"]
+    assert [r["reason"] for r in _audit(db) if r["run_id"] == "pending"] == ["目标赛事对照待批准"]
+    assert path.read_bytes() == original
     aliases[TARGET][PID] = aliases[SOURCE][PID]
     _save(path, aliases)
     assert reconcile(db, "yes")["rekeyed_matches"] == 3

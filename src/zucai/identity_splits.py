@@ -75,6 +75,12 @@ def _decision(row, owners, aliases, categories, exceptions):
         return "正式球队在目标赛事已绑定另一接口编号"
     names = {normalize_team(label).casefold() for label in [name, *labels]}
     target_entry = aliases.get(league, {}).get(key, {})
+    # An unspecific legacy placeholder can receive a new proposal. Do not replace
+    # a pending decision that already names a club or carries an explicit scope.
+    if target_entry.get("status") == "proposed" and (
+        "binding_scope" in target_entry or target_entry.get("canonical")
+    ):
+        return "目标赛事对照待批准"
     if "binding_scope" in target_entry and not all(
         binding_scope_allows(target_entry, league, kickoff_utc=match["kickoff_utc"])
         for match in row["matches"]

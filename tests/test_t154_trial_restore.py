@@ -1,5 +1,6 @@
 """Exercise the real manual identity operations and publication boundary offline."""
 
+import errno
 import json
 import shutil
 import sqlite3
@@ -269,3 +270,19 @@ def test_trial_reuses_t153_with_audit_from_current_scoped_merge(request, tmp_pat
         for table in ("match_stats", "match_events", "match_lineups"):
             assert inserted[table] == 1
             assert db.execute(f"SELECT team_id FROM {table}").fetchall() == [(7079,)]
+
+
+def test_t186_no_space_during_trial_never_publishes_a_partial_merge(request, tmp_path, monkeypatch):
+    archive, release, _, _ = _archive(request, "reconcile", tmp_path, monkeypatch, affected=True)
+    before = _files(archive), _files(release.root)
+    work = tmp_path / "work"
+
+    def no_space(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "offline trial disk full")
+
+    monkeypatch.setattr(identity_trial, "ReleaseStore", lambda: release)
+    monkeypatch.setattr(identity_trial, "restore_rows", no_space)
+    with pytest.raises((SystemExit, ValueError), match=FAILURE):
+        _run_cli(monkeypatch, work, archive, "reconcile")
+    assert "OSError" in (work / "summary.md").read_text()
+    assert (_files(archive), _files(release.root)) == before
