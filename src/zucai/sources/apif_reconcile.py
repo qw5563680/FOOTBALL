@@ -279,18 +279,22 @@ def _jc_links(session, games, existing, temporary_id, target_id):
     return links
 
 
-def reconcile(database, run_id):
+def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
     """Apply existing T23 checks in every league, independently for APIF and FDORG."""
     database = Path(database)
     if not database.is_file():
         raise ValueError("待合并数据库不存在")
     paths = {"apif": Path(ALIASES), "fdorg": Path(FDORG_ALIASES)}
     formal = {provider: read_json(path) for provider, path in paths.items()}
+    if _preview is not None:
+        formal["apif"] = _preview.aliases
     for provider, aliases in formal.items():
         validate_approvals(aliases, require_metadata=provider == "apif")
     hashes = {
         provider: hashlib.sha256(path.read_bytes()).hexdigest() for provider, path in paths.items()
     }
+    if _preview is not None:
+        hashes["apif"] = _preview.digest
     daily_leagues = _daily_domestic_leagues()
     geography, exclusions = load_geography(), load_exclusions()
     engine = get_engine(database)
@@ -315,7 +319,8 @@ def reconcile(database, run_id):
     try:
         with session_scope(engine) as session:
             session.execute(text("BEGIN IMMEDIATE"))
-            report["coverage_before"] = _coverage(session)
+            if _preview is None:
+                report["coverage_before"] = _coverage(session)
             excluded = excluded_database_matches(session, exclusions)
             provisional = [
                 t
@@ -340,6 +345,7 @@ def reconcile(database, run_id):
                 existing_by_target_league = {}
                 blocked = False
                 for league in leagues:
+                    local_only = provider == "apif" and not allow_legacy_reuse
                     # T68 guard: only leagues present as keys in the formal alias
                     # table may participate in stock merges. Other competitions'
                     # provisional teams are skipped entirely, counted separately,
@@ -349,7 +355,8 @@ def reconcile(database, run_id):
                     if league not in aliases and league not in daily_leagues[provider]:
                         report["skipped_unlisted_leagues"] += 1
                         blocked = True
-                        continue
+                        if not local_only:
+                            continue
                     row = dict(
                         run_id=run_id,
                         league=league,
@@ -361,6 +368,23 @@ def reconcile(database, run_id):
                         alias_source="",
                         reason="",
                     )
+                    if local_only and _canonical(aliases, league, key) is None:
+                        candidate = aliases.get(league, {}).get(key, {})
+                        row["reason"] = (
+                            "目标赛事对照待批准"
+                            if candidate.get("status") == "proposed"
+                            else "本赛事没有批准条目"
+                        )
+                        if league in daily_leagues[provider] and any(
+                            _canonical(aliases, origin, key) for origin in aliases
+                        ):
+                            row["reason"] = "目标联赛正式别名未传播"
+                            report["skipped_conflicts"] += 1
+                            report["status"] = "partial"
+                        elif league in aliases:
+                            report["unresolved_pairs"] += 1
+                        audits[provider].append(row)
+                        continue
                     try:
                         entry, origins = _formal_entry(session, aliases, league, key, lookup=lookup)
                         if entry is None:
@@ -422,6 +446,9 @@ def reconcile(database, run_id):
                                 reason,
                                 (game.match_id for game in games),
                             )
+                            if local_only:
+                                row["reason"] = reason
+                                audits[provider].append(row)
                             blocked = True
                             continue
                         if canonical.casefold().startswith(("apif:", "fdorg:")):
@@ -608,8 +635,14 @@ def reconcile(database, run_id):
                         )
                     )
                 completed[plan.temporary.id] = plan
+                if _preview is not None:
+                    _preview.record(plan)
             for plan in completed.values():
                 report["deleted_teams"] += delete_if_unused(session, plan.temporary, plan.row)
+            if _preview is not None:
+                _preview.finish(session, audits["apif"])
+                session.rollback()
+                return report
             report["coverage_after"] = _coverage(session)
             if not merged:
                 # A rejected savepoint must not increment SQLite's change counter.

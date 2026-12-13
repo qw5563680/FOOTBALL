@@ -317,7 +317,7 @@ python -m zucai.jc_candidate_review apply --db work/review/feeds.db --plan work/
 # T59：先进入归档外的新工作目录；本地等价验收只指向副本，不发布
 python -m zucai.cloud_candidate_review --archive /path/to/archive-copy --plan /path/to/FOOTBALL/data/jc_candidate_reviews/2026-11-13-first-five.json --run-id offline-review-1
 # T68：先恢复独立副本；以下均为离线入口，不开每日采集、不上传
-python -m zucai.identity_splits --database work/copy/feeds.db --as-of 2026-12-11T21:26:00Z --out work/t186-review  # 只读，输出逐队清单、同编号证据和待批准条目
+python -m zucai.identity_splits --database work/copy/feeds.db --as-of 2026-12-11T21:26:00Z --archive ../cloud-data --out work/t186-review  # 只读，出五段清单、逐场演练及核对线索
 python -m zucai.sources.apif_scoped_reconcile --db work/copy/feeds.db --codes 307,1 --run-id t68-offline --out work/scoped-merges.json
 python -m zucai.sources.apif_premerge_check --archive work/archive --leagues 66,90 > work/apif-premerge.json  # T119：仅从存档原件列出合并前的待核线索
 python -m zucai.identity_canonical plan --archive work/archive --out work/creation-proposals.json  # proposed；逐条审查和所有者批准
@@ -731,7 +731,8 @@ Actions 摘要显示合并球队、重定向比赛、删除空临时行和冲突
 不代表当前销售状态；库内场数也不是有效训练场数。先 reconcile，再 backfill；第二次 reconcile 合并 0。
 它不接受 source/leagues/seasons，检查全库两源临时身份；没有任何正式生效同源 ID 的 proposed 不处理。
 同编号跨赛事须先用 `zucai.identity_splits` 出提案。经 Claude 核对、所有者批准和正式对照数据 PR 后，
-才由审查者在 Actions 应用。旧工具 `aliases propagate` 继续停用。日常采集的非欧战联赛如尚无本联赛正式生效条目，
+才由审查者在 Actions 应用。先批排除和名称例外，再重出清单。正式并队不借用其他赛事的批准。
+旧工具 `aliases propagate` 继续停用。日常采集的非欧战联赛如尚无本联赛正式生效条目，
 reconcile 跳过并记录“目标联赛正式别名未传播”，避免合并旧历史后反而拦住新比赛；导入器规则保持不变。
 
 Actions → **Run workflow** 选择代码分支后使用以下参数（`days` 默认 3，`slot` 默认 auto）：

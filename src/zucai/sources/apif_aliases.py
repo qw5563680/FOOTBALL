@@ -12,6 +12,10 @@ def validate_approvals(aliases, *, require_metadata=False):
         if not isinstance(records, dict):
             continue  # Existing importer reports malformed league entries.
         for entry in records.values():
+            if isinstance(entry, dict) and isinstance(entry.get("evidence"), list):
+                for proof in entry["evidence"]:
+                    if isinstance(proof, dict) and proof.get("kind") == "manual_geography":
+                        _validate_review(proof)
             if (
                 isinstance(entry, dict)
                 and entry.get("status") in {"approved", "auto_verified"}
@@ -51,6 +55,19 @@ def validate_approvals(aliases, *, require_metadata=False):
                 )
             ):
                 raise ValueError("审批 approval_pr 须为本仓库 PR 完整链接")
+
+
+def _validate_review(proof):
+    originals = proof.get("originals")
+    if (
+        not isinstance(originals, list)
+        or not originals
+        or any(
+            not isinstance(value, str) or not value.strip()
+            for value in [proof.get("reviewer"), proof.get("conclusion"), *originals]
+        )
+    ):
+        raise ValueError("人工国别核对须提供核对人、原件清单和结论")
 
 
 def valid_identity_category(category):

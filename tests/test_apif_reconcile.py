@@ -53,6 +53,14 @@ def seed(tmp_path, monkeypatch):
     return db, path
 
 
+def approve_fixture_cups(path):
+    """Cloud runs require each target competition's own active entry."""
+    aliases = json.loads(path.read_bytes())
+    for league in ("欧罗巴", "欧协联"):
+        aliases[league] = aliases["英超"].copy()
+    path.write_text(json.dumps(aliases))
+
+
 def frozen(db):
     with sqlite3.connect(db) as con:
         tables = [
@@ -74,7 +82,7 @@ def test_reconcile_across_leagues_keeps_match_evidence_and_is_idempotent(seed):
     db, aliases = seed
     before, formal = frozen(db), aliases.read_bytes()
     with responses.RequestsMock() as http:
-        report = reconcile(db, "first")
+        report = reconcile(db, "first", allow_legacy_reuse=True)
         assert not http.calls
     assert report["merged_teams"] == report["deleted_teams"] == 2
     assert report["rekeyed_matches"] == 3 and report["skipped_conflicts"] == 0
@@ -96,7 +104,7 @@ def test_reconcile_across_leagues_keeps_match_evidence_and_is_idempotent(seed):
     audit = db.parent / "state/audit/apif_identity_merges.csv"
     raw = audit.read_bytes()
     assert len(list(csv.DictReader(audit.open()))) == 5
-    again = reconcile(db, "second")
+    again = reconcile(db, "second", allow_legacy_reuse=True)
     assert again["merged_teams"] == again["rekeyed_matches"] == again["deleted_teams"] == 0
     assert audit.read_bytes() == raw and frozen(db) == before
 
@@ -115,7 +123,7 @@ def test_reconcile_skips_league_missing_from_formal_table(seed):
             "kickoff_utc,status) "
             "VALUES('apif:90005','apif','日乙',10,2,'2024-08-24T18:00:00Z','scheduled')"
         )
-    report = reconcile(db, "unlisted")
+    report = reconcile(db, "unlisted", allow_legacy_reuse=True)
     assert report["skipped_unlisted_leagues"] == 1
     assert report["skipped_conflicts"] == 0
     assert report["status"] == "complete"
@@ -139,7 +147,7 @@ def test_reconcile_existing_formal_keys_unchanged(seed):
     db, aliases = seed
     before, formal = frozen(db), aliases.read_bytes()
     with responses.RequestsMock() as http:
-        report = reconcile(db, "formal-keys")
+        report = reconcile(db, "formal-keys", allow_legacy_reuse=True)
         assert not http.calls
     assert report["merged_teams"] == report["deleted_teams"] == 2
     assert report["rekeyed_matches"] == 3
@@ -176,7 +184,7 @@ def test_preflight_conflicts_are_skipped_per_league_and_audited(seed, problem):
                 "kickoff_utc,status) "
                 "VALUES('jc:conflict','jc','欧罗巴',1,2,'2024-08-20T21:00:00Z','scheduled')"
             )
-    report = reconcile(db, problem)
+    report = reconcile(db, problem, allow_legacy_reuse=True)
     assert report["skipped_conflicts"] > 0
     with sqlite3.connect(db) as con:
         assert con.execute(
@@ -188,7 +196,7 @@ def test_preflight_conflicts_are_skipped_per_league_and_audited(seed, problem):
         row["team_id"] == "9101" and row["reason"] != "merged"
         for row in csv.DictReader(audit.open())
     )
-    reconcile(db, "repeat")
+    reconcile(db, "repeat", allow_legacy_reuse=True)
     assert audit.read_bytes() == raw
 
 
@@ -203,7 +211,7 @@ def test_failure_to_write_audit_rolls_back_database(seed, monkeypatch):
 
     monkeypatch.setattr("zucai.sources.apif_reconcile.write_audit", fail)
     with pytest.raises(OSError):
-        reconcile(db, "failed")
+        reconcile(db, "failed", allow_legacy_reuse=True)
     assert db.read_bytes() == before
 
 
@@ -236,7 +244,7 @@ def test_failed_commit_restores_audit_with_database(seed, monkeypatch, existing_
         reader.execute("BEGIN")
         reader.execute("SELECT * FROM teams").fetchall()
         with pytest.raises(OperationalError, match="database is locked"):
-            reconcile(db, "commit-failed")
+            reconcile(db, "commit-failed", allow_legacy_reuse=True)
         reader.rollback()
     assert db.read_bytes() == before
     assert (audit.read_bytes() if audit.exists() else None) == previous
@@ -248,7 +256,7 @@ def test_resolved_conflict_updates_same_audit_key_instead_of_duplicating(seed):
     db, _ = seed
     with sqlite3.connect(db) as con:
         con.execute("UPDATE teams SET aliases='[\"apif:欧罗巴:team:9999\"]' WHERE id=1")
-    reconcile(db, "blocked")
+    reconcile(db, "blocked", allow_legacy_reuse=True)
     audit = db.parent / "state/audit/apif_identity_merges.csv"
     count = len(list(csv.DictReader(audit.open())))
     with sqlite3.connect(db) as con:
@@ -257,7 +265,7 @@ def test_resolved_conflict_updates_same_audit_key_instead_of_duplicating(seed):
             "UPDATE teams SET aliases=? WHERE id=1",
             (json.dumps([a for a in aliases if a != "apif:欧罗巴:team:9999"]),),
         )
-    report = reconcile(db, "resolved")
+    report = reconcile(db, "resolved", allow_legacy_reuse=True)
     assert report["merged_teams"] == 1 and report["deleted_teams"] == 1
     rows = list(csv.DictReader(audit.open()))
     assert len(rows) == count and all(r["reason"] == "merged" for r in rows)
@@ -273,7 +281,8 @@ def test_cloud_reconcile_preserves_archive_watermark_counts_and_frozen_files(
     from zucai.cloud_feeds import archive_info, export_feeds, main, restore_feeds
     from zucai.forecast_archive import publish_forecasts, verify_forecasts
 
-    db, _ = seed
+    db, aliases = seed
+    approve_fixture_cups(aliases)
     archive = tmp_path / "archive"
     original = export_feeds(db, archive, date(2026, 11, 3), "seed")
     baseline = tmp_path / "baseline/data/zucai.db"

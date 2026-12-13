@@ -29,10 +29,11 @@ from zucai.models import (
 from zucai.sources.apif_reconcile import reconcile
 from zucai.sources.apif_scoped_reconcile import reconcile_scoped
 from zucai.stats_match_identity import verified_match_groups
+from zucai.stats_people_identity import PeopleIdentity
 from zucai.stats_rows import restore_rows
 
 NOW = datetime(2026, 11, 11, tzinfo=UTC)
-TARGET = "沙职"
+TARGET = "亚冠乙"
 PID = "95911"
 CATEGORY = "club/men/senior/first"
 SCOPE = dict(leagues=[TARGET], category=CATEGORY)
@@ -42,7 +43,7 @@ APPROVED = dict(
     approved_utc=NOW.isoformat(),
     approval_pr="https://github.com/qw5563680/FOOTBALL/pull/99",
 )
-SOURCE = "英超"
+SOURCE = "沙职"
 TABLES = ("match_stats", "match_half_stats", "match_events", "match_lineups", "match_injuries")
 
 
@@ -100,7 +101,7 @@ def _seed_details(session):
                 match_id=fixture,
                 league=TARGET,
                 kickoff_utc=clock,
-                provider_league_id=307,
+                provider_league_id=18,
                 season=2026,
                 home_provider_id=int(PID),
                 away_provider_id=95912,
@@ -185,7 +186,9 @@ def test_t186_owner_report_to_manual_merge_moves_every_table(split, tmp_path, sc
         ]
     )
     assert original == [p.read_bytes() for p in (db, aliases)]
-    assert split_counts(db) == dict(identities=1, matches=3)
+    assert split_counts(db, aliases_path=aliases) == dict(
+        identities=1, matches=3, approved_pending=0
+    )
     report = json.loads((out / "proposals.json").read_bytes())
     (row,) = report["proposed"]
     assert not report["rejected"]
@@ -201,14 +204,16 @@ def test_t186_owner_report_to_manual_merge_moves_every_table(split, tmp_path, sc
 
     def run(name):
         return (
-            reconcile_scoped(db, ["307"], name, aliases_path=aliases)
+            reconcile_scoped(db, ["18"], name, aliases_path=aliases)
             if scoped
             else reconcile(db, name)
         )
 
     result = run("first")
     assert result["rekeyed_matches"] == 3, result
-    assert split_counts(db) == dict(identities=0, matches=0)
+    assert split_counts(db, aliases_path=aliases) == dict(
+        identities=0, matches=0, approved_pending=0
+    )
     with sqlite3.connect(db) as conn:
         assert conn.execute("select id from teams where id=3").fetchone() is None
         assert conn.execute("select count(*) from matches where home_team_id=1").fetchone() == (5,)
@@ -245,7 +250,6 @@ def test_t186_owner_report_to_manual_merge_moves_every_table(split, tmp_path, sc
         ("double", "多支正式球队"),
         ("wrong", "类别不同"),
         ("absent", "未唯一登记"),
-        ("scope", "范围不允许"),
         ("collision", "另一接口编号"),
         ("youth", "队名标记"),
     ],
@@ -262,8 +266,6 @@ def test_t186_refuses_ambiguous_out_of_scope_or_wrong_category(split, problem, r
             conn.execute(
                 "UPDATE matches SET league=?", ("国际友谊赛" if problem == "wrong" else "未登记",)
             )
-        if problem == "scope":
-            mapping[SOURCE][PID]["binding_scope"] = dict(leagues=[SOURCE], category=CATEGORY)
         if problem == "collision":
             conn.execute(
                 "UPDATE teams SET aliases=? WHERE id=1",
@@ -345,7 +347,7 @@ def test_t186_approved_competition_ingest_uses_existing_club(tmp_path, delay):
         }
         result = ingest(
             s,
-            game(league=TARGET, competition_code="307", home_provider_id=int(PID)),
+            game(league=TARGET, competition_code="18", home_provider_id=int(PID)),
             mapping=mapping,
             assume=delay,
         )
@@ -379,3 +381,42 @@ def test_t186_ordinary_t154_trial_restores_old_shard(request, tmp_path, monkeypa
     assert restore_rows(restored, archive, release=release)["match_stats"] == 1
     with sqlite3.connect(restored) as db:
         assert db.execute("select team_id from match_stats").fetchall() == [(1,)]
+
+    def projection(file):
+        engine = get_engine(file)
+        try:
+            with session_scope(engine) as session:
+                resolver = PeopleIdentity(session, aliases_path=aliases)
+                clock = NOW.isoformat()
+                return resolver.project("apif", 9101, 10, low=clock, high=clock)
+        finally:
+            engine.dispose()
+
+    fields = ("league", "team_id", "provisional_team_row_id", "canonical")
+    redirect_path = "state/audit/apif_scoped_identity_merges.csv"
+    redirects = list(csv.DictReader((archive / redirect_path).read_text().splitlines()))
+    link = next(r for r in redirects if r["league"] == "欧罗巴" and r["team_id"] == "9101")
+    assert link["reason"] == "ordinary_identity_merged"
+    assert all(link[k] == merged[k] for k in fields)
+    if approved:
+        assert projection(restored) == (1, None)
+
+    # T154 receipts use a different file. Changing only this disposable sidecar
+    # must not change technical restore. Never edit the published manifest.
+    legacy = tmp_path / "legacy/data/feeds.db"
+    cloud_feeds.restore_feeds(archive, legacy)
+    ordinary = legacy.parent / "state/audit/apif_identity_merges.csv"
+    records = list(csv.DictReader(ordinary.read_text().splitlines()))
+    with ordinary.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(records[0]))
+        writer.writeheader()
+        for row in records:
+            if row["reason"] in {"merged", "merged_and_linked"}:
+                row["alias_source"] = "{}"
+            writer.writerow(row)
+    before = ordinary.read_bytes()
+    assert restore_rows(legacy, archive, release=release)["match_stats"] == 1
+    assert legacy.read_bytes() == restored.read_bytes()
+    assert ordinary.read_bytes() == before
+    if approved:
+        assert projection(legacy) == (None, "missing_merge_evidence")

@@ -145,7 +145,7 @@ def move_technical(session, temporary, target, games, row):
     session.flush()
 
 
-def confirm_peers(session, games, *, required, scoped):
+def confirm_peers(session, games, *, required, scoped, checking=None):
     """T181 checks for a retained provider row and a unique exact peer group."""
 
     session.info.pop("t181_provider_binding_owners", None)
@@ -160,6 +160,8 @@ def confirm_peers(session, games, *, required, scoped):
     )
     groups = verified_match_groups(session)
     for game in games:
+        if checking is not None:
+            checking[:] = [game.match_id]
         peers = windows.nearby(game.home_team_id, game.away_team_id, instant(game.kickoff_utc))
         if not any(
             other.match_id != game.match_id and other.league == game.league
@@ -241,7 +243,8 @@ def _joint_plans(plans):
 
     games = {}
     for i, move in enumerate(plans):
-        for mid in move.conflicts:
+        for game in move.games:
+            mid = game.match_id
             other = games.setdefault(mid, i)
             parents[root(i)] = root(other)
     grouped = {}
@@ -251,7 +254,9 @@ def _joint_plans(plans):
 
 
 def apply_moves(session, plans):
-    for group in _joint_plans(plans):
+    ordered = sorted(plans, key=lambda move: (move.temporary.id, move.row["league"]))
+    for group in _joint_plans(ordered):
+        checking = []
         try:
             with session.begin_nested():
                 for plan in group:
@@ -267,12 +272,15 @@ def apply_moves(session, plans):
                             [m for m in plan.games if m.match_id in ids],
                             required=bool(plan.conflicts),
                             scoped=plan.scoped,
+                            checking=checking,
                         )
                         if pairs:
                             note(plan.row, verified_groups=pairs)
         except (IntegrityError, ValueError) as exc:
             for plan in group:
                 evidence = json.loads(plan.row["alias_source"])
+                if checking:
+                    evidence["blocked_match_ids"] = checking
                 for key in ("technical_rows", "verified_groups"):
                     evidence.pop(key, None)
                 plan.row.update(

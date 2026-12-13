@@ -1171,7 +1171,7 @@ def collect_batch(
                 if not report.get("reason_codes"):
                     add_issue(report, "all", "all", "COLLECTION_FAILED")
             summary = coverage(cursor, now)
-            from zucai.identity_splits import split_counts
+            from zucai.identity_inventory import split_counts
 
             summary["split_identities"] = split_counts(staged)
             prior_coverage = state / "stats_coverage.json"

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 import responses
 
+from test_apif_reconcile import approve_fixture_cups
 from test_apif_reconcile import seed as ordinary_seed  # noqa: F401
 from test_stats_rows import FIXTURE as STATS_FIXTURE
 from test_stats_rows import LocalRelease, publish
@@ -133,6 +134,8 @@ def _seed_technical_row(database, mode, *, affected):
 def _archive(request, mode, tmp_path, monkeypatch, *, affected):
     fixture_name = MODES[mode][0]
     fixture = request.getfixturevalue(fixture_name)
+    if mode == "reconcile":
+        approve_fixture_cups(fixture[1])
     database = fixture[1] if mode == "canonical-apply" else fixture[0]
     count = _seed_technical_row(database, mode, affected=affected)
     release = LocalRelease(tmp_path / "release")
