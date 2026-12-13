@@ -1,13 +1,12 @@
 """Read-only inventory of source records, separate from prediction inputs."""
 
-import json
-import re
 import sqlite3
 import unicodedata
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from itertools import combinations, pairwise
 
+from zucai import identity_inventory
 from zucai.predict.base import utc
 from zucai.stats_link_gaps import LINK_AUDIT, latest_fixture_audit
 
@@ -74,16 +73,8 @@ def duplicate_games(history):
 
 
 def _identity(db, cutoff, technical, any_detail):
-    temporary = {}
-    formal = set()
-    for team, name, aliases in db.execute("SELECT id,name,aliases FROM teams"):
-        if match := re.fullmatch(r"apif:team:([1-9]\d*)", name):
-            temporary[team] = match[1]
-        elif not name.startswith(("apif:", "fdorg:", "fd:", "jc:")):
-            for alias in json.loads(aliases or "[]"):
-                if match := re.fullmatch(r"apif:.+:team:([1-9]\d*)", alias):
-                    formal.add(match[1])
-    split = {team for team, code in temporary.items() if code in formal}
+    state = identity_inventory.inventory(db)
+    split = state.split
     by_year = defaultdict(Counter)
     by_league = defaultdict(Counter)
     for match, home, away, league, kickoff in db.execute("""
@@ -96,7 +87,8 @@ def _identity(db, cutoff, technical, any_detail):
                 counts["technical"] += int(match in technical)
                 counts["any_detail"] += int(match in any_detail)
     return dict(
-        temporary=len(temporary),
+        temporary=len(state.temporary),
+        approved_pending=len(state.approved_pending),
         split=len(split),
         matches=sum(c["matches"] for c in by_year.values()),
         technical=sum(c["technical"] for c in by_year.values()),

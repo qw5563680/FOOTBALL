@@ -21,6 +21,7 @@ from test_t186_identity_splits import (
 from zucai import identity_rehearsal
 from zucai.identity_inventory import split_counts
 from zucai.identity_splits import main, propose
+from zucai.predict.goal_pricing.health_archive import _identity
 from zucai.sources import apif_identity_guard, apif_reconcile
 from zucai.sources.apif_aliases import validate_approvals
 from zucai.sources.apif_reconcile import reconcile
@@ -44,7 +45,7 @@ def _league(db, target):
         conn.execute("UPDATE teams SET aliases=? WHERE id=2", (label,))
 
 
-def test_alias_only_local_scope_and_no_automatic_reuse(request):
+def test_alias_only_local_scope_and_no_automatic_reuse(request, monkeypatch):
     db, path = request.getfixturevalue("split")
     _league(db, "荷兰杯")
     with sqlite3.connect(db) as conn:
@@ -55,6 +56,11 @@ def test_alias_only_local_scope_and_no_automatic_reuse(request):
     _save(path, aliases)
     original = path.read_bytes(), db.read_bytes()
     report = propose(db, NOW, aliases_path=path)
+    monkeypatch.setattr("zucai.identity_inventory.ALIASES", path)
+    with sqlite3.connect(db) as conn:
+        health = _identity(conn, NOW, set(), set())
+    assert health["split"] == report["split"]
+    assert health["approved_pending"] == report["approved_pending"]
     assert report["split"] == 1 and report["approved_pending"] == 0
     assert split_counts(db, aliases_path=path)["identities"] == 1
     (row,) = report["proposed"]
@@ -70,8 +76,16 @@ def test_alias_only_local_scope_and_no_automatic_reuse(request):
     _save(path, aliases)
     assert split_counts(db, aliases_path=path)["approved_pending"] == 1
     now = propose(db, NOW, aliases_path=path)
+    with sqlite3.connect(db) as conn:
+        health = _identity(conn, NOW, set(), set())
+    assert health["approved_pending"] == now["approved_pending"] == 1
     assert not now["proposed"] and now["previous"][0]["count"] == 3
     assert reconcile(db, "approved")["rekeyed_matches"] == 3
+    with sqlite3.connect(db) as conn:
+        health = _identity(conn, NOW, set(), set())
+    final = propose(db, NOW, aliases_path=path)
+    assert health["split"] == final["split"] == 0
+    assert health["approved_pending"] == final["approved_pending"] == 0
     assert split_counts(db, aliases_path=path)["approved_pending"] == 0
 
 

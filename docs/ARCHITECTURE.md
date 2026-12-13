@@ -592,7 +592,8 @@ T160 允许在同一批准条目内加可选的 `other_jc_names` 字符串数组
 外置技术分片在试恢复和正式恢复时依据归档内的并队审计及当前生效对照改挂，仍用原行验证旧快照。
 
 `state/stats_coverage.json` 中的 `split_identities` 统计同编号另有正式身份的临时行数和名下去重场数。
-`identity_inventory.inventory` 同时查球队行上的正式绑定和生效对照所指的既有正式行，不计没有比赛的临时行。
+T185 体检第 5 项、提案清单和补采进度共用 `identity_inventory.inventory`。它同时查球队行上的正式绑定和生效对照所指的既有正式行，不计没有比赛的临时行。
+体检里的赛果场数只计截点前已完赛且有赛果的比赛，同场两边都重号只计一次。补采进度仍报这些身份名下的全部去重场数。
 `approved_pending` 只数本赛事有生效条目、扣除批准排除后还有未并比赛的接口编号，应用后应为零。
 普通审计 `state/audit/apif_identity_merges.csv` 的 merged 和 merged_and_linked 供人员表 T155 投影；
 只认带 same_provider_id 和 source_entries 的完整证据。旧行不迁移、不补写，也不能据此猜测人员的归属。

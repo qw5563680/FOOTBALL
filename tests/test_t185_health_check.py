@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,9 @@ from test_t147_goal_pricing_daily import daily_database as daily_database
 from test_t147_goal_pricing_daily import technical_case as technical_case
 from test_t164_players import _lineup, _past_players
 from test_train_output_t16 import training_db as training_db
+from zucai import identity_splits
 from zucai.db import get_engine
+from zucai.identity_inventory import split_counts
 from zucai.injuries_storage import AUDIT_NAME
 from zucai.models import Match, MatchLineup, MatchStat, Result, Team
 from zucai.predict.base import utc
@@ -190,7 +193,9 @@ def test_archive_counts_and_stable_output(injury_database, tmp_path, capsys):
     assert archived["coaches"]["same_name_transitions"] == 1
     assert archived["links"]["unresolved"]["by_reason"] == {"身份临时": 1}
     assert archived["links"]["since_registered"]["temporary_by_league"] == {"英超": 1}
-    assert archived["teams"]["split"] == 1
+    counts = split_counts(db)
+    assert archived["teams"]["split"] == counts["identities"] == 1
+    assert archived["teams"]["approved_pending"] == counts["approved_pending"]
     assert archived["teams"]["matches"] == 2
     assert archived["teams"]["technical"] == 1
     assert archived["teams"]["any_detail"] == 2
@@ -239,6 +244,67 @@ def test_archive_counts_and_stable_output(injury_database, tmp_path, capsys):
     second["training_matches"] += 1
     diff = changes(doc, second)
     assert len(diff.splitlines()) == 3 and "训练场数 | 6 | 7" in diff
+
+
+def test_health_and_proposal_commands_count_alias_only_owner_once(
+    daily_database, tmp_path, monkeypatch, capsys
+):
+    engine = get_engine(daily_database)
+    with Session(engine) as session, session.begin():
+        session.add_all(
+            [
+                Team(id=11, name="apif:team:95911"),
+                Team(id=12, name="apif:team:95912"),
+                Team(id=13, name="正式甲", aliases=["apif:荷甲:team:95911"]),
+                Team(id=14, name="正式乙"),
+                Team(id=15, name="apif:team:95913"),  # No stored fixture.
+                Team(id=16, name="正式丙"),
+            ]
+        )
+        session.flush()
+        _fixture(session, "apif:859011", kickoff=utc("2024-08-01T12:00Z"), league="荷兰杯")
+    engine.dispose()
+    aliases = tmp_path / "aliases.json"
+    monkeypatch.setattr("zucai.identity_inventory.ALIASES", aliases)
+    entries = {"95911": dict(canonical="正式甲", status="auto_verified")}
+    aliases.write_text(json.dumps({"荷甲": entries}))
+    before = _run(daily_database, tmp_path / "direct")
+    assert before["archive"]["teams"]["split"] == 1
+    entries["95912"] = dict(canonical="正式乙", status="auto_verified")
+    entries["95913"] = dict(canonical="正式丙", status="auto_verified")
+    aliases.write_text(json.dumps({"荷甲": entries}))
+    after = _run(daily_database, tmp_path / "mapped")
+    identity_splits.main(
+        [
+            "--database",
+            str(daily_database),
+            "--as-of",
+            BATCH["as_of_utc"],
+            "--aliases",
+            str(aliases),
+            "--out",
+            str(tmp_path / "plan"),
+        ]
+    )
+    plan = json.loads((tmp_path / "plan/proposals.json").read_bytes())
+    progress = split_counts(daily_database, aliases_path=aliases)
+    teams = after["archive"]["teams"]
+    assert teams["split"] == plan["split"] == progress["identities"] == 2
+    assert teams["approved_pending"] == plan["approved_pending"] == 0
+    assert progress["approved_pending"] == 0
+    assert teams["matches"] == plan["totals"]["all"]["matches"] == progress["matches"] == 1
+    assert plan["totals"]["all"]["row_sum"] == 2
+    report = (tmp_path / "mapped/health.md").read_text(encoding="utf-8")
+    assert "重号 2 个" in report and "本赛事有批准仍有未排除存量的编号 0 个" in report
+    assert before["database_sha256"] == after["database_sha256"]
+    assert len(changes(before, after).splitlines()) == 3
+    with capsys.disabled():
+        log = logging.Logger("t186.health")
+        log.addHandler(logging.StreamHandler())
+        log.info(
+            "T186 db_sha256=%s split=1->2 unique_matches=1 row_sum=2 approved_pending=0",
+            after["database_sha256"],
+        )
 
 
 def test_compare_chinese_labels_for_counts_reasons_and_features(tmp_path, capsys):
