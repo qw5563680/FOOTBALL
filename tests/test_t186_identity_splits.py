@@ -12,7 +12,8 @@ from sqlalchemy import select
 from test_apif_ingest import game, ingest
 from test_apif_reconcile import seed as ordinary_seed  # noqa: F401
 from test_t154_trial_restore import _archive, _run_cli
-from zucai import cloud_feeds, identity_trial
+from test_t155_people_identity import _people, _start_ordinary
+from zucai import cloud_feeds, identity_people_check, identity_trial
 from zucai.db import get_engine, init_db, session_scope
 from zucai.identity_splits import main, propose, split_counts
 from zucai.injuries_storage import injury_content_sha256
@@ -234,7 +235,8 @@ def test_t186_owner_report_to_manual_merge_moves_every_table(split, tmp_path, sc
         assert len({groups.get(key, frozenset({key})) for key in ids}) == 4
     engine.dispose()
     path = "apif_scoped_identity_merges.csv" if scoped else "apif_identity_merges.csv"
-    (audit,) = list(csv.DictReader((db.parent / "state/audit" / path).read_text().splitlines()))
+    rows = list(csv.DictReader((db.parent / "state/audit" / path).read_text().splitlines()))
+    (audit,) = [r for r in rows if r["run_id"] == "first"]
     evidence = json.loads(audit["alias_source"])
     assert evidence["technical_rows"] == dict.fromkeys([*TABLES, "apif_fixture_index"], 1)
     assert evidence["verified_groups"] == [["apif:101", "fd:1"]]
@@ -420,3 +422,36 @@ def test_t186_ordinary_t154_trial_restores_old_shard(request, tmp_path, monkeypa
     assert ordinary.read_bytes() == before
     if approved:
         assert projection(legacy) == (None, "missing_merge_evidence")
+
+
+def test_t186_personnel_evidence_counts_records_and_both_transfer_sides(request, tmp_path):
+    case = _start_ordinary(request.getfixturevalue("ordinary_seed"))
+    db, aliases, run, pid, old, new, second, other, target, league = case
+    _people(db, provider=pid, old=old, second=second, second_local=other, league=league)
+    before = tmp_path / "before/feeds.db"
+    before.parent.mkdir()
+    before.write_bytes(db.read_bytes())
+    plan = dict(
+        trial=dict(
+            applied=[
+                dict(provisional_team_row_id=old, canonical_team_row_id=new),
+                dict(provisional_team_row_id=other, canonical_team_row_id=target),
+            ],
+            differences=[],
+            approved_pending_after=0,
+        )
+    )
+    run(db, "personnel")
+    kwargs = dict(before_aliases=aliases, after_aliases=aliases)
+    report = identity_people_check.compare(before, db, plan, **kwargs)
+    assert set(report["before"]) == {"player_transfers", "coach_tenures", "team_squad_snapshots"}
+    for table, row in report["after"].items():
+        prior = report["before"][table]
+        assert prior["missing_merge_evidence"] == row["missing_merge_evidence"] == 0
+        assert prior["projected"] == 0
+        assert row["records"] == row["affected"] == row["projected"] == 1
+        assert not row["unresolved_sides"]
+    with sqlite3.connect(db) as conn:
+        conn.execute("DELETE FROM player_transfers")
+    with pytest.raises(ValueError, match="人员原始记录不同"):
+        identity_people_check.compare(before, db, plan, **kwargs)

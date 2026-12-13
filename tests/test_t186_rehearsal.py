@@ -13,6 +13,7 @@ from test_t186_identity_splits import (
     PID,
     SCOPE,
     SOURCE,
+    TABLES,
     TARGET,
     _approve,
     split,  # noqa: F401
@@ -43,8 +44,8 @@ def _league(db, target):
         conn.execute("UPDATE teams SET aliases=? WHERE id=2", (label,))
 
 
-def test_alias_only_local_scope_and_no_automatic_reuse(split):
-    db, path = split
+def test_alias_only_local_scope_and_no_automatic_reuse(request):
+    db, path = request.getfixturevalue("split")
     _league(db, "荷兰杯")
     with sqlite3.connect(db) as conn:
         conn.execute("UPDATE teams SET aliases='[]' WHERE id=1")
@@ -74,8 +75,8 @@ def test_alias_only_local_scope_and_no_automatic_reuse(split):
     assert split_counts(db, aliases_path=path)["approved_pending"] == 0
 
 
-def test_no_borrowing_an_unscoped_alias_from_another_league(split):
-    db, path = split
+def test_no_borrowing_an_unscoped_alias_from_another_league(request):
+    db, path = request.getfixturevalue("split")
     aliases = json.loads(path.read_bytes())
     aliases[TARGET] = {"7": dict(canonical="丙队", **APPROVED)}
     _save(path, aliases)
@@ -95,8 +96,8 @@ def test_no_borrowing_an_unscoped_alias_from_another_league(split):
         ("亚冠精英", "中超", "manual", "洲际来源"),
     ],
 )
-def test_geography(split, origin, target, section, reason):
-    db, path = split
+def test_geography(request, origin, target, section, reason):
+    db, path = request.getfixturevalue("split")
     _league(db, target)
     _save(path, {origin: {PID: dict(canonical="甲队", **APPROVED)}})
     report = propose(db, NOW, aliases_path=path)
@@ -115,8 +116,8 @@ def test_manual_evidence_format():
 
 
 @pytest.mark.parametrize("whole", [True, False])
-def test_rehearsal_and_application_share_exclusions(split, tmp_path, monkeypatch, whole):
-    db, path = split
+def test_rehearsal_and_application_share_exclusions(request, tmp_path, monkeypatch, whole):
+    db, path = request.getfixturevalue("split")
     item = dict(
         APPROVED,
         league=TARGET,
@@ -148,8 +149,8 @@ def test_rehearsal_and_application_share_exclusions(split, tmp_path, monkeypatch
         ]
 
 
-def test_no_file_if_trial_and_owner_rows_differ(split, tmp_path, monkeypatch):
-    db, path = split
+def test_no_file_if_trial_and_owner_rows_differ(request, tmp_path, monkeypatch):
+    db, path = request.getfixturevalue("split")
     out = tmp_path / "trial"
     monkeypatch.setattr(identity_rehearsal._Trial, "record", lambda self, plan: None)
     with pytest.raises(SystemExit) as exc:
@@ -161,8 +162,8 @@ def test_no_file_if_trial_and_owner_rows_differ(split, tmp_path, monkeypatch):
     assert r["trial"]["differences"][0]["provider_team_id"] == PID
 
 
-def test_cannot_resolve_one_of_three_matches(split):
-    db, path = split
+def test_cannot_resolve_one_of_three_matches(request):
+    db, path = request.getfixturevalue("split")
     with sqlite3.connect(db) as conn:
         conn.execute(
             "UPDATE matches SET kickoff_utc=(SELECT kickoff_utc FROM matches "
@@ -178,8 +179,8 @@ def test_cannot_resolve_one_of_three_matches(split):
     assert split_counts(db, aliases_path=path)["approved_pending"] == 1
 
 
-def test_two_temporary_opponents_and_a_verified_third_source(split):
-    db, path = split
+def test_two_temporary_opponents_and_a_verified_third_source(request):
+    db, path = request.getfixturevalue("split")
     aliases = json.loads(path.read_bytes())
     with sqlite3.connect(db) as conn:
         conn.execute("UPDATE teams SET aliases='[]' WHERE id=2")
@@ -209,8 +210,8 @@ def test_two_temporary_opponents_and_a_verified_third_source(split):
         assert pointer.fetchone() == ("fd:1",)
 
 
-def test_ambiguous_provider_ids_are_both_manual(split):
-    db, path = split
+def test_ambiguous_provider_ids_are_both_manual(request):
+    db, path = request.getfixturevalue("split")
     aliases = json.loads(path.read_bytes())
     aliases[SOURCE]["95913"] = dict(canonical="甲队", **APPROVED)
     _save(path, aliases)
@@ -223,8 +224,8 @@ def test_ambiguous_provider_ids_are_both_manual(split):
     assert not reconcile(db, "unchanged")["merged_teams"]
 
 
-def test_three_competitions_are_order_independent(split, monkeypatch, tmp_path):
-    db, path = split
+def test_three_competitions_are_order_independent(request, monkeypatch, tmp_path):
+    db, path = request.getfixturevalue("split")
     aliases = json.loads(path.read_bytes())
     for league in ("亚冠乙", "荷兰杯", "葡萄牙杯"):
         entry = dict(canonical="甲队", binding_scope=dict(SCOPE, leagues=[league]), **APPROVED)
@@ -260,3 +261,33 @@ def test_three_competitions_are_order_independent(split, monkeypatch, tmp_path):
 
     monkeypatch.setattr(apif_reconcile, "apply_moves", reverse)
     assert apply(alternate) == normal
+
+
+def test_name_exception_is_source_specific_and_archive_is_only_a_lead(request, tmp_path):
+    db, path = request.getfixturevalue("split")
+    _league(db, "荷兰杯")
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE teams SET name='apif:team:195' WHERE id=3")
+        conn.execute("UPDATE teams SET aliases='[]' WHERE id=1")
+        conn.execute("UPDATE apif_fixture_index SET home_provider_id=195")
+        for table in TABLES:
+            conn.execute(f"UPDATE {table} SET provider_team_id=195 WHERE team_id=3")
+    # Use the checked-in exception for 89/195. It cannot cover another competition.
+    entry = {"195": dict(name="Willem II", canonical="甲队", **APPROVED)}
+    _save(path, {"英超": entry})
+    denied = propose(db, NOW, aliases_path=path)
+    assert not denied["entries"] and "队名标记" in denied["rejected"][0]["reason"]
+    assert reconcile(db, "no-target")["rekeyed_matches"] == 0
+    _save(path, {"荷乙": entry})
+    original = db.read_bytes(), path.read_bytes()
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    report = propose(db, NOW, aliases_path=path, archive=archive)
+    assert report["entries"]["荷兰杯"]["195"]["status"] == "proposed"
+    premerge = report["premerge"]
+    assert premerge["requests"] == 0 and not premerge["identity_conclusions"]
+    assert premerge["coverage"]["missing_selected_leagues"] == [
+        report["proposed"][0]["competition_id"]
+    ]
+    assert not premerge["coverage"]["selected_leagues_without_alias_key"]
+    assert original == (db.read_bytes(), path.read_bytes())
