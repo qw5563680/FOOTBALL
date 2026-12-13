@@ -378,8 +378,7 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                         if league in daily_leagues[provider] and any(
                             _canonical(aliases, origin, key) for origin in aliases
                         ):
-                            if candidate.get("status") != "proposed":
-                                row["reason"] = "目标联赛正式别名未传播"
+                            row["reason"] = "目标联赛正式别名未传播"
                             report["skipped_conflicts"] += 1
                             report["status"] = "partial"
                         elif league in aliases:
