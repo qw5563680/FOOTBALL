@@ -512,7 +512,8 @@ def build(batch, identities, injuries, catalog, frozen_utc, *, experimental=None
     for row in sorted(source_rows, key=lambda r: r["match_id"]):
         mid = row["match_id"]
         if not paper_fixture_allowed(row):
-            diagnostics.append(dict(match_id=mid, reasons=["jc_backup_without_official_sale"]))
+            reason = "not_selling" if "jc_sale_status" in row else "jc_backup_without_official_sale"
+            diagnostics.append(dict(match_id=mid, reasons=[reason]))
             continue
         if row.get("source") != "jc" or not row.get("kickoff_utc"):
             diagnostics.append(dict(match_id=mid, reasons=["not_jc_or_missing_kickoff"]))

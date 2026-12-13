@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import re
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
 from itertools import groupby
@@ -18,7 +19,12 @@ from sqlalchemy.orm import Session
 from zucai.db import get_engine, init_db, upsert_match
 from zucai.models import Match, Odds
 from zucai.sources.base import RateLimiter, RawStore, Source, _atomic_write, make_session
-from zucai.sources.sporttery_aliases import candidate_transaction, load_aliases, resolve_teams
+from zucai.sources.sporttery_aliases import (
+    candidate_transaction,
+    load_aliases,
+    lookup_teams,
+    resolve_teams,
+)
 
 LOGGER = logging.getLogger(__name__)
 BEIJING = timezone(timedelta(hours=8))
@@ -381,6 +387,34 @@ def append_market(
     return session.execute(insert(Odds.__table__).values(rows)).rowcount
 
 
+def paused_listing(row):
+    return row.get("matchStatus") == "Selling" and row.get("sellStatus") == "2"
+
+
+def _paused_fixtures(rows, skipped):
+    fixtures = []
+    for row in rows:
+        try:
+            required = ("match_id", "jc_num", "league", "home", "away")
+            if not all(row[key].strip() for key in required):
+                raise ValueError("竞彩名单字段不完整")
+            fixtures.append(
+                JcMatch(
+                    row["match_id"],
+                    date.fromisoformat(row["business_date"]),
+                    row["jc_num"],
+                    row["league"],
+                    row["home"],
+                    row["away"],
+                    datetime.fromisoformat(row["kickoff_utc"]),
+                    [],
+                )
+            )
+        except (KeyError, ValueError, TypeError):
+            skipped["invalid_fixture"] += 1
+    return fixtures
+
+
 def save_schedule(
     session: Session,
     fixtures: list[JcMatch],
@@ -391,11 +425,15 @@ def save_schedule(
     other_name_uses=None,
     backup_fixtures=None,
     backup_reconciled=None,
+    paused_skips=None,
 ) -> tuple[int, int]:
     aliases = load_aliases() if aliases is None else aliases
+    paused = paused_skips is not None
     matches = quotes = 0
     for item in fixtures:
         if item.kickoff_utc <= captured:
+            if paused:
+                paused_skips["already_started"] += 1
             continue
         current = session.get(Match, item.match_id)
         rescheduled = bool(
@@ -406,19 +444,40 @@ def save_schedule(
             and item.kickoff_utc > datetime.fromisoformat(current.kickoff_utc)
         )
         if current and current.status != "scheduled" and not rescheduled:
+            if paused:
+                paused_skips["not_scheduled"] += 1
             continue
         newest = session.scalar(
             select(func.max(Odds.snapshot_utc)).where(Odds.match_id == item.match_id)
         )
+        if paused and newest and datetime.fromisoformat(newest) > captured:
+            paused_skips["newer_snapshot"] += 1
+            continue
         if newest is None or datetime.fromisoformat(newest) <= captured:
-            home, away = resolve_teams(
-                session,
-                item,
-                captured,
-                aliases=aliases,
-                candidates=alias_candidates,
-                other_name_uses=other_name_uses,
-            )
+            if paused:
+                try:
+                    home, away = lookup_teams(
+                        session, item.league, item.home, item.away, aliases=aliases
+                    )
+                except Exception as exc:
+                    LOGGER.warning("%s 暂停行队名核对失败：%s", item.match_id, exc)
+                    paused_skips["identity_error"] += 1
+                    continue
+                if home is None or away is None:
+                    paused_skips["unknown_team"] += 1
+                    continue
+                if home.id == away.id:
+                    paused_skips["same_team"] += 1
+                    continue
+            else:
+                home, away = resolve_teams(
+                    session,
+                    item,
+                    captured,
+                    aliases=aliases,
+                    candidates=alias_candidates,
+                    other_name_uses=other_name_uses,
+                )
             proof = (backup_fixtures or {}).get(item.match_id)
             replace_backup = False
             if proof is not None:
@@ -430,6 +489,9 @@ def save_schedule(
                 and (home.id, away.id) != (current.home_team_id, current.away_team_id)
                 and not replace_backup
             ):
+                if paused:
+                    paused_skips["identity_mismatch"] += 1
+                    continue
                 raise ValueError(f"{item.match_id} 在售场次与原有主客队身份不符")
             upsert_match(
                 session,
@@ -456,7 +518,7 @@ def save_schedule(
                             kickoff_utc=utc_stamp(item.kickoff_utc),
                             jc_num=item.jc_num,
                             sales_date=item.business_date.isoformat(),
-                            sale_status="Selling/1",
+                            sale_status="Selling/2" if paused else "Selling/1",
                         ),
                         identity_changed=(home.id, away.id, item.league)
                         != (proof["home_team_id"], proof["away_team_id"], proof["league"]),
@@ -487,6 +549,13 @@ def fetch_schedule(
         feed.session.close()
     if number_date is not None:
         games = [g for g in games if g.business_date == number_date]
+    paused = [row for row in feed.catalog if paused_listing(row)]
+    skipped = Counter()
+    selected = paused
+    if number_date is not None:
+        selected = [row for row in paused if row["business_date"] == number_date.isoformat()]
+        if len(selected) != len(paused):
+            skipped["outside_number_date"] = len(paused) - len(selected)
     engine = get_engine()
     reconciled = []
     try:
@@ -502,11 +571,21 @@ def fetch_schedule(
                 backup_fixtures=backup_fixtures,
                 backup_reconciled=reconciled,
             )
+            saved, _ = save_schedule(
+                session,
+                _paused_fixtures(selected, skipped),
+                captured,
+                backup_fixtures=backup_fixtures,
+                backup_reconciled=reconciled,
+                paused_skips=skipped,
+            )
             if backup_fixtures:
                 from zucai.jc_fixture_backup import reconcile_excluded
 
+                resolved = {event["match_id"] for event in reconciled}
+                remaining = [row for row in feed.catalog if row["match_id"] not in resolved]
                 reconciled.extend(
-                    reconcile_excluded(session, feed.catalog, backup_fixtures, captured)
+                    reconcile_excluded(session, remaining, backup_fixtures, captured)
                 )
     finally:
         engine.dispose()
@@ -514,7 +593,10 @@ def fetch_schedule(
         metadata["captured_utc"] = utc_stamp(captured)
         if feed.official_empty_roster:
             metadata["official_empty_roster"] = True
-        if reconciled:
-            metadata["backup_reconciliations"] = reconciled
+        counts = dict(paused_rows=len(paused), paused_saved=saved, paused_skipped=dict(skipped))
+        metadata.update(counts)
+        # The sync stage forwards only its reconciliation payload to collect_backup.
+        metadata["backup_reconciliations"] = {"events": reconciled, "counts": counts}
+    matches += saved
     LOGGER.info("赛程 %d 场，新增报价 %d 项，快照 %s", matches, quotes, path)
     return matches, quotes

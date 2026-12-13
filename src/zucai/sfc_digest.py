@@ -268,7 +268,10 @@ def not_yet_note(rows, end, now, *, from_okooo=False):
         f"预测只对当天和次日的比赛生成，最早在 {earliest:%m-%d} 的日报里给出。"
     )
     if not from_okooo:
-        note += "表中「未映射」「无模型」是在等竞彩开售这些比赛，开售后自动对上。"
+        note += (
+            "表中「未映射」的场次，要等竞彩名单列出这场、或者库里有同一场比赛的其他来源记录，"
+            "才能对上；「无模型」是这项赛事还没有模型。"
+        )
     return note
 
 
@@ -480,6 +483,8 @@ def _issue_lines(
         p = row.get("probabilities") or {}
         selection = row.get("selection") or (list("hda") if not p else [])
         reason = row.get("reason") or ("模型诊断" if p else "尚无冻结概率")
+        if row.get("jc_sale_status") == "not_yet_on_sale":
+            reason += "；竞彩未开售"
         note = prior_label(row)
         if note:
             reason += f"；{note}"

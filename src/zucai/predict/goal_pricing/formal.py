@@ -23,7 +23,7 @@ from zucai.predict.goal_pricing.technical import (
     restore_technical_database,
 )
 from zucai.predict.model_definitions import FROZEN_DEFINITION_FIELDS
-from zucai.report.batch import BACKUP_NO_MARKET, HALF_SHARE_NOT_ESTIMABLE, _market
+from zucai.report.batch import BACKUP_NO_MARKET, HALF_SHARE_NOT_ESTIMABLE, JC_NOT_ON_SALE, _market
 from zucai.sources.base import _atomic_write
 
 LOG = logging.getLogger(__name__)
@@ -279,6 +279,8 @@ def attach_formal_market(session, batch):
         market = None
         if row.get("jc_backup"):
             missing = BACKUP_NO_MARKET
+        elif row.get("jc_sale_status") == "not_yet_on_sale":
+            missing = JC_NOT_ON_SALE
         elif utc(match.kickoff_utc) <= cutoff:
             missing = "预测截点时已开赛"
         elif row.get("sfc_only"):

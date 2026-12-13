@@ -21,7 +21,7 @@ from zucai.archive_originals import scan as scan_originals
 from zucai.archive_originals import write_summary as write_originals_summary
 from zucai.cloud_feeds import archive_info, digest, restore_feeds
 from zucai.db import get_engine
-from zucai.digest_context import audit_rows, jc_coverage
+from zucai.digest_context import audit_rows, jc_coverage, not_yet_on_sale
 from zucai.forecast_archive import _component, publish_forecasts, verify_forecasts
 from zucai.forecast_coverage import (
     build_coverage,
@@ -701,8 +701,9 @@ def _run_formal(
                         feed.get("collection", {}).get("jc", {}).get("schedule_updated_utc")
                     )
                     unavailable_backup |= officially_excluded(
-                        backup_state, catalog, official_clock, prediction_time
+                        backup_state, catalog, official_clock, prediction_time, session=session
                     )
+                    paused = not_yet_on_sale(catalog, prediction_time)
                     catalog = with_backup_catalog(catalog, active_backup, (), prediction_time)
                     coverage = jc_coverage(prediction_time, catalog)
                     result["jc_extra_dates"] = sorted(
@@ -751,6 +752,7 @@ def _run_formal(
                             prospective_evidence=prospective_evidence,
                             half_share_hints=half_share_hints,
                             **({"jc_backup": active_backup} if active_backup else {}),
+                            **({"jc_not_on_sale": paused} if paused else {}),
                         )
                         if forecast_day not in coverage:
                             batch["input"]["scope"] = "sfc_only"
@@ -1203,6 +1205,11 @@ def run_dixon_coles(archive, run_id, production_state, *, params=None, reason=No
                         for formal in missing:
                             as_of = datetime.fromisoformat(formal["as_of_utc"])
                             backup = {k: v for k, v in jc_backup.items() if visible_at(v, as_of)}
+                            paused = {
+                                r["match_id"]
+                                for r in formal["predictions"]
+                                if r.get("jc_sale_status") == "not_yet_on_sale"
+                            }
                             legacy = predict_batch(
                                 session,
                                 model_files=[stage / outcomes[k]["model_path"] for k in fitted],
@@ -1221,6 +1228,7 @@ def run_dixon_coles(archive, run_id, production_state, *, params=None, reason=No
                                 prospective_evidence=read_evidence(archive, as_of),
                                 half_share_hints=hints,
                                 **({"jc_backup": backup} if backup else {}),
+                                **({"jc_not_on_sale": paused} if paused else {}),
                             )
                             freeze_blends(legacy, deployment=prepare_blends(as_of, archive=archive))
                             calculated[formal["batch_id"]] = legacy

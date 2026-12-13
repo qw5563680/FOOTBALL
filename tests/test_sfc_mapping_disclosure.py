@@ -21,11 +21,11 @@ from zucai.report.sfc import _unmapped_reason
         ),
         (
             {"league": "巴甲", "mapping_evidence": {"basis": "exact_team_names"}},
-            "队名精确匹配未找到对应比赛，待场次桥接（竞彩开售状态未核实）",
+            "队名都认得，库里没有这两队在这个开球时间的比赛",
         ),
         (
-            {"mapping_evidence": {"basis": "provider_fixture_and_team_ids"}},
-            "已有来源编号，待场次桥接（竞彩开售状态未核实）",
+            {"mapping_evidence": {"basis": "provider_fixture_and_team_ids", "jc_id": "jc:42"}},
+            "500 网对照到竞彩编号 42，项目采到的竞彩名单里还没有这场，库里也没有别的来源的同一场",
         ),
         (
             {"league": "欧国联", "mapping_evidence": {"basis": "national_team_name_missing"}},
@@ -165,9 +165,10 @@ def test_real_26164_old_five_gaps_and_new_two_gaps_are_disclosed(real_26164, mon
         assert all(row["probabilities"] is None for row in result["rows"])
         assert "赛事不在采集范围（友谊赛）" in result["rows"][0]["reason"]
         assert "开球时间为占位，待核实" in result["rows"][0]["reason"]
-        assert "待场次桥接（竞彩开售状态未核实）" in result["rows"][13]["reason"]
+        reason = "队名都认得，库里没有这两队在这个开球时间的比赛"
+        assert reason in result["rows"][13]["reason"]
         for text in (_markdown(result).decode(), _csv(result).decode("utf-8-sig")):
             assert "开球时间为占位，待核实" in text
-            assert "待场次桥接（竞彩开售状态未核实）" in text
+            assert reason in text
     assert issue.snapshot == snapshot
     assert all(path.read_bytes() == content for path, content in fixture_bytes.items())

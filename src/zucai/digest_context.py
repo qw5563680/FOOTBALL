@@ -9,7 +9,7 @@ from decimal import Decimal
 from zucai.forecast_archive import _path
 from zucai.formal_model import formal_row_context, frozen_formal_model
 from zucai.scoreboard.score import instant, prematch_rows
-from zucai.sources.sporttery import BEIJING, LEGACY_AUDIT_MONTH
+from zucai.sources.sporttery import BEIJING, LEGACY_AUDIT_MONTH, paused_listing
 
 
 def _table(archive, feed, name):
@@ -200,6 +200,22 @@ def kickoff_day(row):
         return instant(row.get("kickoff_utc")).astimezone(BEIJING).date()
     except (TypeError, ValueError):
         return None
+
+
+def not_yet_on_sale(catalog, cutoff):
+    """Only official Selling/2 evidence without an earlier successful sale qualifies."""
+    paused, sold = set(), set()
+    for row in catalog or ():
+        if not row.get("match_id") or instant(row["captured_utc"]) > cutoff:
+            continue
+        if paused_listing(row):
+            paused.add(row["match_id"])
+        elif (
+            row.get("matchStatus") == "Selling"
+            and row.get("sellStatus") == row.get("retained") == "1"
+        ):
+            sold.add(row["match_id"])
+    return paused - sold
 
 
 def latest_catalog_rows(catalog):

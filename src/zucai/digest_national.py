@@ -13,7 +13,7 @@ from zucai.sources.apif_aliases import binding_scope_allows
 def _on_sale(row, at):
     return (
         row.get("matchStatus") == "Selling"
-        and row.get("sellStatus") == "1"
+        and row.get("sellStatus") in {"1", "2"}
         and row.get("jc_num")
         and row.get("match_id", "").startswith("jc:")
         and row.get("league") in jc_national_competitions()

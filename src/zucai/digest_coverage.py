@@ -68,6 +68,8 @@ def sections(coverage, repository, *, formal_only=False):
                 status, formal, probabilities, gap = "正式预测", "—", "—", "—"
                 if row["formal"]:
                     status = _text(row.get("p2_label") or status)
+                    if row.get("jc_sale_status") == "not_yet_on_sale":
+                        status += "；竞彩未开售"
                     formal = _ordered_probabilities(row.get("formal_probabilities"))
                 else:
                     baseline = None if formal_only else row.get("baseline")

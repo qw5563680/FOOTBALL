@@ -32,6 +32,7 @@ from zucai.sources.sporttery import BEIJING
 LOG = logging.getLogger(__name__)
 
 BACKUP_NO_MARKET = "500 网备用赛程没有官方报价"
+JC_NOT_ON_SALE = "竞彩未开售，没有赔率"
 HALF_SHARE_NOT_ESTIMABLE = "半场进球占比不可估计"
 HALF_SHARE_NOT_SUPPLIED = "没有取到该模型的半场进球占比"
 
@@ -211,6 +212,7 @@ def predict_batch(
     prospective_evidence: dict | None = None,
     half_share_hints: dict | None = None,
     jc_backup: dict | None = None,
+    jc_not_on_sale=(),
     include_market: bool = True,
 ) -> dict:
     """Freeze probabilities; scheduled jobs may opt into read-only or empty batches."""
@@ -301,6 +303,9 @@ def predict_batch(
         if backup:
             item["jc_backup"] = backup
             market, market_missing_reason = None, BACKUP_NO_MARKET
+        elif key in jc_not_on_sale:
+            item["jc_sale_status"] = "not_yet_on_sale"
+            market, market_missing_reason = None, JC_NOT_ON_SALE
         elif key in sfc_only:
             market, market_missing_reason = None, "14 场补充预测不读取市场报价"
         elif include_market:

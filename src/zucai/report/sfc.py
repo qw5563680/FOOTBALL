@@ -186,16 +186,19 @@ def _unmapped_reason(row, mapping_reason):
             reasons.append(f"{label}未对应到库内已有球队")
         elif gaps.get(side) == "league_history_missing" and not unregistered:
             reasons.append(f"{label}在库内没有该赛事比赛记录")
-    if gaps and basis == "exact_team_names":
-        reasons.append("待场次桥接（竞彩开售状态未核实）")
+    bridge = evidence if basis == "provider_fixture_and_team_ids" else evidence.get("bridge")
+    if bridge and bridge.get("jc_id") and not any(v == "team_missing" for v in gaps.values()):
+        number = str(bridge["jc_id"]).removeprefix("jc:")
+        reasons.append(
+            f"500 网对照到竞彩编号 {number}，项目采到的竞彩名单里还没有这场，"
+            "库里也没有别的来源的同一场"
+        )
     if reasons:
         return "；".join(reasons)
     if basis == "national_team_ids_and_exact_kickoff":
         return "国家队编号与开球时间未找到唯一比赛，待核实"
-    if basis == "provider_fixture_and_team_ids":
-        return "已有来源编号，待场次桥接（竞彩开售状态未核实）"
-    if basis == "exact_team_names":
-        return "队名精确匹配未找到对应比赛，待场次桥接（竞彩开售状态未核实）"
+    if basis in {"exact_team_names", "approved_club_short_names"}:
+        return "队名都认得，库里没有这两队在这个开球时间的比赛"
     if basis == "okooo_exact_names_and_kickoff":
         return "澳客队名、联赛和开球时间未找到唯一比赛，待核实"
     if mapping_reason not in {"unmatched", "matched", None}:
@@ -287,7 +290,7 @@ def build_sfc_report(
             row.update(
                 {
                     key: copy.deepcopy(predicted[key])
-                    for key in FROZEN_DEFINITION_FIELDS
+                    for key in (*FROZEN_DEFINITION_FIELDS, "jc_sale_status")
                     if key in predicted
                 }
             )
@@ -558,7 +561,10 @@ def unconfirmed_mapping_status(row):
         and (evidence.get("unregistered_league") or evidence.get("pending_short_names"))
     ):
         reason = "未映射：" + _unmapped_reason(row, reason or row.get("mapping"))
-    return "无冻结概率" + ("；" + reason if reason.startswith("未映射：") else "")
+    status = "无冻结概率" + ("；" + reason if reason.startswith("未映射：") else "")
+    if row.get("jc_sale_status") == "not_yet_on_sale":
+        status += "；竞彩未开售"
+    return status
 
 
 def fixture_lineup(rows, *, include_state=True):
