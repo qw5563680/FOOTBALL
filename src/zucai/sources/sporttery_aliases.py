@@ -13,7 +13,7 @@ from zucai.national_team_scope import RENAMED_NATIONAL_PREFIX, jc_national_compe
 from zucai.nations import senior_approval_records
 from zucai.sources.base import _atomic_write
 from zucai.sources.football_data import CONFIG_ROOT, read_json
-from zucai.sources.teams import normalize_team, upsert_team
+from zucai.sources.teams import find_team, normalize_team, upsert_team
 
 ALIASES_PATH = CONFIG_ROOT / "team_aliases/sporttery.json"
 JC_OTHER_NAME_USES = "state/jc_national_other_names.json"
@@ -72,16 +72,12 @@ def _national_other_names(session):
     return session.info["jc_national_other_names"]
 
 
-def resolve_teams(session, game, captured, *, aliases=None, candidates=None, other_name_uses=None):
-    """Reuse approved canonical names without adding a globally active short alias."""
+def _team_names(session, known, league, home, away, aliases):
     aliases = load_aliases() if aliases is None else aliases
-    known = list(session.scalars(select(Team)))
-    existing = {team.id for team in known}
-    national = game.league in jc_national_competitions()
+    national = league in jc_national_competitions()
     other_names = _national_other_names(session) if national else {}
-    teams = []
-    for side, raw_name in (("home", game.home), ("away", game.away)):
-        canonical = approved_canonical(aliases, game.league, raw_name)
+    for side, raw_name in (("home", home), ("away", away)):
+        canonical = approved_canonical(aliases, league, raw_name)
         alternate = other_names.get(raw_name)
         if alternate is not None:
             if canonical is not None and canonical != alternate:
@@ -108,6 +104,23 @@ def resolve_teams(session, game, captured, *, aliases=None, candidates=None, oth
                 and (not national or lookup != present.name)
             ):
                 raise ValueError("竞彩队名或赛事与已定名的成年男子国家队不符")
+        yield side, raw_name, canonical, alternate, lookup
+
+
+def lookup_teams(session, league, home, away, *, aliases=None):
+    """Read the JC identities without creating names, aliases or review evidence."""
+    known = list(session.scalars(select(Team)))
+    names = _team_names(session, known, league, home, away, aliases)
+    return tuple(find_team(session, lookup) for _, _, _, _, lookup in names)
+
+
+def resolve_teams(session, game, captured, *, aliases=None, candidates=None, other_name_uses=None):
+    """Reuse approved canonical names without adding a globally active short alias."""
+    known = list(session.scalars(select(Team)))
+    existing = {team.id for team in known}
+    teams = []
+    names = _team_names(session, known, game.league, game.home, game.away, aliases)
+    for side, raw_name, canonical, alternate, lookup in names:
         team = upsert_team(session, lookup, "jc")
         if alternate is not None and other_name_uses is not None:
             other_name_uses.append((alternate, raw_name, captured))

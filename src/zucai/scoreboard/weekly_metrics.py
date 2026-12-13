@@ -35,7 +35,11 @@ MARKET_FIELDS = dict(crs="score", ttg="total_goals", hafu="half_full_time")
 
 def read_odds(database, rows):
     """Use one complete JC quote per pool at or before the formal generation time."""
-    clocks = {r["match_id"]: instant(r["generated_utc"]) for r in rows}
+    clocks = {
+        r["match_id"]: instant(r["generated_utc"])
+        for r in rows
+        if r.get("jc_sale_status") != "not_yet_on_sale"
+    }
     snapshots = defaultdict(dict)
     uri = Path(database).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:

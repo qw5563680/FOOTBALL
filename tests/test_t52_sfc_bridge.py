@@ -157,15 +157,27 @@ def test_dead_bridge_never_relaxes_national_identity_or_clock(national_bridge, w
         assert row["reason"] == "conflicting_identity"
 
 
-def test_missing_non_national_bridge_keeps_previous_policy(national_bridge):
+def test_missing_club_bridge_matches_same_stored_fixture(national_bridge):
     session, candidate, fixture, bridge = national_bridge
     candidate.league = "欧冠"
     fixture = replace(fixture, league="欧冠")
     bridge["league"] = "欧冠"
     session.flush()
     row = snapshot_row(session, fixture, bridge)
+    assert row["match_id"] == candidate.match_id
+    assert row["mapping_evidence"]["bridge_fallback_reason"] == "target_match_missing"
+    assert row["mapping_evidence"]["bridge"] == bridge
+
+
+def test_missing_club_bridge_without_a_fixture_stays_unmatched(national_bridge):
+    session, candidate, fixture, bridge = national_bridge
+    fixture = replace(fixture, league="欧冠")
+    bridge["league"] = "欧冠"
+    row = snapshot_row(session, fixture, bridge)
+    assert candidate.league != fixture.league
     assert row["match_id"] is None
-    assert row["mapping_evidence"]["basis"] == "provider_fixture_and_team_ids"
+    assert row["mapping"] == "unmatched"
+    assert row["mapping_evidence"]["bridge"] == bridge
 
 
 @pytest.mark.parametrize("wrong", ["league", "kickoff"])

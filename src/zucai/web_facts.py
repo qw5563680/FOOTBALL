@@ -16,7 +16,7 @@ from tempfile import NamedTemporaryFile
 
 from zucai import web_facts_quality
 from zucai.cloud_feeds import archive_info
-from zucai.digest_context import _table
+from zucai.digest_context import _table, audit_rows
 from zucai.forecast_archive import _path, _read
 from zucai.scoreboard.score import instant
 from zucai.sources.apif_aliases import binding_scope_allows
@@ -31,7 +31,6 @@ from zucai.web_research_targets import (
     _identity_alias_config,
     _sale_identities,
     _scope_matches_squad,
-    _selling,
 )
 
 LOG = logging.getLogger(__name__)
@@ -168,10 +167,38 @@ def _approved_names(team_name, league, registry, unique_names, now, kickoff, obs
     return list(dict.fromkeys(names))
 
 
+def _listed(archive, feed, now):
+    """Use the latest complete official list. T70 separately requires live sale evidence."""
+    sync = feed.get("collection", {}).get("jc", {})
+    stamp = sync.get("schedule_updated_utc")
+    if sync.get("schedule_status") != "complete" or not stamp or instant(stamp) > now:
+        return {}
+    captured = instant(stamp)
+    rows = [
+        row
+        for row in audit_rows(archive, feed, "jc_catalog", now, all_shards=True) or ()
+        if instant(row["captured_utc"]) == captured
+    ]
+    ids = Counter(row["match_id"] for row in rows)
+    slots = Counter((row["business_date"], row["jc_num"]) for row in rows)
+    return {
+        row["match_id"]: row
+        for row in rows
+        if row["match_id"]
+        and row["jc_num"]
+        and ids[row["match_id"]] == slots[row["business_date"], row["jc_num"]] == 1
+        and row["matchStatus"] == "Selling"
+        and row["sellStatus"] in {"1", "2"}
+        and row["has_fixed_odds"] == "1"
+        and row["kickoff_utc"]
+        and now < instant(row["kickoff_utc"])
+    }
+
+
 def select_candidates(archive, now, history, *, max_matches):
-    """Select from verified JC sale/identity snapshots independently of forecasts."""
+    """Require a listed fixture and its matching stored identity, independently of forecasts."""
     feed = archive_info(archive)
-    sales, _ = _selling(archive, feed, now)
+    sales = _listed(archive, feed, now)
     if not sales:
         return []
     matches = {

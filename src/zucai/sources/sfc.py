@@ -181,7 +181,7 @@ def _map_fixture(
         checks_bridge_identity(fixture.league)
         or (bridge is not None and checks_bridge_identity(bridge["league"]))
     )
-    missing_national_target = False
+    missing_target = False
     evidence = {"basis": "exact_team_names"}
     linked = list(session.scalars(select(Match).where(Match.counterpart_id == own_id)))
     if own and own.counterpart_id:
@@ -199,12 +199,12 @@ def _map_fixture(
         if strict_league and _league_key(bridge["league"]) != league:
             raise ValueError(f"{own_id} ID对照原始赛事冲突")
         target = session.get(Match, bridge["jc_id"])
-        missing_national_target = target is None and fixture.league == NATIONS_LEAGUE
-        if missing_national_target and (
-            _league_key(bridge["league"]) != league
+        missing_target = target is None
+        if missing_target and (
+            (fixture.league == NATIONS_LEAGUE and _league_key(bridge["league"]) != league)
             or datetime.fromisoformat(bridge["kickoff_utc"]) != fixture.kickoff_utc
         ):
-            raise ValueError(f"{own_id} 失效欧国联ID对照与原始联赛或开球冲突")
+            raise ValueError(f"{own_id} 失效ID对照与原始联赛或开球冲突")
         if own and own.counterpart_id and own.counterpart_id != bridge["jc_id"]:
             previous = session.get(Match, own.counterpart_id)
             if (
@@ -215,7 +215,11 @@ def _map_fixture(
                 raise ValueError(f"{own_id} 已存与新增比赛ID对照冲突")
         if target is not None:
             linked.append(target)
-        evidence = {"basis": "provider_fixture_and_team_ids", **bridge}
+            evidence = {"basis": "provider_fixture_and_team_ids", **bridge}
+        else:
+            evidence.update(
+                bridge=copy.deepcopy(bridge), bridge_fallback_reason="target_match_missing"
+            )
     linked = list({m.match_id: m for m in linked}.values())
     if linked:
         match = _preferred_candidate(linked)
@@ -245,49 +249,49 @@ def _map_fixture(
         return match, "matched", [m.match_id for m in linked], evidence
     home_name = bridge["home"] if bridge else fixture.home
     away_name = bridge["away"] if bridge else fixture.away
-    national_fallback = fixture.league == NATIONS_LEAGUE and (not bridge or missing_national_target)
-    if national_fallback:
-        # A provider's JC number is not a database binding until its target exists.
-        # Retry the established national path using the original SFC identities;
-        # an existing target has already passed (or failed) the strict checks above.
+    fallback = not bridge or missing_target
+    if fallback and fixture.league == NATIONS_LEAGUE:
+        # The strict T52 path continues to rely on national IDs and the original names.
         home_name, away_name = _national_team_names(session, fixture, own, original_names=True)
-        evidence = {
-            "basis": "national_team_ids_and_exact_kickoff",
-            "home_id": fixture.home_id,
-            "away_id": fixture.away_id,
-        }
-        if bridge:
-            evidence.update(
-                bridge=copy.deepcopy(bridge), bridge_fallback_reason="target_match_missing"
-            )
+        evidence.update(
+            basis="national_team_ids_and_exact_kickoff",
+            home_id=fixture.home_id,
+            away_id=fixture.away_id,
+        )
     home, away = _find_team(session, home_name), _find_team(session, away_name)
     pending = []
-    if not bridge and fixture.league != NATIONS_LEAGUE and (home is None or away is None):
-        # No ID bridge (JC does not sell the fixture): an owner-approved club short name,
-        # keyed by the source's team ID and its printed label, may stand in for the name.
+    manual_conflict = None
+    if fallback and fixture.league != NATIONS_LEAGUE:
         approved = {}
+        resolved = []
         for side, team, provider_id, label in (
             ("home", home, fixture.home_id, fixture.home),
             ("away", away, fixture.away_id, fixture.away),
         ):
-            if team is not None:
-                continue
-            canonical = club_name(league, provider_id, label, across_competitions=True)
-            if canonical is not None:
-                approved[side] = dict(
-                    provider_id=str(provider_id), label=label, canonical=canonical
-                )
-            elif mapped_only and re.fullmatch(r"[1-9][0-9]*", str(provider_id)):
-                pending.append(
-                    dict(side=side, provider_team_id=str(provider_id), listed_name=label)
-                )
-        if approved:
-            if "home" in approved:
-                home = _find_team(session, approved["home"]["canonical"])
-            if "away" in approved:
-                away = _find_team(session, approved["away"]["canonical"])
-            if home is not None and away is not None:
-                evidence = {"basis": "approved_club_short_names", "names": approved}
+            listed = _find_team(session, label) if bridge else team
+            if listed is None:
+                canonical = club_name(league, provider_id, label, across_competitions=True)
+                if canonical is not None:
+                    listed = _find_team(session, canonical)
+                    if team is None and listed is not None:
+                        approved[side] = dict(
+                            provider_id=str(provider_id), label=label, canonical=canonical
+                        )
+                elif (
+                    team is None and mapped_only and re.fullmatch(r"[1-9][0-9]*", str(provider_id))
+                ):
+                    pending.append(
+                        dict(side=side, provider_team_id=str(provider_id), listed_name=label)
+                    )
+            if team and listed and team.id != listed.id:
+                conflict = ValueError(f"{own_id} ID对照与名单主客球队冲突")
+                if mapped_only or own is None:
+                    raise conflict
+                manual_conflict = conflict
+            resolved.append(team or listed)
+        home, away = resolved
+        if approved and home is not None and away is not None:
+            evidence.update(basis="approved_club_short_names", names=approved)
     # An earlier SFC-only record may retain the source's abbreviated names.
     # Check that original identity before considering the bridge's longer names;
     # adding an ID link must not rename/merge teams or invent a JC match.
@@ -319,8 +323,12 @@ def _map_fixture(
         raise ValueError(f"已有比赛{own_id}身份冲突，须人工核对")
     if own and bridge and not mapped_only:
         own.counterpart_id = bridge["jc_id"]
+        if manual_conflict:
+            # T07 archives every printed row. Keep the original identity unbound.
+            evidence = _conflict_evidence(session, fixture, bridge, manual_conflict)
+            return own, "unmatched", [], evidence
     candidates = []
-    if home and away and (not bridge or national_fallback):
+    if home and away and fallback:
         candidates = list(
             session.scalars(
                 select(Match).where(
@@ -337,9 +345,9 @@ def _map_fixture(
         return preferred, "matched", [m.match_id for m in candidates], evidence
     if mapped_only:
         # T78: an own fixture still needs two stored, distinct teams of this league,
-        # no regular fixture and no JC bridge. Record why a team's evidence fell short.
+        # no regular fixture and no stored JC target. Record why a team's evidence fell short.
         allowed = False
-        if not bridge and not candidates and fixture.league != NATIONS_LEAGUE:
+        if fallback and not candidates and fixture.league != NATIONS_LEAGUE:
             gaps = {}
             for side, team in (("home", home), ("away", away)):
                 if team is None:
@@ -364,18 +372,13 @@ def _map_fixture(
             session.flush()
             session.refresh(own)
         if own is not None and own.source == "c500" and allowed:
-            names = (
-                evidence.get("names") if evidence["basis"] == "approved_club_short_names" else None
+            evidence.update(
+                basis="sfc_own_fixture",
+                home_id=fixture.home_id,
+                away_id=fixture.away_id,
             )
-            evidence = {
-                "basis": "sfc_own_fixture",
-                "home_id": fixture.home_id,
-                "away_id": fixture.away_id,
-            }
-            if names:
-                evidence["names"] = names
             return own, "matched", [], evidence
-        if not bridge and not candidates and fixture.league not in NATIONAL_TEAM_COMPETITIONS:
+        if fallback and not candidates and fixture.league not in NATIONAL_TEAM_COMPETITIONS:
             if (
                 league not in registered_leagues()
                 and session.scalar(
@@ -811,11 +814,7 @@ def ingest_issue(
         successful = saved.get("basis") == "provider_fixture_and_team_ids"
         if saved.get("previous_bridge"):
             saved, successful = saved["previous_bridge"], True
-        elif (
-            saved.get("basis") == "national_team_ids_and_exact_kickoff"
-            and saved.get("bridge_fallback_reason") == "target_match_missing"
-            and saved.get("bridge")
-        ):
+        elif saved.get("bridge_fallback_reason") == "target_match_missing" and saved.get("bridge"):
             # Missing target rows do not invalidate the archived provider ID
             # binding, including when the strict fallback is still unresolved.
             saved, successful = saved["bridge"], True

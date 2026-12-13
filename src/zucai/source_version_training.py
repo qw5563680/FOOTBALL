@@ -110,6 +110,7 @@ def predict_candidates(session, *, primary, outcomes, fitted, params_path, clock
     originals = [row for row in primary["predictions"] if row.get("league") in outcomes]
     cutoff = utc(primary["as_of_utc"])
     backup = {row["match_id"]: row["jc_backup"] for row in originals if row.get("jc_backup")}
+    paused = {r["match_id"] for r in originals if r.get("jc_sale_status") == "not_yet_on_sale"}
     batch = predict_batch(
         session,
         model_files=list(fitted.values()),
@@ -121,6 +122,7 @@ def predict_candidates(session, *, primary, outcomes, fitted, params_path, clock
         persist=False,
         allow_empty=True,
         **({"jc_backup": backup} if backup else {}),
+        **({"jc_not_on_sale": paused} if paused else {}),
     )
     batch.update(
         batch_id=primary["batch_id"],
