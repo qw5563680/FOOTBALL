@@ -51,7 +51,7 @@
   "run": "49167759469-1",
   "event_name": "workflow_run",
   "operation": "stats-tail",
-  "created_utc": "2026-12-13T22:09:59.416478+00:00",
+  "created_utc": "2026-12-13T22:14:46.023371+00:00",
   "counts": {
     "teams": 6729,
     "matches": 149991,
@@ -11698,7 +11698,7 @@
       "rejected_rows": 3,
       "errors": [],
       "run_id": "49167759469-1",
-      "observed_utc": "2026-12-13T22:00:28.872076+00:00",
+      "observed_utc": "2026-12-13T22:11:10.236202+00:00",
       "mode": "tail",
       "resume": true,
       "fixture_batch": {
@@ -11733,13 +11733,50 @@
         "provider_team_id_not_in_fixture": 1
       },
       "reason_codes": [
-        "RESPONSE_INVALID"
+        "RESPONSE_INVALID",
+        "FIXTURE_NOT_FINISHED",
+        "FIXTURE_CONTEXT_MISSING"
       ],
       "issues": [
         {
           "provider": "apif",
           "endpoint": "events",
           "code": "RESPONSE_INVALID"
+        },
+        {
+          "provider": "apif",
+          "endpoint": "statistics",
+          "code": "FIXTURE_NOT_FINISHED"
+        },
+        {
+          "provider": "apif",
+          "endpoint": "events",
+          "code": "FIXTURE_NOT_FINISHED"
+        },
+        {
+          "provider": "apif",
+          "endpoint": "lineups",
+          "code": "FIXTURE_NOT_FINISHED"
+        },
+        {
+          "provider": "apif",
+          "endpoint": "players",
+          "code": "FIXTURE_NOT_FINISHED"
+        },
+        {
+          "provider": "apif",
+          "endpoint": "statistics",
+          "code": "FIXTURE_CONTEXT_MISSING"
+        },
+        {
+          "provider": "apif",
+          "endpoint": "events",
+          "code": "FIXTURE_CONTEXT_MISSING"
+        },
+        {
+          "provider": "apif",
+          "endpoint": "lineups",
+          "code": "FIXTURE_CONTEXT_MISSING"
         }
       ],
       "fixtures_by_beijing_day": {
@@ -11747,7 +11784,7 @@
       },
       "remaining_quota": 7457,
       "stats_progress": {
-        "observed_utc": "2026-12-13T22:00:28.998380+00:00",
+        "observed_utc": "2026-12-13T22:11:10.567782+00:00",
         "current": {
           "fixtures": 7832,
           "collected": {
@@ -11826,6 +11863,9 @@
       "checkpoints_committed": 1,
       "saved_requests": 1,
       "saved_fixtures": 0,
+      "people": {
+        "teams_in_scope": 2537
+      },
       "tail_status": "partial"
     },
     "jc": {
@@ -20503,7 +20543,7 @@
     "state/stats_backfill_cursor/fd-SP1-2025.json": "960026b9abfaa95303ea88940595741d5b9f54abe9e9e16b2345e846f8dd4317",
     "state/stats_backfill_cursor/fd-SP1-2026.json": "bf169198cb434cdbcea36946a9a0f71ac07e5e95d2061339c7e3a007a51007d5",
     "state/stats_backfill_cursor/meta.json": "641c343c0d22606ade1b1a45e49521f2d57230ec5a3add07f4e3cd8e7eeece22",
-    "state/stats_coverage.json": "4035e1dd9e95fe19c550606d7a005cb409e2ff7c1a5b8bff6cc0889452b62510",
+    "state/stats_coverage.json": "8ed756fc855dfeb6742cbe19973840b93e14c813791775ed21788546e90c0bd0",
     "state/stats_people_rows_manifest.json": "2efbb6a649418babb1394bbf87c48be118c1711bc8aead7120ff49e075ceb058",
     "state/stats_rows_manifest.json": "48c92025c67e35a4087a8b085d3c713afe799d3d2945e50eadaf33f19150cf07",
     "state/teams.jsonl": "6e503af5169db7628137e79435a2049ef3b6f124623ec45b84e2eccd479316a9",
