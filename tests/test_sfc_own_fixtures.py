@@ -191,7 +191,7 @@ def test_a_regular_fixture_always_wins_over_the_list(session):
         assert evidence["basis"] == "exact_team_names"
 
 
-def test_a_row_jc_sells_is_left_to_the_id_bridge(session):
+def test_missing_jc_target_uses_own_fixture_until_verified_target_arrives(session):
     before = _state(session)
     bridge = dict(
         fixture_id="1416964",
@@ -204,10 +204,32 @@ def test_a_row_jc_sells_is_left_to_the_id_bridge(session):
         away_id="774",
         kickoff_utc=KICKOFF.isoformat(),
     )
-    # The bridge names a JC fixture that is not stored yet: the list does not stand in for it.
-    match, mapping, _, _ = _collect(session, bridges={"1416964": bridge})
+    bridges = {"1416964": bridge}
+    # Re-reading preserves the snapshot. Only collection may write the T78 fixture.
+    match, mapping, _, _ = _map_fixture(session, _fixture(), bridges, mapped_only=True)
     assert (match, mapping) == (None, "unmatched")
     assert _state(session) == before
+    own, mapping, _, evidence = _collect(session, bridges=bridges)
+    assert (own.match_id, mapping) == ("c500:1416964", "matched")
+    assert evidence["basis"] == "sfc_own_fixture"
+    assert evidence["bridge"] == bridge
+    assert evidence["bridge_fallback_reason"] == "target_match_missing"
+    assert _state(session)[0] == before[0]
+    session.add(
+        Match(
+            match_id=bridge["jc_id"],
+            source="jc",
+            league=LEAGUE,
+            home_team_id=own.home_team_id,
+            away_team_id=own.away_team_id,
+            kickoff_utc=KICKOFF,
+            status="scheduled",
+        )
+    )
+    session.flush()
+    preferred, mapping, _, evidence = _collect(session, bridges=bridges)
+    assert (preferred.match_id, mapping) == (bridge["jc_id"], "matched")
+    assert evidence["basis"] == "provider_fixture_and_team_ids"
 
 
 def test_a_moved_kickoff_is_followed_at_collection_and_refused_in_between(session):

@@ -28,7 +28,8 @@ from zucai.result_source_identity import _binding, _owners
 from zucai.scoreboard.score import instant
 from zucai.sfc_sequence import period_windows, sequence
 from zucai.sources.sfc import _league_key, refresh_snapshot
-from zucai.sources.sporttery import BEIJING
+from zucai.sources.sporttery import BEIJING, paused_listing
+from zucai.sources.sporttery_aliases import lookup_teams
 
 
 def _time(value):
@@ -194,7 +195,7 @@ def _placeholder_candidate(session, row):
 def _skip_action(reason):
     return {
         "match_status_not_selling": "采集维护人核对发布状态",
-        "sell_status_not_1": "采集维护人核对销售状态",
+        "sell_status_not_1": "采集维护人核对竞彩入库",
         "no_fixed_odds": "采集维护人核对官方售卖范围",
         "no_selling_fixed_pool": "采集维护人核对正在销售的玩法",
         "no_valid_fixed_quotes": "采集维护人核对原始报价字段和赛程入库",
@@ -266,7 +267,24 @@ def _unconfigured_reason(session, league, identified_match, api):
     return "该赛事尚未配置模型或模型池", "所有者决定是否安排建模"
 
 
+def _paused_gap(session, row):
+    action = "采集维护人核对竞彩入库"
+    try:
+        home, away = lookup_teams(session, row["league"], row["home"], row["away"])
+    except Exception:
+        return "竞彩还没开卖，球队身份核对出错，待查", action
+    missing = []
+    for side, label, team in (("home", "主队", home), ("away", "客队", away)):
+        if team is None:
+            missing.append(f"{label}『{row[side]}』还没对应到库内球队")
+    if missing:
+        return "竞彩还没开卖，" + "、".join(missing), "资料审核人核对队名和已有球队身份"
+    return "竞彩还没开卖、两队都认得，却没存进库，待查", action
+
+
 def _missing_reason(session, row, match, identity, skipped, exclusion, configured, scope, api):
+    if scope == "jc" and match is None and paused_listing(row):
+        return _paused_gap(session, row)
     league = row.get("league")
     reason = None
     if scope == "sfc":
@@ -307,6 +325,10 @@ def _missing_reason(session, row, match, identity, skipped, exclusion, configure
 
 
 def _pool_label(row, forecast):
+    if forecast.get("jc_sale_status") == "not_yet_on_sale":
+        row["jc_sale_status"] = forecast["jc_sale_status"]
+    else:
+        row.pop("jc_sale_status", None)
     if forecast.get("formal_model") == GOAL_PRICING:
         row["p2_label"] = "实验"
         return
@@ -542,6 +564,7 @@ def build_coverage(
                     "forecast_path": path,
                 }
             )
+    current = {key: list(rows) for key, rows in candidates.items()}
     for row in previous_rows:
         if frozen_formal_model(row) == formal:
             candidates[row["match_id"]].append(row)
@@ -552,17 +575,36 @@ def build_coverage(
         for r in _seen(skipped, as_of)
     }
     jc = {day: [] for day in _sale_days(as_of)} if catalog is not None else {}
+    yesterday = (as_of.astimezone(BEIJING).date() - timedelta(days=1)).isoformat()
+    carryover = {}
     for row in sorted(
         latest_catalog_rows(r for r in _seen(catalog, as_of) if r.get("jc_num")),
         key=lambda r: (r["business_date"], r["jc_num"]),
     ):
         day = row["business_date"]
-        if day not in jc:
+        if day not in jc and day != yesterday:
             continue
+        if day == yesterday:
+            kickoff = _time(row.get("kickoff_utc"))
+            if kickoff is None or kickoff <= as_of or row.get("kickoff_basis") == "placeholder":
+                continue
         skip = skipped.get((day, row["jc_num"], row["match_id"], instant(row["captured_utc"])))
-        jc[day].append(
-            _row(session, row, "jc", candidates, skip, configured_leagues, generated, history, api)
+        entry = _row(
+            session,
+            row,
+            "jc",
+            current if day == yesterday else candidates,
+            skip,
+            configured_leagues,
+            generated,
+            history,
+            api,
         )
+        if day == yesterday:
+            if not entry["formal"] and instant(entry["kickoff_utc"]) > as_of:
+                carryover.setdefault(day, []).append(entry)
+        else:
+            jc[day].append(entry)
 
     issues = {
         issue.issue_no: issue
@@ -622,8 +664,9 @@ def build_coverage(
         jc=jc,
         sfc=sfc,
         sfc_sale_end_utc=windows,
-        gaps=_gaps(jc, sfc),
+        gaps=_gaps(jc | carryover, sfc),
         jc_leagues_without_model=dict(sorted(missing_leagues.items())),
+        **({"jc_previous": carryover} if carryover else {}),
     )
 
 
@@ -640,11 +683,12 @@ def read_coverage(archive, run):
         <= instant(run["generated_utc"])
     ):
         raise ValueError("覆盖清单与预测 run 不符")
-    for scope in ("jc", "sfc"):
-        for group, rows in document[scope].items():
+    groups = document["jc"] | document.get("jc_previous", {})
+    for scope, fixtures in (("jc", groups), ("sfc", document["sfc"])):
+        for group, rows in fixtures.items():
             for row in rows:
                 _validate_baseline(row, scope, document, group)
-    if document["gaps"] != _gaps(document["jc"], document["sfc"]):
+    if document["gaps"] != _gaps(groups, document["sfc"]):
         raise ValueError("覆盖清单的缺口明细与场次不符")
     return document
 
@@ -778,6 +822,7 @@ def latest_coverage(
                         )
                         row.pop("baseline_unavailable", None)
                         row.pop("p2_label", None)
+                        row.pop("jc_sale_status", None)
                         continue
                     if corrected:
                         kickoff = min(kickoff, corrected) if kickoff else corrected
@@ -813,6 +858,7 @@ def latest_coverage(
                                 action="运行维护人核对开球及数据分支发布时间",
                             )
                             row.pop("p2_label", None)
+                            row.pop("jc_sale_status", None)
                 if row["baseline"]:
                     source = row.get("baseline_source")
                     baseline_pub = (
@@ -832,5 +878,8 @@ def latest_coverage(
                         row["baseline"] = None
                         row["baseline_unavailable"] = "基准缺少有效的开球前发布证据"
     document["coverage_path"] = name
-    document["gaps"] = _gaps(document["jc"], document["sfc"])
+    carryover = document.get("jc_previous", {})
+    for day, rows in carryover.items():
+        carryover[day] = [row for row in rows if instant(row["kickoff_utc"]) > now]
+    document["gaps"] = _gaps(document["jc"] | carryover, document["sfc"])
     return document

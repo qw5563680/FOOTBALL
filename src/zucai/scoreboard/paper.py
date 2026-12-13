@@ -58,7 +58,7 @@ def settled_on(records, day, *, as_of=None):
 
 def paper_fixture_allowed(row):
     """Use the original frozen schedule provenance for paper eligibility."""
-    return "jc_backup" not in row
+    return "jc_backup" not in row and "jc_sale_status" not in row
 
 
 def paper_version_allowed(row, *, required=False):

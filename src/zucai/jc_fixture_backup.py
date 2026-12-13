@@ -15,7 +15,8 @@ from zucai.db import get_engine, session_scope, upsert_match
 from zucai.models import Match, Team
 from zucai.sources.base import _atomic_write
 from zucai.sources.c500 import URL, parse_jc_fixtures
-from zucai.sources.sporttery import utc_stamp
+from zucai.sources.sporttery import paused_listing, utc_stamp
+from zucai.sources.sporttery_aliases import lookup_teams
 
 STATE_FILE = "state/jc_fixture_backup.json"
 
@@ -77,8 +78,29 @@ def visible_at(proof, at):
     return _instant(proof["observed_utc"]) <= at and (not excluded or at < _instant(excluded))
 
 
-def officially_excluded(state, catalog, official_clock, at):
-    """Keep an official withdrawal until a later successfully collected sale supersedes it."""
+def _confirmed_listing(session, row):
+    """A subsequent pause only supersedes withdrawal after successful identity checks."""
+    if session is None or not paused_listing(row):
+        return False
+    match = session.get(Match, row["match_id"])
+    if match is None or match.status != "scheduled":
+        return False
+    try:
+        home, away = lookup_teams(session, row["league"], row["home"], row["away"])
+        return (
+            home is not None
+            and away is not None
+            and home.id != away.id
+            and (home.id, away.id) == (match.home_team_id, match.away_team_id)
+            and match.league == row["league"]
+            and _instant(match.kickoff_utc) == _instant(row["kickoff_utc"])
+        )
+    except (KeyError, ValueError, TypeError):
+        return False
+
+
+def officially_excluded(state, catalog, official_clock, at, *, session=None):
+    """Keep a withdrawal until superseded by a confirmed official fixture."""
     latest = {}
     for event in state.get("reconciled", ()):
         stamp = _instant(event["observed_utc"])
@@ -96,8 +118,12 @@ def officially_excluded(state, catalog, official_clock, at):
             continue
         stamp = _instant(row["captured_utc"])
         if latest[key][0] < stamp <= clock and (key not in observed or observed[key][0] <= stamp):
-            observed[key] = (stamp, row.get("retained"))
-    return stopped - {key for key, (_, retained) in observed.items() if retained == "1"}
+            observed[key] = (stamp, row)
+    return stopped - {
+        key
+        for key, (_, row) in observed.items()
+        if row.get("retained") == "1" or _confirmed_listing(session, row)
+    }
 
 
 def reconciliation(match_id, proof, observed, official, *, identity_changed=False, retained=True):
@@ -151,7 +177,14 @@ def reconcile_excluded(session, catalogue, proofs, observed):
                 owners.append(None)
                 continue
             owners.append(session.scalar(select(Team).where(Team.name == canonical)))
-        complete = bool(all(owners) and owners[0].id != owners[1].id and all(official.values()))
+        # save_schedule already reconciled every accepted Selling/2 identity.
+        # A rejected row must never be re-admitted by the older, less strict lookup.
+        complete = bool(
+            not paused_listing(row)
+            and all(owners)
+            and owners[0].id != owners[1].id
+            and all(official.values())
+        )
         identity_changed = False
         if complete:
             home, away = owners
@@ -237,7 +270,12 @@ def collect_backup(database, official, jc_root, *, at=None):
     directory = Path(database).parent
     state = read_state(directory)
     active = state["active"]
-    reconciled = official.pop("_backup_reconciliations", [])
+    payload = official.pop("_backup_reconciliations", [])
+    if isinstance(payload, dict):
+        official.update(payload["counts"])
+        reconciled = payload["events"]
+    else:
+        reconciled = payload
     for row in reconciled:
         if row.get("identity_pending") and row["match_id"] in active:
             active[row["match_id"]]["official_excluded_utc"] = row["observed_utc"]

@@ -48,7 +48,8 @@ def _record_unknown(source: str, raw_name: str, normalized_name: str) -> None:
         )
 
 
-def upsert_team(session: Session, name: str, source: str = "unknown") -> Team:
+def find_team(session: Session, name: str) -> Team | None:
+    """Only look up an existing identity, using the same precedence as upsert_team."""
     canonical = normalize_team(name)
     team = session.scalar(select(Team).where(Team.name == canonical))
     if team is None:
@@ -63,14 +64,20 @@ def upsert_team(session: Session, name: str, source: str = "unknown") -> Team:
             raise ValueError(f"队名别名存在歧义，请人工核对 {name!r}")
         if candidates:
             team = candidates[0]
-        else:
-            session.execute(
-                insert(Team)
-                .values(name=canonical, aliases=[])
-                .on_conflict_do_nothing(index_elements=[Team.name])
-            )
-            team = session.scalars(select(Team).where(Team.name == canonical)).one()
-            _record_unknown(source, name, canonical)
+    return team
+
+
+def upsert_team(session: Session, name: str, source: str = "unknown") -> Team:
+    team = find_team(session, name)
+    if team is None:
+        canonical = normalize_team(name)
+        session.execute(
+            insert(Team)
+            .values(name=canonical, aliases=[])
+            .on_conflict_do_nothing(index_elements=[Team.name])
+        )
+        team = session.scalars(select(Team).where(Team.name == canonical)).one()
+        _record_unknown(source, name, canonical)
     if name != team.name and name not in team.aliases:
         team.aliases.append(name)
     session.flush()

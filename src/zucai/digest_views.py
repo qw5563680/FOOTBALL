@@ -31,6 +31,7 @@ from zucai.upset_review import table as upset_review_table
 SKIP_REASONS = {
     "match_status_not_selling": "比赛状态非 Selling",
     "sell_status_not_1": "销售状态非 1",
+    "paused_listing": "采集时暂停销售，本次没有报价",
     "no_fixed_odds": "未提供固定奖金玩法",
     "no_selling_fixed_pool": "没有在售的固定奖金玩法",
     "no_valid_fixed_quotes": "没有有效的固定奖金报价",
@@ -49,6 +50,13 @@ JC_RECONCILED_FIELDS = {
     "sell_status": "销售状态",
     "status": "比赛状态",
 }
+
+
+def _skip_label(evidence):
+    if evidence.get("matchStatus") == "Selling" and evidence.get("sellStatus") == "2":
+        return SKIP_REASONS["paused_listing"]
+    reason = evidence["reason"]
+    return SKIP_REASONS.get(reason, _text(reason))
 
 
 def _market_of(row):
@@ -216,9 +224,8 @@ def jc_sales_day_section(
             ):
                 reasons.append("该场尚无覆盖它的冻结预测批次")
             if skip := gap["skip_evidence"]:
-                reasons.append(
-                    f"同步时跳过：{SKIP_REASONS[skip['reason']]}（{_local(skip['captured_utc'])}）"
-                )
+                captured = _local(skip["captured_utc"])
+                reasons.append(f"同步时跳过：{_skip_label(skip)}（{captured}）")
             if frozen := gap["frozen_exclusion"]:
                 reasons.append(
                     f"冻结批次 {_text(frozen['batch_id'])}：{_text(frozen['reason'])}"
@@ -245,6 +252,8 @@ def jc_sales_day_section(
             if note := prior_label(prediction):
                 status += f"；{_text(note)}"
             upset = upset_cell(prediction)
+        if (predicted.get(row["match_id"]) or {}).get("jc_sale_status") == "not_yet_on_sale":
+            status += "；竞彩未开售"
         if row.get("jc_backup"):
             status += f"；{JC_BACKUP_LABEL}"
         elif (predicted.get(row["match_id"]) or {}).get("jc_backup"):
@@ -471,6 +480,8 @@ def _goal_table(rows, batch, frozen_rows, checked_at):
         matchup = f"{_text(row.get('league'))} / {_match(row)}"
         if row.get("jc_backup"):
             matchup += f"；{JC_BACKUP_LABEL}"
+        if row.get("jc_sale_status") == "not_yet_on_sale":
+            matchup += "；竞彩未开售"
         cells = [_text(row.get("jc_num")), _local(row["kickoff_utc"]), matchup]
         if row["status"] != "predicted":
             cells.extend([f"未生成（{_text(row.get('reason'))}）", "—", "—", "—"])
@@ -488,9 +499,12 @@ def _goal_table(rows, batch, frozen_rows, checked_at):
             )
             cells.extend([probability, _top_scores(row), goals, half])
         prices = (_market_of(row) or {}).get("prices")
+        odds = " / ".join(_number(prices.get(k), 2) for k in "hda") if prices else "未记录"
+        if row.get("jc_sale_status") == "not_yet_on_sale":
+            odds = "竞彩未开售，没有赔率"
         cells.extend(
             [
-                " / ".join(_number(prices.get(k), 2) for k in "hda") if prices else "未记录",
+                odds,
                 _market_cell(row),
                 odds_time(row, checked_at=checked_at, frozen_row=frozen_rows.get(row["match_id"])),
                 upset_cell(row),
@@ -566,6 +580,8 @@ def _batch_section(path, batch, repository, now, matches, displayed_ids, runs, *
         )
         if row.get("jc_backup"):
             head += f"；{JC_BACKUP_LABEL}"
+        if row.get("jc_sale_status") == "not_yet_on_sale":
+            head += "；竞彩未开售"
         upset = upset_cell(row)
         fusion, changed = _fusion_cell(row)
         odds = odds_time(row, checked_at=checked_at, frozen_row=frozen_rows.get(row["match_id"]))
@@ -999,13 +1015,10 @@ def review_sections(
             if row["category"] == "unknown_window":
                 lines.append(f"- {label}：开球时间缺失，无法判断窗口；不使用编号日或营业日猜日期。")
                 continue
-            reason = row["reason"]
             evidence = row["skip_evidence"]
             if evidence:
-                detail = (
-                    f"同步时跳过：{SKIP_REASONS.get(reason, _text(reason))}"
-                    f"（{_local(evidence['captured_utc'])}）"
-                )
+                captured = _local(evidence["captured_utc"])
+                detail = f"同步时跳过：{_skip_label(evidence)}（{captured}）"
             elif row["match_id"] in latest:
                 detail = "有旧赛前预测，但本版最新批次未列入未开球预测表"
             elif row["match_id"] in matches:
