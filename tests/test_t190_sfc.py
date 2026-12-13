@@ -32,12 +32,21 @@ def test_missing_club_target_never_overrules_conflicts(national_bridge, conflict
     assert row["match_id"] is None and row["reason"] == "conflicting_identity"
 
 
-def test_missing_target_can_use_printed_name_and_t78(national_bridge):
+@pytest.mark.parametrize("use_approved", [False, True])
+def test_missing_target_can_use_printed_name_and_t78(national_bridge, monkeypatch, use_approved):
     session, candidate, fixture, bridge = national_bridge
     candidate.league = bridge["league"] = "英超"
     candidate.kickoff_utc = fixture.kickoff_utc - timedelta(days=10)
     fixture = replace(fixture, league="英超", home="亚美尼亚", away="塞浦路斯")
     bridge["home"] = "未登记印法"
+    if use_approved:
+        fixture = replace(fixture, home="核准简称")
+
+        def approved(league, team_id, label, *, across_competitions):
+            assert (league, team_id, label) == ("英超", fixture.home_id, fixture.home)
+            return "亚美尼亚"
+
+        monkeypatch.setattr("zucai.sources.sfc.club_name", approved)
     session.flush()
     issue = SfcSnapshot("26163", None, [fixture], "sale_end_year")
     (row,) = _snapshot_rows(
@@ -47,6 +56,8 @@ def test_missing_target_can_use_printed_name_and_t78(national_bridge):
     assert row["mapping_evidence"]["basis"] == "sfc_own_fixture"
     assert row["mapping_evidence"]["bridge_fallback_reason"] == "target_match_missing"
     assert row["mapping_evidence"]["bridge"] == bridge
+    if use_approved:
+        assert row["mapping_evidence"]["names"]["home"]["canonical"] == "亚美尼亚"
 
 
 def test_sfc_discloses_unsold_rows_and_still_uses_model(complete_issue):

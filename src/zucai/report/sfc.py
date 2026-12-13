@@ -187,7 +187,11 @@ def _unmapped_reason(row, mapping_reason):
         elif gaps.get(side) == "league_history_missing" and not unregistered:
             reasons.append(f"{label}在库内没有该赛事比赛记录")
     bridge = evidence if basis == "provider_fixture_and_team_ids" else evidence.get("bridge")
-    if bridge and bridge.get("jc_id") and not any(v == "team_missing" for v in gaps.values()):
+    missing_target = (
+        basis == "provider_fixture_and_team_ids"
+        or evidence.get("bridge_fallback_reason") == "target_match_missing"
+    )
+    if missing_target and bridge and bridge.get("jc_id") and "team_missing" not in gaps.values():
         number = str(bridge["jc_id"]).removeprefix("jc:")
         reasons.append(
             f"500 网对照到竞彩编号 {number}，项目采到的竞彩名单里还没有这场，"

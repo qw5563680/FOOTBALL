@@ -584,9 +584,7 @@ def fetch_schedule(
 
                 resolved = {event["match_id"] for event in reconciled}
                 remaining = [row for row in feed.catalog if row["match_id"] not in resolved]
-                reconciled.extend(
-                    reconcile_excluded(session, remaining, backup_fixtures, captured)
-                )
+                reconciled.extend(reconcile_excluded(session, remaining, backup_fixtures, captured))
     finally:
         engine.dispose()
     if metadata is not None:

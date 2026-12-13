@@ -260,6 +260,7 @@ def _map_fixture(
         )
     home, away = _find_team(session, home_name), _find_team(session, away_name)
     pending = []
+    manual_conflict = None
     if fallback and fixture.league != NATIONS_LEAGUE:
         approved = {}
         resolved = []
@@ -271,10 +272,11 @@ def _map_fixture(
             if listed is None:
                 canonical = club_name(league, provider_id, label, across_competitions=True)
                 if canonical is not None:
-                    approved[side] = dict(
-                        provider_id=str(provider_id), label=label, canonical=canonical
-                    )
                     listed = _find_team(session, canonical)
+                    if team is None and listed is not None:
+                        approved[side] = dict(
+                            provider_id=str(provider_id), label=label, canonical=canonical
+                        )
                 elif (
                     team is None and mapped_only and re.fullmatch(r"[1-9][0-9]*", str(provider_id))
                 ):
@@ -282,7 +284,10 @@ def _map_fixture(
                         dict(side=side, provider_team_id=str(provider_id), listed_name=label)
                     )
             if team and listed and team.id != listed.id:
-                raise ValueError(f"{own_id} ID对照与名单主客球队冲突")
+                conflict = ValueError(f"{own_id} ID对照与名单主客球队冲突")
+                if mapped_only or own is None:
+                    raise conflict
+                manual_conflict = conflict
             resolved.append(team or listed)
         home, away = resolved
         if approved and home is not None and away is not None:
@@ -318,6 +323,10 @@ def _map_fixture(
         raise ValueError(f"已有比赛{own_id}身份冲突，须人工核对")
     if own and bridge and not mapped_only:
         own.counterpart_id = bridge["jc_id"]
+        if manual_conflict:
+            # T07 archives every printed row. Keep the original identity unbound.
+            evidence = _conflict_evidence(session, fixture, bridge, manual_conflict)
+            return own, "unmatched", [], evidence
     candidates = []
     if home and away and fallback:
         candidates = list(

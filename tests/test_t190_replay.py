@@ -110,6 +110,4 @@ def test_454_real_catalogue_before_and_after(tmp_path, capsys):
     with capsys.disabled():
         log = logging.Logger("t190.replay")
         log.addHandler(logging.StreamHandler())
-        log.info(
-            "T190 454 DB %s -> %s, facts 0 -> %d", before_hash, digest(database), len(chosen)
-        )
+        log.info("T190 454 DB %s -> %s, facts 0 -> %d", before_hash, digest(database), len(chosen))

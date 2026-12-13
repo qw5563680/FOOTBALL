@@ -153,6 +153,27 @@ def _prior(session):
     )
 
 
+def test_national_approved_alias_and_alternative_do_not_record_use(seeded, monkeypatch):
+    engine, db, queue = seeded
+    with session_scope(engine) as session:
+        session.get(Team, 1).name = "阿尔巴尼亚"
+    monkeypatch.setattr(
+        "zucai.sources.sporttery_aliases._national_other_names",
+        lambda session: {"备用客队": "科特布斯"},
+    )
+    body = _body()
+    rows = body["value"]["matchInfoList"][0]["subMatchList"]
+    rows.pop()
+    rows[0].update(leagueAbbName="欧国联", homeTeamAbbName="阿尔巴尼", awayTeamAbbName="备用客队")
+    capture_at(monkeypatch, AT)
+    assert _fetch(body)[0] == (1, 0)
+    assert queue.read_bytes() == b"{}\n"
+    assert not (db.parent / "state/jc_national_other_names.json").exists()
+    with session_scope(engine) as session:
+        assert session.get(Match, KEY).home_team_id == 1
+        assert session.get(Team, 1).aliases == session.get(Team, 2).aliases == []
+
+
 def test_identity_mismatch_still_raises_only_for_offered_matches(seeded, monkeypatch):
     engine, _, _ = seeded
     with session_scope(engine) as session:

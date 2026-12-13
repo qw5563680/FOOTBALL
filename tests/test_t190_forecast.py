@@ -11,18 +11,22 @@ from test_t94_coverage import _catalog
 from test_t109_web_facts import Clock, Provider, archive_with_sales
 from zucai import cloud_predict, web_facts, web_research_targets
 from zucai.cloud_feeds import archive_info
+from zucai.db import get_engine, session_scope
 from zucai.digest_context import audit_rows, not_yet_on_sale
 from zucai.digest_national import national_digest_lines
 from zucai.digest_views import _goal_table, jc_sales_day_section
 from zucai.forecast_coverage import read_coverage
 from zucai.parlay.single_double import eligibility
+from zucai.predict.goal_pricing.formal import attach_formal_market
+from zucai.report.batch import predict_batch
 from zucai.report.render import load_batch
 from zucai.scoreboard.paper import paper_fixture_allowed
 from zucai.scoreboard.score import score_forecasts
+from zucai.scoreboard.weekly_metrics import read_odds
 
 
 def test_first_pause_and_previous_sale_freeze_different_market_statuses(
-    scheduled_archive, monkeypatch
+    scheduled_archive, tmp_path, monkeypatch
 ):
     archive, params = scheduled_archive
     first, offered = _catalog("jc:t17-today", "jc:t17-tomorrow")
@@ -75,6 +79,33 @@ def test_first_pause_and_previous_sale_freeze_different_market_statuses(
         window={},
     )
     assert any("竞彩未开售" in line for line in section)
+    database = tmp_path / "seed.db"
+    assert not read_odds(database, [published])
+    engine = get_engine(database)
+    try:
+        with session_scope(engine) as session:
+            attach_formal_market(session, batch)
+            assert row["market_reference"] is row["market"] is None
+            assert row["market_missing_reason"] == "竞彩未开售，没有赔率"
+            options = dict(
+                model_files=[archive / run["leagues"]["英超"]["model_path"]],
+                as_of=NOW,
+                generated=NOW,
+                params_file=params,
+                persist=False,
+            )
+            old = predict_batch(session, match_ids=[offered["match_id"]], **options)
+            new = predict_batch(
+                session,
+                match_ids=[first["match_id"], offered["match_id"]],
+                jc_not_on_sale={first["match_id"]},
+                **options,
+            )
+            target = next(r for r in new["predictions"] if r["match_id"] == offered["match_id"])
+            assert old["predictions"][0]["status"] == "predicted"
+            assert json.dumps(old["predictions"][0]).encode() == json.dumps(target).encode()
+    finally:
+        engine.dispose()
     result = dict(
         row,
         status="finished",
@@ -83,9 +114,7 @@ def test_first_pause_and_previous_sale_freeze_different_market_statuses(
         available_utc=(NOW + timedelta(days=1)).isoformat(),
         available_source="captured",
     )
-    scores, _ = score_forecasts(
-        [published], {row["match_id"]: result}, [], NOW + timedelta(days=2)
-    )
+    scores, _ = score_forecasts([published], {row["match_id"]: result}, [], NOW + timedelta(days=2))
     assert len(scores) == 1 and scores[0]["market"] is None
     assert scores[0]["model"]["probabilities"] == row["model_probabilities"]
     fixture = dict(row, match_id="jc:12345")

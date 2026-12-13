@@ -31,7 +31,7 @@ from zucai.upset_review import table as upset_review_table
 SKIP_REASONS = {
     "match_status_not_selling": "比赛状态非 Selling",
     "sell_status_not_1": "销售状态非 1",
-    "paused_listing": "竞彩暂未开卖，本次没有报价",
+    "paused_listing": "采集时暂停销售，本次没有报价",
     "no_fixed_odds": "未提供固定奖金玩法",
     "no_selling_fixed_pool": "没有在售的固定奖金玩法",
     "no_valid_fixed_quotes": "没有有效的固定奖金报价",
@@ -224,9 +224,8 @@ def jc_sales_day_section(
             ):
                 reasons.append("该场尚无覆盖它的冻结预测批次")
             if skip := gap["skip_evidence"]:
-                reasons.append(
-                    f"同步时跳过：{_skip_label(skip)}（{_local(skip['captured_utc'])}）"
-                )
+                captured = _local(skip["captured_utc"])
+                reasons.append(f"同步时跳过：{_skip_label(skip)}（{captured}）")
             if frozen := gap["frozen_exclusion"]:
                 reasons.append(
                     f"冻结批次 {_text(frozen['batch_id'])}：{_text(frozen['reason'])}"
