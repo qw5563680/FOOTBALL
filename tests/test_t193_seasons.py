@@ -128,7 +128,11 @@ def test_one_finished_or_unknown_team_blocks_both_sides(home, away):
     ]
     tables = LeagueTables(results, {("中超", "2025"): zone})
     target = dict(
-        match_id="target", league="中超", home_id=home, away_id=away, kickoff_utc="2025-03-05T11:00Z"
+        match_id="target",
+        league="中超",
+        home_id=home,
+        away_id=away,
+        kickoff_utc="2025-03-05T11:00Z",
     )
     at = results[-1]["available_utc"]
     for side in ("home", "away"):
