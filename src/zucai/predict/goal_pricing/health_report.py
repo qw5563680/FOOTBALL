@@ -102,6 +102,7 @@ LABELS = {
     "reversed": "主客对调",
     "teams": "球队",
     "split": "重号球队数",
+    "approved_pending": "有批准仍有未排除存量的编号数",
     "temporary": "身份临时",
     "any_detail": "有统计、事件或阵容的场数",
     "by_year": "按年份",
@@ -406,6 +407,7 @@ def render(doc):
             f"姓名相符 {coaches['same_name_transitions']} 次。",
             "",
             f"临时球队 {teams['temporary']} 个，重号 {teams['split']} 个。"
+            f"本赛事有批准仍有未排除存量的编号 {teams['approved_pending']} 个。"
             f"涉及赛果 {teams['matches']} 场，有球队统计 {teams['technical']} 场。"
             f"连仅有事件或阵容的也计入，共 {teams['any_detail']} 场。",
             "",

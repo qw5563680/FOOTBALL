@@ -10,6 +10,7 @@ from sqlalchemy import select
 from zucai.models import ApifFixtureIndex, Match, Result
 from zucai.sources.api_football import APIF_INDEX_LEAGUE_IDS, LEAGUES
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
+from zucai.sources.apif_identity_guard import load_exclusions, matching_exclusions
 from zucai.sources.apif_ingest import _Teams
 from zucai.sources.apif_reconcile import _formal_entry
 from zucai.sources.apif_stats import PARSER_VERSION, envelope, fixture_identity, instant
@@ -131,6 +132,7 @@ def link_fixtures(
         json.dumps(aliases, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
     matches = list(session.scalars(select(Match).where(Match.league == league)))
+    exclusions = load_exclusions()
     groups = verified_match_groups(session)
     windows = None
 
@@ -205,9 +207,17 @@ def link_fixtures(
             continue
         sides, evidence = {}, {}
         try:
+            if any(matching_exclusions(exclusions, league, pair, f"apif:{fixture_id}")):
+                raise ValueError("批准排除的接口比赛")
+
             for side in ("home", "away"):
                 pid = str(identity[f"{side}_provider_id"])
-                formal, origins = _formal_entry(session, aliases, league, pid)
+                formal, origins = _formal_entry(session, aliases, league, pid, lookup=lookup)
+                provisional = lookup.one(f"apif:team:{pid}")
+                if league not in origins and provisional and any(
+                    provisional.id in (m.home_team_id, m.away_team_id) for m in matches
+                ):
+                    raise ValueError("目标赛事有独立临时身份，缺本赛事生效条目")
                 if formal and not binding_scope_allows(
                     formal, league, kickoff_utc=identity["kickoff_utc"].isoformat()
                 ):

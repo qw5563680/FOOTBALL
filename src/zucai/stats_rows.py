@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 import zstandard
 
 from zucai.injuries_archive import install_receipts, prepare_receipts, publish_receipts
-from zucai.injuries_storage import valid_followup_attachment
+from zucai.injuries_storage import injury_content_sha256, valid_followup_attachment
 from zucai.stats_archive import (
     INDEX_FILE,
     ROW_TABLES,
@@ -252,6 +252,24 @@ def _apply(
                     # Keep the existing FD publication authorization, including its technical rows.
                     row[team_column] = redirects[row[team_column]]
                 elif revised := scoped.team_for(table, dict(zip(columns, row, strict=True))):
+                    if diagnostics is not None:
+                        key = (
+                            shard["league"],
+                            str(row[columns.index("provider_team_id")]),
+                            str(row[team_column]),
+                        )
+                        diagnostics.setdefault("merged_technical", {}).setdefault(
+                            key, dict.fromkeys(ROW_TABLES, 0)
+                        )[table] += 1
+                    if table == "match_injuries":
+                        content = columns.index("content_sha256")
+                        raw = json.loads(row[columns.index("raw_value")])
+                        identity = {
+                            key: row[columns.index(key)] for key in ("match_id", "team_id", "side")
+                        }
+                        if row[content] != injury_content_sha256(raw, identity):
+                            raise ValueError("并队前伤停内容校验失败")
+                        row[content] = injury_content_sha256(raw, dict(identity, team_id=revised))
                     row[team_column] = revised
                 existing = db.execute(
                     f"SELECT {','.join(columns)} FROM {table} WHERE id=?", (row_id,)

@@ -583,7 +583,7 @@ def _persist(session, key, game, seen, assume, existing, sides, *, actual_clock=
         assume = None
     elif checked and assume and not old and game.kickoff_utc + assume <= checked:
         assume = None
-    state = apply_result(session, observed, seen, assume)
+    state = apply_result(session, observed, seen, assume, apif_teams=teams)
     if state in {"unchanged", "cancelled"}:
         return state, False, teams
     if old:
