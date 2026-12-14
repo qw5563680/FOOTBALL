@@ -15,7 +15,7 @@ START = 1_800_000_000
 
 @pytest.mark.parametrize(
     ("name", "wait_minutes", "job_minutes"),
-    [("apis", 55, 60), ("stats-backfill", 295, 300), ("predict", 128, 130), ("digest", 70, 75)],
+    [("apis", 115, 120), ("stats-backfill", 295, 300), ("predict", 128, 130), ("digest", 70, 75)],
 )
 def test_github_wait_budget_and_local_usage_path(tmp_path, name, wait_minutes, job_minutes):
     job = jobs()[name]
