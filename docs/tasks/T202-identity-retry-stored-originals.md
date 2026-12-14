@@ -43,7 +43,7 @@
       - 每页先认杯赛球队（第 151 行），再入库（第 173 行，`import_apif_games`）；
       - 写三份审计（第 186–188 行）、没对上的球队（第 189 行）、身份防线（第 204 行，`operation` 照旧写 `daily-import`）。
     - `import_apif_games`（`src/zucai/sources/apif_ingest.py` 第 598 行）和它调的 `_persist`（第 481 行）：库里这一场已经有不比这份原件旧的观察，一律「没变」（第 528 行）。
-    - 认原件：**不用** T194 的 `_originals`（`src/zucai/season_refresh.py` 第 149–176 行）。它只认两处：回填游标 `state/catalogue/backfill-checkpoint.json` 里的 `completed`，和 T194 刷新进度 `state/audit/apif_season_refresh.csv` 里记了原件的季。本单要用的页，在回填报告里全记成 `partial`（页里有被挡的行，这一季不算完成），从来不进 `completed`；乙库又早于 T194，没有刷新进度。照它认，乙库上一页都认不出来（12-15 审查指出，[评论 7710632173](https://github.com/qw5563680/FOOTBALL/pull/439#issuecomment-7710632173)；Claude 已断网核实：本单 46 个季，在 `completed` 的 620 条接口记录里一条都没有）。原件从哪找，照范围第 2 条。
+    - 认原件：**不用** T194 的 `_originals`（`src/zucai/season_refresh.py` 第 149–176 行）。它只认两处：回填游标 `state/catalogue/backfill-checkpoint.json` 里的 `completed`，和 T194 刷新进度 `state/audit/apif_season_refresh.csv` 里记了原件的季。本单要用的页，在回填报告里全记成 `partial`（页里有被挡的行，这一季不算完成），从来不进 `completed`；乙库又早于 T194，没有刷新进度。照它认，乙库上一页都认不出来（12-15 审查指出，[评论 7710632173](https://github.com/qw5563680/FOOTBALL/pull/439#issuecomment-7710632173)；Claude 已断网核实：`completed` 一共 622 条接口记录、620 个季，本单 46 个季一个都不在里面）。原件从哪找，照范围第 2 条。
     - 核对一页原件：`_evidence`（同一文件第 114–146 行）可以调用、不改，但它遇到对不上直接报错（`ValueError`），要每页各自接住（范围第 2 条）。另外照 `fetch_apif` 重放前的那几项（`apif_command.py` 第 131–145 行：整季只有一页、HTTP 200、哈希、请求地址）先核一遍，免得挑中一页、重放时才报错。
     - 停下的条件：T194 用的同一个 `budget`（`cloud_stats.py` 第 195–197 行的 `TailBudget`）。
     - 「身份变了才重试」的想法和 T186 相同（T186 的 `_identity_version`，`src/zucai/stats_fixture_repair.py` 第 124–165 行）。但 T186 只看接口那一边的球队，本单要看两边（范围第 4 条），自己算，不改 T186。
