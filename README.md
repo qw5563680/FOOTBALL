@@ -96,6 +96,8 @@ T146 随新竞彩批次冻结 `web_facts.json`，保存截点前可见的联网�
 
 ## 快速开始
 
+T191-1 由审查者在 Football cloud feeds 手动选 `operation=probe`，options 只填 `{"probe_kind":"sfc-draws"}`。采集电脑将原件与结论保存为 90 天的 Actions 附件，不入库。
+
 T185 离线体检用 `python -m zucai.predict.goal_pricing.health_check --database <只读库> --batch <冻结批次目录> --parameters data/model/goal_pricing_t164-pre.json --out <输出目录>`。加 `--paths` 对照每日和回放，单用 `--compare <旧输出目录> <新输出目录>` 列出变化。
 核对接口登记数时，把同一数据提交的 `state/audit/stats_link_audit.csv` 放到只读库所在目录下的相同相对路径。贴对比表时附上两份数据的提交号，同一提交多次还原得到的库文件 SHA256 可能不同。
 

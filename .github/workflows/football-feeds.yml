@@ -26,7 +26,7 @@ on:
         type: string
         default: ''
       options:
-        description: 'JSON 选项：from_season、to_season、probe_kind（seasons/leagues/stats/catalogue/jc-catalogue/jc-kickoffs/jc-supplement/okooo-sfc/backup-sources/team-countries/people/fixture-batch；默认 seasons）、catalogue（backfill 按目录赛季，默认 false）、max_requests（jc-kickoffs 默认5，先导后可扩量）、per_scope（默认 1）、slot（默认 auto；daily 固定 auto）、canonical_approvals（reconcile 且 leagues 为空时应用批准创建）、identity_evidence（reconcile 且 leagues 为赛事编号时离线生成开启证据并跑开启检查）；candidate-review 仅接受 {"plan":"data/jc_candidate_reviews/<file>.json"}；web-research 的 T70 单场试跑使用 web_research_max_cost，T109 用 mode: facts、max_matches（至多 10）和 facts_max_cost。scoreboard 可指定 weekly_end（周五日期）及 weekly_reissue（默认 false）'
+        description: 'JSON 选项：from_season、to_season、probe_kind（seasons/leagues/stats/catalogue/jc-catalogue/jc-kickoffs/jc-supplement/okooo-sfc/backup-sources/sfc-draws/team-countries/people/fixture-batch；默认 seasons）、catalogue（backfill 按目录赛季，默认 false）、max_requests（jc-kickoffs 默认5，先导后可扩量）、per_scope（默认 1）、slot（默认 auto；daily 固定 auto）、canonical_approvals（reconcile 且 leagues 为空时应用批准创建）、identity_evidence（reconcile 且 leagues 为赛事编号时离线生成开启证据并跑开启检查）；candidate-review 仅接受 {"plan":"data/jc_candidate_reviews/<file>.json"}；web-research 的 T70 单场试跑使用 web_research_max_cost，T109 用 mode: facts、max_matches（至多 10）和 facts_max_cost。scoreboard 可指定 weekly_end（周五日期）及 weekly_reissue（默认 false）'
         type: string
         default: '{}'
       endpoints:
@@ -150,7 +150,7 @@ jobs:
 
   apis:
     needs: [schedule-gate]
-    if: ${{ !cancelled() && inputs.operation != 'candidate-review' && inputs.operation != 'web-research' && inputs.operation != 'repair-originals' && (inputs.operation != 'probe' || fromJSON(inputs.options || '{}').probe_kind != 'jc-catalogue' && fromJSON(inputs.options || '{}').probe_kind != 'jc-kickoffs' && fromJSON(inputs.options || '{}').probe_kind != 'jc-supplement' && fromJSON(inputs.options || '{}').probe_kind != 'okooo-sfc' && fromJSON(inputs.options || '{}').probe_kind != 'backup-sources') && (github.event_name != 'schedule' || github.event.schedule != '40 7 * * *') && (github.event_name != 'workflow_dispatch' || inputs.operation != 'daily' || inputs.gate == false) && (inputs.operation != 'daily' || inputs.options != '{"internal_early_schedule_handoff":"T164-5"}') && (github.event_name == 'schedule' || inputs.operation == 'apis' || inputs.operation == 'verify' || (github.event_name == 'workflow_dispatch' && (inputs.operation == 'daily' || inputs.operation == 'backfill' || inputs.operation == 'probe' || inputs.operation == 'identity' || inputs.operation == 'reconcile' || inputs.operation == 'relink-fdorg' || inputs.operation == 'relink-jc')) || (inputs.operation != 'stats-backfill' && inputs.operation != 'scoreboard' && inputs.operation != 'digest' && startsWith(github.ref_name, 'football-ingest-verify-'))) }}
+    if: ${{ !cancelled() && inputs.operation != 'candidate-review' && inputs.operation != 'web-research' && inputs.operation != 'repair-originals' && (inputs.operation != 'probe' || fromJSON(inputs.options || '{}').probe_kind != 'jc-catalogue' && fromJSON(inputs.options || '{}').probe_kind != 'jc-kickoffs' && fromJSON(inputs.options || '{}').probe_kind != 'jc-supplement' && fromJSON(inputs.options || '{}').probe_kind != 'okooo-sfc' && fromJSON(inputs.options || '{}').probe_kind != 'backup-sources' && fromJSON(inputs.options || '{}').probe_kind != 'sfc-draws') && (github.event_name != 'schedule' || github.event.schedule != '40 7 * * *') && (github.event_name != 'workflow_dispatch' || inputs.operation != 'daily' || inputs.gate == false) && (inputs.operation != 'daily' || inputs.options != '{"internal_early_schedule_handoff":"T164-5"}') && (github.event_name == 'schedule' || inputs.operation == 'apis' || inputs.operation == 'verify' || (github.event_name == 'workflow_dispatch' && (inputs.operation == 'daily' || inputs.operation == 'backfill' || inputs.operation == 'probe' || inputs.operation == 'identity' || inputs.operation == 'reconcile' || inputs.operation == 'relink-fdorg' || inputs.operation == 'relink-jc')) || (inputs.operation != 'stats-backfill' && inputs.operation != 'scoreboard' && inputs.operation != 'digest' && startsWith(github.ref_name, 'football-ingest-verify-'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
@@ -550,6 +550,59 @@ jobs:
           path: ${{ runner.temp }}/backup-sources-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: error
           retention-days: 30
+      - name: Summarize GitHub API calls
+        if: ${{ always() }}
+        continue-on-error: true
+        shell: powershell
+        env:
+          ZUCAI_SUMMARY_LINE: 'GitHub 接口调用 0 次，余量未知，恢复时间未知。'
+        run: |
+          $env:ZUCAI_SUMMARY_LINE | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+  sfc-draws-probe:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'probe' && fromJSON(inputs.options || '{}').probe_kind == 'sfc-draws' }}
+    runs-on: [self-hosted, football-local]
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    steps:
+      - name: Validate dispatch options before any request
+        shell: powershell
+        env:
+          DISPATCH_OPTIONS: ${{ inputs.options }}
+        run: |
+          $allowed = '\A\s*\{\s*"probe_kind"\s*:\s*"sfc-draws"\s*\}\s*\z'
+          if ($env:DISPATCH_OPTIONS -cnotmatch $allowed) { throw "Invalid sfc-draws options" }
+      - uses: actions/checkout@v4
+        with:
+          path: app
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Probe public draw records
+        shell: powershell
+        env:
+          DISPATCH_OPTIONS: ${{ inputs.options }}
+        run: |
+          $run = "$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $venv = Join-Path $env:RUNNER_TEMP "sfc-draws-venv-$run"
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = Join-Path $venv 'Scripts/python.exe'
+          & $python -m pip install -e ./app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $output = Join-Path $env:RUNNER_TEMP "sfc-draws-$run"
+          & $python -m zucai.sfc_draws_probe --out $output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve draw probe evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sfc-draws-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sfc-draws-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 90
       - name: Summarize GitHub API calls
         if: ${{ always() }}
         continue-on-error: true
