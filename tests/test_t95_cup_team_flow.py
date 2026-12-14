@@ -304,12 +304,13 @@ def test_verified_cup_archive_can_apply_approvals_and_merge_stock(
     assert {k: json.loads(alias_path.read_bytes())[league][k] for k in old_aliases} == old_aliases
 
     # The legacy reconciler still recognizes the old unscoped alias in this cup.
-    legacy = apif_reconcile.reconcile(database, "t95-legacy")
+    legacy = apif_reconcile.reconcile(database, "t95-legacy", allow_legacy_reuse=True)
     assert legacy["rekeyed_matches"] == 1
     with closing(sqlite3.connect(database)) as con:
         assert con.execute(
             "SELECT home_team_id FROM matches WHERE match_id=?", (f"apif:{legacy_mid}",)
         ).fetchone() == (6,)
-    assert apif_reconcile.reconcile(database, "t95-legacy-repeat")["rekeyed_matches"] == 0
+    repeat = apif_reconcile.reconcile(database, "t95-legacy-repeat", allow_legacy_reuse=True)
+    assert repeat["rekeyed_matches"] == 0
     assert len(_rows(database)[0]) == len(initial_matches)
     assert _rows(database)[1] == initial_results

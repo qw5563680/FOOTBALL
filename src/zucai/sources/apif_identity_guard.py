@@ -233,30 +233,38 @@ def excluded_database_matches(session, exclusions):
     """Use approved match IDs or the stored provider ID for league-wide exclusions."""
     if not exclusions:
         return {}
+    identities = {team.id: (team.name, set(team.aliases)) for team in session.scalars(select(Team))}
+    games = session.execute(
+        select(Match.match_id, Match.league, Match.home_team_id, Match.away_team_id).where(
+            Match.source == "apif", Match.league.in_({league for league, _ in exclusions})
+        )
+    )
+    return excluded_matches(identities, games, exclusions)
+
+
+def excluded_matches(identities, games, exclusions):
+    """Same whole-fixture exclusion for SQL inventory and ORM application."""
     leagues = defaultdict(set)
     exact = defaultdict(set)
     for (league, key), exclusion in exclusions.items():
         leagues[league].add(key)
         for match_id in exclusion.match_ids or ():
             exact[league, match_id].add(key)
-    identities = {team.id: (team.name, set(team.aliases)) for team in session.scalars(select(Team))}
     found = {}
-    for game in session.scalars(
-        select(Match).where(Match.source == "apif", Match.league.in_(tuple(leagues)))
-    ):
-        raw_ids = set(exact[game.league, game.match_id])
-        for identity in (game.home_team_id, game.away_team_id):
+    for mid, league, home, away in games:
+        raw_ids = set(exact.get((league, mid), ()))
+        for identity in (home, away):
             name, aliases = identities[identity]
             raw_ids.update(
                 key
-                for key in leagues[game.league]
+                for key in leagues[league]
                 if name == f"apif:team:{key}"
-                or f"apif:{game.league}:team:{key}" in aliases
+                or f"apif:{league}:team:{key}" in aliases
                 or f"{RENAMED_NATIONAL_PREFIX}{key}" in aliases
             )
-        hits = tuple(matching_exclusions(exclusions, game.league, raw_ids, game.match_id))
+        hits = tuple(matching_exclusions(exclusions, league, raw_ids, mid))
         if hits:
-            found[game.match_id] = hits
+            found[mid] = hits
     return found
 
 

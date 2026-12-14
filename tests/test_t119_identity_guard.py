@@ -85,7 +85,7 @@ def _pairs(db):
 )
 def test_ordinary_reconcile_checks_legacy_geography(tmp_path, monkeypatch, origin, target, reason):
     db, _ = _stock(tmp_path, monkeypatch, origin, target)
-    report = reconcile(db, "offline-test")
+    report = reconcile(db, "offline-test", allow_legacy_reuse=True)
     expected = ("apif:team:9101", "apif:team:9102") if reason else ("合成甲", "合成乙")
     assert [row[1:] for row in _pairs(db)] == [expected, expected]
     assert report["skipped_identity_guard"] == (2 if reason else 0)
@@ -153,7 +153,7 @@ def test_approved_exclusions_leave_entire_listed_matches_intact(
         report = (
             reconcile_scoped(db, ["307"], "offline-test", aliases_path=aliases)
             if entrypoint == "scoped"
-            else reconcile(db, "offline-test")
+            else reconcile(db, "offline-test", allow_legacy_reuse=True)
         )
         expected_count = 1
         assert report["skipped_identity_guard"] == expected_count
@@ -197,7 +197,7 @@ def test_incomplete_approval_aborts_before_any_db_change(tmp_path, monkeypatch, 
         elif entrypoint == "daily":
             resolve_cup_aliases("apif", db, {}, [], db.parent / "state/audit")
         else:
-            reconcile(db, "offline-test")
+            reconcile(db, "offline-test", allow_legacy_reuse=True)
     assert db.read_bytes() == before
 
 
@@ -209,7 +209,7 @@ def test_old_propagated_target_alias_cannot_hide_original_country(tmp_path, monk
         "evidence": [{"kind": "same_provider_id", "source_league": "荷甲"}],
     }
     aliases_path.write_text(json.dumps(aliases))
-    assert reconcile(db, "offline-test")["skipped_identity_guard"] == 2
+    assert reconcile(db, "offline-test", allow_legacy_reuse=True)["skipped_identity_guard"] == 2
     assert _pairs(db)[0][1:] == ("apif:team:9101", "apif:team:9102")
 
 

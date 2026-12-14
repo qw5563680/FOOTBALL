@@ -231,7 +231,11 @@ def test_other_conflicts_keep_original_rejection_and_database_bytes(make_databas
     assert report["merged_teams"] == report["rekeyed_matches"] == 0
     assert report["skipped_conflicts"] == 1
     assert db.read_bytes() == before
-    assert audit(db, f"{provider}_identity_merges")[0]["reason"] == CONFLICT
+    rows = audit(db, f"{provider}_identity_merges")
+    reasons = {row["team_id"]: row["reason"] for row in rows}
+    assert reasons[pair["team_id"]] == CONFLICT
+    if provider == "apif" and kind == "temporary_opponent":
+        assert reasons["99999"] == "本赛事没有批准条目"
     assert not (db.parent / "state/audit/jc_relink.csv").exists()
 
 
