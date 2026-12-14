@@ -16,11 +16,13 @@
 
 仅比较 response 数组原文。相同则不入库、不新增原件和两份身份审计，仍更新检查时间、进度和摘要。变更页交给手动目录回填的同一导入器，不二次下载。沿用开球后三小时的假定可知规则、已知观测时间保护、竞彩关联、未绑定暂缓和冲突审计。
 
-在副本导出检查后，用技术补采的发布脚本先推一个检查点，保留原采集截止日和每日记录。刷新遇错会在运行摘要注明，技术补采继续。检查点未确认时以数据分支实际提交为准。
+当班没有发出比分刷新请求时（例如当天已全部刷过），只在 job 摘要里记下跳过原因，直接继续技术补采。此时不复制数据目录，不写本班的 backfill.json，不导出或发布比分刷新检查点。
+
+只要发出过请求，即使页面没变或请求失败，仍要保存当日进度和已用额度。在副本导出检查后，用技术补采的发布脚本先推一个检查点，保留原采集截止日和每日记录。刷新遇错会在运行摘要注明，技术补采继续。检查点未确认时以数据分支实际提交为准。
 
 ## 在哪里看
 
-- 补采 job 摘要和 `state/catalogue/<运行号>/backfill.json`（operation 为 season-refresh）列请求量及前后额度、变更与没变的季数、新原件连同元数据的字节数、比赛和范围审计净增行数。范围审计按季更新，净增可以是零。
+- 补采 job 摘要和有请求时写入的 `state/catalogue/<运行号>/backfill.json`（operation 为 season-refresh）列请求量及前后额度、变更与没变的季数、新原件连同元数据的字节数、比赛和范围审计净增行数。范围审计按季更新，净增可以是零。
 - leagues 按赛事编号汇总。new_results、score_corrections 按库内 90 分钟比分前后对比，包含已关联竞彩。new_fixtures、kickoff_changed 和 new_cancelled 记实际新增比赛、开球变化和新取消。新入库时已取消的比赛计入 new_fixtures，导入器单列在 cancelled。另看导入器的 inserted、corrected、held_unbound、suspected_duplicates、rejected_rows、new_linked_jc。scopes 和 errors 可查逐季处理结果。
 - skipped 中 inactive 为窗口外或旧季无未完赛，today 为当天已刷，attempts 和 limit 是重试及总量上限，reserve、queued、next_daily 分别表示额度不足、排队和临近下一班。
 - `state/audit/apif_season_refresh.csv` 每季一行。saved 表示新存，unchanged 沿用原件，failed 留待重试。新原件及元数据在 `state/catalogue/<运行号>/backfill/api-football/<日期>/`。仅刷新进度变化不会改手动完成记录。

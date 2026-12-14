@@ -247,6 +247,7 @@ def test_tail_stops_before_spending(database, stop, monkeypatch):
         budget.deadline = clock.CLOCK
     assert _run(database, "stop", budget=budget)["skipped"][stop] == 1
     assert not (database.parent / PROGRESS).exists()
+    assert not (database.parent / "state/catalogue/stop").exists()
 
 
 def test_manual_migration_persists_even_without_requests(database, monkeypatch):
@@ -398,10 +399,8 @@ def test_existing_jc_result_is_not_duplicated_and_unbound_is_held(database, mode
     assert after["jc:1"][5] == (None if mode == "unbound" else "apif:9901")
 
 
-@pytest.mark.parametrize("failure", [False, True])
-def test_tail_publishes_refresh_before_stats_even_on_http_failure(
-    database, environment, monkeypatch, tmp_path, failure
-):
+@pytest.fixture
+def tail(database, environment, monkeypatch, tmp_path):
     _directory(database.parent)
     events = []
     summary = tmp_path / "job-summary"
@@ -424,15 +423,74 @@ def test_tail_publishes_refresh_before_stats_even_on_http_failure(
 
     monkeypatch.setattr(cloud_stats, "publish_feed_checkpoint", publish)
     monkeypatch.setattr(cloud_stats, "collect_batch", stats)
-    argv = ["tail", "--archive", str(environment), "--db", str(database), "--run-id", "tail-1"]
-    with responses.RequestsMock() as http:
-        _mock(http, _page(), 503 if failure else 200)
-        assert cloud_stats.main(argv) == 0 and len(http.calls) == 1
-    assert events == ["season-refresh", "technical"], summary.read_text()
+
+    def run(run_id, *, status=200):
+        events.clear()
+        summary.write_text("")
+        argv = ["tail", "--archive", str(environment), "--db", str(database), "--run-id", run_id]
+        with responses.RequestsMock() as http:
+            if status is not None:
+                _mock(http, _page(), status)
+            assert cloud_stats.main(argv) == 0
+            assert len(http.calls) == int(status is not None)
+        return events.copy(), summary.read_text()
+
+    return run
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_tail_publishes_refresh_before_stats_even_on_http_failure(
+    database, environment, tail, failure
+):
+    events, summary = tail("tail-1", status=503 if failure else 200)
+    assert events == ["season-refresh", "technical"], summary
     saved = json.loads((environment / "state/catalogue/tail-1/backfill.json").read_bytes())
     assert saved["operation"] == "season-refresh"
     assert bool(saved["errors"]) == failure
     assert saved["leagues"]["41"]["new_fixtures"] == int(not failure)
     assert "new_results" in saved["leagues"]["41"]
     assert ("apif:9901" in _records(database)) != failure
-    assert "当季比分刷新" in summary.read_text()
+    assert "当季比分刷新" in summary
+
+
+def _snapshot(root):
+    return {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
+def test_second_tail_no_request_only_writes_job_summary(database, environment, tail, monkeypatch):
+    events, _ = tail("morning")
+    assert events == ["season-refresh", "technical"]
+    before = _snapshot(database.parent), _snapshot(environment)
+    guards = {}
+    for name in ("shutil.copytree", "export_feeds", "_adopt"):
+        guards[name] = Mock(side_effect=AssertionError(f"unexpected refresh {name}"))
+        monkeypatch.setattr("zucai.season_refresh." + name, guards[name])
+
+    events, summary = tail("afternoon", status=None)
+    # The tail catches exceptions, so check the calls outside its error handler.
+    for guard in guards.values():
+        guard.assert_not_called()
+    assert events == ["technical"]
+    assert "请求 0" in summary and "今天已刷，跳过 1 季" in summary
+    assert "跳过刷新检查点" in summary and "已发布" not in summary
+    assert not (environment / "state/catalogue/afternoon").exists()
+    assert before == (_snapshot(database.parent), _snapshot(environment))
+
+
+def test_retry_and_unchanged_page_still_publish(database, environment, tail, monkeypatch):
+    tail("failed", status=503)
+    events, _ = tail("retry")
+    assert events == ["season-refresh", "technical"]
+    assert progress(environment)["41/2026"]["attempts"] == 2
+    assert progress(environment)["41/2026"]["outcome"] == "saved"
+
+    _tomorrow(monkeypatch)
+    monkeypatch.setenv("ZUCAI_STATS_TAIL_STARTED", str(int(clock.CLOCK.timestamp())))
+    events, summary = tail("tomorrow")
+    assert events == ["season-refresh", "technical"]
+    assert "请求 1" in summary and "未变 1 季" in summary
+    row = progress(environment)["41/2026"]
+    assert row["attempts"] == 1 and row["outcome"] == "unchanged"
+    assert row["run_id"] == "tomorrow" and row == progress(database.parent)["41/2026"]
+    folder = environment / "state/catalogue/tomorrow"
+    assert (folder / "backfill.json").exists() and not (folder / "backfill").exists()

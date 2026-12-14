@@ -371,7 +371,7 @@ def _quota(source):
     return source.quota.describe()["remaining_quota"]
 
 
-def _download(database, folder, report, source, rows, plan, budget, now):
+def _download(database, report, source, rows, plan, budget, now):
     day = report["day"]
     paths = {}
     ready = list(plan["refresh"])
@@ -432,12 +432,11 @@ def _download(database, folder, report, source, rows, plan, budget, now):
                 break
         rows[scope] = row
     report["changed"] = len(paths)
-    if paths:
-        _import(database, folder, report, source, paths, rows)
+    return paths
 
 
-def collect_refresh(database, run_id, budget, *, now, registry=None, quota_path=None):
-    """Run inside the tail's checked working copy. Never mark a manual scope complete."""
+def collect_refresh(database, run_id, budget, *, now, registry=None, quota_path=None, staged=None):
+    """Read the current state, then stage writes only if a request was actually sent."""
     from zucai.cloud_stats import require_actions
 
     require_actions("tail")
@@ -450,8 +449,9 @@ def collect_refresh(database, run_id, budget, *, now, registry=None, quota_path=
     registry = registry if registry is not None else load_registry()
     rows = progress(root)
     plan = preview(root, day, registry=registry, rows=rows)
-    folder = _safe_path(root, f"state/catalogue/{run_id}")
-    folder.mkdir(parents=True, exist_ok=False)
+    relative = f"state/catalogue/{run_id}"
+    if plan["refresh"] and _safe_path(root, relative).exists():
+        raise FileExistsError("整季刷新运行目录已存在")
     skipped = Counter(plan["skipped"].values())
     skipped["inactive"] = len(plan["inactive"])
     report = dict(
@@ -478,13 +478,28 @@ def collect_refresh(database, run_id, budget, *, now, registry=None, quota_path=
         )
         with closing(source.session):
             report["quota_before"] = _quota(source)
-            _download(database, folder, report, source, rows, plan, budget, now)
+            paths = _download(database, report, source, rows, plan, budget, now)
             report["requests"] = source.request_count
             report["quota_after"] = _quota(source)
-    if report["requests"]:
-        _save_progress(root, rows)
-    report["status"] = "partial" if report["errors"] or plan["missing"] else "complete"
-    _atomic_write(folder / "backfill.json", _bytes(report))
+            if not report["requests"]:
+                return _finish_report(report)
+
+            # Unchanged pages and HTTP failures still consume an attempt. Copy
+            # after download so the snapshot includes the updated quota too.
+            if staged is not None:
+                shutil.copytree(root, staged.parent)
+                database, root = staged, staged.parent
+            folder = _safe_path(root, relative)
+            folder.mkdir(parents=True, exist_ok=False)
+            if paths:
+                _import(database, folder, report, source, paths, rows)
+    _save_progress(root, rows)
+    _atomic_write(folder / "backfill.json", _bytes(_finish_report(report)))
+    return report
+
+
+def _finish_report(report):
+    report["status"] = "partial" if report["errors"] or report["missing"] else "complete"
     return report
 
 
@@ -530,15 +545,14 @@ def refresh_before_stats(database, archive, run_id, budget, publish, *, now):
     detail = ""
     try:
         original = archive_info(archive)
-        quota = database.parent / "state/api_football_quota.json"
         with TemporaryDirectory(dir=database.parent.parent) as temp:
             root = Path(temp)
             staged = root / "data" / database.name
-            shutil.copytree(database.parent, staged.parent)
-            report = collect_refresh(staged, run_id, budget, now=now, quota_path=quota)
+            report = collect_refresh(database, run_id, budget, now=now, staged=staged)
             detail = _summary(report)
-            if quota.exists():
-                shutil.copyfile(quota, staged.parent / "state" / quota.name)
+            if not report["requests"]:
+                detail += "\n\n本班无比分刷新请求，跳过刷新检查点，继续技术补采。"
+                return
             feed = root / "feed"
             collection = original.get("collection", {})
             meta = export_feeds(
@@ -554,6 +568,11 @@ def refresh_before_stats(database, archive, run_id, budget, publish, *, now):
         detail += "\n\n比分刷新检查点已发布。"
     except Exception as exc:
         detail += f"\n\n比分刷新检查点未确认（{type(exc).__name__}），继续技术补采。"
+    finally:
+        _write_summary(detail)
+
+
+def _write_summary(detail):
     LOG.info("%s", detail)
     if path := os.environ.get("GITHUB_STEP_SUMMARY"):
         try:
