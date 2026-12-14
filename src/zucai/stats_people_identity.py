@@ -12,6 +12,7 @@ from sqlalchemy import inspect, or_, select
 from zucai.identity_canonical import LINK_ACTION, RECEIPTS, _approval, _json, _read_receipts
 from zucai.identity_fd_witness import WINDOW
 from zucai.models import ApifFixtureIndex, Match, Team
+from zucai.sources import apif_identity_guard
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
 from zucai.sources.apif_reconcile import FIELDS
 from zucai.sources.apif_stats import instant
@@ -157,6 +158,7 @@ class PeopleIdentity:
             raw = approval_path.read_bytes()
             self.provenance["sha256"] = hashlib.sha256(raw).hexdigest()
             self.approvals = _approval_entries(json.loads(raw))
+            self.exclusions = apif_identity_guard.load_exclusions()
             if directory is None:
                 return
             if scoped_audit := _sidecar(directory, SCOPED_AUDIT, files):
@@ -209,7 +211,11 @@ class PeopleIdentity:
         }
         direct = direct_teams(self.session)
         self.numeric_owners = direct.owners
+        # A held-back fixture is evidence for the opponent, not for the excluded ID.
+        blocked = apif_identity_guard.excluded_database_matches(self.session, self.exclusions)
+        excluded = {(mid, int(hit.team_id)) for mid, hits in blocked.items() for hit in hits}
         columns = (
+            Match.match_id,
             Match.league,
             Match.kickoff_utc,
             Match.source,
@@ -232,7 +238,7 @@ class PeopleIdentity:
             )
         else:
             query = query.where(Match.source == "apif")
-        for league, kickoff, source, home, away, *indexed in self.session.execute(query):
+        for mid, league, kickoff, source, home, away, *indexed in self.session.execute(query):
             if (
                 indexed
                 and all(_positive(pid) for pid in indexed[1:])
@@ -244,7 +250,7 @@ class PeopleIdentity:
             else:
                 continue
             for local, provider in zip((home, away), ids, strict=True):
-                if provider in self.approvals:
+                if provider in self.approvals and (mid, provider) not in excluded:
                     self.observations[provider][(league, local)].add(kickoff)
 
     def _canonical_receipt(self, current, provider, league):

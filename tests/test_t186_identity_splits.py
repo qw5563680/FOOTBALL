@@ -434,8 +434,8 @@ def test_t186_personnel_evidence_counts_records_and_both_transfer_sides(request,
     plan = dict(
         trial=dict(
             applied=[
-                dict(provisional_team_row_id=old, canonical_team_row_id=new),
-                dict(provisional_team_row_id=other, canonical_team_row_id=target),
+                dict(provider_team_id=str(pid), canonical_team_row_id=new),
+                dict(provider_team_id=str(second), canonical_team_row_id=target),
             ],
             differences=[],
             approved_pending_after=0,
@@ -449,7 +449,8 @@ def test_t186_personnel_evidence_counts_records_and_both_transfer_sides(request,
         prior = report["before"][table]
         assert prior["missing_merge_evidence"] == row["missing_merge_evidence"] == 0
         assert prior["projected"] == 0
-        assert row["records"] == row["affected"] == row["projected"] == 1
+        assert row["records"] == 1
+        assert row["affected"] == row["projected"] == (2 if table == "player_transfers" else 1)
         assert not row["unresolved_sides"]
     with sqlite3.connect(db) as conn:
         conn.execute("DELETE FROM player_transfers")

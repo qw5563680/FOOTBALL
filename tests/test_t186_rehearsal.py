@@ -313,3 +313,62 @@ def test_name_exception_is_source_specific_and_archive_is_only_a_lead(request, t
     ]
     assert not premerge["coverage"]["selected_leagues_without_alias_key"]
     assert original == (db.read_bytes(), path.read_bytes())
+
+
+@pytest.mark.parametrize("both", [False, True])
+def test_group_rejection_names_only_the_owners_of_the_blocking_match(request, tmp_path, both):
+    db, path = request.getfixturevalue("split")
+    aliases = json.loads(path.read_bytes())
+    aliases[SOURCE]["95912"] = dict(canonical="乙队", **APPROVED)
+    aliases[SOURCE]["95913"] = dict(canonical="丙队", **APPROVED)
+    _save(path, aliases)
+    with sqlite3.connect(db) as conn:
+        # 102 joins A to B and 103 joins B to C. Only 101 has conflicting peers.
+        conn.execute("UPDATE teams SET aliases='[]' WHERE id=2")
+        conn.executemany(
+            "INSERT INTO teams VALUES(?,?,'[]')",
+            [(4, "丙队"), (5, "apif:team:95912"), (6, "apif:team:95913")],
+        )
+        conn.execute("UPDATE matches SET away_team_id=5 WHERE match_id='apif:102'")
+        conn.execute(
+            "UPDATE matches SET home_team_id=5, away_team_id=6 WHERE match_id='apif:103'"
+        )
+        if both:
+            conn.execute("UPDATE matches SET away_team_id=5 WHERE match_id='apif:101'")
+            conn.execute("UPDATE apif_fixture_index SET away_team_id=5")
+        conn.execute(
+            "UPDATE matches SET kickoff_utc=(SELECT kickoff_utc FROM matches "
+            "WHERE match_id='fd:1') WHERE match_id='fd:2'"
+        )
+
+    original = db.read_bytes()
+    out = tmp_path / "report"
+    main(
+        [
+            "--database",
+            str(db),
+            "--aliases",
+            str(path),
+            "--as-of",
+            NOW.isoformat(),
+            "--out",
+            str(out),
+        ]
+    )
+    report = json.loads((out / "proposals.json").read_bytes())
+    assert not report["trial"]["applied"] and not report["proposed"]
+    assert len(report["rejected"]) == 3 and db.read_bytes() == original
+    reasons = {row["provider_team_id"]: row["reason"] for row in report["rejected"]}
+    detail = "同联赛三小时内规范身份已有比赛"
+    direct = f"同一场核不了（apif:101）{detail}"
+    indirect = f"和 甲队／95911 同组；那一行的 apif:101 核不了（{detail}）"
+    pair = f"和 甲队／95911、乙队／95912 同组；这些行的 apif:101 核不了（{detail}）"
+    assert reasons == {
+        PID: direct,
+        "95912": direct if both else indirect,
+        "95913": pair if both else indirect,
+    }
+    markdown = (out / "owners.md").read_text(encoding="utf-8")
+    for pid, reason in reasons.items():
+        line = next(line for line in markdown.splitlines() if line.startswith(f"| {pid} |"))
+        assert reason in line

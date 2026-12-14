@@ -32,12 +32,18 @@ def active_copy(aliases, entries):
 
 
 class _Trial:
-    def __init__(self, aliases):
+    def __init__(self, aliases, rows):
         self.aliases = aliases
         self.digest = hashlib.sha256(json.dumps(aliases, sort_keys=True).encode()).hexdigest()
         self.moves = {}
         self.blocked = {}
         self.pending = set()
+        # Use the unexcluded matches on the rows actually in this round of the trial.
+        self.owners = defaultdict(dict)
+        for row in rows:
+            league, pid = key(row)
+            for mid in match_ids(row):
+                self.owners[league, mid][pid] = row.get("display_name") or row["canonical"]
 
     def record(self, plan):
         row = plan.row
@@ -63,7 +69,16 @@ class _Trial:
             blocked = source.get("blocked_match_ids", [])
             reason = audit["reason"]
             if blocked:
-                reason = f"同一场核不了（{', '.join(blocked)}）{reason}"
+                names = {}
+                for mid in blocked:
+                    names.update(self.owners[audit["league"], mid])
+                games = ", ".join(blocked)
+                if not names or audit["team_id"] in names:
+                    reason = f"同一场核不了（{games}）{reason}"
+                else:
+                    who = "、".join(f"{names[pid]}／{pid}" for pid in sorted(names, key=int))
+                    which = "那一行" if len(names) == 1 else "这些行"
+                    reason = f"和 {who} 同组；{which}的 {games} 核不了（{reason}）"
             self.blocked[audit["league"], audit["team_id"]] = reason
 
 
@@ -97,7 +112,7 @@ def rehearse(source, aliases, entries, proposed, previous, rejected):
         with closing(sqlite3.connect(scratch)) as db:
             source.backup(db)
         while True:
-            trial = _Trial(active_copy(aliases, entries))
+            trial = _Trial(active_copy(aliases, entries), proposed + previous)
             reconcile(scratch, "preview", _preview=trial)
             withdrawn = [r for r in proposed if key(r) in trial.blocked]
             if not withdrawn:
