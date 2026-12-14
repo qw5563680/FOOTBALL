@@ -1,6 +1,7 @@
 """Find remaining direct observations and fixtures needing a first batch answer."""
 
 import sqlite3
+from collections import Counter, defaultdict
 
 from zucai.stats_scope import DETAILS
 
@@ -35,22 +36,79 @@ def unknown_direct_periods(database):
 
 
 def standalone_period_fixtures(database):
-    """Only fixtures whose archived direct versions all came from standalone requests."""
+    """Return fixture/endpoint pairs with only unknown, standalone direct versions."""
     standalone, other = set(), set()
     with sqlite3.connect(database) as db:
         for table, where in _direct_tables(db):
-            for fixture, endpoint, location, period in db.execute(
-                f"SELECT DISTINCT provider_fixture_id,endpoint,raw_location,period_basis "
-                f"FROM {table} WHERE provider='apif' AND {_DIRECT} AND {where}"
+            for fixture, endpoint, location, period, direct in db.execute(
+                f"SELECT DISTINCT provider_fixture_id,endpoint,raw_location,period_basis,{_DIRECT} "
+                f"FROM {table} WHERE provider='apif' AND {where}"
             ):
                 name = location.rsplit("/", 1)[-1]
+                pair = fixture, endpoint
                 if (
-                    period == "unknown"
+                    direct
+                    and period == "unknown"
                     and name.startswith(f"stats-{endpoint}_")
                     and name.endswith(".json")
                     and "?" not in name
                 ):
-                    standalone.add(fixture)
+                    standalone.add(pair)
                 else:
-                    other.add(fixture)
+                    other.add(pair)
     return standalone - other
+
+
+def history_entries(cursor):
+    return {
+        (unit["fixture_id"], unit["endpoint"]): entry
+        for entry in cursor["records"].values()
+        if (unit := entry["unit"]).get("provider") == "apif"
+        and unit["endpoint"] in DETAILS
+        and unit.get("phase") == "history"
+    }
+
+
+def period_inventory(database, cursor):
+    """Offline cross-check of cursor outcomes against actual post-match observations."""
+    entries = history_entries(cursor)
+    unsupported = Counter()
+    reasons = {endpoint: Counter() for endpoint in DETAILS}
+    single, batch = defaultdict(set), defaultdict(set)
+    unresolved = {}
+    with sqlite3.connect(database) as db:
+        for table, where in _direct_tables(db):
+            for fixture, endpoint, direct, known, bundled, individual, count in db.execute(
+                f"SELECT provider_fixture_id,endpoint,max({_DIRECT}),max(period_basis!='unknown'),"
+                "max(instr(raw_location,'?fixture=')>0),"
+                "max(raw_location GLOB '*/stats-' || endpoint || '_*.json'),count(*) "
+                f"FROM {table} WHERE provider='apif' AND {where} "
+                "GROUP BY provider_fixture_id,endpoint"
+            ):
+                entry = entries.get((fixture, endpoint), {})
+                if bundled:
+                    batch[fixture].add(endpoint)
+                if individual:
+                    single[fixture].add(endpoint)
+                outcome = entry.get("outcome", "no_cursor")
+                reason = entry.get("reason") or outcome
+                if outcome == "unsupported":
+                    kind = "recheck" if entry["unit"].get("period_recheck") else "other"
+                    unsupported[f"{kind}/{endpoint}/{reason}"] += 1
+                if direct and not known:
+                    origin = "batch" if bundled else "single" if individual else "other"
+                    key = f"{origin}/{outcome}/{reason}"
+                    reasons[endpoint][key] += 1
+                    unresolved[f"{fixture}/{endpoint}"] = {"rows": count, "reason": key}
+    mixed = sorted(
+        fixture
+        for fixture in single.keys() & batch.keys()
+        if single[fixture] - batch[fixture]
+    )
+    return dict(
+        unsupported_with_rows=dict(unsupported),
+        remaining_by_reason=reasons,
+        mixed_count=len(mixed),
+        mixed=mixed,
+        unresolved=unresolved,
+    )

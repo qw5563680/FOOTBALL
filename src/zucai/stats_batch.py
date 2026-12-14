@@ -36,6 +36,7 @@ from zucai.stats_cursor import CURSOR_FILE, cursor_files, save_cursor
 from zucai.stats_failures import add_issue, reason_code
 from zucai.stats_finished_fixtures import (
     already_observed,
+    batch_fixture_context,
     endpoint_view,
     read_batch,
     saved_endpoint_observations,
@@ -45,11 +46,12 @@ from zucai.stats_identity import reconcile_fd_aliases
 from zucai.stats_link_gaps import injury_index_units, link_gaps
 from zucai.stats_people_queue import collect_people
 from zucai.stats_people_rows import PEOPLE_MANIFEST, publish_people_rows, restore_people_rows
-from zucai.stats_period_queue import standalone_period_fixtures, unknown_direct_periods
+from zucai.stats_period_queue import unknown_direct_periods
 from zucai.stats_probe import parse_response
 from zucai.stats_release import ReleaseHttpError, publish_raw
 from zucai.stats_rows import publish_rows, restore_rows
 from zucai.stats_schedule import (
+    EMPTY_CIRCUIT_REASON,
     coverage,
     due,
     fd_units,
@@ -393,7 +395,8 @@ def collect_batch(
         restored_scoped_snapshot = {}
         saved_observations = {}
         period_relabel = None
-        period_rechecks = set()
+        period_rechecks = {}
+        period_receipts = {}
         injury_relink_dirty = False
         fixture_proofs = dict(proofs=0, same_match_groups=0, double_scored_groups=0)
         complete_xg = set()
@@ -457,12 +460,25 @@ def collect_batch(
                 and not old.get("unit", {}).get("period_recheck")
             ):
                 record(cursor, item, "pending", now, reason="原单项回答缺少结束方式")
+            # A scope with ten empty blocks says nothing about fixture.status.
+            # Reopen only a verified, standalone history pair with no batch receipt.
+            if (
+                item.get("period_recheck")
+                and unsupported(item, cursor, context) == EMPTY_CIRCUIT_REASON
+                and not unsupported(item, dict(cursor, empty_circuits={}), context)
+            ):
+                item["period_only"] = True
+                if (
+                    old.get("outcome") == "unsupported"
+                    and old.get("reason") == EMPTY_CIRCUIT_REASON
+                ):
+                    record(cursor, item, "pending", now, reason="单项原件待核结束方式")
             if item["key"] not in cursor["records"]:
                 record(cursor, item, "pending", now)
             if not due(item, cursor, now, daily=daily, review_errors=tail):
                 return False
             reason = unsupported(item, cursor, context)
-            if reason:
+            if reason and not item.get("period_only"):
                 record(cursor, item, "unsupported", now, reason=reason, review_errors=tail)
                 if (
                     f"{item['league_id']}:{item['season']}:*" in cursor["unsupported"]
@@ -923,6 +939,30 @@ def collect_batch(
                     )
                     continue
                 try:
+                    if item.get("period_only"):
+                        verified = batch_fixture_context(
+                            members[fixture_id],
+                            fixture_id,
+                            context,
+                            linked_finished=item.get("linked_finished", False),
+                        )
+                        status = verified["fixture"]["status"]["short"]
+                        entry = record(
+                            cursor,
+                            item,
+                            "ok",
+                            instant(provenance["captured_utc"]),
+                            requested=True,
+                            received=True,
+                            batched=True,
+                            reason="已取得批量原件，结束方式待核",
+                            raw_sha256=provenance["raw_sha256"],
+                            raw_location=(
+                                f"{provenance['raw_location']}?fixture={fixture_id}/{endpoint}"
+                            ),
+                        )
+                        period_receipts[fixture_id, endpoint] = status, entry
+                        continue
                     bundled = endpoint_view(
                         members[fixture_id],
                         fixture_id,
@@ -935,6 +975,10 @@ def collect_batch(
                     failed_member(item, failure_reason(exc), provenance, response_error=True)
                     continue
                 handle(item, context, bundled=bundled)
+                entry = cursor["records"][item["key"]]
+                if item.get("period_recheck") and entry.get("batch_empty"):
+                    status = bundled[3]["fixture"]["status"]["short"]
+                    period_receipts[fixture_id, endpoint] = status, entry
             if tail:
                 day_fixture_counts[day_key] += sum(
                     all(
@@ -1041,9 +1085,12 @@ def collect_batch(
                 yield from groupby(items, key=season_group)
                 return
             groups = {"current": [], "period_recheck": [], "history": []}
+            fixtures = {fixture for fixture, _ in period_rechecks}
             for item, context in items:
-                if context and item["fixture_id"] in period_rechecks:
-                    groups["period_recheck"].append((dict(item, period_recheck=True), context))
+                if context and item["fixture_id"] in fixtures:
+                    if (item["fixture_id"], item["endpoint"]) in period_rechecks:
+                        item = dict(item, period_recheck=True)
+                    groups["period_recheck"].append((item, context))
                 else:
                     groups[season_group((item, context))].append((item, context))
             yield from ((region, pairs) for region, pairs in groups.items() if pairs)
@@ -1153,6 +1200,15 @@ def collect_batch(
                 report["observed_utc"] = source.now().isoformat()
             if any(fixture_proofs.values()):
                 report["technical_same_match"] = fixture_proofs.copy()
+            if period_receipts:
+                from zucai.stats_period_relabel import apply_fresh_periods
+
+                period_relabel = apply_fresh_periods(
+                    staged, period_rechecks, period_receipts, period_relabel
+                )
+                report.setdefault("period_rechecks", []).append(period_relabel.summary)
+                write_audit(audit_path, period_relabel.audit)
+                period_receipts.clear()
             linkage = link_gaps(staged, source.now())
             if phase is not None or fixture_batch_charge is not None:
                 from zucai.stats_progress import progress
@@ -1376,13 +1432,15 @@ def collect_batch(
 
                 frozen = original.get("technical_data", {})
                 period_relabel = relabel_periods(
-                    staged, raw_archives=frozen.get("raw_archives", ()), release=release
+                    staged,
+                    raw_archives=frozen.get("raw_archives", ()),
+                    release=release,
+                    cursor=cursor,
+                    pending=period_rechecks if fixture_batch_charge is not None else None,
                 )
                 if period_relabel.changes or period_relabel.audit:
                     report["period_relabel"] = period_relabel.summary
                     write_audit(audit_path, period_relabel.audit)
-                if fixture_batch_charge is not None:
-                    period_rechecks = standalone_period_fixtures(staged)
             if fixture_batch_charge is not None:
                 saved_observations = saved_endpoint_observations(audit_path, now)
             if xg_leagues:

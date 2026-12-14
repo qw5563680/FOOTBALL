@@ -131,19 +131,27 @@ def run_stats(args):
     elif args.stats_command == "relabel-periods":
         from zucai.stats_archive import read_rows_manifest
         from zucai.stats_audit import AUDIT_FILE, write_audit
+        from zucai.stats_cursor import CURSOR_FILE, load_cursor, save_cursor
+        from zucai.stats_period_queue import period_inventory
         from zucai.stats_period_relabel import SavedRawArchives, relabel_periods
 
         manifest = read_rows_manifest(args.db)
         if not args.db.is_file() or not manifest or not args.raw_archives.is_dir():
             raise ValueError("重标需要已恢复技术行的数据库、其持久清单及本地原件包目录")
+        cursor_path = args.db.parent / CURSOR_FILE
+        cursor = load_cursor(cursor_path)
+        before = period_inventory(args.db, cursor)
         relabel = relabel_periods(
             args.db,
             raw_archives=manifest.get("raw_archives", ()),
             release=SavedRawArchives(args.raw_archives),
+            cursor=cursor,
         )
         if relabel.audit:
             write_audit(args.db.parent / AUDIT_FILE, relabel.audit)
-        result = relabel.summary
+        if relabel.changes and cursor["records"]:
+            save_cursor(cursor_path, cursor)
+        result = dict(relabel.summary, before=before, after=period_inventory(args.db, cursor))
     elif args.stats_command == "migrate":
         if not args.db.is_file():
             raise ValueError("技术数据迁移需要已有数据库")
