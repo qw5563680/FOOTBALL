@@ -225,13 +225,17 @@ def _bind_budget(source, budget, provider):
 
 
 def _checkpoint_key(provider, code, scope, registry):
+    mapping = registry["providers"][provider][code]
+    if provider == "apif":
+        fields = ("league", "api_name", "api_country", "api_type")
+        mapping = {key: mapping["config"].get(key) for key in fields}
     return _sha(
         _bytes(
             dict(
                 provider=provider,
                 code=code,
                 scope=scope,
-                mapping=registry["providers"][provider][code],
+                mapping=mapping,
             )
         )
     )
@@ -270,7 +274,20 @@ def collect_catalogue_backfill(
         for code, scope in plan["scopes"]
     }
     completed = checkpoint["completed"]
-    if resume:
+    active = set()
+    if provider == "apif":
+        from zucai.season_refresh import preview
+
+        decision = preview(
+            root,
+            datetime.now(ZoneInfo("Asia/Shanghai")).date(),
+            registry=registry,
+            checkpoint=checkpoint,
+            plan=plan,
+        )
+        completed = checkpoint["completed"] = decision["completed"]
+        active = set(decision["active"])
+    elif resume:
         for key in set(keys) & completed.keys():
             proof = completed[key]
             if not isinstance(proof, dict) or not isinstance(proof.get("raw_path"), str):
@@ -281,7 +298,11 @@ def collect_catalogue_backfill(
             original = _safe_path(root, relative)
             if not original.is_file() or _sha(original.read_bytes()) != proof.get("raw_sha256"):
                 raise ValueError("回填游标原件缺失或SHA不符，不能跳过")
-    pending = [(key, pair) for key, pair in keys.items() if not (resume and key in completed)]
+    pending = [
+        (key, pair)
+        for key, pair in keys.items()
+        if not resume or key not in completed or key in active
+    ]
     skipped = len(keys) - len(pending)
     raw = folder / "backfill"
     report = dict.fromkeys(COUNT_KEYS, 0)
@@ -333,6 +354,10 @@ def collect_catalogue_backfill(
                 "processed_files", report["processed_files"]
             ):
                 evidence = item.get("raw", {})
+                if provider == "apif":
+                    for old, proof in list(completed.items()):
+                        if proof.get("provider") == "apif" and proof["scope"] == item["scope"]:
+                            del completed[old]
                 completed[key] = dict(
                     run_id=run_id,
                     raw_sha256=evidence.get("sha256"),
@@ -341,6 +366,9 @@ def collect_catalogue_backfill(
                     scope=item["scope"],
                     provider=provider,
                 )
+                if provider == "apif":
+                    completed[key]["apif_key_version"] = 2
+    if pending or provider == "apif":
         _atomic_write(checkpoint_path, _bytes(checkpoint))
     now = datetime.now(UTC)
     report.setdefault("deferred_scopes", [])

@@ -201,6 +201,17 @@ def main(argv=None):
             if args.command != "backfill" and not set(DETAILS).isdisjoint(selection["endpoints"])
             else None
         )
+        if args.command == "tail" and os.environ.get("GITHUB_REF") == "refs/heads/main":
+            from zucai.season_refresh import refresh_before_stats
+
+            refresh_before_stats(
+                args.db,
+                args.archive,
+                args.run_id,
+                budget,
+                _publish_refresh,
+                now=lambda: datetime.now(UTC),
+            )
         report = collect_batch(
             args.db,
             args.archive,
@@ -235,6 +246,11 @@ def main(argv=None):
     finally:
         if release is not None:
             release.session.close()
+
+
+def _publish_refresh(archive):
+    publisher = Path(__file__).resolve().parents[2] / "scripts/publish-football-feeds.sh"
+    publish_feed_checkpoint(archive, {"checkpoint": "season-refresh"}, publisher=publisher)
 
 
 def _publish_tail(archive, receipt):
