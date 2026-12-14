@@ -9,10 +9,13 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from test_t185_health_check import _run as run_health_check
 from test_train_output_t16 import training_db as training_db
-from zucai.models import Team
+from zucai.db import get_engine
+from zucai.models import Match, Team
+from zucai.predict import seasons
 from zucai.predict.base import utc
-from zucai.predict.goal_pricing import history, t164_context
+from zucai.predict.goal_pricing import health_check, history, t164_context
 from zucai.predict.goal_pricing.health_check import _digest
 from zucai.predict.goal_pricing.known_schedule import MotivationSchedule, read_schedule_rounds
 from zucai.predict.goal_pricing.league_standings import LeagueTables, LeagueZone, read_league_zones
@@ -133,6 +136,52 @@ def test_read_only_census_on_t16_archive(training_db, capsys):
     assert season["matches"] == report["training_matches"] > 0
     assert len(season["clubs"]) == 4
     assert not season["boundary_passed"]
+
+
+def test_health_check_reads_standings_without_inferring_unlabelled_next_match(
+    training_db, tmp_path, monkeypatch, record_testsuite_property
+):
+    # Use T16's first eight results as one full round. Games 0 and 2 already cover A-D.
+    engine = get_engine(training_db)
+    try:
+        with Session(engine) as session, session.begin():
+            for match in session.scalars(select(Match)):
+                match.league = "中超"
+            for index in (1, 3, 4, 5, 6, 7):
+                match = session.get(Match, f"fd:t16-{index}")
+                home, away = Team(name=f"H{index}"), Team(name=f"A{index}")
+                session.add_all([home, away])
+                session.flush()
+                match.home_team_id, match.away_team_id = home.id, away.id
+    finally:
+        engine.dispose()
+
+    batch = dict(
+        batch_id="t193",
+        as_of_utc="2026-08-10T00:00Z",
+        predictions=[{"match_id": "fd:t16-9"}],
+    )
+    original = {
+        key: zone
+        for key, zone in read_league_zones().items()
+        if key[0] in {"英超", "西甲", "意甲", "德甲", "法甲"} and key[1] in {"2425", "2526", "2627"}
+    }
+    with monkeypatch.context() as old:
+        old.setattr(seasons, "LEAGUE_SEASON_RULES", seasons._LEGACY_LEAGUE_SEASON_RULES)
+        old.setattr(health_check, "read_league_zones", lambda: original)
+        before = run_health_check(training_db, tmp_path / "before", batch=batch)
+    after = run_health_check(training_db, tmp_path / "after", batch=batch)
+    record_testsuite_property("T193_database_sha256", after["database_sha256"])
+    assert before["database_sha256"] == after["database_sha256"]
+    assert before["training_matches"] == after["training_matches"] == 9
+    for report, expected in ((before, 0), (after, 2)):
+        training = report["training"]["years"]["2026"]
+        target = report["target_counts"]["2026"]
+        assert (training["sides"], target["sides"]) == (18, 2)
+        assert training.get("standings", 0) == target["standings"] == expected
+        assert training.get("next_match", 0) == target["next_match"] == 0
+    for section in ("archive", "red_lines", "parameters_sha256", "reconciliation", "duplicates"):
+        assert before[section] == after[section]
 
 
 if __name__ == "__main__":

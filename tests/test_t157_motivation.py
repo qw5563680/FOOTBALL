@@ -173,7 +173,11 @@ def test_nonvisible_cup_progress_does_not_imply_exit_and_group_stage_still_activ
 
 def test_config_has_sources_per_season_and_rejects_missing_fields(tmp_path):
     zones = read_league_zones()
-    assert {league for league, _ in zones} == {"英超", "西甲", "意甲", "德甲", "法甲"}
+    for league in ("英超", "西甲", "意甲", "德甲", "法甲"):
+        for season in ("2425", "2526", "2627"):
+            zone = zones[league, season]
+            assert zone.teams == (18 if league in {"德甲", "法甲"} else 20)
+            assert zone.regular_only == (league in {"英超", "西甲"})
     assert all(zone.evidence for zone in zones.values())
     incomplete = tmp_path / "bad.json"
     incomplete.write_text(json.dumps({"schema_version": 1, "leagues": {"英超": {"2627": {}}}}))

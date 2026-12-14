@@ -1,5 +1,7 @@
 """Season rules and strict pre-kickoff table eligibility (T193)."""
 
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
@@ -102,12 +104,38 @@ def test_round_classification(labels, expected):
 
 def test_all_configured_seasons_have_valid_rules_and_sources():
     zones = read_league_zones()
-    assert zones
+    assert len(zones) == 15 + 127
     for (league, season), zone in zones.items():
         low, high = seasons.season_bounds(season, league)
         assert low < high and seasons.season_for(low, league) == season
         assert zone.teams >= 3 and zone.rounds == 2 * (zone.teams - 1)
         assert zone.evidence and all(url.startswith("https://") for url in zone.evidence)
+
+
+def test_added_zones_match_the_approved_season_evidence():
+    source = Path(__file__).resolve().parents[1] / "docs/tasks/T193-evidence.md"
+    zones = read_league_zones()
+    seen = set()
+    league = None
+    for line in source.read_text(encoding="utf-8").splitlines():
+        if line.startswith("### "):
+            league = line[4:].strip()
+        if not line.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.split("|")[1:]]
+        if not cells[0].isdigit():
+            continue
+        key = league, cells[0]
+        assert key not in seen
+        seen.add(key)
+        teams, rounds, slots, ceiling, relegation = map(int, cells[1:6])
+        zone = zones[key]
+        assert (zone.teams, zone.rounds) == (teams, rounds)
+        assert (zone.europe_slots, zone.europe_ceiling) == (slots, ceiling)
+        assert zone.relegation_slots == relegation
+        assert cells[6] in zone.evidence
+        assert zone.regular_only is False
+    assert len(seen) == 127
 
 
 @pytest.mark.parametrize(("home", "away"), [(1, 2), (2, 1)])
