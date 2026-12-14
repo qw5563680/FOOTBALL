@@ -391,6 +391,11 @@ def apply_fresh_periods(database, pending, receipts, previous):
             _finish(entry, entry, status)
             counts[status].add(pair[0])
         else:
+            entry.update(
+                outcome="empty",
+                batch_empty=True,
+                reason=f"结束方式 {status} 未识别，保留原时段",
+            )
             _audit(audits, rows[0], "unrecognized_status", status, outcome="unchanged")
     with closing(sqlite3.connect(database)) as db, db:
         updated = _update_rows(db, changes, LEGACY_ROW_TABLES)
@@ -475,6 +480,7 @@ def relabel_periods(database, *, raw_archives, release, cursor=None, pending=Non
             updated_by_status={status: counts[status] for status in ("FT", "AET", "PEN")},
             unknown_by_status=dict(sorted(unknown_statuses.items())),
             audited_matches=len(rejected),
+            missing_batch_matches=len({key[0] for key in audits if key[1] == "no_batch_receipt"}),
             audit_reasons=dict(sorted(Counter(row["reason"] for row in audits.values()).items())),
         ),
         audit=tuple(audits[key] for key in sorted(audits)),

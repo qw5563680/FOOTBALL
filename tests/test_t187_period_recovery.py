@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import logging
+from collections import Counter
 from datetime import UTC, datetime
 
 import pytest
@@ -19,14 +21,19 @@ from test_stats_t180_pipeline import (
     _requested_ids,
     _seed_legacy,
 )
-from zucai.cloud_feeds import export_feeds
+from test_t185_health_check import _run as check_inputs
+from zucai.cloud_feeds import export_feeds, restore_feeds
+from zucai.db import get_engine, session_scope
+from zucai.models import Match
 from zucai.stats_cursor import CURSOR_FILE, empty_cursor, load_cursor, save_cursor
 from zucai.stats_period_queue import (
     history_entries,
     period_inventory,
     standalone_period_fixtures,
+    unknown_direct_periods,
 )
 from zucai.stats_period_relabel import relabel_periods
+from zucai.stats_rows import publish_rows, restore_rows
 from zucai.stats_schedule import EMPTY_CIRCUIT_REASON, record, unit
 from zucai.stats_scope import DETAILS
 
@@ -107,7 +114,9 @@ def test_mixed_lineups_prove_events_only_and_are_unchanged(replay):
     before = _rows(database)
     assert standalone_period_fixtures(database) == {("1497630", "events")}
     cursor = empty_cursor()
-    assert period_inventory(database, cursor)["mixed"] == ["1497630"]
+    inventory = period_inventory(database, cursor)
+    assert inventory["mixed"] == ["1497630"]
+    assert inventory["mixed_unknown"] == {"1497630": ["events"]}
     result = relabel_periods(database, raw_archives=[asset], release=release, cursor=cursor)
     after = _rows(database)
     assert result.summary["updated_rows"] == len(before["match_events"]) > 0
@@ -215,3 +224,103 @@ def test_missing_receipt_is_not_a_status_or_an_authorization(batch, tmp_path):
         assert report["requests"] == len(http.calls) == 0
     assert report["period_relabel"]["audit_reasons"]["no_batch_receipt"] == 4
     assert _rows(database) == before
+
+
+def test_health_check_before_and_after_saved_empty_blocks(replay, tmp_path, capsys):
+    database, release = replay
+    member = _sample(3201)
+    for endpoint in DETAILS:
+        _single(database, member, endpoint)
+    engine = get_engine(database)
+    try:
+        with session_scope(engine) as session:
+            session.add(
+                Match(
+                    match_id="jc:3202",
+                    source="jc",
+                    league="英超",
+                    home_team_id=2,
+                    away_team_id=1,
+                    kickoff_utc=datetime(2026, 12, 5, 14, tzinfo=UTC),
+                    status="scheduled",
+                )
+            )
+    finally:
+        engine.dispose()
+    batch_doc = dict(
+        batch_id="t187-offline",
+        as_of_utc="2026-12-04T12:00:00Z",
+        predictions=[{"match_id": "jc:3202"}],
+        exclusions=[],
+    )
+    member.update(dict.fromkeys(DETAILS, []))
+    asset, location, digest = _original(release, "all-empty", [member])
+    cursor = empty_cursor()
+    for endpoint in DETAILS:
+        _receipt(cursor, "3201", endpoint, location, digest)
+    old = _rows(database)
+    counts = Counter(row["endpoint"] for rows in old.values() for row in rows)
+    before = check_inputs(database, tmp_path / "before", batch=batch_doc)
+    assert unknown_direct_periods(database) == dict.fromkeys(DETAILS, 1)
+    result = relabel_periods(database, raw_archives=[asset], release=release, cursor=cursor)
+    assert result.summary["updated_rows"] == sum(counts.values())
+    assert _without_period(old) == _without_period(_rows(database))
+    assert unknown_direct_periods(database) == dict.fromkeys(DETAILS, 0)
+    after = check_inputs(database, tmp_path / "after", batch=batch_doc)
+    assert before["training_matches"] == after["training_matches"] == 1
+    assert before["training"]["years"]["2026"].get("stats", 0) == 0
+    assert after["training"]["years"]["2026"]["stats"] == 1
+    with capsys.disabled():
+        log = logging.Logger("t187.health")
+        log.addHandler(logging.StreamHandler())
+        for label, doc in (("before", before), ("after", after)):
+            log.info(
+                "T187 %s db_sha256=%s training=%s inputs=%s rows=%s",
+                label,
+                doc["database_sha256"],
+                doc["training_matches"],
+                doc["training"]["years"]["2026"],
+                dict(counts),
+            )
+
+
+def test_tail_reuses_saved_sibling_without_requests_and_restores_snapshot(batch, tmp_path):
+    database, archive, release, _ = batch
+    member = _fixture(3301, datetime(2026, 2, 3, 19, tzinfo=UTC), status="PEN")
+    _seed_legacy(batch, tmp_path, [member], bundled=False)
+    before = _rows(database)
+    member.update(dict.fromkeys(DETAILS, []))
+    asset, location, digest = _original(release, "archived", [member])
+    publish_rows(
+        database,
+        tmp_path / "assets",
+        release=release,
+        tag="stats-raw-202611",
+        run_id="t187-archived",
+        raw_archives=[asset],
+    )
+    path = database.parent / CURSOR_FILE
+    cursor = load_cursor(path)
+    for entry in history_entries(cursor).values():
+        entry["unit"]["period_recheck"] = True
+        entry.update(outcome="unsupported", reason=EMPTY_CIRCUIT_REASON)
+    history_entries(cursor)["3301", "statistics"].update(
+        raw_location=f"{location}?fixture=3301/statistics", raw_sha256=digest
+    )
+    save_cursor(path, cursor)
+    export_feeds(database, archive, NOW.date(), "t187-stuck")
+    with responses.RequestsMock() as http:
+        result = _collect(batch, "t187-recovered")
+        assert result["requests"] == len(http.calls) == 0
+    assert result["period_relabel"]["updated_matches"] == 1
+    assert _coverage(archive) == dict.fromkeys(DETAILS, 0)
+    restored = tmp_path / "restored/feeds.db"
+    restore_feeds(archive, restored)
+    restore_rows(restored, archive, release=release)
+    rows = _rows(restored)
+    assert _flags(rows) == {"3301": {("incl_extra_time", 0, 1)}}
+    assert _without_period(rows) == _without_period(before)
+    receipts = history_entries(load_cursor(restored.parent / CURSOR_FILE))
+    for endpoint in DETAILS:
+        entry = receipts["3301", endpoint]
+        assert entry["outcome"] == "ok" and entry["period_evidence"]["raw_sha256"] == digest

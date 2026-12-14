@@ -76,6 +76,7 @@ def period_inventory(database, cursor):
     reasons = {endpoint: Counter() for endpoint in DETAILS}
     single, batch = defaultdict(set), defaultdict(set)
     unresolved = {}
+    mixed_unknown = defaultdict(list)
     with sqlite3.connect(database) as db:
         for table, where in _direct_tables(db):
             for fixture, endpoint, direct, known, bundled, individual, count in db.execute(
@@ -100,6 +101,8 @@ def period_inventory(database, cursor):
                     key = f"{origin}/{outcome}/{reason}"
                     reasons[endpoint][key] += 1
                     unresolved[f"{fixture}/{endpoint}"] = {"rows": count, "reason": key}
+                    if individual and not bundled:
+                        mixed_unknown[fixture].append(endpoint)
     mixed = sorted(
         fixture
         for fixture in single.keys() & batch.keys()
@@ -107,8 +110,9 @@ def period_inventory(database, cursor):
     )
     return dict(
         unsupported_with_rows=dict(unsupported),
-        remaining_by_reason=reasons,
+        remaining_by_reason={key: dict(values) for key, values in reasons.items()},
         mixed_count=len(mixed),
         mixed=mixed,
+        mixed_unknown={key: mixed_unknown[key] for key in mixed if key in mixed_unknown},
         unresolved=unresolved,
     )

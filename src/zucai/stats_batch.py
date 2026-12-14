@@ -446,6 +446,9 @@ def collect_batch(
             if daily and stopped:
                 return False  # Keep unattempted work discoverable without filling the cursor.
             old = cursor["records"].get(item["key"], {})
+            if old.get("outcome") == "ok" and old.get("unit", {}).get("period_recheck"):
+                # A terminal recheck (including an unknown status) is not an xG retry.
+                return False
             if (
                 needs_xg(item)
                 and old.get("outcome") == "ok"
@@ -462,16 +465,16 @@ def collect_batch(
                 record(cursor, item, "pending", now, reason="原单项回答缺少结束方式")
             # A scope with ten empty blocks says nothing about fixture.status.
             # Reopen only a verified, standalone history pair with no batch receipt.
+            was_empty = (
+                old.get("outcome") == "unsupported" and old.get("reason") == EMPTY_CIRCUIT_REASON
+            )
             if (
                 item.get("period_recheck")
-                and unsupported(item, cursor, context) == EMPTY_CIRCUIT_REASON
+                and (was_empty or unsupported(item, cursor, context) == EMPTY_CIRCUIT_REASON)
                 and not unsupported(item, dict(cursor, empty_circuits={}), context)
             ):
                 item["period_only"] = True
-                if (
-                    old.get("outcome") == "unsupported"
-                    and old.get("reason") == EMPTY_CIRCUIT_REASON
-                ):
+                if was_empty:
                     record(cursor, item, "pending", now, reason="单项原件待核结束方式")
             if item["key"] not in cursor["records"]:
                 record(cursor, item, "pending", now)
@@ -616,6 +619,13 @@ def collect_batch(
                             )
                             parsed["outcome"] = "unsupported"
                         report["status"] = "partial"
+                        result = {}
+                    elif (
+                        bundled is not None
+                        and item.get("period_recheck")
+                        and parsed["outcome"] == "empty"
+                    ):
+                        # An empty block must not append null versions over the single values.
                         result = {}
                     elif endpoint == "index":
                         result = link_archive(
