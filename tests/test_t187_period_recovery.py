@@ -324,3 +324,23 @@ def test_tail_reuses_saved_sibling_without_requests_and_restores_snapshot(batch,
     for endpoint in DETAILS:
         entry = receipts["3301", endpoint]
         assert entry["outcome"] == "ok" and entry["period_evidence"]["raw_sha256"] == digest
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reason"),
+    [("error", "技术行解析或身份校验拒绝，详见审计"), ("unsupported", "权限不足")],
+)
+def test_sibling_status_does_not_clear_independent_failure(replay, outcome, reason):
+    database, release = replay
+    member = _sample(3302)
+    _single(database, member, "events")
+    asset, location, digest = _original(release, "witness", [member])
+    cursor = empty_cursor()
+    _receipt(cursor, "3302", "lineups", location, digest)
+    item = unit("events", 39, 2026, "3302", league="英超")
+    entry = record(cursor, item, outcome, NOW, reason=reason, requested=True)
+    original = entry.copy()
+    result = relabel_periods(database, raw_archives=[asset], release=release, cursor=cursor)
+    assert result.changes and _flags(_rows(database)) == {"3302": {("90", 1, 0)}}
+    assert entry["period_evidence"]["raw_sha256"] == digest
+    assert {key: entry[key] for key in original} == original

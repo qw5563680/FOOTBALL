@@ -21,6 +21,7 @@ from zucai.stats_direct import DIRECT_PARSER_SUFFIX, DirectArchiveIdentity, dire
 from zucai.stats_finished_fixtures import batch_fixture_context
 from zucai.stats_period_queue import history_entries, standalone_period_fixtures
 from zucai.stats_release import sha256, validate_name, validate_tag
+from zucai.stats_schedule import EMPTY_CIRCUIT_REASON
 from zucai.stats_schema import STATS_COLUMNS
 
 _LOCATION = re.compile(
@@ -359,15 +360,20 @@ def _update_rows(db, changes, tables):
 def _finish(entry, source, status):
     if entry is None:
         return
+    entry["period_evidence"] = {
+        "status": status,
+        "raw_location": source["raw_location"],
+        "raw_sha256": source["raw_sha256"],
+    }
+    # A sibling proves the period only. Keep independent failures and access denials.
+    if entry["outcome"] in {"error", "missed"} or (
+        entry["outcome"] == "unsupported" and entry.get("reason") != EMPTY_CIRCUIT_REASON
+    ):
+        return
     entry.update(
         outcome="ok",
         reason=f"已按同场批量结束方式 {status} 标记原单项数据",
         unit=dict(entry["unit"], period_recheck=True),
-        period_evidence={
-            "status": status,
-            "raw_location": source["raw_location"],
-            "raw_sha256": source["raw_sha256"],
-        },
     )
 
 
