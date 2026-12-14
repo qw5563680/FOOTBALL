@@ -142,12 +142,14 @@ def test_math_no_stakes_and_season_results_dont_include_playoff():
             1,
         )
     ]
+    # Keep one game for each target club so this is still a pre-round context.
+    rows = [row for row in rows if row["match_id"] not in {"42", "43"}]
     rows.append(result(match("extra", 15, league, 2, 3, "Playoffs - Final"), 1, 0))
     target = match("target", 18, league, 2, 3)
     context = LeagueTables(rows, ZONE).context(target, "home", "2026-09-17T10:00Z")
-    assert (context["played"], context["points"], context["gap_leader"]) == (6, 12, 6)
+    assert (context["played"], context["points"], context["gap_leader"]) == (5, 9, 9)
     assert context["mathematically_no_stakes"] is True
-    assert context["no_stakes"] == 1.0
+    assert context["no_stakes"] == pytest.approx(5 / 6)
 
 
 def test_nonvisible_cup_progress_does_not_imply_exit_and_group_stage_still_active():

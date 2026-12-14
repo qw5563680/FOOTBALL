@@ -7,18 +7,23 @@ import pandas as pd
 
 from zucai.predict.base import utc
 
-CALENDAR_LEAGUES = {
-    "瑞超",
-    "挪超",
-    "芬超",
-    "美职",
-    "巴甲",
-    "SWE",
-    "NOR",
-    "FIN",
-    "USA",
-    "BRA",
-}
+# Freeze the pre-T193 calendar for season_games in t142-v1, t148-v1 and t164-pre.
+# Extend only the current tables below when adding competitions.
+_LEGACY_CALENDAR_LEAGUES = frozenset(
+    {
+        "瑞超",
+        "挪超",
+        "芬超",
+        "美职",
+        "巴甲",
+        "SWE",
+        "NOR",
+        "FIN",
+        "USA",
+        "BRA",
+    }
+)
+CALENDAR_LEAGUES = {*_LEGACY_CALENDAR_LEAGUES, "韩职K2", "挪甲", "瑞典超甲"}
 
 
 @dataclass(frozen=True)
@@ -42,30 +47,39 @@ _JPN_RULES = (
     SeasonRule("2026-01-01T00:00Z", label="2026T", complete_eligible=False),
     SeasonRule("2026-08-01T00:00Z", start_month=8),
 )
-LEAGUE_SEASON_RULES = {
+_LEGACY_LEAGUE_SEASON_RULES = {
     "日职": _JPN_RULES,
     "JPN": _JPN_RULES,
     "韩职": _CALENDAR_RULES,
     "澳超": _CROSS_YEAR_RULES,
 }
+LEAGUE_SEASON_RULES = {
+    **_LEGACY_LEAGUE_SEASON_RULES,
+    "日乙": _JPN_RULES,
+    "中超": (
+        SeasonRule(None),
+        SeasonRule("2021-01-01T00:00Z", label="2021"),
+        SeasonRule("2022-02-01T00:00Z"),
+    ),
+}
 
 
-def _rules(league):
-    return LEAGUE_SEASON_RULES.get(
-        league, _CALENDAR_RULES if league in CALENDAR_LEAGUES else _CROSS_YEAR_RULES
-    )
+def _rules(league, *, legacy=False):
+    overrides = _LEGACY_LEAGUE_SEASON_RULES if legacy else LEAGUE_SEASON_RULES
+    calendar = _LEGACY_CALENDAR_LEAGUES if legacy else CALENDAR_LEAGUES
+    return overrides.get(league, _CALENDAR_RULES if league in calendar else _CROSS_YEAR_RULES)
 
 
-def _rule_for(stamp, league):
-    for rule in reversed(_rules(league)):
+def _rule_for(stamp, league, *, legacy=False):
+    for rule in reversed(_rules(league, legacy=legacy)):
         if rule.effective_from is None or utc(rule.effective_from) <= stamp:
             return rule
     raise ValueError(f"{league} 的赛季规则未覆盖 {stamp}")
 
 
-def season_for(instant, league):
+def season_for(instant, league, *, legacy=False):
     stamp = utc(instant)
-    rule = _rule_for(stamp, league)
+    rule = _rule_for(stamp, league, legacy=legacy)
     if rule.label is not None:
         return rule.label
     if rule.start_month == 1:
@@ -74,9 +88,9 @@ def season_for(instant, league):
     return f"{year % 100:02d}{(year + 1) % 100:02d}"
 
 
-def season_bounds(season, league):
+def season_bounds(season, league, *, legacy=False):
     season = str(season)
-    rules = _rules(league)
+    rules = _rules(league, legacy=legacy)
     for index, rule in enumerate(rules):
         segment_low = utc(rule.effective_from) if rule.effective_from is not None else None
         segment_high = utc(rules[index + 1].effective_from) if index + 1 < len(rules) else None

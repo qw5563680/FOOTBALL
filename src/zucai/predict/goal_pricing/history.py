@@ -439,8 +439,9 @@ def _whole_event_page(rows, pages, cutoff):
 
 
 @lru_cache(maxsize=8192)
-def _season_start(kickoff_day, league):
-    return season_bounds(season_for(kickoff_day, league), league)[0]
+def _season_start(kickoff_day, league, *, legacy):
+    season = season_for(kickoff_day, league, legacy=legacy)
+    return season_bounds(season, league, legacy=legacy)[0]
 
 
 class _Schedule:
@@ -478,7 +479,7 @@ class _Schedule:
         kickoff = row["kickoff_utc"]
         team = row[f"{side}_id"]
         played = self._played.get(team, ())
-        start = _season_start(kickoff.normalize(), row["league"])
+        start = _season_start(kickoff.normalize(), row["league"], legacy=not self.full_profile)
         coaches = self._coaches.get(team, ())
         new = False
         if coaches:

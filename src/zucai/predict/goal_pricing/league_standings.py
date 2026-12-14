@@ -15,7 +15,9 @@ from zucai.predict.seasons import season_bounds, season_for
 ZONES_PATH = Path(__file__).resolve().parents[4] / "data/model/league_zones.json"
 _FIELDS = {"teams", "rounds", "europe_slots", "relegation_slots", "regular_only", "evidence"}
 _POSTSEASON = re.compile(
-    r"play[\s-]?offs?|relegation|promotion|championship round|finals?|附加赛|升降级|决赛", re.I
+    r"play[\s-]?offs?|relegation|promotion|championship round|finals?|附加赛|升降级|决赛"
+    r"|\bround\s+of\s+\d+\b|\bplay-in\b|\b\d+(?:st|nd|rd|th)\s+place\b",
+    re.I,
 )
 _REGULAR = re.compile(
     r"(?:regular season|regular stage|league stage|matchday|round)\s*(?:-\s*)?(\d+)",
@@ -231,5 +233,10 @@ class LeagueTables:
         index = bisect_left(stamps, at) - 1
         if index < 0 or not (table := states[index]):
             return None
-        club = next((club for club in table if club.team == row[f"{side}_id"]), None)
-        return _controls(club, table, self.zones[key]) if club is not None else None
+        # An unlabelled playoff may involve a club from a different division.
+        zone = self.zones[key]
+        clubs = {club.team: club for club in table}
+        for team in (row["home_id"], row["away_id"]):
+            if team not in clubs or clubs[team].played >= zone.rounds:
+                return None
+        return _controls(clubs[row[f"{side}_id"]], table, zone)
