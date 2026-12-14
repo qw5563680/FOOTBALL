@@ -3,6 +3,7 @@
 import csv
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -15,6 +16,7 @@ from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
 from zucai.cloud_api_backfill import collect_planned_api_backfill
+from zucai.cloud_apis import failure_reason
 from zucai.cloud_catalogue_backfill import (
     _bytes,
     _catalogue,
@@ -31,6 +33,7 @@ from zucai.sources.base import RawStore, _atomic_write
 from zucai.stats_batch import _adopt
 from zucai.stats_tail import STOP_LABELS
 
+LOG = logging.getLogger(__name__)
 BEIJING = ZoneInfo("Asia/Shanghai")
 PROGRESS = "state/audit/apif_season_refresh.csv"
 CHECKPOINT = "state/catalogue/backfill-checkpoint.json"
@@ -48,6 +51,15 @@ FIELDS = (
 )
 LIMIT = 100
 UNFINISHED = LIVE | TBD | {"PST"}
+METRICS = (
+    *COUNT_KEYS,
+    "new_linked_jc",
+    "new_results",
+    "score_corrections",
+    "kickoff_changed",
+    "new_cancelled",
+    "new_fixtures",
+)
 
 
 def active_reason(season, latest, day, evidence=None):
@@ -140,7 +152,7 @@ def _originals(root, registry, checkpoint, rows):
         raise ValueError("回填游标损坏，不能假定空进度")
     completed, latest, keys = {}, {}, {}
     for old, proof in checkpoint["completed"].items():
-        if proof["provider"] != "apif":
+        if proof.get("provider") != "apif":
             completed[old] = proof
             continue
         scope = proof["scope"]
@@ -289,17 +301,22 @@ def _changes(database, before, paths, report):
                 "WHERE source='jc' AND counterpart_id LIKE 'apif:%'"
             )
         )
+    counted = set()
     for item in report["scopes"]:
         totals = report["leagues"][item["code"]]
         for key in (*COUNT_KEYS, "new_linked_jc"):
             totals[key] += item.get(key, 0)
         games = json.loads(paths[item["scope"]].read_bytes())["response"]
         for game in games:
-            key = f"apif:{game['fixture']['id']}"
+            key = f"apif:{game['fixture'].get('id')}"
+            if key in counted:
+                continue
+            counted.add(key)
             if key in linked and after[linked[key]][2] is not None:
                 key = linked[key]
             kickoff, status, old = before.get(key, empty)
             current, state, score = after.get(key, empty)
+            totals["new_fixtures"] += int(key not in before and key in after)
             totals["new_results"] += int(old is None and score is not None)
             totals["score_corrections"] += int(old is not None and score not in (None, old))
             totals["kickoff_changed"] += int(kickoff is not None and current not in (None, kickoff))
@@ -367,7 +384,7 @@ def _download(database, folder, report, source, rows, plan, budget, now):
             report["skipped"][reason] += len(ready) - index
             break
         code, year = scope.split("/")
-        report["leagues"].setdefault(code, Counter())
+        report["leagues"].setdefault(code, dict.fromkeys(METRICS, 0))
         previous = plan["originals"].get(scope, {})
         last = rows.get(scope, {})
         row = dict(
@@ -377,7 +394,8 @@ def _download(database, folder, report, source, rows, plan, budget, now):
             fetched_at_utc=stamp.isoformat(),
             outcome="failed",
             attempts=1 + (last["attempts"] if last.get("day") == day else 0),
-            **{key: previous.get(key, "") for key in FIELDS if key.startswith("raw_")},
+            raw_path=previous.get("raw_path", ""),
+            raw_sha256=previous.get("raw_sha256", ""),
             unfinished=previous.get("unfinished", 0),
             last_date=previous.get("last_date", ""),
         )
@@ -402,9 +420,15 @@ def _download(database, folder, report, source, rows, plan, budget, now):
             else:
                 paths[scope] = path
         except Exception as exc:
-            report["errors"].append(f"{scope}: {type(exc).__name__}")
+            message = failure_reason(exc)
+            report["errors"].append(f"{scope}: {message}")
             if count == source.request_count:
-                report["skipped"]["quota"] += len(ready) - index
+                reason = "quota" if "配额" in message else "collection_failed"
+                report["skipped"][reason] += len(ready) - index
+                break
+            if message == "HTTP 429":
+                rows[scope] = row
+                report["skipped"]["rate_limited"] += len(ready) - index - 1
                 break
         rows[scope] = row
     report["changed"] = len(paths)
@@ -414,6 +438,11 @@ def _download(database, folder, report, source, rows, plan, budget, now):
 
 def collect_refresh(database, run_id, budget, *, now, registry=None, quota_path=None):
     """Run inside the tail's checked working copy. Never mark a manual scope complete."""
+    from zucai.cloud_stats import require_actions
+
+    require_actions("tail")
+    if os.environ.get("GITHUB_REF") != "refs/heads/main":
+        raise ValueError("整季刷新仅允许主干补采")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}", run_id):
         raise ValueError("整季刷新运行编号无效")
     root = database.parent
@@ -473,7 +502,7 @@ def _summary(report):
     ]
     for code, c in report["leagues"].items():
         lines.append(
-            f"| {code} | {c['new_results']} | {c['score_corrections']} | {c['inserted']} "
+            f"| {code} | {c['new_results']} | {c['score_corrections']} | {c['new_fixtures']} "
             f"| {c['kickoff_changed']} | {c['new_cancelled']} | {c['held_unbound']} "
             f"| {c['suspected_duplicates']} | {c['rejected_rows']} | {c['new_linked_jc']} |"
         )
@@ -525,10 +554,10 @@ def refresh_before_stats(database, archive, run_id, budget, publish, *, now):
         detail += "\n\n比分刷新检查点已发布。"
     except Exception as exc:
         detail += f"\n\n比分刷新检查点未确认（{type(exc).__name__}），继续技术补采。"
-    print(detail)
+    LOG.info("%s", detail)
     if path := os.environ.get("GITHUB_STEP_SUMMARY"):
         try:
             with Path(path).open("a", encoding="utf-8") as stream:
                 stream.write(f"\n{detail}\n\n")
         except OSError:
-            print("无法写入比分刷新摘要")
+            LOG.warning("无法写入比分刷新摘要")

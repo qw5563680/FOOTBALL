@@ -213,11 +213,26 @@ def test_100_requests_include_prior_runs_and_rotate_tomorrow():
     assert len(tomorrow) == 100 and tomorrow[0] == next(iter(skipped))
 
 
+def test_refresh_rejects_non_main_before_dispatch(database, monkeypatch):
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/topic")
+    with responses.RequestsMock() as http, pytest.raises(ValueError, match="主干"):
+        collect_refresh(database, "wrong-ref", None, now=lambda: clock.CLOCK)
+    assert not http.calls
+
+
+def test_rate_limit_does_not_spend_another_request(database):
+    _directory(database.parent, ("41", "80"))
+    report = _run(database, "limited", _page(), status=429)
+    assert report["errors"] == ["41/2026: HTTP 429"]
+    assert report["skipped"]["rate_limited"] == 1
+    assert list(progress(database.parent)) == ["41/2026"]
+
+
 def test_three_failed_attempts_then_stop(database):
     _directory(database.parent)
     for run in range(3):
         failed = _run(database, f"run-{run}", _page(), status=503)
-        assert failed["errors"] and failed["changed"] == 0
+        assert failed["errors"] == ["41/2026: HTTP 503"] and failed["changed"] == 0
     assert _run(database, "stop")["skipped"]["attempts"] == 1
     assert progress(database.parent)["41/2026"]["attempts"] == 3
 
@@ -330,7 +345,10 @@ def test_real_importer_score_reschedule_postponed_abandoned_and_unchanged(databa
         page["response"].append(row)
     page["results"] = 5
     first = _run(database, "initial", page)
-    assert first["leagues"]["41"]["inserted"] == 5
+    # Manual import outcomes classify newly stored cancellations separately.
+    assert first["leagues"]["41"]["inserted"] == 3
+    assert first["leagues"]["41"]["cancelled"] == 2
+    assert first["leagues"]["41"]["new_fixtures"] == 5
     before = _records(database)
     assert before["apif:9901"][2] is None and before["apif:9902"][0] == "cancelled"
     assert before["apif:9903"][0] == "cancelled"
@@ -402,7 +420,7 @@ def test_tail_publishes_refresh_before_stats_even_on_http_failure(
 
     def stats(db, archive, *args, **kwargs):
         events.append("technical")
-        return {"status": "complete", "requests": 0, "mode": "tail"}
+        return {"status": "complete", "requests": 0, "inserted": 0, "mode": "tail"}
 
     monkeypatch.setattr(cloud_stats, "publish_feed_checkpoint", publish)
     monkeypatch.setattr(cloud_stats, "collect_batch", stats)
@@ -414,5 +432,7 @@ def test_tail_publishes_refresh_before_stats_even_on_http_failure(
     saved = json.loads((environment / "state/catalogue/tail-1/backfill.json").read_bytes())
     assert saved["operation"] == "season-refresh"
     assert bool(saved["errors"]) == failure
+    assert saved["leagues"]["41"]["new_fixtures"] == int(not failure)
+    assert "new_results" in saved["leagues"]["41"]
     assert ("apif:9901" in _records(database)) != failure
     assert "当季比分刷新" in summary.read_text()

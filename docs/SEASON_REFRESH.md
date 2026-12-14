@@ -21,7 +21,7 @@
 ## 在哪里看
 
 - 补采 job 摘要和 `state/catalogue/<运行号>/backfill.json`（operation 为 season-refresh）列请求量及前后额度、变更与没变的季数、新原件连同元数据的字节数、比赛和范围审计净增行数。范围审计按季更新，净增可以是零。
-- leagues 按赛事编号汇总。new_results、score_corrections 按库内 90 分钟比分前后对比，包含已关联竞彩。kickoff_changed 和 new_cancelled 记开球变化和新取消。另看导入器的 inserted、corrected、held_unbound、suspected_duplicates、rejected_rows、new_linked_jc。scopes 和 errors 可查逐季处理结果。
+- leagues 按赛事编号汇总。new_results、score_corrections 按库内 90 分钟比分前后对比，包含已关联竞彩。new_fixtures、kickoff_changed 和 new_cancelled 记实际新增比赛、开球变化和新取消。新入库时已取消的比赛计入 new_fixtures，导入器单列在 cancelled。另看导入器的 inserted、corrected、held_unbound、suspected_duplicates、rejected_rows、new_linked_jc。scopes 和 errors 可查逐季处理结果。
 - skipped 中 inactive 为窗口外或旧季无未完赛，today 为当天已刷，attempts 和 limit 是重试及总量上限，reserve、queued、next_daily 分别表示额度不足、排队和临近下一班。
 - `state/audit/apif_season_refresh.csv` 每季一行。saved 表示新存，unchanged 沿用原件，failed 留待重试。新原件及元数据在 `state/catalogue/<运行号>/backfill/api-football/<日期>/`。仅刷新进度变化不会改手动完成记录。
 - reprobe 列出目录最新季已结束至少 30 天的赛事。Claude 把名单交给所有者，所有者明确同意「重跑目录探测」后，DeepSeek 才运行 probe_kind=catalogue，连不上时由「PR审查与合并1.0」窗口接手。本功能不改目录指针。
