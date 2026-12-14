@@ -2,31 +2,47 @@
 
 import hashlib
 import json
+import os
+from collections import Counter, defaultdict
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 
-from zucai.models import (
-    ApifFixtureIndex,
-    Match,
-    MatchEvent,
-    MatchInjury,
-    MatchLineup,
-    MatchStat,
-    Result,
-    Team,
-)
+from zucai.models import ApifFixtureIndex, Match, Result, Team
 from zucai.sources.apif_aliases import validate_approvals
 from zucai.sources.apif_ingest import _Teams
-from zucai.sources.apif_reconcile import _references, write_audit
+from zucai.sources.apif_move import TECHNICAL, delete_if_unused, note
+from zucai.sources.apif_reconcile import _references, _sfc_projection, write_audit
 from zucai.sources.fd_apif_counterpart import FixtureIdentity, find_apif_candidate
 from zucai.sources.fd_ingest import WINDOW, normalize_team
 from zucai.sources.fd_verify import _utc
 from zucai.sources.football_data import ALIASES_PATH, read_json
+from zucai.stats_people_rows import _read_rows, read_people_manifest
+from zucai.stats_release import ReleaseStore
 from zucai.stats_storage import transaction
 
-TECHNICAL_MODELS = (MatchStat, MatchEvent, MatchLineup, MatchInjury)
 AUDIT_NAME = "fd_identity_merges.csv"
+PEOPLE_TEAM_COLUMNS = {
+    "player_transfers": ("from_team_id", "to_team_id"),
+    "team_squad_snapshots": ("team_id",),
+    "coach_tenures": ("team_id",),
+}
+
+
+def check_fd_aliases():
+    """CI check only. A normalized key never authorizes importing or merging another key."""
+    for league, entries in read_json(ALIASES_PATH).items():
+        active = {
+            source: entry["canonical"]
+            for source, entry in entries.items()
+            if isinstance(entry, dict) and entry.get("status") in {"approved", "auto_verified"}
+        }
+        for source, canonical in active.items():
+            stored = normalize_team(source)
+            if stored in active and active[stored] != canonical:
+                raise ValueError(f"{league} 的 {source} 与 {stored} 指向不同规范名")
 
 
 def approved_fd_merges():
@@ -83,7 +99,7 @@ def _same_game(session, old, target, source, game, other):
     and a football-data.co.uk row are one game. Once the identities are one, the pair
     must pass the importer's own link rule (`find_apif_candidate`, checked here on the
     identities as they will be), carry the same final score, and not be linked yet.
-    Anything else stays a conflict.
+    The independent SFC projection has already been checked separately.
     """
     if other.source != "apif" or other.counterpart_id is not None or game.counterpart_id:
         return False
@@ -149,15 +165,21 @@ def _plan(session, old, target, leagues, source, canonical):
         raise ValueError("合并会导致主客身份相同")
     existing = [game for game in _references(session, target.id) if game.league in leagues]
     twins = []
+    sfc_pairs = []
     for game in games:
+        projected = tuple(
+            target.id if team == old.id else team for team in (game.home_team_id, game.away_team_id)
+        )
         for other in existing:
             if (
                 game.league != other.league
                 or abs(_utc(game.kickoff_utc) - _utc(other.kickoff_utc)) > WINDOW
             ):
                 continue
-            # The same game stored once per provider is linked, not refused; every other
-            # fixture of the target that close in time remains a conflict.
+            # Keep the SFC list fixture independent. Only API-Football twins get a pointer.
+            if _sfc_projection(session, other, game, projected):
+                sfc_pairs.append((game.match_id, other.match_id))
+                continue
             if not _same_game(session, old, target, source, game, other):
                 raise ValueError("同联赛三小时内规范身份已有比赛")
             twins.append((game, other))
@@ -167,14 +189,15 @@ def _plan(session, old, target, leagues, source, canonical):
         raise ValueError("同联赛三小时内规范身份已有比赛")
     by_id = {game.match_id: game for game in games}
     technical = []
-    for model in TECHNICAL_MODELS:
+    conflicts = Counter()
+    for model in TECHNICAL:
         for row in session.scalars(
             select(model).where(or_(model.team_id == old.id, model.match_id.in_(by_id)))
         ):
             game = by_id.get(row.match_id)
             if game is None or row.team_id != getattr(game, row.side + "_team_id", None):
-                raise ValueError("技术数据球队与 fd 比赛身份不一致")
-            if row.team_id == old.id:
+                conflicts[model.__tablename__] += 1
+            elif row.team_id == old.id:
                 technical.append(row)
     indices = list(
         session.scalars(
@@ -194,11 +217,73 @@ def _plan(session, old, target, leagues, source, canonical):
             game.home_team_id,
             game.away_team_id,
         ):
-            raise ValueError("技术数据索引与 fd 比赛身份不一致")
-    return games, technical, indices, twins
+            conflicts[ApifFixtureIndex.__tablename__] += 1
+    if conflicts:
+        raise ValueError(f"技术数据或索引与 fd 比赛身份不一致：{dict(conflicts)}")
+    return games, technical, indices, twins, sfc_pairs
 
 
-def reconcile_fd_aliases(database, run_id):
+class _PeopleUnavailable(Exception):
+    """No deletion is safe until the entire archive has been checked."""
+
+
+def _people_references(root, release, shard_cache):
+    """Exhaust and verify the same shards as restore_people_rows, without installing them."""
+    manifest = read_people_manifest(root)
+    if manifest is None:
+        return {}, "存档里没有人员数据"
+    if (
+        release is None
+        and shard_cache is None
+        and os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("GITHUB_TOKEN")
+    ):
+        release = ReleaseStore()
+    refs = defaultdict(Counter)
+    with TemporaryDirectory(prefix="fd-people-") as temp:
+        for table, shard in manifest["shards"].items():
+            positions = [shard["columns"].index(key) for key in PEOPLE_TEAM_COLUMNS[table]]
+            with _read_rows(shard, Path(temp), release, shard_cache) as rows:
+                for values in rows:
+                    # A transfer mentioning a club twice is still one referencing row.
+                    for team_id in {values[i] for i in positions} - {None}:
+                        if type(team_id) is not int:
+                            raise ValueError(f"{table} 人员分片球队编号无效")
+                        refs[team_id][table] += 1
+    return refs, "已核对存档人员分片"
+
+
+def _check_people(database, release, shard_cache):
+    try:
+        return _people_references(Path(database).parent, release, shard_cache)
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+        # Download errors may contain signed URLs. Avoid publishing their text.
+        raise _PeopleUnavailable(f"存档人员清单或分片读取失败：{type(exc).__name__}") from exc
+
+
+def _merge(session, old, target, source, plan, row, people):
+    games, technical, indices, twins, _ = plan
+    if refs := people.get(old.id):
+        note(row, remaining_references=refs)
+        raise ValueError(f"存档人员数据仍引用原身份：{dict(refs)}")
+    for fixture in [*games, *indices]:
+        if fixture.home_team_id == old.id:
+            fixture.home_team_id = target.id
+        if fixture.away_team_id == old.id:
+            fixture.away_team_id = target.id
+    for record in technical:
+        record.team_id = target.id
+    for game, other in twins:
+        other.counterpart_id = game.match_id
+    if source not in target.aliases:
+        target.aliases.append(source)
+    # Flush everything before checking every FK, including tables outside the ORM.
+    if not delete_if_unused(session, old, row):
+        refs = json.loads(row["alias_source"])["remaining_references"]
+        raise ValueError(f"仍有外键引用原身份：{refs}")
+
+
+def reconcile_fd_aliases(database, run_id, *, release=None, shard_cache=None):
     """Apply the formal owner-approved fd merge list; never infer names or merge matches."""
     approved = approved_fd_merges()
     aliases_sha = hashlib.sha256(Path(ALIASES_PATH).read_bytes()).hexdigest()
@@ -214,16 +299,21 @@ def reconcile_fd_aliases(database, run_id):
         rekeyed_indices=0,
         skipped_conflicts=0,
         linked_fixtures=0,
+        sfc_same_games=0,
         identity_redirects=[],
     )
+    people = None
     with transaction(database, AUDIT_NAME) as (session, audit):
-        # Require actual existing names. An alias by itself cannot select a team to merge.
         for (league, source), entry in sorted(approved.items()):
             canonical = entry["canonical"]
-            teams = list(session.scalars(select(Team)))
-            old = next((team for team in teams if team.name == source), None)
-            target = next((team for team in teams if team.name == canonical), None)
-            if old is None:
+            stored = normalize_team(source)
+            # Exact stored names only, even on SQLite's NOCASE column. Never select by alias.
+            teams = {
+                team.name: team
+                for team in session.scalars(select(Team).where(Team.name.in_((stored, canonical))))
+            }
+            old, target = teams.get(stored), teams.get(canonical)
+            if old is None or old is target:
                 continue
             row = dict(
                 run_id=run_id,
@@ -256,71 +346,52 @@ def reconcile_fd_aliases(database, run_id):
             except ValueError:
                 rename = False
             try:
-                if rename:
-                    _plan_rename(session, old, leagues, source, canonical)
-                else:
-                    games, technical, indices, twins = _plan(
-                        session, old, target, leagues, source, canonical
-                    )
-            except ValueError as exc:
-                row["reason"] = str(exc)
+                with session.begin_nested():
+                    if rename:
+                        _plan_rename(session, old, leagues, source, canonical)
+                        old.name = canonical
+                        if source not in old.aliases:
+                            old.aliases = [*old.aliases, source]
+                    else:
+                        plan = _plan(session, old, target, leagues, source, canonical)
+                        # The first viable merge checks the entire archive before any deletion.
+                        if people is None:
+                            people, report["people_check"] = _check_people(
+                                database, release, shard_cache
+                            )
+                        _merge(session, old, target, source, plan, row, people)
+            except _PeopleUnavailable as exc:
+                report.update(status="partial", people_check=str(exc))
+                return report
+            except (IntegrityError, ValueError) as exc:
+                row["reason"] = str(exc) if isinstance(exc, ValueError) else "并队数据约束冲突"
                 report["status"] = "partial"
                 report["skipped_conflicts"] += 1
             else:
                 if rename:
-                    # Same row, same id: matches, bindings and technical rows are untouched.
-                    old.name = canonical
-                    if source not in old.aliases:
-                        old.aliases = [*old.aliases, source]
-                    session.flush()
                     row.update(reason="renamed")
                     report["renamed_teams"] += 1
-                    write_audit(audit, [row])
-                    continue
-                # All prechecks precede mutation. Match IDs, payloads and versions stay intact.
-                for game in games:
-                    if game.home_team_id == old.id:
-                        game.home_team_id = target.id
-                    if game.away_team_id == old.id:
-                        game.away_team_id = target.id
-                for record in technical:
-                    record.team_id = target.id
-                for index in indices:
-                    if index.home_team_id == old.id:
-                        index.home_team_id = target.id
-                    if index.away_team_id == old.id:
-                        index.away_team_id = target.id
-                # The same pointer the fd importer writes when it recognises one game in
-                # both providers; neither row, result nor version is changed or removed.
-                for game, other in twins:
-                    other.counterpart_id = game.match_id
-                session.flush()
-                if _references(session, old.id):
-                    raise ValueError("fd 合并后仍有比赛引用")
-                report["identity_redirects"].append(
-                    dict(
-                        league=league,
-                        source_name=source,
-                        canonical=canonical,
-                        old_team_id=old.id,
-                        new_team_id=target.id,
-                        approval_url=entry["approval_pr"],
+                else:
+                    games, technical, indices, twins, sfc_pairs = plan
+                    if sfc_pairs:
+                        note(row, sfc_same_games=sfc_pairs)
+                    row.update(matches_rekeyed=len(games), reason="merged")
+                    report["identity_redirects"].append(
+                        dict(
+                            league=league,
+                            source_name=source,
+                            canonical=canonical,
+                            old_team_id=old.id,
+                            new_team_id=target.id,
+                            approval_url=entry["approval_pr"],
+                        )
                     )
-                )
-                # Foreign keys guard references from any other attached tables.
-                session.delete(old)
-                if source not in target.aliases:
-                    target.aliases.append(source)
-                session.flush()
-                row.update(matches_rekeyed=len(games), reason="merged")
-                for key, count in dict(
-                    merged_teams=1,
-                    rekeyed_matches=len(games),
-                    deleted_teams=1,
-                    rekeyed_stats=len(technical),
-                    rekeyed_indices=len(indices),
-                    linked_fixtures=len(twins),
-                ).items():
-                    report[key] += count
+                    report["merged_teams"] += 1
+                    report["deleted_teams"] += 1
+                    report["rekeyed_matches"] += len(games)
+                    report["rekeyed_stats"] += len(technical)
+                    report["rekeyed_indices"] += len(indices)
+                    report["linked_fixtures"] += len(twins)
+                    report["sfc_same_games"] += len(sfc_pairs)
             write_audit(audit, [row])
     return report
