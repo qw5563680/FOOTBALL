@@ -6,23 +6,22 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from test_t147_goal_pricing_daily import BATCH, KNOWN
+from test_t147_goal_pricing_daily import BATCH, KNOWN, build_technical_case
 from test_t147_goal_pricing_daily import daily_database as daily_database
-from test_t147_goal_pricing_daily import technical_case as technical_case
 from test_t148_goal_pricing_daily import _build, _frozen_roster
 from test_t148_goal_pricing_daily import injected_roster_counts as injected_roster_counts
 from test_train_output_t16 import training_db as training_db
 from zucai.db import get_engine
-from zucai.models import Match, MatchStat, Result
+from zucai.models import Match, Result
 from zucai.predict import seasons
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing import history
 
 
-@pytest.fixture(autouse=True)
-def _csl_sample(daily_database):
-    # Only the disposable T147 test database is modified, before reading either set of inputs.
-    engine = get_engine(daily_database)
+@pytest.fixture
+def technical_case(training_db, tmp_path):
+    # Move the first games into June before T147 generates technical rows and freezes the archive.
+    engine = get_engine(training_db)
     try:
         with Session(engine) as session, session.begin():
             shift = timedelta(days=60)
@@ -33,12 +32,9 @@ def _csl_sample(daily_database):
                     result = session.get(Result, match.match_id)
                     match.kickoff_utc = kickoff - shift
                     result.available_utc = utc(result.available_utc) - shift
-            # All four technical records belong to the first twelve matches.
-            for stat in session.scalars(select(MatchStat)):
-                stat.available_utc = utc(stat.available_utc) - shift
-                stat.captured_utc = utc(stat.captured_utc) - shift
     finally:
         engine.dispose()
+    return build_technical_case(training_db, tmp_path, league_name="中超")
 
 
 def test_both_formal_variants_are_identical_across_season_rule_change(
