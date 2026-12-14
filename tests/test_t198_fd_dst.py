@@ -98,6 +98,18 @@ def test_equivalent_zones_invalid_clocks_and_strict_statistics():
         assert "夏令时" in source.rejected[0]["reason"]
 
 
+def test_country_scores_and_dst_audit_keep_the_country_team_columns():
+    header, first, *_ = (FIXTURES / "BRA.csv").read_bytes().splitlines()
+    # Extra publisher columns must not displace the required Home/Away pair.
+    raw = header + b",HomeTeam,AwayTeam\n" + first + b",extra1,extra2"
+    source = FootballDataCoUk(div_code="BRA")
+    with closing(source.session):
+        (game,) = source.parse(raw, resolve_dst=True)
+    (audit,) = source.dst_resolved
+    assert game.home_raw == audit["home"] == "America MG"
+    assert game.away_raw == audit["away"] == "Fortaleza"
+
+
 def _replay(database, files):
     return {
         code: fetch_fd(

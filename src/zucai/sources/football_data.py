@@ -238,7 +238,7 @@ class FootballDataCoUk(Source[FdGame]):
         return list(games.values())
 
     def _row(self, row, audit, entry, main, *, resolve_dst):
-        home, away = audit["home"], audit["away"]
+        home, away = (row["HomeTeam"], row["AwayTeam"]) if main else (row["Home"], row["Away"])
         if not home or not away or home.casefold() == away.casefold():
             raise ValueError("主客队缺失或相同")
         day, clock = row["Date"], row.get("Time", "")
@@ -252,7 +252,7 @@ class FootballDataCoUk(Source[FdGame]):
         if not main:
             season_start(season)
         if resolution:
-            self.dst_resolved.append(dict(audit, **resolution))
+            self.dst_resolved.append(dict(audit, home=home, away=away, **resolution))
         full = _goals(row["FTHG"], row["FTAG"]) if main else _goals(row["HG"], row["AG"])
         half = _goals(row.get("HTHG", ""), row.get("HTAG", ""), optional=True)
         if row["FTR" if main else "Res"] != _outcome(full):
