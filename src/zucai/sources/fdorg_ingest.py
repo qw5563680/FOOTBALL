@@ -229,6 +229,28 @@ def _link_target(session, key, game, sides, existing, per_team):
     _check_claims(game, per_team)
     pair = tuple(side.team.id if side.team else None for side in sides)
     known = all(side.binding is not None for side in sides)
+    prefix = f"fdorg:{game.league}:team:"
+    observed = {
+        f"{prefix}{provider_id}" for provider_id in (game.home_provider_id, game.away_provider_id)
+    }
+
+    def other_binding(team_id):
+        bindings = {
+            alias
+            for alias in (session.get(Team, team_id).aliases or [])
+            if alias.startswith(prefix)
+        }
+        if len(bindings) != 1:
+            return False
+        binding = next(iter(bindings))
+        number = binding[len(prefix) :]
+        return (
+            number.isascii()
+            and number.isdecimal()
+            and not number.startswith("0")
+            and binding not in observed
+        )
+
     window = session.scalars(
         select(Match).where(
             Match.source.in_(("jc", "fd", "fdorg")),
@@ -245,7 +267,7 @@ def _link_target(session, key, game, sides, existing, per_team):
         if source != "fdorg" and known and pair == oriented:
             exact[source].append(candidate)
         elif (
-            (source != "fdorg" and not known)
+            (source != "fdorg" and not known and not any(other_binding(t) for t in oriented))
             or any(t in pair for t in oriented)
             # T08 may retain provisional English teams. Their names can veto a duplicate,
             # but only two verified numeric identities can ever establish a link.
