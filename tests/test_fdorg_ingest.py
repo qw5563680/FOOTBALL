@@ -265,8 +265,10 @@ def test_uncertain_jc_binding_still_blocks_unbound_side(db, aliases):
 @pytest.mark.parametrize("other", ["jc:1", "fdorg:2"])
 def test_shared_observed_team_still_blocks_unbound_side(db, other):
     with session_scope(db) as s:
-        team(s, "北港").aliases.append("fdorg:英超:team:551")
+        team(s, "北港").aliases = ["fdorg:英超:team:551"]
         seed(s, other, "南川", "北港")
+    with session_scope(db) as s:
+        assert team(s, "北港").aliases == ["fdorg:英超:team:551"]
         result = ingest(s, game(), mapping=_one_bound_side())
         assert result["suspected"][0]["candidates"] == [other]
         assert s.get(Match, KEY) is None
@@ -275,12 +277,15 @@ def test_shared_observed_team_still_blocks_unbound_side(db, other):
 def test_one_different_binding_is_enough_unless_fd_name_vetoes(db):
     mapping = _one_bound_side()
     with session_scope(db) as s:
-        team(s, "西山").aliases.append("fdorg:英超:team:600")
+        team(s, "西山").aliases = ["fdorg:英超:team:600"]
         seed(s, "fd:1", "南川", "西山")
+    with session_scope(db) as s:
+        assert team(s, "西山").aliases == ["fdorg:英超:team:600"]
         blocked = ingest(s, game(away_raw="南川"), mapping=mapping)
         assert blocked["suspected"][0]["candidates"] == ["fd:1"]
         assert s.get(Match, KEY) is None
-        assert ingest(s, game(), mapping=mapping)["inserted"] == 1
+        accepted = ingest(s, game(), mapping=mapping)
+        assert accepted["inserted"] == 1, accepted
         assert s.get(Result, KEY).home_goals == 2 and s.get(Result, "fd:1").home_goals == 9
 
 
