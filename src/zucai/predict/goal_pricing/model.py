@@ -82,8 +82,13 @@ class _Regression:
     scale: np.ndarray
     coefficients: np.ndarray
 
-    def linear(self, values):
+    def linear(self, values, *, rowwise=False):
         centered = np.where(np.isfinite(values), values - self.mean, 0.0)
+        if rowwise:
+            # BLAS may change its reduction order for the last few rows in a batch.
+            return self.coefficients[0] + np.einsum(
+                "ij,j->i", centered / self.scale, self.coefficients[1:]
+            )
         return self.coefficients[0] + (centered / self.scale) @ self.coefficients[1:]
 
 
@@ -220,7 +225,13 @@ class EarnedGoals:
                     additions[tier].append((index, column, values))
         for tier, sides in additions.items():
             ix, columns, features = zip(*sides, strict=True)
-            expected[ix, columns] = np.exp(self.regressions[tier].linear(np.asarray(features)))
+            regression = self.regressions[tier]
+            if self.metric_profile == FULL_METRIC_PROFILE:
+                logs = regression.linear(np.asarray(features), rowwise=True)
+                # Also keep the scalar exp path identical on SIMD batch boundaries.
+                expected[ix, columns] = np.fromiter(map(np.exp, logs), float, count=len(logs))
+            else:
+                expected[ix, columns] = np.exp(regression.linear(np.asarray(features)))
         return expected
 
 
