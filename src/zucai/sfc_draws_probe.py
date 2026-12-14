@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from zucai.backup_source_probe import MIN_INTERVAL, _Robots, _robot_policy
+from zucai.backup_source_probe import MIN_INTERVAL, _robot_policy, _Robots
 from zucai.cloud_probe import require_probe_actions
 from zucai.okooo_probe import AGENT
 from zucai.sfc_draws_pages import FIELDS, inspect_page
@@ -25,6 +25,7 @@ CANDIDATES = (
     ("500 开奖页（核对）", "https://kaijiang.500.com/sfc.shtml"),
     ("500 历史表（核对）", "https://zx.500star.com/zc/lskj.shtml"),
 )
+RULES_URL = "https://www.lottery.gov.cn/bzzx/yxgz/20191119/10046776.html"
 SITE_LIMIT = 8
 TOTAL_LIMIT = 30
 MAX_BYTES = 3 * 1024 * 1024
@@ -85,7 +86,9 @@ def _priority(link):
         if issue in REFERENCE:
             return (0, list(REFERENCE).index(issue))
         return (3, issue)
-    return ({"入口": -1, "列表": 1, "末页": 2, "规则": 4, "栏目": 5}[kind], 0)
+    if kind == "列表":
+        return (1, link["label"] not in {"首页", "第一页"})
+    return ({"入口": -1, "末页": 2, "规则": 4, "栏目": 5}[kind], 0)
 
 
 def _receive(adapter, row, output, filename):
@@ -186,9 +189,14 @@ class _Site:
         self.report["page_requests"] += 1
         number = self.report["page_requests"]
         raw = _receive(self.adapter, page, self.output, f"{self.index}-page-{number}.bin")
-        if raw is None or page["http_status"] != 200:
+        if raw is None:
             return []
-        page.update(inspect_page(raw, url, self.domain))
+        inspection = inspect_page(raw, url, self.domain)
+        if page["http_status"] != 200:
+            for key in ("title", "script_count", "table_count"):
+                page[key] = inspection.get(key)
+            return []
+        page.update(inspection)
         return page.get("links", [])
 
     def run(self):
@@ -202,15 +210,20 @@ class _Site:
             del links[url]
             checked.add(url)
             kind = link["kind"]
-            # Inspect only the earliest non-reference issue and one rules page.
-            once = kind == "规则" or (kind == "单期" and link["issue"] not in REFERENCE)
-            if once and kind in done:
+            # Reserve one slot per target. Duplicate archives cannot displace the last page.
+            slot = link["issue"] if kind == "单期" and link["issue"] in REFERENCE else kind
+            if slot in done:
                 continue
             found = self._page(link)
-            if once and self.report["pages"][-1]["result"] != "读不到":
-                done.add(kind)
+            if kind == "入口" and self.domain == "lottery.gov.cn":
+                # T191 also names this published game introduction directly.
+                if self.report["pages"][-1]["result"] != "读不到":
+                    links[RULES_URL] = dict(url=RULES_URL, kind="规则", issue=None)
+            if kind != "栏目" and self.report["pages"][-1]["robots"] == "允许":
+                done.add(slot)
             for item in found:
                 host = urlsplit(item["url"]).hostname
+                # The mobile entry owns its own host and children, including links from www.
                 if item["url"] not in checked and not any(
                     host == other or host.endswith("." + other) for other in other_hosts
                 ):
@@ -238,11 +251,12 @@ def _assessment(pages):
     for page, record in records:
         if checks := _compare(record):
             comparisons[record["期号"]].append(dict(raw=page["raw"], checks=checks))
-    per_page = max(p.get("period_count", 0) for p in pages)
-    if per_page and fields["赛果串"] == "有":
+    largest = max(pages, key=lambda page: page.get("period_count", 0))
+    per_page = largest.get("period_count", 0)
+    if per_page and any(row.get("赛果串") and row.get("期号") for _, row in records):
         # T191 counts about 700+ issues since 2023, 184 so far in 2026.
         estimate = f"按约 740 期、每页 {per_page} 期，约 {math.ceil(740 / per_page)} 次"
-        if per_page > 1 and result != outcomes[0]:
+        if per_page > 1 and largest["result"] != outcomes[0]:
             estimate += "，若需逐期详情另加约 740 次"
     else:
         estimate = f"无法估计（{result}，未确认期号和赛果）"
@@ -260,16 +274,18 @@ def _summary(report):
     lines = [
         "# 往期开奖记录来源探测",
         "",
-        "| 候选 | robots | 页数 | 结论 | 最早读到 | 2023 年起请求估计 | 参照差异项 |",
+        "| 候选 | robots | 页数 | 结论 | 最早读到 | 2023 年起请求估计 | 差异/可比项 |",
         "|---|---|---:|---|---|---|---:|",
     ]
     for site in report["candidates"]:
-        differences = sum(
-            check["outcome"] == "不一致"
+        outcomes = [
+            check["outcome"]
             for rows in site["comparisons"].values()
             for row in rows
             for check in row["checks"].values()
-        )
+        ]
+        compared = len(outcomes) - outcomes.count("没有")
+        differences = f"{outcomes.count('不一致')}/{compared}" if compared else "未取得"
         lines.append(
             f"| {site['name']} | {'、'.join(site['decisions'])} | {site['page_requests']} "
             f"| {site['result']} | {site['earliest'] or '未确认'} | {site['estimate']} "

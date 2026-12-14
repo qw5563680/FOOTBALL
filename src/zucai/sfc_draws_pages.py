@@ -25,7 +25,8 @@ ISSUE = re.compile(r"(?<!\d)(\d{2}[0-3]\d{2})(?!\d)")
 UNSAFE = re.compile(
     r"登录|登陆|注册|会员|账户|购彩|投注|下注|合买|直播|充值|支付|购买"
     r"|login|log[-_]?in|register|sign[-_]?in|member|user|passport|account|auth"
-    r"|buy|bet|shop|pay|trade|live|video|ticket|order|cart|recharge|logout",
+    r"|buy|bet|shop|pay|trade|live|video|ticket|order|cart|recharge|logout"
+    r"|goucai|huiyuan|zhibo|denglu|chongzhi|touzhu",
     re.I,
 )
 API = re.compile(
@@ -90,14 +91,14 @@ def _links(doc, base, domain, scripts):
         ):
             continue
         issue = _first(ISSUE, label) or _first(ISSUE, decoded)
-        if re.search("玩法|介绍|游戏规则|返奖规则|兑奖规则", label):
+        if re.search("玩法|游戏介绍|游戏规则|返奖规则|兑奖规则|胜负.*介绍", label):
             kind = "规则"
         elif re.search("尾页|末页|最后一页", label) or node.get("rel") == "last":
             kind = "末页"
-        elif re.search("往期|历史|首页|第一页", label) or node.get("rel") == "first":
-            kind = "列表"
         elif issue and (DRAW.search(label) or re.fullmatch(r"第?\s*\d{5}\s*期?", label)):
             kind = "单期"
+        elif re.search("往期|历史|第一页", label) or node.get("rel") == "first":
+            kind = "列表"
         elif DRAW.search(label):
             kind = "栏目"
         else:
@@ -106,6 +107,11 @@ def _links(doc, base, domain, scripts):
     # Text and script literals are evidence only. Never enqueue these as pages.
     for href in re.findall(r"""(?:https?://|/)[^\s"'<>\\()]+""", " ".join(doc.itertext())):
         if API.search(href):
+            url = _url(base, href)
+            if url and _local(url, domain):
+                interfaces.add(url)
+    for script in doc.xpath("//script/text()"):
+        for href in re.findall(r"""(?:fetch\(|getJSON\(|url\s*[:=])\s*["']([^"']+)""", script):
             url = _url(base, href)
             if url and _local(url, domain):
                 interfaces.add(url)
@@ -247,7 +253,8 @@ def inspect_page(raw, url, domain):
         records.append(detail)
     periods = sorted({row["期号"] for row in records if "期号" in row})
     needs_js = count and not any(row.keys() - {"期号"} for row in records) and (
-        doc.body is None or not _text(doc.body)
+        doc.body is None
+        or not _text(doc.body)
         or interfaces
         or re.search(r"加载中|执行脚本|开启.*?JavaScript|请启用|请稍候", visible, re.I)
     )
@@ -257,7 +264,12 @@ def inspect_page(raw, url, domain):
         result = "普通网页且字段齐"
     else:
         result = "普通网页但缺字段"
+    missing = "要执行脚本" if needs_js else "没有"
+    fields = {
+        key: "有" if any(row.get(key) for row in records) else missing for key in FIELDS
+    }
     return dict(
+        fields=fields,
         title=title,
         table_count=len(tables),
         script_count=count,

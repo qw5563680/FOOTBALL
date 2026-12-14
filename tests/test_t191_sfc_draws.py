@@ -109,6 +109,27 @@ def test_detail_order_limits_and_raw_evidence(offline, tmp_path):
     assert (tmp_path / "summary.md").read_bytes() == (tmp_path / "README.md").read_bytes()
 
 
+def test_mobile_subdomain_is_visited_only_under_mobile_entry(offline, tmp_path, monkeypatch):
+    routes, calls = offline
+    mobile = "https://m.sporttery.cn"
+    sub = "https://history.m.sporttery.cn"
+    mobile_entry = mobile + "/mctzc/wqkj/"
+    monkeypatch.setattr(probe, "CANDIDATES", (("桌面", ENTRY), ("手机版", mobile_entry)))
+    routes.update(
+        {
+            ROBOTS: (200, "允许.txt"),
+            ENTRY: (200, "交叉入口.html"),
+            mobile + "/robots.txt": (200, "允许.txt"),
+            mobile_entry: (200, "交叉入口.html"),
+            sub + "/robots.txt": (200, "允许.txt"),
+            sub + "/public": (200, "最早.html"),
+        }
+    )
+    report = probe.collect(tmp_path)
+    assert [url for url, _ in calls] == list(routes)
+    assert [site["page_requests"] for site in report["candidates"]] == [1, 2]
+
+
 @pytest.mark.parametrize("status", [403, 500, 302, "timeout", 200])
 def test_robots_unverifiable_skips_site(offline, tmp_path, status):
     routes, calls = offline
@@ -149,7 +170,7 @@ def test_static_data_or_script_evidence_only(offline, tmp_path, filename, result
     if result == "需要执行脚本":
         page = site["pages"][0]
         assert page["scripts"] == [ROOT + "/assets/draw.js"]
-        assert page["interfaces"] == [ROOT + "/api/draw?issue=1"]
+        assert page["interfaces"] == [ROOT + "/api/draw?issue=1", ROOT + "/feed?kind=sfc"]
         assert site["fields"]["对阵"] == "要执行脚本"
     else:
         assert site["fields"]["对阵"] == "没有"
