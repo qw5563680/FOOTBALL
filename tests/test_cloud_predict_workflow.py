@@ -161,7 +161,7 @@ def test_backfill_is_dispatch_only_apis_job_with_existing_publish_and_artifact(o
             else "apis"
         )
     assert "zucai.cloud_feeds backfill" in jobs["apis"]
-    assert "timeout-minutes: 60" in jobs["apis"]
+    assert "timeout-minutes: 120" in jobs["apis"]
     assert "retention-days: 90" in jobs["apis"]
     assert "env.FEED_MODE == 'apis' || env.FEED_MODE == 'backfill'" in jobs["apis"]
     assert text.count("- cron:") == 3
