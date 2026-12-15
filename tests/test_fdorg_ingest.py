@@ -1,5 +1,7 @@
 import json
+import logging
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -178,6 +180,113 @@ def test_single_approved_side_without_external_candidate_is_independent_and_audi
         assert result["unmatched_names"] == [{"league": "英超", "id": 552, "name": "Eastbank FC"}]
         assert s.get(Match, KEY).home_team_id == team(s, "北港").id
         assert s.get(Match, KEY).away_team_id != team(s, "东岸").id
+
+
+def _one_bound_side(league="英超"):
+    return {league: {"551": SAMPLE["aliases"]["英超"]["551"]}}
+
+
+def test_unbound_side_scores_reach_training_despite_three_unrelated_jc_games(db, tmp_path, capsys):
+    from test_t185_health_check import _run
+
+    # Six synthetic rounds from the T09 fixture. Half already have an fdorg schedule.
+    aliases = _one_bound_side("欧冠")
+    games = [
+        game(
+            league="欧冠",
+            competition_code="CL",
+            provider_match_id=91001 + i,
+            kickoff_utc=WHEN - timedelta(weeks=5 - i),
+        )
+        for i in range(6)
+    ]
+    with session_scope(db) as s:
+        schedules = [replace(g, status="TIMED", full=None, half=None) for g in games[3:]]
+        early = games[0].kickoff_utc - DELAY
+        assert ingest(s, *schedules, mapping=aliases, seen=early)["inserted"] == 3
+        for n in range(6):
+            s.add(Team(name=f"对手{n}", aliases=[f"fdorg:欧冠:team:{600 + n}"]))
+        for i, g in enumerate(games):
+            for j in range(3):
+                home, away = f"对手{2 * j}", f"对手{2 * j + 1}"
+                seed(s, f"jc:{i}{j}", home, away, g.kickoff_utc, g.league)
+
+    batch = {"batch_id": "t200", "as_of_utc": "2026-12-10T12:14:18Z", "predictions": []}
+    path = tmp_path / "fixtures.db"
+    before = _run(path, tmp_path / "before", batch=batch)
+    with session_scope(db) as s:
+        groups = ((games[:3], DELAY, "inserted"), (games[3:], None, "updated"))
+        for group, assume, outcome in groups:
+            counts = ingest(s, *group, mapping=aliases, assume=assume)
+            assert counts[outcome] == 3 and not counts["suspected"] and not counts["links"]
+            for g in group:
+                key = f"fdorg:{g.provider_match_id}"
+                assert s.get(Match, key).status == "finished"
+                score = s.get(Result, key)
+                assert (score.home_goals, score.away_goals) == g.full
+                assert (score.ht_home_goals, score.ht_away_goals) == g.half
+                expected = g.kickoff_utc + assume if assume else SEEN
+                assert datetime.fromisoformat(score.available_utc) == expected
+        assert ingest(s, *games, mapping=aliases)["unchanged"] == 6
+        for match in s.scalars(select(Match).where(Match.source == "jc")):
+            assert match.counterpart_id is None and s.get(Result, match.match_id).home_goals == 9
+
+    after = _run(path, tmp_path / "after", batch=batch)
+    with capsys.disabled():
+        log = logging.Logger("t200.replay")
+        log.addHandler(logging.StreamHandler())
+        for doc, size in ((before, 18), (after, 24)):
+            year = doc["training"]["years"]["2026"]
+            assert doc["training_matches"] == year["matches"] == year["none"] == size
+            assert year["sides"] == size * 2 and not doc["red_lines"]["violations"]
+            log.info("T200 synthetic DB %s R0 %s", doc["database_sha256"], year)
+
+
+@pytest.mark.parametrize(
+    "aliases",
+    [
+        [],
+        ["fdorg:欧冠:team:600", "apif:英超:team:600"],
+        ["fdorg:英超:team:600", "fdorg:英超:team:601"],
+        ["fdorg:英超:team:600a"],
+        ["fdorg:英超:team:６００"],
+        ["fdorg:英超:team:0600"],
+    ],
+)
+def test_uncertain_jc_binding_still_blocks_unbound_side(db, aliases):
+    with session_scope(db) as s:
+        team(s, "南川").aliases = aliases
+        seed(s, "jc:1", "南川", "西山")
+        result = ingest(s, game(), mapping=_one_bound_side())
+        assert result["suspected"][0]["candidates"] == ["jc:1"]
+        assert s.get(Match, KEY) is None and s.get(Result, KEY) is None
+
+
+@pytest.mark.parametrize("other", ["jc:1", "fdorg:2"])
+def test_shared_observed_team_still_blocks_unbound_side(db, other):
+    with session_scope(db) as s:
+        team(s, "北港").aliases = ["fdorg:英超:team:551"]
+        seed(s, other, "南川", "北港")
+    with session_scope(db) as s:
+        assert team(s, "北港").aliases == ["fdorg:英超:team:551"]
+        result = ingest(s, game(), mapping=_one_bound_side())
+        assert result["suspected"][0]["candidates"] == [other]
+        assert s.get(Match, KEY) is None
+
+
+def test_one_different_binding_is_enough_unless_fd_name_vetoes(db):
+    mapping = _one_bound_side()
+    with session_scope(db) as s:
+        team(s, "西山").aliases = ["fdorg:英超:team:600"]
+        seed(s, "fd:1", "南川", "西山")
+    with session_scope(db) as s:
+        assert team(s, "西山").aliases == ["fdorg:英超:team:600"]
+        blocked = ingest(s, game(away_raw="南川"), mapping=mapping)
+        assert blocked["suspected"][0]["candidates"] == ["fd:1"]
+        assert s.get(Match, KEY) is None
+        accepted = ingest(s, game(), mapping=mapping)
+        assert accepted["inserted"] == 1, accepted
+        assert s.get(Result, KEY).home_goals == 2 and s.get(Result, "fd:1").home_goals == 9
 
 
 def test_two_incoming_ids_cannot_both_link_one_incumbent_or_choose_the_first(db):
