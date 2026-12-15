@@ -10,6 +10,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from zucai.forecast_kickoff import validate_kickoffs
 from zucai.market_blend import MODEL_NAME as BLEND_MODEL_NAME
 from zucai.market_blend import validate_frozen_blend
 from zucai.predict.base import allows_fixture_source, model_sources, report_fixture_sources
@@ -240,6 +241,7 @@ def _validate_batch(batch: object, *, allow_unknown_odds_time: bool = False) -> 
         raise ValueError("input 必须为对象")
     if not isinstance(batch.get("models"), list) or not isinstance(batch.get("predictions"), list):
         raise ValueError("models 和 predictions 必须为列表")
+    validate_kickoffs(batch)
     goal_formal = batch.get("formal_model") == GOAL_PRICING_MODEL
     if goal_formal and (len(batch["models"]) != 1 or batch["input"].get("market_weight", 0)):
         raise ValueError("进球定价正式批次须仅含一个球队模型且不使用市场权重")

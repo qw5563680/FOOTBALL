@@ -30,6 +30,8 @@ from zucai.forecast_coverage import (
     read_coverage,
     with_backup_catalog,
 )
+from zucai.forecast_kickoff import DURING, FREEZE, OfflineClock, retain_exclusions, withdraw
+from zucai.forecast_kickoff import started as started_matches
 from zucai.forecast_publication import publication_times
 from zucai.formal_model import DIXON_COLES, GOAL_PRICING, FormalModel, load_formal_model
 from zucai.market_blend import freeze_blends, prepare_blends
@@ -49,7 +51,6 @@ from zucai.predict.parameters import (
 from zucai.predict.pooled import SOURCES, configuration, configured_targets, model_targets
 from zucai.predict.training_sources import apif_history_sources
 from zucai.report.batch import predict_batch
-from zucai.report.command import _deadline
 from zucai.report.render import load_batch, write_report
 from zucai.scoreboard.evidence import read_evidence
 from zucai.scoreboard.score import load_forecasts
@@ -299,33 +300,125 @@ def _dixon_half_shares(fitted, outcomes, own_shares, reference_shares):
     return half_share_hints
 
 
-def _write_formal_batch(batch, stage, result, outcomes, outcome_keys):
-    completed = _now()
-    batch["generated_utc"] = completed.isoformat()
-    try:
-        _deadline(batch, completed)
-    except ValueError as exc:
-        if batch["formal_model"] == GOAL_PRICING:
-            raise _FormalGoalFailed("goal_pricing_deadline") from exc
-        raise
+def _validate_goal_files(batch, result, goal, absences):
+    from zucai.absences import validate_apif_document
+    from zucai.forecast_archive import _validate_formal_goal
+
+    _validate_formal_goal(goal, batch, result)
+    if absences is not None:
+        validate_apif_document(absences, batch, result["run_id"])
+
+
+def _goal_files(stage, entry):
+    goal = json.loads((stage / entry["goal_pricing_path"]).read_bytes())
+    path = entry.get("absences_path")
+    return goal, json.loads((stage / path).read_bytes()) if path else None
+
+
+def _write_formal_batch(
+    batch, stage, result, completed, *, goal=None, absences=None, revising=False
+):
     day = batch["input"]["kickoff_date_beijing"]
     directory = f"forecasts/{day}/{result['run_id']}"
-    write_report(batch, stage / directory)
+    if ids := started_matches(batch, completed):
+        if goal is not None:
+            # Never hide disagreement between the original documents by erasing both rows.
+            _validate_goal_files(batch, result, goal, absences)
+        withdraw(
+            batch, ids, FREEZE if revising else DURING, completed, goal=goal, absences=absences
+        )
+    elif revising:
+        return
+    else:
+        batch["generated_utc"] = completed.isoformat()
+    if revising:
+        # write_report deliberately refuses existing destinations. Replace only
+        # our private four files, never a directory in the published archive.
+        with TemporaryDirectory(dir=stage) as temporary:
+            path = Path(temporary) / "revision"
+            write_report(batch, path)
+            for item in path.iterdir():
+                item.replace(stage / directory / item.name)
+    else:
+        write_report(batch, stage / directory)
     reasons = Counter(row["reason"] for row in batch["predictions"] if row["status"] == "excluded")
-    predicted = 0
-    for row in batch["predictions"]:
-        if row["status"] == "predicted":
-            if row["league"] in outcome_keys:
-                outcomes[outcome_keys[row["league"]]]["predicted"] += 1
-            predicted += 1
-    result["forecasts"][day] = {
+    entry = result["forecasts"][day] = {
         "path": directory,
         "batch_id": batch["batch_id"],
         "generated_utc": batch["generated_utc"],
-        "predicted": predicted,
+        "predicted": sum(row["status"] == "predicted" for row in batch["predictions"]),
         "excluded": sum(reasons.values()),
         "reasons": dict(reasons),
     }
+    for name, document in (("goal_pricing", goal), ("absences", absences)):
+        if document is not None:
+            relative = f"{directory}/{name}.json"
+            _json(stage / relative, document)
+            entry[f"{name}_path"] = relative
+
+
+class _KickoffAtCommit(Exception):
+    """publish_forecasts restores the previous archive before this reaches the caller."""
+
+
+def _publish_daily(
+    archive, stage, result, batches, *, clock, outcome_keys, check_snapshot, coverage
+):
+    def check_commit():
+        check_snapshot()
+        checked = clock.commit if clock else _now()
+        if any(started_matches(batch, checked) for batch in batches):
+            raise _KickoffAtCommit(checked)
+
+    coverage(clock.preflight if clock else _now())
+    check_snapshot()
+    checked = clock.preflight if clock else _now()
+    while True:
+        changed = False
+        try:
+            for batch in batches:
+                if not started_matches(batch, checked):
+                    continue
+                entry = result["forecasts"][batch["input"]["kickoff_date_beijing"]]
+                goal, absences = (
+                    _goal_files(stage, entry)
+                    if result["formal_model"] == GOAL_PRICING
+                    else (None, None)
+                )
+                _write_formal_batch(
+                    batch, stage, result, checked, goal=goal, absences=absences, revising=True
+                )
+                changed = True
+            if result["formal_model"] == GOAL_PRICING:
+                for batch in batches:
+                    entry = result["forecasts"][batch["input"]["kickoff_date_beijing"]]
+                    _validate_goal_files(batch, result, *_goal_files(stage, entry))
+        except (KeyError, OSError, TypeError, ValueError) as exc:
+            if result["formal_model"] != GOAL_PRICING:
+                raise
+            raise _FormalGoalFailed(
+                "goal_pricing_failed",
+                database_sha=result["database_sha256"],
+                feed_sha=result["feed_manifest_sha256"],
+            ) from exc
+        if changed:
+            coverage(checked if clock else _now())
+        counts = Counter(
+            outcome_keys[row["league"]]
+            for batch in batches
+            for row in batch["predictions"]
+            if row["status"] == "predicted" and row["league"] in outcome_keys
+        )
+        for key, outcome in result["leagues"].items():
+            outcome["predicted"] = counts[key]
+        result["generated_utc"] = (checked if clock else _now()).isoformat()
+        try:
+            publish_forecasts(archive, stage, result, before_commit=check_commit)
+            return
+        except _KickoffAtCommit as exc:
+            # Only a still-predicted row can trigger a rollback. Each retry
+            # permanently removes at least one and never recomputes a model.
+            checked = exc.args[0]
 
 
 def _goal_worker(directory, request, timeout):
@@ -364,6 +457,7 @@ def _stage_formal_goal_pricing(
     *,
     deadline,
     cache,
+    clock=None,
     version_parameters=None,
 ):
     from zucai.predict.goal_pricing.formal import attach_formal_market
@@ -393,6 +487,8 @@ def _stage_formal_goal_pricing(
             "code_sha": code_sha,
             "requested_version": version,
         }
+        if clock is not None:
+            request["generated_utc"] = clock.write.isoformat()
         if cache is not None:
             request["shard_cache"] = str(cache)
         if version_parameters is not None:
@@ -419,17 +515,14 @@ def _stage_formal_goal_pricing(
             batch_id = shell["batch_id"]
             batch = computed["formal_batches"][batch_id]
             attach_formal_market(session, batch)
-            # Worker completion and publication are separate clocks.
-            _write_formal_batch(batch, stage, result, {}, {})
-            day = batch["input"]["kickoff_date_beijing"]
-            entry = result["forecasts"][day]
-            relative = f"{entry['path']}/goal_pricing.json"
-            _json(stage / relative, computed["goal_pricing_documents"][batch_id])
-            entry["goal_pricing_path"] = relative
-            if absences := computed.get("absences_documents", {}).get(batch_id):
-                relative = f"{entry['path']}/absences.json"
-                _json(stage / relative, absences)
-                entry["absences_path"] = relative
+            _write_formal_batch(
+                batch,
+                stage,
+                result,
+                clock.write if clock else _now(),
+                goal=computed["goal_pricing_documents"][batch_id],
+                absences=computed.get("absences_documents", {}).get(batch_id),
+            )
             adapted.append(batch)
         return adapted
     except TechnicalRestoreError as exc:
@@ -461,16 +554,18 @@ def run(
     formal_model=None,
     technical_cache=None,
     formal_timeout=None,
+    offline_clock=None,
 ):
     """Read the pointer once and freeze only the effective formal stream."""
     from zucai.publication_history import PublicationHistoryError, git_read
 
     selected = load_formal_model(override=formal_model)
-    cutoff = _now()
     if os.environ.get("GITHUB_ACTIONS") == "true" and (
-        technical_cache is not None or formal_timeout is not None
+        technical_cache is not None or formal_timeout is not None or offline_clock is not None
     ):
-        raise ValueError("技术缓存及正式计算超时覆盖仅用于离线演练")
+        raise ValueError("技术缓存、正式计算超时覆盖和拨钟仅用于离线演练")
+    clock = OfflineClock.parse(offline_clock) if offline_clock is not None else None
+    cutoff = clock.training if clock else _now()
     if formal_timeout is None:
         formal_timeout = FORMAL_TIMEOUT_SECONDS - DIXON_FALLBACK_RESERVE_SECONDS
     if not 0 < formal_timeout <= FORMAL_TIMEOUT_SECONDS - DIXON_FALLBACK_RESERVE_SECONDS:
@@ -491,6 +586,7 @@ def run(
         "formal_deadline": started
         + (formal_timeout / 2 if selected.previous_version is not None else formal_timeout),
         "cutoff": cutoff,
+        "clock": clock,
     }
     try:
         if selected.name == GOAL_PRICING and selected.configuration_error:
@@ -552,6 +648,7 @@ def _run_formal(
     technical_cache=None,
     formal_deadline,
     cutoff,
+    clock=None,
     expected_feed_sha=None,
     frozen_database_sha=None,
     failed_goal_seconds=None,
@@ -616,7 +713,7 @@ def _run_formal(
             outcomes, fitted, own_shares, reference_shares, formal_seconds = _train_dixon_coles(
                 database, stage, run_id, config, params, cutoff
             )
-        prediction_time = _now()
+        prediction_time = clock.prediction if clock else _now()
         active_backup = {
             key: evidence
             for key, evidence in jc_backup.items()
@@ -769,7 +866,9 @@ def _run_formal(
                         formal_seconds += perf_counter() - started
                         batches.append(batch)
                         if formal.name != "goal-pricing":
-                            _write_formal_batch(batch, stage, result, outcomes, outcome_keys)
+                            _write_formal_batch(
+                                batch, stage, result, clock.write if clock else _now()
+                            )
                     if formal.name == "goal-pricing":
                         started = perf_counter()
                         batches = _stage_formal_goal_pricing(
@@ -782,6 +881,7 @@ def _run_formal(
                             formal.version,
                             deadline=formal_deadline,
                             cache=technical_cache,
+                            clock=clock,
                             **(
                                 {"version_parameters": formal.parameter_documents[formal.version]}
                                 if formal.parameter_documents
@@ -799,70 +899,62 @@ def _run_formal(
                         }
                         for gap in backup_info.get("gaps", ())
                     ]
-                    coverage_document = build_coverage(
-                        session,
-                        run_id=run_id,
-                        as_of=prediction_time,
-                        generated=_now(),
-                        catalog=with_backup_catalog(catalog, {}, backup_gaps, prediction_time),
-                        skipped=audit_rows(
-                            archive, feed, "jc_skipped", prediction_time, all_shards=True
-                        ),
-                        schedule=schedule,
-                        batches=batches,
-                        configured_leagues=configured_leagues,
-                        previous_rows=previous_rows,
-                        previous_baselines=previous_baselines,
+
+                    def write_coverage(generated):
+                        coverage_document = build_coverage(
+                            session,
+                            run_id=run_id,
+                            as_of=prediction_time,
+                            generated=generated,
+                            catalog=with_backup_catalog(catalog, {}, backup_gaps, prediction_time),
+                            skipped=audit_rows(
+                                archive, feed, "jc_skipped", prediction_time, all_shards=True
+                            ),
+                            schedule=schedule,
+                            batches=batches,
+                            configured_leagues=configured_leagues,
+                            previous_rows=previous_rows,
+                            previous_baselines=previous_baselines,
+                        )
+                        result["coverage_path"] = f"forecasts/{day}/{run_id}/coverage.json"
+                        _json(stage / result["coverage_path"], coverage_document)
+
+                    def check_snapshot():
+                        if (
+                            digest(database) != database_sha
+                            or digest(params) != params_sha
+                            or digest(archive / "feed_manifest.json") != feed_sha
+                        ):
+                            raise ValueError("训练库或参数文件在运行期间发生变化，拒绝发布")
+
+                    result["formal_train_predict_seconds"] = round(formal_seconds, 6)
+                    enabled_at = web_enable_time()
+                    result["web_facts_enabled_at_utc"] = (
+                        enabled_at.isoformat() if enabled_at else None
                     )
-                    result["coverage_path"] = f"forecasts/{day}/{run_id}/coverage.json"
-                    _json(stage / result["coverage_path"], coverage_document)
+                    _publish_daily(
+                        archive,
+                        stage,
+                        result,
+                        batches,
+                        clock=clock,
+                        outcome_keys=outcome_keys,
+                        check_snapshot=check_snapshot,
+                        coverage=write_coverage,
+                    )
         finally:
             engine.dispose()
-
-        def check_snapshot_and_deadlines():
-            if (
-                digest(database) != database_sha
-                or digest(params) != params_sha
-                or digest(archive / "feed_manifest.json") != feed_sha
-            ):
-                raise ValueError("训练库或参数文件在运行期间发生变化，拒绝发布")
-            for batch in batches:
-                try:
-                    _deadline(batch, _now())
-                except ValueError as exc:
-                    if formal.name == "goal-pricing":
-                        raise _FormalGoalFailed(
-                            "goal_pricing_deadline", database_sha=database_sha, feed_sha=feed_sha
-                        ) from exc
-                    raise
-
-        check_snapshot_and_deadlines()
-        result["generated_utc"] = _now().isoformat()
-        result["formal_train_predict_seconds"] = round(formal_seconds, 6)
-        enabled_at = web_enable_time()
-        result["web_facts_enabled_at_utc"] = enabled_at.isoformat() if enabled_at else None
-        if formal.name == GOAL_PRICING:
-            # Validate the fresh projection before writing any files to the archive.
-            from zucai.forecast_archive import _validate_formal_goal
-
-            try:
-                for batch in batches:
-                    entry = result["forecasts"][batch["input"]["kickoff_date_beijing"]]
-                    document = json.loads((stage / entry["goal_pricing_path"]).read_bytes())
-                    _validate_formal_goal(document, batch, result)
-                    if absence_path := entry.get("absences_path"):
-                        from zucai.absences import validate_apif_document
-
-                        validate_apif_document(
-                            json.loads((stage / absence_path).read_bytes()), batch, run_id
-                        )
-            except (KeyError, OSError, TypeError, ValueError) as exc:
-                raise _FormalGoalFailed(
-                    "goal_pricing_failed", database_sha=database_sha, feed_sha=feed_sha
-                ) from exc
-        publish_forecasts(archive, stage, result, before_commit=check_snapshot_and_deadlines)
         if production_state is None and formal.name == DIXON_COLES:
-            result = _freeze_additions(archive, stage, database, feed, batches, result, config)
+            result = _freeze_additions(
+                archive,
+                stage,
+                database,
+                feed,
+                batches,
+                result,
+                config,
+                clock=(lambda: clock.commit) if clock else _now,
+            )
     _summary(archive, result)
     LOG.info(
         "预测归档 %s：%s；%d/%d 个联赛训练成功",
@@ -886,9 +978,11 @@ def _freeze_additions(
     state=None,
     old_batches=None,
     unavailable_batches=(),
+    clock=None,
 ):
     old_batches = batches if old_batches is None else old_batches
     run_id = result["run_id"]
+    clock = clock or _now
     cutoff = datetime.fromisoformat(result["training_cutoff_utc"])
     # The approved legacy stream is already immutable. Source candidates use
     # the identical training/prediction cutoffs and never replace that stream.
@@ -920,7 +1014,7 @@ def _freeze_additions(
                                 outcomes=candidates,
                                 fitted=candidate_models,
                                 params_path=candidate_params,
-                                clock=_now,
+                                clock=clock,
                             )
                             for batch in old_batches
                         }
@@ -930,13 +1024,13 @@ def _freeze_additions(
             if result.get("formal_model") == GOAL_PRICING:
                 (archive / "models" / run_id).mkdir(parents=True, exist_ok=True)
             result = attach_source_versions(
-                archive, stage, run_id, candidates, documents, clock=_now
+                archive, stage, run_id, candidates, documents, clock=clock
             )
     except Exception as exc:
         LOG.exception("新来源候选冻结失败；已冻结旧版与原实验联赛结果保持原样")
         try:
             result = record_source_version_failure(
-                archive, run_id, candidate_stage, exc, clock=_now
+                archive, run_id, candidate_stage, exc, clock=clock
             )
         except Exception:
             LOG.exception("新来源候选失败状态写入失败；已冻结主运行保持原样")
@@ -975,7 +1069,7 @@ def _freeze_additions(
             feed,
             old_batches,
             result,
-            clock=_now,
+            clock=clock,
             on_restored=on_restored,
             **({"unavailable_batches": unavailable_batches} if unavailable_batches else {}),
         )
@@ -984,20 +1078,28 @@ def _freeze_additions(
             raise  # The workflow discards this worktree and records the failure independently.
         LOG.exception("实验归档失败，已冻结的正式预测不受影响")
     return _freeze_injury_attachments(
-        archive, database, result, batches, captured_injuries, catalogue_injuries=catalogue_injuries
+        archive,
+        database,
+        result,
+        batches,
+        captured_injuries,
+        catalogue_injuries=catalogue_injuries,
+        clock=clock,
     )
 
 
 def _freeze_injury_attachments(
-    archive, database, run, batches, captured_injuries, *, catalogue_injuries=None
+    archive, database, run, batches, captured_injuries, *, catalogue_injuries=None, clock=None
 ):
     from zucai.absences import make_apif_document
     from zucai.forecast_archive import attach_absences
     from zucai.parlay.archive import freeze
 
+    clock = clock or _now
+
     run_id = run["run_id"]
     try:
-        run = freeze(archive, database, run_id, captured_injuries=captured_injuries, clock=_now)
+        run = freeze(archive, database, run_id, captured_injuries=captured_injuries, clock=clock)
     except Exception:
         LOG.exception("纸面复式归档失败，已冻结的正式与实验预测不受影响")
     for batch in batches:
@@ -1013,18 +1115,19 @@ def _freeze_injury_attachments(
                 batch,
                 run_id,
                 matches,
-                generated_utc=_now().isoformat(),
+                generated_utc=clock().isoformat(),
             )
             run = attach_absences(archive, document, run_id, day)
         except Exception:
             LOG.exception("赛前缺阵归档失败（%s），其他预测归档已保留", day)
-    return _freeze_web_facts_attachments(archive, run, batches)
+    return _freeze_web_facts_attachments(archive, run, batches, clock=clock)
 
 
-def _freeze_web_facts_attachments(archive, run, batches):
+def _freeze_web_facts_attachments(archive, run, batches, *, clock=None):
     from zucai.absences import make_web_facts_attachment
     from zucai.forecast_archive import attach_web_facts
 
+    clock = clock or _now
     if "web_facts_enabled_at_utc" not in run:
         return run
     run_id = run["run_id"]
@@ -1037,7 +1140,7 @@ def _freeze_web_facts_attachments(archive, run, batches):
             continue
         try:
             document = make_web_facts_attachment(
-                archive, batch, run_id, generated_utc=_now(), enabled_at=enabled_at
+                archive, batch, run_id, generated_utc=clock(), enabled_at=enabled_at
             )
             run = attach_web_facts(archive, document, run_id, day)
         except Exception:
@@ -1230,6 +1333,7 @@ def run_dixon_coles(archive, run_id, production_state, *, params=None, reason=No
                                 **({"jc_backup": backup} if backup else {}),
                                 **({"jc_not_on_sale": paused} if paused else {}),
                             )
+                            retain_exclusions(formal, legacy)
                             freeze_blends(legacy, deployment=prepare_blends(as_of, archive=archive))
                             calculated[formal["batch_id"]] = legacy
             finally:
@@ -1359,6 +1463,7 @@ def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None
     from zucai.predict.goal_pricing.daily import (
         DEFAULT_PARAMS,
         build_attachments,
+        frozen_exclusions,
         unavailable_attachment,
     )
     from zucai.predict.goal_pricing.technical import (
@@ -1407,6 +1512,7 @@ def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None
                     technical=technical,
                     technical_restore_seconds=technical_restore_seconds,
                     absences=_read_frozen_absences(archive, run, missing, files),
+                    exclusions={b["batch_id"]: frozen_exclusions(b) for b in missing},
                 )
         except TechnicalRestoreError as exc:
             if reason is None:
@@ -1496,7 +1602,15 @@ def main():
     parser.add_argument("--formal-model", help="仅离线：dixon-coles 或 goal-pricing:<版本>")
     parser.add_argument("--technical-cache", type=Path, help="离线演练使用的技术统计附件目录")
     parser.add_argument("--formal-timeout", type=float, help="仅离线：新模型尝试的秒数")
+    parser.add_argument(
+        "--offline-clock",
+        nargs=5,
+        metavar=("TRAIN", "AS_OF", "WRITE", "CHECK", "COMMIT"),
+        help="仅离线演练：训练、预测、写批、发布前、发布时五个带时区时间",
+    )
     args = parser.parse_args()
+    if args.offline_clock is not None and args.command != "run":
+        parser.error("--offline-clock 仅支持 run")
     logging.basicConfig(level=logging.INFO)
     if args.command != "run" and args.production_state is None:
         parser.error("独立实验阶段需要 --production-state")
@@ -1556,6 +1670,7 @@ def main():
         formal_model=args.formal_model,
         technical_cache=args.technical_cache,
         formal_timeout=args.formal_timeout,
+        offline_clock=args.offline_clock,
     )
 
 

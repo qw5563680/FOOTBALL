@@ -13,6 +13,7 @@ from time import perf_counter
 from sqlalchemy import inspect as inspect_sqlite
 
 from zucai.absences import record_formal_usage
+from zucai.forecast_kickoff import REASONS
 from zucai.models import Match, Odds
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing import MODEL_NAME, MODEL_VERSION, daily
@@ -36,6 +37,7 @@ _INELIGIBLE = {
 _REASONS = {
     "missing_identity": "未找到已核实比赛ID",
     "not_before_kickoff": "预测截点时已开赛",
+    **REASONS,
     "competition_not_in_training": "本赛事没有截点前的训练比赛",
     **{code: detail for detail, code in _INELIGIBLE.items()},
 }
@@ -217,7 +219,8 @@ def build_formal_batches(
         fitted_models[cutoff] = (history, model)
 
     exclusions = {
-        batch["batch_id"]: {
+        batch["batch_id"]: daily.frozen_exclusions(batch)
+        | {
             row["match_id"]: _INELIGIBLE[row["reason"]]
             for row in batch["predictions"]
             if row.get("reason") in _INELIGIBLE
@@ -277,7 +280,9 @@ def attach_formal_market(session, batch):
         if match is None:
             continue
         market = None
-        if row.get("jc_backup"):
+        if row.get("reason_code") in REASONS:
+            missing = REASONS[row["reason_code"]]
+        elif row.get("jc_backup"):
             missing = BACKUP_NO_MARKET
         elif row.get("jc_sale_status") == "not_yet_on_sale":
             missing = JC_NOT_ON_SALE

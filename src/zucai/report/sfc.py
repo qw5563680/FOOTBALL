@@ -12,6 +12,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from zucai.db import get_engine, init_db, session_scope
+from zucai.forecast_kickoff import CODES
 from zucai.formal_model import GOAL_PRICING, frozen_formal_model, matches_formal_prediction
 from zucai.frozen_models import load_frozen_batch
 from zucai.identity_pending import (
@@ -324,6 +325,8 @@ def build_sfc_report(
             row["reason"] = "数据库身份与期次映射快照冲突，需重新核对"
         elif match.status == "cancelled":
             row["reason"] = "比赛已取消，不能按正常14场计算覆盖"
+        elif predicted and predicted["status"] == "excluded" and predicted.get("reason") in CODES:
+            row["reason"] = predicted["reason"]
         elif (
             match.league == "欧国联"
             and batch["mode"] == "prematch"
