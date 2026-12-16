@@ -2,7 +2,6 @@
 
 import csv
 import hashlib
-import json
 import sqlite3
 from collections import defaultdict
 from pathlib import Path
@@ -93,7 +92,10 @@ def snapshot(archive):
 
 
 def observed_games(data, aliases):
+    from zucai.stats_direct import stored_teams
+
     games = {}
+    teams = stored_teams((t["id"], t["name"], t["aliases"]) for t in data["teams"])
     reverse = defaultdict(dict)
     for league, entries in aliases.items():
         for key in entries:
@@ -111,19 +113,17 @@ def observed_games(data, aliases):
             raw_sha256="",
             complete="false",
         )
-        for side in ("home", "away"):
-            name = match[side]
-            prefix = f"apif:{match['league']}:team:"
-            keys = {
-                value.removeprefix(prefix)
-                for value in json.loads(match[side + "_aliases"])
-                if value.startswith(prefix)
-            }
-            if name.startswith("apif:team:"):
-                keys.add(name.removeprefix("apif:team:"))
-            keys.update(reverse[match["league"]].get(name, set()))
-            row[side + "_provider_id"] = next(iter(keys)) if len(keys) == 1 else ""
-            row[side] = name
+        league = match["league"]
+        ids = teams.observed_ids(
+            match["home_team_id"],
+            match["away_team_id"],
+            league,
+            home=reverse[league].get(match["home"], ()),
+            away=reverse[league].get(match["away"], ()),
+        )
+        for side, key in zip(("home", "away"), ids, strict=True):
+            row[side + "_provider_id"] = str(key) if key is not None else ""
+            row[side] = match[side]
         games[row["provider_match_id"]] = row
     for name in ("rejected_rows", "suspected_duplicates", "identity_matches"):
         for row in data["audits"][name]:
