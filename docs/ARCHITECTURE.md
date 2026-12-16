@@ -1866,7 +1866,7 @@ CSV/robots 次数分列，少于两次 CSV 请求时最短间隔为 null。
 和原始 HTTP 字节仅进 raw artifact。`export_feeds` / `archive_info` 格式不变，竞彩水位保持原值；
 结束后恢复新归档并校验 feed 与已有 forecast manifest，旧模型/预测冻结目录保持原样。
 
-`workflow_dispatch operation=backfill` 只运行 apis hosted job，120 分钟上限；共用既有写回锁、发布脚本和
+`workflow_dispatch operation=backfill` 只运行 apis hosted job，180 分钟上限；共用既有写回锁、发布脚本和
 90 天原件/审计 artifact，sporttery/predict 跳过。定时事件及周一当季采集逻辑不变。完成回填后另行手动
 `operation=predict`，以实际训练场数核验历史覆盖，不改 params/P2 标签与门槛。
 
@@ -2297,7 +2297,7 @@ Release 的 GitHub API 与上传请求，以及日报的 REST 和 GraphQL 请求
 
 `apis`、`stats-backfill` 与 `predict` 的 Release 访问给日报保留 25 次 REST core 配额。
 配额以业务请求收到的响应头为准。达到预留余量时停止进一步的 Release 调用，让日报先使用保留的额度。
-`apis` 与 `stats-backfill` 的等待截止分别为作业开始后的第 115 和 295 分钟（`apis` 作业上限 2026-12-14 起由 60 分钟改为 120 分钟，截止随之由第 55 分钟改为第 115 分钟）。
+`apis` 与 `stats-backfill` 的等待截止分别为作业开始后的第 175 和 295 分钟（`apis` 作业上限 2026-12-14 起由 60 分钟改为 120 分钟，截止随之由第 55 分钟改为第 115 分钟；所有者 2026-12-16 批准再改为 180 分钟，截止随之改为第 175 分钟）。
 `digest` 作业上限 75 分钟，其 API 等待使用作业开始后第 70 分钟的截止时间，为小时配额恢复和后续收尾留时间。
 T88 实验阶段仍受自身时间预算约束。
 各作业摘要记录本项目 Release 和日报 API 的实际请求尝试次数（含重试），并按已收到的头字段显示剩余配额

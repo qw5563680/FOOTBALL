@@ -946,7 +946,7 @@ T20 已随 main `171f41a` 合入本分支；`backfill --source apif` 复用其�
 记录两轮真实探测，运行信息引用于下表；本次修复未自行读取真实原件，字段与权限结论以审查记录为准。
 
 `operation=probe probe_kind=stats` 复用 T22 的安全归档、动态每日配额、reserve=10、6.1 秒间隔；
-不改变 job 上限（当时 60 分钟，2026-12-14 起 `apis` 作业上限为 120 分钟）。默认七桥接＋十一采集＋欧冠 2 的 19 个 ID，年份 `2022,2024,2026`。
+不改变 job 上限（当时 60 分钟，2026-12-14 起 `apis` 作业上限为 120 分钟，所有者 2026-12-16 批准再改为 180 分钟）。默认七桥接＋十一采集＋欧冠 2 的 19 个 ID，年份 `2022,2024,2026`。
 每个 ID 一次 `/leagues?id=` 保存逐年 coverage（七桥接同时刷新，不能把既有 true 当作统计有值）；
 除欧冠 2 外每联赛季取 fixtures 首页、injuries 首页；每个样本依次请求
 `fixtures/statistics`、`fixtures/events`、`fixtures/lineups`、`fixtures/players`。
