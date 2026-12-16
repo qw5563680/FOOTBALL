@@ -53,6 +53,11 @@ def test_real_notice_proposals_enable_both_sfc_slots_only_after_scoped_rename(
 
     api = {"欧罗巴": {}}
     clubs = json.loads(sfc_club_names.PATH.read_bytes())
+    # Notice names approved later carry their own proofs, which the approvals written above do
+    # not hold; keep the checked-in table but this archive's two approvals only.
+    for entries in clubs["leagues"].values():
+        for key in [k for k, entry in entries.items() if "t175_evidence_sha256" in entry]:
+            del entries[key]
     for decision in decisions:
         evidence = decision["evidence"]
         binding = dict(
