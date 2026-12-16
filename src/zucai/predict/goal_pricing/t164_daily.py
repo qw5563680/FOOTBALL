@@ -247,6 +247,10 @@ def validate_attachment(document, batch, run_id):
         for row in rows:
             if row.get("model_version") != version or not _EVIDENCE <= row.keys():
                 raise ValueError("完整版逐场版本或当时输入缺失")
+            if row.get("status") == "unavailable" and any(
+                row[key] is not None for key in _EVIDENCE
+            ):
+                raise ValueError("未生成的场次不得保留完整版预测输入")
             if row.get("status") == "predicted" and not isinstance(row["t164_inputs"], dict):
                 raise ValueError("完整版预测须冻结当时输入")
     legacy["predictions"] = [

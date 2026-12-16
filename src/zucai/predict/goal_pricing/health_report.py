@@ -3,6 +3,7 @@
 from collections import Counter
 
 from zucai.digest_absences import REASONS as ABSENCE_REASONS
+from zucai.forecast_kickoff import REASONS as KICKOFF_REASONS
 from zucai.predict.goal_pricing.same_level_form import WINDOWS
 from zucai.predict.goal_pricing.t178_coefficients import PLAYER_LABELS, TEAM_LABELS
 
@@ -87,6 +88,7 @@ LABELS = {
     "no_verified_pregame_xi": "缺少已核实的赛前首发",
     "missing_identity": "缺少比赛身份",
     "not_before_kickoff": "已到开球时间",
+    **KICKOFF_REASONS,
     "competition_not_in_training": "训练中没有该赛事",
     "red_lines": "红线",
     "results": "赛果",

@@ -71,6 +71,7 @@ def run(archive, run_id, production_state, *, code_sha, reason=None, release=Non
                     technical=technical,
                     technical_restore_seconds=restore_seconds,
                     generated_utc=cloud_predict._now(),
+                    exclusions={b["batch_id"]: daily.frozen_exclusions(b) for b in batches},
                     absences=cloud_predict._read_frozen_absences(archive, current, batches, files),
                     **extra,
                 )

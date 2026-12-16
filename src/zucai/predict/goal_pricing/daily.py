@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 
 from zucai.absences import LISTED, batch_match_ids, validate_apif_document
+from zucai.forecast_kickoff import CODES, REASONS, check_attachment_kickoffs
 from zucai.predict.base import utc
 from zucai.predict.derive import crs
 from zucai.predict.goal_pricing import MODEL_NAME, MODEL_VERSION
@@ -43,7 +44,7 @@ DEFAULT_PARAMS = Path(__file__).resolve().parents[4] / "data/model/goal_pricing.
 EXPERIMENT_STATUS = "实验未验证"
 ABSENCE_VERSION = "t148-v1"
 _MODEL = {"model_name": MODEL_NAME, "model_version": MODEL_VERSION}
-_FORMAL_EXCLUSION_REASONS = {"fixture_identity_mismatch", "fixture_not_eligible"}
+_FORMAL_EXCLUSION_REASONS = {"fixture_identity_mismatch", "fixture_not_eligible", *REASONS}
 _ROW_REASONS = {
     "missing_identity",
     "not_before_kickoff",
@@ -113,6 +114,15 @@ _NO_LIST = "没查到名单，未调整"
 
 def _hex(value, size):
     return isinstance(value, str) and re.fullmatch(rf"[0-9a-f]{{{size}}}", value) is not None
+
+
+def frozen_exclusions(batch):
+    result = {}
+    for row in batch["predictions"]:
+        reason = row.get("reason_code") or CODES.get(row.get("reason"))
+        if reason in _FORMAL_EXCLUSION_REASONS:
+            result[row["match_id"]] = reason
+    return result
 
 
 def _matches(batch):
@@ -559,6 +569,7 @@ def _valid_row(row, cutoff, *, variant=False):
     return (
         row["status"] == "unavailable"
         and row["reason_code"] in _ROW_REASONS
+        and (row["reason_code"] not in REASONS or utc(row["kickoff_utc"]) > cutoff)
         and (not variant or row["absences"] is None)
         and all(
             row[key] is None
@@ -731,6 +742,8 @@ def validate_attachment(document, batch, run_id):
         return validate_full(document, batch, run_id)
     try:
         valid = _valid_document(document, batch, run_id)
+        if valid and batch.get("formal_model") and document["status"] == "complete":
+            check_attachment_kickoffs(batch, document["predictions"])
     except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
         valid = False
     if not valid:
@@ -797,15 +810,7 @@ def main(argv=None):
         parser.error("--batch 从冻结文件读取截点及批次编号")
     batch = _read_batch(args)
     exclusions = (
-        {
-            batch["batch_id"]: {
-                row["match_id"]: row["reason_code"]
-                for row in batch["predictions"]
-                if row.get("reason_code") in _FORMAL_EXCLUSION_REASONS
-            }
-        }
-        if batch.get("formal_model") == MODEL_NAME
-        else None
+        {batch["batch_id"]: frozen_exclusions(batch)} if batch.get("formal_model") else None
     )
     reference = json.loads(args.reference.read_bytes()) if args.reference is not None else None
     absences_path = args.absences
