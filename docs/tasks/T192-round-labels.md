@@ -19,7 +19,7 @@
 
 | 分支 | PR 标题 | 什么时候开工、合并 |
 | --- | --- | --- |
-| `codex/T192-round-labels` | `【AI交接】T192: 比赛轮次存进库，旧比赛从存档原件补上` | **等 #418（T186）和 T200 都合并后开工**（见下面的表和「会不会改到同一个文件」）。开工前，Claude 在当天的主干上把「现状」的数重量一遍，有变化先改单子（见「数法」）。合并照所有者 12-13 定的「一次合并一个」：本单动每天那条路（采集、入库、存档），合并后先跑一班确认，各步成功再合并下一个 |
+| `codex/T192-round-labels` | `【AI交接】T192: 比赛轮次存进库，旧比赛从存档原件补上` | **可以开工**：#418（T186）12-14 已合并，T200（#426）12-15 已合并。12-16 Claude 在当天的主干 `5c2d5155` 上把「现状」的数重量了一遍，本单的数一个没变（见「数法」）。合并照所有者 12-13 定的「一次合并一个」：本单动每天那条路（采集、入库、存档），合并后先跑一班确认，各步成功再合并下一个 |
 
 **改同两个文件的先后**（T188、T191、T192、T197 四张单里这一段一字不差）：一次一个，前一张合并以后，后一张才开工。
 
@@ -36,10 +36,10 @@
 
 写单时查过的三样（`AGENTS.md`）：
 
-- **会不会改到同一个文件**（对着程序里实际调用的地方查的，主干 `612279cc`）：
+- **会不会改到同一个文件**（对着程序里实际调用的地方查的；12-16 在主干 `5c2d5155` 上重查过，行号以这一版为准）：
   - 本单要动的程序文件：
     - 采回来：`src/zucai/sources/api_common.py`（`ApiGame`，第 25–38 行）、`src/zucai/sources/api_football.py`（`parse`，第 436 行起；建 `ApiGame` 在第 511 行）、`src/zucai/sources/football_data_org.py`（`_game`，第 451–477 行；建 `ApiGame` 在第 464 行）。
-    - 存进库：`src/zucai/models.py`（新表）、`src/zucai/sources/apif_ingest.py`（`import_apif_games`，第 598 行起）、`src/zucai/sources/fdorg_ingest.py`（`import_fdorg_games`，第 448 行起）。
+    - 存进库：`src/zucai/models.py`（新表）、`src/zucai/sources/apif_ingest.py`（`import_apif_games`，第 598 行起）、`src/zucai/sources/fdorg_ingest.py`（`import_fdorg_games`，第 470 行起）。
     - 跟数据分支走：`src/zucai/cloud_feeds.py`（`export_feeds`、`archive_info`、`restore_feeds`、`main()` 存档前那一段）。
     - 补旧的：新文件（建议 `src/zucai/round_labels.py`，存哪几行、补旧、读出都放这里）。
     - 模型读到：`src/zucai/predict/goal_pricing/known_schedule.py`（`read_schedule_rounds`，第 96–109 行；`_round_order`，第 116–122 行）。
@@ -47,20 +47,22 @@
   - 各处调用：
     - `ApiGame(` 只在 `api_football.py` 第 511 行和 `football_data_org.py` 第 464 行建；新字段加在最后、默认空，别处不用改。
     - `import_apif_games` 在 `sources/apif_command.py` 第 173 行、`identity_gate_evidence.py` 第 426、548 行、`identity_gate_evidence_gen.py` 第 161 行调用；`import_fdorg_games` 在 `sources/fdorg_command.py` 第 327 行调用。
-    - `read_schedule_rounds` 在 `t164_daily.py` 第 142 行（每天）、`t164_replay.py` 第 1046 行（回放）、`t157_replay.py` 第 626 行、体检 `health_check.py` 第 273 行调用。四处都只用它的返回值（比赛编号 → 轮次文字），本单不改返回的样子。
+    - `read_schedule_rounds` 在 `t164_daily.py` 第 142 行（每天）、`t164_replay.py` 第 1055 行（回放）、`t157_replay.py` 第 626 行、体检 `health_check.py` 第 273 行调用。四处都只用它的返回值（比赛编号 → 轮次文字），本单不改返回的样子。
     - `_round_order` 只在 `known_schedule.py` 自己的第 386、390 行用（`CupResultHistory._status`，判一支队在一项杯赛里是不是已出局）。
-  - 和开着的 PR、别的单子比：
-    - #418（T186）改 `apif_ingest.py`、`cloud_feeds.py`：本单等它合并后开工。
-    - T200（fdorg 防重复那道关）改 `fdorg_ingest.py` 的 `_link_target()`；本单改同一个文件的 `import_fdorg_games`：本单等它合并后开工。
+  - 和开着的 PR、别的单子比（12-16 重查）：
+    - #418（T186，改 `apif_ingest.py`、`cloud_feeds.py`）12-14 已合并；T200（#426，改 `fdorg_ingest.py` 的 `_link_target()`，第 228 行）12-15 已合并。本单在合并了它们的主干上做，改同一个文件的 `import_fdorg_games`（第 470 行起）。
     - #388（T170）改 `cloud_feeds.py`，排在本单和 T197-1 之后（上面那张表）。
-    - #422（T189）改 `features/injuries.py`、`absence_history.py`、`model.py`、`t164_replay.py`、`t164_report.py`、`t110_absence_pages.py`，程序文件和本单不重。
-    - T193（赛季、积分表）不改本单的程序文件，可以同时做；T196（分段、分区联赛）也改 `known_schedule.py`（`MotivationSchedule`），排在本单之后；T197-1 改 `cloud_feeds.py`，排在本单之后。
-    - T194 不改本单的文件（T194 第 50 行）；T188、T191、T198、T199 不碰本单的程序文件。
-    - `api_common.py`、`api_football.py`、`football_data_org.py`、`models.py`、`known_schedule.py` 这几处，开着的 PR 都没改。
-    - 三份文档好几张单都改：`docs/ARCHITECTURE.md`（#418、#388、#422、T187、T188、T195、T198、T199）、`docs/DATA_SOURCES.md`（#418、T187、T191-1、T195、T197-1、T198）、`README.md`（#418、#388、T188、T191-1）。各加各的段落，不另排先后：后合并的一张先合并主干、两边的段落都留下，再交审。
+    - #422（T189）12-15 已合并，它改的程序文件和本单不重。
+    - T193（#428，赛季、积分表）不改本单的程序文件，可以同时做；T196（分段、分区联赛）也改 `known_schedule.py`（`MotivationSchedule`），排在本单之后；T197-1 改 `cloud_feeds.py`，排在本单之后。
+    - T194（#431）已合并，没改本单的文件。T187（#435）、T188、T191-1（#427）、T195（#430）、T198（#436）、T199（#434）、T201 不碰本单的程序文件。T202 只调用 `import_apif_games`、不改它（T202 第 57 行），本单合并以后，它重放进库的比赛一样存轮次。T203（#441）不改 `cloud_feeds.py`（T203 第 38 行）。
+    - `api_common.py`、`api_football.py`、`football_data_org.py`、`models.py`、`apif_ingest.py`、`fdorg_ingest.py`、`known_schedule.py` 这几处，开着的 PR 都没改。
+    - 三份文档好几张单都改：`docs/ARCHITECTURE.md`（#441、#436、#435、#434、#430、#388、T188、T201）、`docs/DATA_SOURCES.md`（#436、#435、#430、#427、T197-1）、`README.md`（#427、#388、T188）。各加各的段落，不另排先后：后合并的一张先合并主干、两边的段落都留下，再交审。
 - **数法**：
   - 「下一场」「积分形势」用体检命令（T185）的两行：训练行每一边，`next_match` 不为空、`standings` 不为空；按开球年份，2023 年起。另数 12-10 那一批 36 个目标边。
-  - 程序：本地合起来的 `09fdf250`，它的 `src`、`tests`、`data`、`scripts` 和主干 `0e271df6`（#417 合并）逐字节相同。现在的主干 `612279cc` 只多 #423（T190）：它改的是竞彩、14 场和日报那一块，`predict/goal_pricing/` 下只改了 `formal.py`（出预测时标「竞彩未开售」），体检读的训练、目标、轮次那几处一处没动。12-14 Claude 用现在的主干 `612279cc` 在同一个乙库、同一批目标上重跑了同一条体检命令（改前那一遍）：除了用时和内存，每一项都和 `09fdf250` 那一遍相同。开工前 Claude 照样在当天的主干上重量。
+  - 程序：本地合起来的 `09fdf250`，它的 `src`、`tests`、`data`、`scripts` 和主干 `0e271df6`（#417 合并）逐字节相同。12-14 的主干 `612279cc` 只多 #423（T190）：它改的是竞彩、14 场和日报那一块，`predict/goal_pricing/` 下只改了 `formal.py`（出预测时标「竞彩未开售」），体检读的训练、目标、轮次那几处一处没动。12-14 Claude 用当时的主干 `612279cc` 在同一个乙库、同一批目标上重跑了同一条体检命令（改前那一遍）：除了用时和内存，每一项都和 `09fdf250` 那一遍相同。
+  - 12-16 开工前，Claude 用当天的主干 `5c2d5155`（#418、#422、T200 都已合并）在同一个乙库、同一批目标上，把改前、改后两遍体检和附 5 的「杯赛进程」、判没判错各重跑了一遍：
+    - 本单的数一个没变：「下一场」「积分形势」、36 个目标边、「杯赛进程」三步、判错 0，都和下面「现状」的表相同；补丁前后体检输出变了的 128 项，变化和 12-13 那两遍逐项相同。
+    - 体检输出另有两处和 12-13 不一样，改前、改后两遍一样，和本单无关：#418 让存档那一块按球队数的几样变多（全部比赛 20,020 → 22,251，有技术数据的 2,774 → 3,361，另多一栏「已批准、待生效」）；#422 给伤停表加了两列（`availability_basis`、`available_utc`）。Codex 贴改前、改后时，以交审那天的主干为准。
   - 「改后」也是同一条体检命令（断网、库只读），只是把附 2 算出的轮次加进 `read_schedule_rounds` 的返回值再跑（补丁附在最后）。所以这些数和体检输出是同一种数法。
   - 「杯赛进程」（`CupResultHistory.context` 的 `europe`、`domestic_cup` 不为空）体检命令不数，本单另数：同一版程序、同一个截点、同一批训练比赛，逐边调用（附 5）。「判没判错」用库里的真实赛程核对（附 5）。
 - **数据**：
@@ -76,7 +78,7 @@
 - **不多发请求**：补旧只读数据分支里已经存着的原件，0 请求；每天采集的请求一个不加。
 - **不新认同一场**：一场比赛的轮次，只存到库里已经记下是同一场的那几行（范围第 2 条）。没有记下的，不按队名、开球时间去猜。
 
-## 现状（主干 `612279cc`；数都是 Claude 在乙库上断网量的）
+## 现状（数都是 Claude 在乙库上断网量的；12-16 在主干 `5c2d5155` 上重量过，本单的数一个没变，行号以这一版为准）
 
 ### 1. 轮次在入库那一步丢了
 
@@ -86,7 +88,7 @@
 - 模型读轮次只有一个来源：`read_schedule_rounds`（`known_schedule.py` 第 96–109 行）从 `apif_fixture_index` 的证据里取。
   那张表只收「技术数据对上了的比赛」，乙库 14,005 行（fd 12,344、竞彩 776、fdorg 649、接口 236）。
   **库里 119,363 场接口比赛，只有 236 场读得到轮次。**
-- 接口或 football-data.org 的比赛关联到库里已有的竞彩、football-data 比赛时，存的是对方的编号（`apif_ingest.py` 第 734 行、`fdorg_ingest.py` 第 511 行，都是 `match_id = target.match_id`），库里没有 `apif:`／`fdorg:` 那一行。
+- 接口或 football-data.org 的比赛关联到库里已有的竞彩、football-data 比赛时，存的是对方的编号（`apif_ingest.py` 第 734 行、`fdorg_ingest.py` 第 533 行，都是 `match_id = target.match_id`），库里没有 `apif:`／`fdorg:` 那一行。
 
 ### 2. 存档原件里有，0 请求就能补
 
@@ -182,7 +184,7 @@
      - `captured_utc`：这个值第一次采到的时刻；
      - `origin_sha256`：来自哪份原件。
    - 一场比赛存到哪几行，每天入库和补旧用同一个函数。存到库里已经记下是同一场的每一行，按这个次序找：
-     1. 入库这一步定下的那一行：自己那一行（`own_row`），或者关联到的已有比赛（`import_target`，就是 `apif_ingest.py` 第 734 行、`fdorg_ingest.py` 第 511 行的 `match_id = target.match_id`）。补旧没有这一步，补旧时自己那一行在库里就算 `own_row`。
+     1. 入库这一步定下的那一行：自己那一行（`own_row`），或者关联到的已有比赛（`import_target`，就是 `apif_ingest.py` 第 734 行、`fdorg_ingest.py` 第 533 行的 `match_id = target.match_id`）。补旧没有这一步，补旧时自己那一行在库里就算 `own_row`。
      2. 这场比赛自己那一行的 `counterpart_id` 指向的行（`counterpart`）。
      3. `counterpart_id` 指向这场比赛编号的行（`points_here`）。
      4. `result_source_links` 里和这场比赛编号配成一对的行，两个方向都查（`result_link`）。
@@ -211,7 +213,7 @@
    - 每读完一份原件，在 `state/audit/apif_round_sources.csv` 记一行：路径、SHA256、读到几场、存了几行、跳过几场和原因、时刻。下次只读这里没记过的（路径加 SHA256）。
    - 自动入口：
      - 挂在 `cloud_feeds.py` `main()` 里存档（第 1691 行 `export_feeds`）之前，第 1687 行那段检查之前；
-     - 这一处是 `cloud_feeds.py` 各个子命令共用的存档出口，每天采集经过这里；补技术数据那条路自己存档（`stats_batch.py` 第 1267 行调 `export_feeds`），不经过这里，原件补读等下一次每天采集时做（入库时存轮次那一条不受影响，见上面第 2 条）；
+     - 这一处是 `cloud_feeds.py` 各个子命令共用的存档出口，每天采集经过这里；补技术数据那条路自己存档（`stats_batch.py` 第 1275 行调 `export_feeds`），不经过这里，原件补读等下一次每天采集时做（入库时存轮次那一条不受影响，见上面第 2 条）；
      - 没有新原件时不读文件、不写库；
      - 不加 workflow 的步骤。
    - 第一次补完的用时写在 PR 上（乙库那一份是 1,470 个原件）。
@@ -301,12 +303,10 @@
 
 ## 和别的单子的关系
 
-- 两个共用文件的先后，照「怎么交」那张表：`cloud_feeds.py` 本单排在 #418（T186）之后，T197-1、T191-2（要是改它）、#388（T170）在本单之后。
-- T200 改 `fdorg_ingest.py` 的 `_link_target()`，本单改同一个文件的 `import_fdorg_games`：T200 先合并，本单再开工。
+- 两个共用文件的先后，照「怎么交」那张表：`cloud_feeds.py` 本单排在 #418（T186，12-14 已合并）之后，T197-1、T191-2（要是改它）、#388（T170）在本单之后。
+- T200（#426）改 `fdorg_ingest.py` 的 `_link_target()`，12-15 已合并；本单改同一个文件的 `import_fdorg_games`，在合并了它的主干上做。
 - T193（赛季认对、积分表补齐）可以同时做，程序文件不重。两张都合并后，「积分形势」的数见 T193；现状第 2 条那批没记下关联的 football-data 比赛，「下一场」靠 T196（T193 新加的季一律填 false，T196 范围第 4 条把它们改成 true）。
-- T194（只补采的赛事，当季比分每天刷新）：不改本单的文件，可以同时做，合并先后不限。
-  - 本单先合并：它刷新进来的比赛，进库时就照本单存轮次。
-  - 它先合并：它存下的原件和手动回填的原件同一个格式、同一个目录，本单的补旧命令照样从原件补上轮次。
+- T194（#431，只补采的赛事，当季比分每天刷新）：不改本单的文件，12-14 已合并。它存下的原件和手动回填的原件同一个格式、同一个目录，本单的补旧命令照样从原件补上轮次。
 - T196（分段、分区联赛的积分形势）也改 `known_schedule.py`，排在 T193 和本单之后。
 - T197-1 改 `cloud_feeds.py`，排在本单之后；T197-2 补没采的国内联赛，进库时照本单存轮次。
 - 新模型最后一次回放（T164-4）要等本单和 T193、T196 都合并后再跑。
