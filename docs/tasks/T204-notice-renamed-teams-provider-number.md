@@ -52,9 +52,10 @@
     存档校验 `stats_archive.py` 的 `check_stats`（还原、发布、试恢复都走它）。
   - **不许动**：`.github/workflows/football-feeds.yml`、`src/zucai/cloud_feeds.py`、`src/zucai/sources/apif_scoped_reconcile.py`、
     `src/zucai/sources/apif_ingest.py`、`src/zucai/sfc_notice_approvals.py`、`data/` 下的批准表和对照表。非改不可的，停下来在 PR 里说明，由所有者定。
-  - 和开着的 PR 比（12-16 17:15 逐个看了改动文件）：#444、#441、#436、#435、#434、#430、#428、#427、#388 都不改上面四个程序文件。
-    #441、#436、#435、#434、#430、#388 也改 `docs/ARCHITECTURE.md`，各改各的段，后合并的那张先合并主干、两边都留下。
-  - 和写好还没开工的单子比：T188、T192、T196、T197、T201 的「要动的文件」里没有这四个。
+  - 和开着的 PR 比（12-16 17:15、17:58 逐个看了改动文件）：#445、#444、#441、#436、#435、#434、#430、#428、#427、#388 都不改上面四个程序文件。
+    #445（T192）改 `apif_ingest.py`、`cloud_feeds.py`，本单不许动这两个，不撞。
+    #445、#441、#436、#435、#434、#430、#388 也改 `docs/ARCHITECTURE.md`，各改各的段，后合并的那张先合并主干、两边都留下。
+  - 和写好还没开工的单子比：T188、T196、T197、T201 的「要动的文件」里没有这四个。
     T188 只是列了 `identity_trial.py` 第 86 行调用 `restore_rows`，它不改这个文件。
 - **数法**：
   - 「认不出接口编号的接口比赛」：库里 `source` 是 `apif`、`match_id` 是 `apif:数字`、赛事在技术数据范围里（`stats_direct._provider_league_ids()`，82 项赛事）的比赛，
