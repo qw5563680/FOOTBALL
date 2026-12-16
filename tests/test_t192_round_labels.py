@@ -282,6 +282,8 @@ def test_stages(stage, day, expected):
         ("Round 3", 3),
         ("3rd Round", 3),
         ("Play-offs", 100),
+        ("Round of 32", 202),
+        ("Last 32", 202),
         ("Round of 16", 203),
         ("Quarter-finals", 204),
         ("Semi-finals", 205),
@@ -294,15 +296,43 @@ def test_order(label, rank):
     assert _round_order(label) == rank
 
 
-def test_league_stage_not_eliminated_on_others_playoff():
-    group = result(match("g", 1, "欧冠", 1, 2, "League Stage - 8"), 1, 0)
-    playoff = result(match("p", 2, "欧冠", 3, 4, "Knockout Round Play-offs"), 2, 0)
-    later = result(match("r", 5, "欧冠", 3, 5, "Round of 16"), 0, 0)
+@pytest.mark.parametrize(
+    ("league", "last", "playoff_label"),
+    [
+        ("欧冠", "League Stage - 8", "Knockout Round Play-offs"),
+        ("欧冠", "League Stage - 8", "Round of 32"),
+        ("欧罗巴", "League Phase - 8", "Round of 32"),
+        ("欧协联", "League Stage - 6", "Round of 32"),
+        ("欧冠", "LEAGUE PHASE - 8", "Last 32"),
+    ],
+)
+def test_league_stage_not_eliminated_on_others_playoff(league, last, playoff_label):
+    group = result(match("g", 1, league, 1, 2, last), 1, 0)
+    playoff = result(match("p", 2, league, 3, 4, playoff_label), 2, 0)
+    later = result(match("r", 5, league, 3, 5, "Round of 16"), 0, 0)
     row = match("goal", 9, "测试联赛", 1, 6)
     games = [group, playoff, later]
     cups = CupResultHistory(games, MotivationSchedule([*games, row], ZONE))
-    assert cups.context(row, "home", "2026-09-04T00:00Z")["europe"] != 0
+    assert cups.context(row, "home", "2026-09-04T00:00Z")["europe"] is None
     assert cups.context(row, "home", row["kickoff_utc"])["europe"] == 0
+
+
+@pytest.mark.parametrize(
+    ("league", "last", "later", "kind"),
+    [
+        ("欧罗巴", "Group A - 6", "Round of 32", "europe"),
+        ("欧罗巴", "Group Stage - 6", "Last 32", "europe"),
+        ("欧冠", "Round of 32", "Round of 16", "europe"),
+        ("德国杯", "Round of 64", "Round of 32", "domestic_cup"),
+        ("德国杯", "League Stage - 8", "Round of 32", "domestic_cup"),
+    ],
+)
+def test_knockout_progress_still_proves_elimination(league, last, later, kind):
+    loss = result(match("loss", 1, league, 1, 2, last), 0, 1)
+    other = result(match("other", 3, league, 3, 4, later), 1, 0)
+    row = match("goal", 9, "测试联赛", 1, 6)
+    cups = CupResultHistory([loss, other], MotivationSchedule([loss, other, row], ZONE))
+    assert cups.context(row, "home", row["kickoff_utc"])[kind] == 0
 
 
 def test_daily_command_includes_new_round_proof_in_same_export(tmp_path, monkeypatch):

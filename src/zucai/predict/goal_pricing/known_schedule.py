@@ -467,8 +467,17 @@ class CupResultHistory:
         latest_round = _round_order(last.round_name)
         if latest_round is None:
             return None
+        label = last.round_name.strip().lower()
+        league_phase = (
+            league in _UEFA
+            and label.startswith("league ")
+            and _PHASE_ROUND.fullmatch(label) is not None
+        )
         for other in self._known((league, season), at):
             stage = _round_order(other.round_name)
+            if league_phase and stage == 202:
+                # After the UEFA league phase the top eight skip this play-off.
+                stage = 99
             if (
                 last.kickoff < other.kickoff
                 and stage is not None
