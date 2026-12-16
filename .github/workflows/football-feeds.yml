@@ -152,7 +152,7 @@ jobs:
     needs: [schedule-gate]
     if: ${{ !cancelled() && inputs.operation != 'candidate-review' && inputs.operation != 'web-research' && inputs.operation != 'repair-originals' && (inputs.operation != 'probe' || fromJSON(inputs.options || '{}').probe_kind != 'jc-catalogue' && fromJSON(inputs.options || '{}').probe_kind != 'jc-kickoffs' && fromJSON(inputs.options || '{}').probe_kind != 'jc-supplement' && fromJSON(inputs.options || '{}').probe_kind != 'okooo-sfc' && fromJSON(inputs.options || '{}').probe_kind != 'backup-sources') && (github.event_name != 'schedule' || github.event.schedule != '40 7 * * *') && (github.event_name != 'workflow_dispatch' || inputs.operation != 'daily' || inputs.gate == false) && (inputs.operation != 'daily' || inputs.options != '{"internal_early_schedule_handoff":"T164-5"}') && (github.event_name == 'schedule' || inputs.operation == 'apis' || inputs.operation == 'verify' || (github.event_name == 'workflow_dispatch' && (inputs.operation == 'daily' || inputs.operation == 'backfill' || inputs.operation == 'probe' || inputs.operation == 'identity' || inputs.operation == 'reconcile' || inputs.operation == 'relink-fdorg' || inputs.operation == 'relink-jc')) || (inputs.operation != 'stats-backfill' && inputs.operation != 'scoreboard' && inputs.operation != 'digest' && startsWith(github.ref_name, 'football-ingest-verify-'))) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     outputs:
       slot: ${{ steps.collect.outputs.slot }}
       stats_apif_status: ${{ steps.collect_apif_stats.outputs.status || steps.collect_apif_stats.outcome }}
@@ -166,7 +166,7 @@ jobs:
     steps:
       - name: Set GitHub API budget
         run: |
-          printf 'ZUCAI_GITHUB_DEADLINE=%s\n' "$(($(date -u +%s) + 115 * 60))" >> "$GITHUB_ENV"
+          printf 'ZUCAI_GITHUB_DEADLINE=%s\n' "$(($(date -u +%s) + 175 * 60))" >> "$GITHUB_ENV"
           printf 'ZUCAI_GITHUB_USAGE_FILE=%s/zucai-github-api-%s-%s-%s.jsonl\n' \
             "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_JOB" >> "$GITHUB_ENV"
       - name: Identify manual daily chain
