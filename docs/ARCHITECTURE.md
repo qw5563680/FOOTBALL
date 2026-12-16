@@ -574,6 +574,16 @@ T160 允许在同一批准条目内加可选的 `other_jc_names` 字符串数组
 
 ## 数据模型
 
+### 比赛轮次（T192）
+
+`match_rounds` 用 `(match_id, provider)` 作主键。每行保存来源比赛编号、轮次原文、轮次号、关联依据、首次采到该值的 UTC 时刻和原件 SHA256。
+接口和 football-data.org 共用一套关联规则。按顺序写入自己的行或入库时选定的行、自己指向的行、指向自己的行、赛果连线的另一端。只走一层，只有库里已有的行才写，不按队名和开球时间配对。
+同一来源换了编号保留旧记录。同编号的值未变保留首见时间，较晚采到新值才更新。编号冲突、值的变化分别留在 `state/audit/apif_round_changes.csv` 和 `state/audit/fdorg_round_changes.csv` 中，按来源分文件。
+
+从还原库旁的 `state/catalogue/` 补旧用 `python -m zucai.round_backfill --database data/zucai.db`。只填空缺，先检查同一个接口编号有无不同写法。每份原件和元数据文件的路径、哈希、行数、跳过原因和观察记录保存在 `state/audit/apif_round_sources.csv`。没有元数据的旧样本用本次首次读到的时间。每天在 `cloud_feeds.main` 最后一次检查和导出前自动补读，沿用还原时校验的清单。技术补采直接导出，新增文件等下次每天采集才补读。
+
+非空表单独导出为 `state/match_rounds.jsonl`，清单校验列、行数和 SHA256。还原旧存档时表为空。赛程先用技术索引原件里的轮次，再用接口、football-data.org 的记录。有分歧就记录警告，保留排在前面的值。比分的可知时间照原有规则处理。
+
 ### T186 球队身份与技术数据
 
 同一个 API-Football 球队编号只应对应一支正式球队。不同平台的数字不互认。球队在新赛事暂时缺少
