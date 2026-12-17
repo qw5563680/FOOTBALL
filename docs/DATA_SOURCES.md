@@ -70,6 +70,15 @@ Fetch 接口获取原网页 Markdown。原页必须同时核对已核准的目�
   巴列卡诺→178）、报告 15 条引用、无逐场比分引用、18 条告警全部为事实缺
   published_utc（unknown_publication，不阻断）、record status=ok。
 
+## T191 胜负游戏开奖记录
+
+按顺序探测[竞彩网传统足彩](https://www.sporttery.cn/ctzc/ctzq/index.html)、[竞彩网手机版往期](https://m.sporttery.cn/mctzc/wqkj/)和[中国体彩网](https://www.lottery.gov.cn/)。
+[500 开奖页](https://kaijiang.500.com/sfc.shtml)和[历史开奖表](https://zx.500star.com/zc/lskj.shtml)只作对照。
+五处 robots 结论均待真实探测后回填，不能套用 `trade.500.com` 的规则。每个域（含子域）先读一次 robots.txt，404、410 视为无规则，无法核实则跳过该域。
+每个候选连同子域至多读 8 页，合计至多 30 页，robots 另计。请求间隔至少 3 秒，服从更长间隔和 UTC 访问时段。
+每页至多 3 MiB，不重试，不跟随跳转。只读公开静态页面，脚本和数据接口只记网址。
+T191-1 的原件与逐页判定只留在 Actions 附件中 90 天。销售额、注数、奖金、奖池不进模型，来源须经所有者批准后才能接入。
+
 ## T79 胜负彩官方公告
 
 14 场胜负游戏使用国家体育总局体育彩票管理中心签发的周公告和调整公告。采集读取[竞彩网足彩公告](https://www.sporttery.cn/ctzc/zcgg/index.html)、[温州市体彩中心足彩专区](https://www.wztc.cn/zczq/index.shtml)和[甘肃省体彩中心足球彩票通知](https://www.gstc.org.cn/newsList/110300)。每个可用目录读取最近两份周安排以及此后列出的调整。公告的签发日、站点刊发时间和抓取时间分别保存。比对采用明确标注“胜负游戏（14场和任选9场）”的表，分别读取顺序、主队、客队与北京时间售期。
