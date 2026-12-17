@@ -36,7 +36,7 @@ def _selection(name, version):
         and (
             version in GOAL_PRICING_VERSIONS
             or isinstance(version, str)
-            and re.fullmatch(r"t164-(?:pre|v[1-9][0-9]*)", version)
+            and re.fullmatch(r"(?:t164-(?:pre|v[1-9][0-9]*)|t170-v[1-9][0-9]*)", version)
         )
     ):
         return FormalModel(name, version)
@@ -158,7 +158,8 @@ def model_uses_absences(formal):
     return formal.name == GOAL_PRICING and (
         formal.version == "t148-v1"
         or isinstance(formal.version, str)
-        and re.fullmatch(r"t164-(?:pre|v[1-9][0-9]*)", formal.version) is not None
+        and re.fullmatch(r"(?:t164-(?:pre|v[1-9][0-9]*)|t170-v[1-9][0-9]*)", formal.version)
+        is not None
     )
 
 
