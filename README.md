@@ -121,7 +121,7 @@ T188 只试算不发布。所有者同意后，审查者在 Football cloud feeds
 `cloud_predict experiments --archive <副本> --run-id <班号> --production-state <同一目录> --offline-experiments`
 把实验附件和校验文件保存在该目录下的 `offline-experiments/`。演练回执只对应本地文件，勿推送。这些覆盖参数在 Actions 中禁用。
 
-T191-1 由审查者在 Football cloud feeds 手动选 `operation=probe`，options 只填 `{"probe_kind":"sfc-draws"}`。采集电脑将原件与结论保存为 90 天的 Actions 附件，不入库。
+T191-1 由审查者在 Football cloud feeds 手动选 `operation=probe`，options 只填 `{"probe_kind":"sfc-draws"}`。T206 第二轮只探测官方往期列表、单期数据和 500 开奖页，前后各检查一次每天的竞彩名单地址，另用两套请求头对照 26178 期。采集电脑将原件（哨兵除外）与结论保存为 90 天的 Actions 附件，不入库。[触发时段和异常处理](docs/DATA_SOURCES.md#t191-胜负游戏开奖记录)。
 
 T185 离线体检用 `python -m zucai.predict.goal_pricing.health_check --database <只读库> --batch <冻结批次目录> --parameters data/model/goal_pricing_t164-pre.json --out <输出目录>`。加 `--paths` 对照每日和回放，单用 `--compare <旧输出目录> <新输出目录>` 列出变化。
 核对接口登记数时，把同一数据提交的 `state/audit/stats_link_audit.csv` 放到只读库所在目录下的相同相对路径。贴对比表时附上两份数据的提交号，同一提交多次还原得到的库文件 SHA256 可能不同。
