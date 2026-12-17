@@ -96,6 +96,20 @@ T146 随新竞彩批次冻结 `web_facts.json`，保存截点前可见的联网�
 
 ## 快速开始
 
+T188 在 Linux 上断网量技术统计还原和存档，用同一份只含索引的静态底库和清单，按顺序取第 1、11、21……个附件。
+
+```bash
+python -m zucai.stats_benchmark --database /data/base.db \
+  --manifest /data/state/stats_rows_manifest.json --assets /data/releases \
+  --every 10 --out /tmp/rows-run-1
+```
+
+本地附件放在 `<附件目录>/<Release 标签>/<文件名>` 或直接按文件名存放，包含伤停回执。保留清单旁原有的 `state/audit/`。
+每次指定新输出目录。改用 `--every 1` 量全量并校验原行快照。临时副本可用 `--copy-dir <目录>` 放在另一块盘。
+命令在私有副本上还原，再复制一份存档。上传仅计算哈希。查看 `report.json` 中分阶段秒数、进程树峰值和临时文件峰值（字节）、
+索引条数、按 ID 排序的四表行哈希及沿用附件数。对比 `manifest.json` 及 `assets/`，同机各跑三次取中位数。
+抽样去掉了整库快照并重新生成校验清单，核对改前、改后的抽样输出时用同一步长。
+
 T188 只试算不发布。所有者同意后，审查者在 Football cloud feeds 选 `operation=trial`，在 `options` 中填
 `{"version":"t164-pre"}` 或 `{"version":"t148-v1"}`。省略版本时用 `t164-pre`。作业使用最新数据提交的临时副本和公开附件，
 不改正式指针或数据分支。查看 Actions 摘要里的用时、内存峰值和剩余硬盘，按开球日期分目录的批次附件保留 14 天。
