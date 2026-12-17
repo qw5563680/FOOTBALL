@@ -296,8 +296,11 @@ class ReleaseStore:
                 time.sleep(wait)
         raise AssertionError("unreachable")
 
+    def _asset_url(self, asset):
+        return f"{self.base}/releases/assets/{int(asset['id'])}"
+
     def _download_once(self, asset, dest):
-        url = f"{self.base}/releases/assets/{int(asset['id'])}"
+        url = self._asset_url(asset)
         for _ in range(6):
             response = self._request(
                 "GET",

@@ -9,7 +9,8 @@ from tempfile import TemporaryDirectory
 
 from sqlalchemy.orm import Session
 
-from zucai.db import get_engine
+from zucai import job_technical
+from zucai.db import read_only_engine
 from zucai.forecast_archive import attach_experiments
 from zucai.frozen_models import OLD_MODEL_REASONS
 from zucai.injuries_storage import AUDIT_NAME
@@ -30,8 +31,10 @@ from zucai.sources.sporttery import BEIJING
 from zucai.stats_release import (
     ReleaseRejectedError,
     ReleaseStore,
+    descriptor,
     upload_checksums,
     upload_verified,
+    validate_tag,
     write_release_summary,
 )
 from zucai.stats_rows import restore_rows
@@ -145,6 +148,33 @@ def freeze_unavailable(archive, batches, run, *, reason, clock, unavailable_batc
     return attach_experiments(Path(archive), docs, run["run_id"], clock=clock)
 
 
+class OfflineExperimentRelease:
+    """Rehearse both immutable uploads inside the disposable production state."""
+
+    def __init__(self, state):
+        self.directory = state / "offline-experiments"
+
+    def select_monthly_release(self, tag):
+        validate_tag(tag)
+        self.tag = tag
+        (self.directory / tag).mkdir(parents=True, exist_ok=True)
+        return self
+
+    def usage(self):
+        return None  # Never report a simulated upload as GitHub quota usage.
+
+    def upload(self, tag, path):
+        expected = descriptor(tag, path)
+        target = self.directory / tag / path.name
+        try:
+            with target.open("xb") as dest, path.open("rb") as source:
+                shutil.copyfileobj(source, dest)
+        except FileExistsError:
+            if descriptor(tag, target) != expected:
+                raise ValueError("离线实验附件已存在且内容不同") from None
+        return descriptor(tag, target)
+
+
 def freeze_parallel(
     archive,
     database,
@@ -176,24 +206,28 @@ def freeze_parallel(
     with TemporaryDirectory(prefix="zucai-experiments-") as temporary:
         root = Path(temporary)
         try:
-            working = root / "data/experiment.db"
-            working.parent.mkdir()
-            shutil.copyfile(database, working)
-            # Restore into a separate DB: production training DB/hash is never changed.
-            if feed.get("technical_data", {}).get("version") in (2, 3):
-                release = release_factory()
-                restore_rows(working, archive, release=release)
-                if on_restored is not None:
-                    try:
-                        audit = f"state/audit/{AUDIT_NAME}"
-                        if audit in feed["files"]:
-                            destination = working.parent / audit
-                            destination.parent.mkdir(parents=True, exist_ok=True)
-                            shutil.copyfile(Path(archive) / audit, destination)
-                        on_restored(working)
-                    except Exception:
-                        LOG.exception("赛前缺阵证据读取失败；实验计算继续，缺口保持未知")
-            engine = get_engine(working)
+            shared = job_technical.shared_root(database)
+            if shared is not None:
+                working, _, _ = job_technical.verified(shared, database, run)
+            else:
+                # Standalone archives frozen before job receipts were introduced.
+                working = root / "data/experiment.db"
+                working.parent.mkdir()
+                shutil.copyfile(database, working)
+                if feed.get("technical_data", {}).get("version") in (2, 3):
+                    release = release_factory()
+                    restore_rows(working, archive, release=release)
+            if on_restored is not None and (shared is not None or release is not None):
+                try:
+                    audit = f"state/audit/{AUDIT_NAME}"
+                    if shared is None and audit in feed["files"]:
+                        destination = working.parent / audit
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(Path(archive) / audit, destination)
+                    on_restored(working)
+                except Exception:
+                    LOG.exception("赛前缺阵证据读取失败；实验计算继续，缺口保持未知")
+            engine = read_only_engine(working)
             try:
                 with engine.connect() as connection:
                     connection.exec_driver_sql("PRAGMA query_only=ON")

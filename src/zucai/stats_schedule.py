@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 from itertools import groupby, zip_longest
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, select, tuple_
 
 from zucai.db import get_engine, session_scope
 from zucai.league_registry import provider_entries
@@ -498,21 +498,22 @@ class _DetailFixture:
 
 def _detail_fixtures(session, games, selection, linked_finished):
     allowed = set(selection["leagues"])
-    indexed = set()
-    for row in session.scalars(select(ApifFixtureIndex)):
-        indexed.add(row.provider_fixture_id)
-        if row.provider_league_id in allowed and row.season in _seasons(
-            selection, row.provider_league_id
-        ):
-            yield _DetailFixture(
-                row.provider_fixture_id,
-                row.provider_league_id,
-                row.season,
-                row.league,
-                games[row.match_id],
-                row.evidence.get("fixture"),
-                linked_finished=row.match_id in linked_finished,
-            )
+    index = ApifFixtureIndex
+    direct_ids = select(func.substr(Match.match_id, 6)).where(Match.source == "apif")
+    linked = select(index.provider_fixture_id).where(index.provider_fixture_id.in_(direct_ids))
+    indexed = set(session.scalars(linked.execution_options(yield_per=1024)))
+    scopes = [(code, season) for code in allowed for season in _seasons(selection, code)]
+    query = select(index).where(tuple_(index.provider_league_id, index.season).in_(scopes))
+    for row in session.scalars(query.execution_options(yield_per=512)):
+        yield _DetailFixture(
+            row.provider_fixture_id,
+            row.provider_league_id,
+            row.season,
+            row.league,
+            games[row.match_id],
+            row.evidence.get("fixture"),
+            linked_finished=row.match_id in linked_finished,
+        )
     teams = None
     ambiguous_season = 0
     for game in games.values():
@@ -562,7 +563,8 @@ def _pregame_matches(session, games, fixtures, now):
     groups = verified_match_groups(session, as_of=now)
     claims = defaultdict(set)
     # Count all indexed claims, including other scopes, before granting a sale link.
-    for index in session.scalars(select(ApifFixtureIndex)):
+    query = select(ApifFixtureIndex.match_id, ApifFixtureIndex.provider_fixture_id)
+    for index in session.execute(query.execution_options(yield_per=1024)):
         members = groups.get(index.match_id, frozenset({index.match_id}))
         claims[members].add(index.provider_fixture_id)
     yesterday = now.astimezone(BEIJING).date() - timedelta(days=1)

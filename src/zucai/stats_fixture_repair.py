@@ -17,7 +17,7 @@ from zucai.sources.apif_stats import envelope, instant
 from zucai.stats_archive import validate_asset
 from zucai.stats_context import _scope, refresh_context
 from zucai.stats_link import reconcile_technical_match_links
-from zucai.stats_link_gaps import latest_fixture_audit
+from zucai.stats_link_gaps import latest_fixture_audit, registered_fixtures
 from zucai.stats_release import sha256
 from zucai.stats_storage import transaction
 
@@ -165,11 +165,6 @@ def _identity_version(database):
     return dict(aliases_sha256=digest(aliases), teams_sha256=digest(teams))
 
 
-def _registered(database):
-    with closing(sqlite3.connect(database)) as db:
-        return {fid for (fid,) in db.execute("SELECT provider_fixture_id FROM apif_fixture_index")}
-
-
 def retry_fixture_links(database, raw_root, *, read_original=None, observed_utc, queue_ids=None):
     """Recover links using archived receipts, retaining unresolved evidence by reason."""
     database, raw_root = Path(database), Path(raw_root)
@@ -177,12 +172,13 @@ def retry_fixture_links(database, raw_root, *, read_original=None, observed_utc,
     coverage = database.parent / "state/stats_coverage.json"
     summary = json.loads(coverage.read_bytes()) if coverage.exists() else {}
     previous = summary.get("identity_recheck", {})
-    registered = _registered(database)
     pending = {
         key
         for key, row in latest.items()
-        if key not in registered and row["outcome"] == "rejected" and row["reason"] == "身份临时"
+        if row["outcome"] == "rejected" and row["reason"] == "身份临时"
     }
+    with closing(sqlite3.connect(database)) as db:
+        pending -= registered_fixtures(db, pending)
     if pending:
         version = _identity_version(database)
         if all(previous.get(key) == value for key, value in version.items()):
@@ -225,7 +221,8 @@ def retry_fixture_links(database, raw_root, *, read_original=None, observed_utc,
         from zucai.sources.base import _atomic_write
 
         attempted = pending.intersection(set().union(*filters.values()))
-        newly_linked = attempted & _registered(database)
+        with closing(sqlite3.connect(database)) as db:
+            newly_linked = registered_fixtures(db, attempted)
         after = queue_ids() if newly_linked and queue_ids else set()
         receipt = dict(
             **_identity_version(database),

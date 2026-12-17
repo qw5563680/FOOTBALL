@@ -47,9 +47,13 @@ def reconcile_technical_match_links(session, observed_utc):
     from zucai.stats_direct import direct_league_id, technical_season
 
     games = {match.match_id: match for match in session.scalars(select(Match))}
-    indexes = list(session.scalars(select(ApifFixtureIndex)))
-    anchors = {row.match_id: (row.provider_fixture_id, instant(row.kickoff_utc)) for row in indexes}
-    indexed = {row.provider_fixture_id for row in indexes}
+    index = ApifFixtureIndex
+    indexes = select(index.match_id, index.provider_fixture_id, index.kickoff_utc)
+    anchors = {
+        key: (fixture, instant(kickoff))
+        for key, fixture, kickoff in session.execute(indexes.execution_options(yield_per=1024))
+    }
+    indexed = {fixture for fixture, _ in anchors.values()}
     for game in games.values():
         if game.source != "apif" or game.status == "cancelled":
             continue
@@ -139,10 +143,26 @@ def link_fixtures(
     def group(match_id):
         return groups.get(match_id, frozenset({match_id}))
 
-    previous = {row.provider_fixture_id: row for row in session.scalars(select(ApifFixtureIndex))}
+    # Cross-league collisions need every claim, but only this response's
+    # fixtures need their prior team and season bindings.
+    ids = Counter(
+        str(row["fixture"].get("id")) for row in rows if isinstance(row.get("fixture"), dict)
+    )
+    index = ApifFixtureIndex
+    previous = {}
     claimed = defaultdict(set)
-    for row in previous.values():
+    query = select(
+        index.provider_fixture_id,
+        index.match_id,
+        index.home_provider_id,
+        index.away_provider_id,
+        index.season,
+        index.provider_league_id,
+    )
+    for row in session.execute(query.execution_options(yield_per=1024)):
         claimed[group(row.match_id)].add(row.provider_fixture_id)
+        if row.provider_fixture_id in ids:
+            previous[row.provider_fixture_id] = row
     planned, audit, preferred, coalesced = [], [], {}, {}
 
     def record_audit(fixture_id, reason, detail="", candidates=(), *, outcome="rejected"):
@@ -175,9 +195,6 @@ def link_fixtures(
             continue
         prepared.append(identity)
         contexts[fixture_id] = {key: row[key] for key in ("fixture", "league", "teams")}
-    ids = Counter(
-        str(row["fixture"].get("id")) for row in rows if isinstance(row.get("fixture"), dict)
-    )
     for identity in prepared:
         fixture_id = identity["provider_fixture_id"]
         if only_fixtures is not None and fixture_id not in only_fixtures:
@@ -214,8 +231,10 @@ def link_fixtures(
                 pid = str(identity[f"{side}_provider_id"])
                 formal, origins = _formal_entry(session, aliases, league, pid, lookup=lookup)
                 provisional = lookup.one(f"apif:team:{pid}")
-                if league not in origins and provisional and any(
-                    provisional.id in (m.home_team_id, m.away_team_id) for m in matches
+                if (
+                    league not in origins
+                    and provisional
+                    and any(provisional.id in (m.home_team_id, m.away_team_id) for m in matches)
                 ):
                     raise ValueError("目标赛事有独立临时身份，缺本赛事生效条目")
                 if formal and not binding_scope_allows(

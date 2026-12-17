@@ -18,6 +18,7 @@ OLD_MODEL_REASONS = frozenset(
         OLD_MODEL_MISSING,
         "dixon_coles_failed",
         "dixon_coles_timeout",
+        "dixon_coles_memory",
         "dixon_coles_publication_failed",
     }
 )

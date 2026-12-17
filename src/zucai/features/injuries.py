@@ -4,12 +4,13 @@ import json
 from collections import defaultdict
 from copy import copy
 from datetime import timedelta
-from functools import cache
+from functools import cache, lru_cache
 from pathlib import Path
 
 from sqlalchemy import inspect, select
 
 from zucai.injuries_identity import (
+    INDEX_FIELDS,
     KICKOFF_TOLERANCE,
     compatible_injury_bindings,
     direct_injury_bindings,
@@ -49,10 +50,56 @@ def _catalogue_injury_routes():
     return {league: next(iter(codes)) for league, codes in routes.items() if len(codes) == 1}
 
 
+def _query_rows(session, query):
+    # A view may outlive the transaction that created it. Don't silently
+    # reopen the caller's session to resolve an injury or lineup page.
+    if session.in_transaction():
+        yield from session.execute(query).mappings()
+    else:
+        with session.get_bind().engine.connect() as connection:
+            yield from connection.execute(query).mappings()
+
+
+class InjuryLookup:
+    """Receipts reference immutable injury IDs. Keep only a bounded set of pages."""
+
+    def __init__(self, session, fields=None):
+        table = MatchInjury.__table__
+        columns = [table.c[name] for name in fields] if fields else list(table.c)
+        self.present = inspect(session.connection()).has_table(table.name)
+        # A rowid-only probe adds an anonymous table read to SQLite's
+        # authorization log. Probe a projected column and count even null rows.
+        self.nonempty = (
+            self.present
+            and session.execute(select(MatchInjury.league).limit(1)).first() is not None
+        )
+
+        @lru_cache(maxsize=32)
+        def page(start):
+            query = select(*columns).where(table.c.id.between(start, start + 255))
+            return {row["id"]: dict(row) for row in _query_rows(session, query)}
+
+        self._page = page
+
+    def __bool__(self):
+        return self.nonempty
+
+    def get(self, key):
+        if self.present and type(key) is int and 0 <= key < 2**63:
+            return self._page(key // 256 * 256).get(key)
+        return None
+
+
 def _read_rows(session, model, tables):
     if model.__tablename__ not in tables:
         return []
-    return [dict(row) for row in session.execute(select(model.__table__)).mappings()]
+    table = model.__table__
+    query = select(table)
+    if model is ApifFixtureIndex:
+        # All bindings are needed to detect ambiguity across scopes. Never
+        # materialize the (large) original fixture evidence for this lookup.
+        query = select(*(table.c[key] for key in (*INDEX_FIELDS, "captured_utc")))
+    return (dict(row) for row in session.execute(query).mappings())
 
 
 def _receipt_rows(directory, name, outcomes=("ingested",)):
@@ -394,8 +441,8 @@ class InjuryFeatures(InjuryPages):
         bind = session.get_bind()
         tables = set(inspect(bind).get_table_names())
         super().__init__(
-            _read_rows(session, ApifFixtureIndex, tables),
-            {row["id"]: row for row in _read_rows(session, MatchInjury, tables)},
+            tuple(_read_rows(session, ApifFixtureIndex, tables)),
+            InjuryLookup(session),
         )
         self.matches = {row["match_id"]: row for row in _read_rows(session, Match, tables)}
         self.result_links = load_result_links(session)
@@ -530,13 +577,7 @@ class InjuryFeatures(InjuryPages):
                     )
                     .order_by(table.c.id)
                 )
-                if self._session.in_transaction():
-                    rows = [dict(row) for row in self._session.execute(query).mappings()]
-                else:
-                    # A view kept after its unit of work ended reads on a connection of its
-                    # own, so the caller's session is not reopened behind its back.
-                    with self._session.get_bind().engine.connect() as connection:
-                        rows = [dict(row) for row in connection.execute(query).mappings()]
+                rows = [dict(row) for row in _query_rows(self._session, query)]
             self._fixture_lineups[fixture_id] = rows
         return rows
 

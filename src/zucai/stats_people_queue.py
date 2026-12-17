@@ -81,13 +81,17 @@ def people_teams(session, now, *, aliases=None):
         datetime(now.year - (now.month < 7), 7, 1, tzinfo=UTC),
     )
     # The linked index supplies IDs even when the preferred match is from a different feed.
-    indexed = {row.match_id: row for row in session.scalars(select(ApifFixtureIndex))}
+    query = (
+        select(Match, ApifFixtureIndex)
+        .outerjoin(ApifFixtureIndex, Match.match_id == ApifFixtureIndex.match_id)
+        .where(Match.kickoff_utc >= earliest)
+        .execution_options(yield_per=512)
+    )
     observations = defaultdict(set)
-    for game in session.scalars(select(Match).where(Match.kickoff_utc >= earliest)):
+    for game, index in session.execute(query):
         if game.status == "cancelled":
             continue
         kickoff = instant(game.kickoff_utc)
-        index = indexed.get(game.match_id)
         if index and (
             index.league == game.league
             and index.home_team_id == game.home_team_id

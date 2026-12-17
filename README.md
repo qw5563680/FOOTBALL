@@ -38,7 +38,7 @@ T31 独立回放命令不自动请求；T32 的手动作业与晚班技术增量
 `state/apif_fixture_index.jsonl`、覆盖率、游标、审计与分片清单；四个行表不整表提交数据分支。
 manifest v2 的 `technical_data.version=3` 增加伤停分片行数和 SHA256；
 旧版技术归档 v1/v2 仍可恢复，旧清单不凭空增加伤停行。`restore_feeds` 默认只还原索引和审计，
-日常预测不下载技术行表；T33 需要行表时使用 `stats restore-rows`（见快速开始）。
+日常预测每班取回一次技术行，正式计算和发布后的实验共用同一份只读库。手动取回使用 `stats restore-rows`（见快速开始）。
 重复原件不重复写入，空值不覆盖有效值，更正保留旧版本，审计随数据分支归档。
 额外 fd 统计关联使用可选的哈希列入清单文件 `state/fd_stats_links.jsonl`，先于技术行恢复；
 旧归档没有该文件仍可恢复，T31/T32/T38 行分片格式不变。
@@ -96,6 +96,17 @@ T146 随新竞彩批次冻结 `web_facts.json`，保存截点前可见的联网�
 
 ## 快速开始
 
+T188 只试算不发布。所有者同意后，审查者在 Football cloud feeds 选 `operation=trial`，在 `options` 中填
+`{"version":"t164-pre"}` 或 `{"version":"t148-v1"}`。省略版本时用 `t164-pre`。作业使用最新数据提交的临时副本和公开附件，
+不改正式指针或数据分支。查看 Actions 摘要里的用时、内存峰值和剩余硬盘，按开球日期分目录的批次附件保留 14 天。
+试算发生回退时，作业报告失败，保留实际生成的批次供查因。
+
+离线演练在 `cloud_predict run` 中指定 `--production-state <新目录>` 和 `--technical-cache <本地附件目录>`。
+还原和计算分别用 `--restore-timeout`、`--formal-timeout` 指定秒数。用 `--memory-limit-mb 1` 演练两次计算都超限，
+另加 `--previous-memory-limit-mb 11000` 只压低新版本上限。只在本机数据副本上确认发布后，用同一班的
+`cloud_predict experiments --archive <副本> --run-id <班号> --production-state <同一目录> --offline-experiments`
+把实验附件和校验文件保存在该目录下的 `offline-experiments/`。演练回执只对应本地文件，勿推送。这些覆盖参数在 Actions 中禁用。
+
 T191-1 由审查者在 Football cloud feeds 手动选 `operation=probe`，options 只填 `{"probe_kind":"sfc-draws"}`。采集电脑将原件与结论保存为 90 天的 Actions 附件，不入库。
 
 T185 离线体检用 `python -m zucai.predict.goal_pricing.health_check --database <只读库> --batch <冻结批次目录> --parameters data/model/goal_pricing_t164-pre.json --out <输出目录>`。加 `--paths` 对照每日和回放，单用 `--compare <旧输出目录> <新输出目录>` 列出变化。
@@ -103,7 +114,7 @@ T185 离线体检用 `python -m zucai.predict.goal_pricing.health_check --databa
 
 T142 进球定价离线回放使用 `python -m zucai.predict.goal_pricing.replay --db <静态库> --out <新目录> --as-of <UTC截点>`。
 
-T147 每班正式预测及现有实验落盘后，在正式冻结库的隔离副本中按同一数据提交的清单恢复技术行，再计算 `goal_pricing.json`。
+T147 进球定价在后台运行时，正式预测及现有实验落盘后，使用当班已核验的只读技术库计算 `goal_pricing.json`。
 恢复失败、校验不符、清单缺有效技术统计或截点前没有可用技术统计时，附件记录「后台未生成」及原因代码。
 后台计时包括取回技术行、读数、拟合和出预测，另列正式模型训练加出预测用时，供三天并行验收。日报和记分表继续读取各自原有的文件。
 
@@ -498,7 +509,7 @@ gate 对其他操作不生效。原来的三条 cron 均保留，不保证准点
 获准后，时间门自动派发一条 `gate=false` 的每日链，运行链接见时间门的摘要。定时提前档从 `sporttery` 开始，手动提前档从 `apis` 开始。
 所有写入作业由同一个每日运行从采集到日报持有 `write-football-feed-data` 锁。原有手动触发方式照常使用。
 `apis` 失败则跳过预测，预测失败时仍可结算旧批次并发日报。竞彩作业的真实状态传给预测与日报。
-T88 将正式训练及冻结步骤的 90 分钟上限、30 分钟实验计算和 10 分钟发布与收尾余量计入 `predict` 总上限。
+`predict` 共 130 分钟，正式步骤上限 110 分钟，实验只用发布确认后到第 128 分钟的剩余时间。
 Actions 摘要分别记录正式与实验阶段耗时，以及实验启动的 UTC 时间。实验超时、报错或发布失败时，
 已经发布的正式预测可继续结算，日报沿用「未生成」及原因的展示。
 手动 `daily` 的期次检查、常规采集、竞彩同步、预测、记分和日报作业在 Actions 摘要首行记录「手动整条链（gate=true/false）」。feed 清单保留原字符串 `run`，
