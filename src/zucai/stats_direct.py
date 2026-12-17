@@ -11,6 +11,7 @@ from sqlalchemy import select
 from zucai.league_registry import provider_config
 from zucai.models import Match, Team
 from zucai.national_team_scope import RENAMED_NATIONAL_PREFIX, classified_senior_leagues
+from zucai.sfc_notice_approvals import RENAMED_PREFIX
 from zucai.sources.apif_stats import instant
 from zucai.stats_link import provider_season
 from zucai.stats_match_identity import has_current_linked_score, has_saved_linked_score
@@ -60,7 +61,7 @@ class _ProviderTeams:
                 if token.startswith("apif:"):
                     self.owners[token].add(team_id)
 
-    def provider_id(self, team_id, league):
+    def provider_id(self, team_id, league, *, evidence=()):
         name, aliases = self.teams.get(team_id, ("", []))
         league_prefix = f"apif:{league}:team:"
         scoped = [
@@ -75,24 +76,38 @@ class _ProviderTeams:
             for token in aliases
             if token.startswith(RENAMED_NATIONAL_PREFIX) and league in classified_senior_leagues()
         )
-        values = {
-            int(key)
-            for token, key in scoped
-            if _PROVIDER_ID.fullmatch(key) and self.owners[token] == {team_id}
-        }
-        if len(values) != 1 or any(
-            not _PROVIDER_ID.fullmatch(key) or self.owners[token] != {team_id}
-            for token, key in scoped
-        ):
+        # A notice rename keeps the provisional row and its ID in every league.
+        scoped.extend(
+            (token, token.removeprefix(RENAMED_PREFIX))
+            for token in aliases
+            if token.startswith(RENAMED_PREFIX)
+        )
+        values = {str(key) for key in evidence}
+        for token, key in scoped:
+            if self.owners[token] != {team_id}:
+                return None
+            values.add(key)
+        if len(values) != 1:
             return None
-        return values.pop()
+        key = values.pop()
+        return int(key) if _PROVIDER_ID.fullmatch(key) else None
+
+    def observed_ids(self, home_team_id, away_team_id, league, *, home=(), away=()):
+        """A proposal or probe can use a single side, but never a self-match."""
+        first = self.provider_id(home_team_id, league, evidence=home)
+        second = self.provider_id(away_team_id, league, evidence=away)
+        return (None, None) if first == second else (first, second)
 
     def sides(self, home_team_id, away_team_id, league):
-        home = self.provider_id(home_team_id, league)
-        away = self.provider_id(away_team_id, league)
-        if home is None or away is None or home == away:
+        home, away = self.observed_ids(home_team_id, away_team_id, league)
+        if home is None or away is None:
             return None
         return home, away
+
+
+def stored_teams(rows):
+    """Index all stored owners, including teams outside the selected matches."""
+    return _ProviderTeams((team_id, name, json.loads(aliases)) for team_id, name, aliases in rows)
 
 
 def direct_teams(session):
@@ -214,10 +229,7 @@ class DirectArchiveIdentity:
 
     def __init__(self, database):
         self.database = database
-        self.teams = _ProviderTeams(
-            (team_id, name, json.loads(aliases))
-            for team_id, name, aliases in database.execute("SELECT id,name,aliases FROM teams")
-        )
+        self.teams = stored_teams(database.execute("SELECT id,name,aliases FROM teams"))
         self.matches = {}
         self.indexes = {}
         self.periods = {}
