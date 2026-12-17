@@ -1,7 +1,8 @@
-"""Offline inspection of public 14-match and pick-nine draw pages (T191-1)."""
+"""Offline inspection of public draw pages and candidate JSON (T191-1 / T206)."""
 
 import re
-from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
+from typing import NamedTuple
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from lxml import etree, html
 
@@ -20,7 +21,7 @@ FIELDS = (
     "任九单注奖金",
     "奖池余额",
 )
-DRAW = re.compile(r"开奖|往期|胜负|任[选意]?[9九]|14\s*场|历史奖|足彩")
+TARGETS = ("26178", "26162", "26180", "23001", "01001")
 ISSUE = re.compile(r"(?<!\d)(\d{2}[0-3]\d{2})(?!\d)")
 UNSAFE = re.compile(
     r"登录|登陆|注册|会员|账户|购彩|投注|下注|合买|直播|充值|支付|购买"
@@ -66,12 +67,6 @@ def _local(url, domain):
     return host == domain or host.endswith("." + domain)
 
 
-def _decoded(url):
-    for _ in range(3):
-        url = unquote(url)
-    return url
-
-
 def _links(doc, base, domain, scripts):
     links, interfaces = {}, set()
     for node in doc.xpath("//a[@href]"):
@@ -79,31 +74,16 @@ def _links(doc, base, domain, scripts):
         if not url or not _local(url, domain):
             continue
         label = _text(node) or node.get("title", "")
-        decoded = _decoded(url)
-        if API.search(decoded):
+        if API.search(url):
             interfaces.add(url)
             continue
-        if (
-            not url.startswith("https://")
-            or url in scripts
-            or UNSAFE.search(label + " " + decoded)
-            or re.search(r"\\|%|[\x00-\x1f]|\.(?:js|css|pdf|zip|png|jpg)(?:\?|$)", decoded, re.I)
-        ):
+        # Only follow explicit, query-free 500 issue links. A label, a
+        # subdomain or another lottery's URL is not evidence for a target.
+        if "?" in node.get("href") or url in scripts or UNSAFE.search(label):
             continue
-        issue = _first(ISSUE, label) or _first(ISSUE, decoded)
-        if re.search("玩法|游戏介绍|游戏规则|返奖规则|兑奖规则|胜负.*介绍", label):
-            kind = "规则"
-        elif re.search("尾页|末页|最后一页", label) or node.get("rel") == "last":
-            kind = "末页"
-        elif issue and (DRAW.search(label) or re.fullmatch(r"第?\s*\d{5}\s*期?", label)):
-            kind = "单期"
-        elif re.search("往期|历史|第一页", label) or node.get("rel") == "first":
-            kind = "列表"
-        elif DRAW.search(label):
-            kind = "栏目"
-        else:
-            continue
-        links[url] = dict(url=url, label=label, kind=kind, issue=issue)
+        match = re.fullmatch(r"https://kaijiang\.500\.com/shtml/sfc/(\d{5})\.shtml", url)
+        if match and match[1] in TARGETS:
+            links[url] = dict(url=url, label=label, kind="单期", issue=match[1])
     # Text and script literals are evidence only. Never enqueue these as pages.
     for href in re.findall(r"""(?:https?://|/)[^\s"'<>\\()]+""", " ".join(doc.itertext())):
         if API.search(href):
@@ -169,11 +149,24 @@ def _heading(label):
     return None
 
 
-def _table(rows, detail):
+def _table(table, detail):
     fields, records, matches, grid = [], [], [], {}
-    for cells in rows:
+    for tr in table.xpath("./tr|./thead/tr|./tbody/tr|./tfoot/tr"):
+        nodes = tr.xpath("./td|./th")
+        cells = [_text(cell) for cell in nodes]
         if not cells:
             continue
+        # On 500 the heading itself is a link. Keep navigation links out of the record.
+        if len(cells) == 1 and ("开奖日期" in cells[0] or "胜负彩" in cells[0]):
+            if issue := _first(r"第\s*(\d{5})\s*期", cells[0]):
+                detail["期号"] = issue
+        if len(nodes) == 14:
+            pairs = [re.split(r"\s+VS\s+", node.get("title", "").strip()) for node in nodes]
+            if all(len(pair) == 2 and all(pair) for pair in pairs):
+                matches = [
+                    {"场序": str(i), "主队": home, "客队": away}
+                    for i, (home, away) in enumerate(pairs, 1)
+                ]
         names = [_heading(cell) for cell in cells]
         if "期号" in names or {"主队", "客队"} <= set(names):
             fields = names
@@ -220,6 +213,8 @@ def complete(record):
 
 
 def inspect_page(raw, url, domain):
+    if b"</html>" not in raw.lower():
+        return {"result": "没读全", "reason": "HTML 没有结束标记"}
     try:
         try:
             text = raw.decode("utf-8-sig")
@@ -229,9 +224,7 @@ def inspect_page(raw, url, domain):
     except (UnicodeError, ValueError, etree.ParserError):
         return {"result": "读不到", "reason": "页面无法解码或解析"}
 
-    scripts = sorted(
-        {link for src in doc.xpath("//script/@src") if (link := _url(url, src))}
-    )
+    scripts = sorted({link for src in doc.xpath("//script/@src") if (link := _url(url, src))})
     links, interfaces = _links(doc, url, domain, scripts)
     count = len(doc.xpath("//script"))
     for node in doc.xpath("//script|//style|//template|//noscript"):
@@ -244,19 +237,19 @@ def inspect_page(raw, url, domain):
     detail = _detail(content)
     records = []
     for table in tables:
-        rows = [
-            [_text(cell) for cell in tr.xpath("./td|./th")]
-            for tr in table.xpath("./tr|./thead/tr|./tbody/tr|./tfoot/tr")
-        ]
-        records.extend(_table(rows, detail))
+        records.extend(_table(table, detail))
     if not records and detail:
         records.append(detail)
     periods = sorted({row["期号"] for row in records if "期号" in row})
-    needs_js = count and not any(row.keys() - {"期号"} for row in records) and (
-        doc.body is None
-        or not _text(doc.body)
-        or interfaces
-        or re.search(r"加载中|执行脚本|开启.*?JavaScript|请启用|请稍候", visible, re.I)
+    needs_js = (
+        count
+        and not any(row.keys() - {"期号"} for row in records)
+        and (
+            doc.body is None
+            or not _text(doc.body)
+            or interfaces
+            or re.search(r"加载中|执行脚本|开启.*?JavaScript|请启用|请稍候", visible, re.I)
+        )
     )
     if needs_js:
         result = "需要执行脚本"
@@ -265,9 +258,7 @@ def inspect_page(raw, url, domain):
     else:
         result = "普通网页但缺字段"
     missing = "要执行脚本" if needs_js else "没有"
-    fields = {
-        key: "有" if any(row.get(key) for row in records) else missing for key in FIELDS
-    }
+    fields = {key: "有" if any(row.get(key) for row in records) else missing for key in FIELDS}
     return dict(
         fields=fields,
         title=title,
@@ -284,3 +275,153 @@ def inspect_page(raw, url, domain):
         ),
         result=result,
     )
+
+
+# The official schema is unverified. Report paths and exact matches, not a
+# mapping to production fields. In particular a 0 or a 5 may match several keys.
+ISSUE_KEYS = {"lotterydrawnum", "drawnum", "drawno", "issue", "issueno", "period", "expect"}
+DATE_KEYS = {"lotterydrawtime", "lotterydrawdate", "drawdate", "drawtime", "opentime", "opendate"}
+PAGE_KEYS = {"pages", "totalpages", "totalpage", "totalpagecount", "pagecount"}
+
+
+class _Node(NamedTuple):
+    path: str
+    key: str
+    value: object
+    depth: int
+    issue: str | None
+
+
+def _walk(item, path="$", key="", depth=0, issue=None):
+    # Each leaf belongs to the nearest enclosing draw. Repeated identifiers
+    # inside a draw must neither overwrite the parent nor duplicate matches.
+    if isinstance(item, dict):
+        for name, value in item.items():
+            if name.lower() in ISSUE_KEYS and ISSUE.fullmatch(str(value)):
+                issue = str(value)
+                break
+    yield _Node(path, key, item, depth, issue)
+    if isinstance(item, dict):
+        for name, value in item.items():
+            yield from _walk(value, f"{path}.{name}", name.lower(), depth + 1, issue)
+    elif isinstance(item, list):
+        for i, value in enumerate(item):
+            yield from _walk(value, f"{path}[{i}]", "", depth + 1, issue)
+
+
+def _structure(data):
+    arrays = {}
+    for node in _walk(data):
+        if node.depth <= 4 and isinstance(node.value, list):
+            first = node.value[0] if node.value else None
+            arrays[node.path] = dict(
+                length=len(node.value), first_keys=list(first) if isinstance(first, dict) else []
+            )
+    return dict(keys=list(data) if isinstance(data, dict) else [], arrays=arrays)
+
+
+def _fourteen(nodes):
+    return [
+        dict(path=node.path, first=node.value[0])
+        for node in nodes
+        if isinstance(node.value, list) and len(node.value) == 14
+    ] or "没有"
+
+
+def _total_pages(data):
+    # Never infer a URL from total records, page size, or an entry in the list.
+    counts = {
+        int(node.value)
+        for node in _walk(data)
+        if "[" not in node.path
+        and node.key in PAGE_KEYS
+        and re.fullmatch(r"[1-9][0-9]{0,8}", str(node.value))
+    }
+    return counts.pop() if len(counts) == 1 else 0
+
+
+def _value_checks(nodes, expected):
+    checks = {}
+    for field, reference in expected.items():
+        matches = []
+        for node in nodes:
+            if node.key == "errorcode" or type(node.value) not in (str, int):
+                continue
+            text = str(node.value).strip()
+            if field == "赛果串":
+                text = re.sub(r"[\s,，]", "", text)
+            else:
+                if not re.fullmatch(r"(?:\d+|\d{1,3}(?:[,，]\d{3})+)(?:\.0+)?", text):
+                    continue
+                text = text.split(".")[0].replace(",", "").replace("，", "")
+            if text == str(reference):
+                matches.append(dict(path=node.path, value=node.value))
+        checks[field] = dict(
+            reference=reference, matches=matches, outcome="一致" if matches else "没找到"
+        )
+    return checks
+
+
+def _json_record(nodes, issue, reference):
+    checks = _value_checks(nodes, reference.get(issue, {}))
+    fields = {name: "无参考值" for name in FIELDS}
+    for name, check in checks.items():
+        fields[name] = [m["path"] for m in check["matches"]] or "没找到"
+    fields["期号"] = [
+        n.path for n in nodes if n.key in ISSUE_KEYS and str(n.value) == issue
+    ] or "没有"
+    fields["开奖日期"] = [n.path for n in nodes if n.key in DATE_KEYS and n.value] or "没有"
+    fields["对阵"] = _fourteen(nodes)
+    return dict(issue=issue, checks=checks, fields=fields)
+
+
+def inspect_json(data, requested, reference, http_ok):
+    """Restrict each comparison to one issue, excluding response status and pagination."""
+    info = dict(structure=_structure(data), result="报错")
+    if not isinstance(data, dict):
+        return info
+    code = data.get("errorCode")
+    info["errorCode"] = code if isinstance(code, (str, int)) else None
+    if not http_ok or code != "0":
+        return info
+
+    path, payload = "$", data
+    for key in ("value", "data"):
+        if key in data:
+            path, payload = f"$.{key}", data[key]
+            break
+    if not isinstance(payload, (dict, list)) or not payload:
+        return info
+    nodes = list(_walk(payload, path))
+    scopes = {}
+    if requested:
+        # A single draw response can omit the number. Use the URL to delimit
+        # comparisons, never to claim the number appeared in the response.
+        numbers = {node.issue for node in nodes if node.issue}
+        if numbers and numbers != {requested}:
+            info.update(reason="返回期号与请求不符", returned_issues=sorted(numbers))
+            return info
+        if path == "$" and not data.keys() - {"errorCode", "errorMessage", "success"}:
+            return info
+        scopes[requested] = nodes
+    else:
+        for node in nodes:
+            if node.issue:
+                scopes.setdefault(node.issue, []).append(node)
+        if not scopes:
+            if not any(isinstance(n.value, list) and n.value for n in nodes):
+                info["reason"] = "未取得列表数据"
+                return info
+            info["reason"] = "列表未识别到期号"
+        info["total_pages"] = _total_pages(data)
+        info["arrays_14"] = _fourteen(nodes)
+
+    records = [_json_record(group, number, reference) for number, group in scopes.items()]
+    periods = sorted(r["issue"] for r in records if r["fields"]["期号"] != "没有")
+    info.update(result="数据", periods=periods, period_count=len(periods))
+    info["checks"] = {r["issue"]: r["checks"] for r in records if r["checks"]}
+    if requested:
+        info["fields"] = records[0]["fields"]
+    else:
+        info["json_records"] = [dict(issue=r["issue"], fields=r["fields"]) for r in records]
+    return info

@@ -5,29 +5,38 @@ import hashlib
 import json
 import math
 import os
+import time
 from datetime import UTC, datetime
 from decimal import Decimal
+from html import escape
+from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import requests
+from urllib3.exceptions import HTTPError
+from urllib3.response import HTTPResponse
 
 from zucai.backup_source_probe import MIN_INTERVAL, _robot_policy, _Robots
 from zucai.cloud_probe import require_probe_actions
 from zucai.okooo_probe import AGENT
-from zucai.sfc_draws_pages import FIELDS, inspect_page
-from zucai.sources.base import RateLimiter, _atomic_write
+from zucai.sfc_draws_pages import FIELDS, TARGETS, inspect_json, inspect_page
+from zucai.sources.base import _atomic_write, make_session
+from zucai.sources.sporttery import API, POOLS
 
-CANDIDATES = (
-    ("竞彩网传统足彩", "https://www.sporttery.cn/ctzc/ctzq/index.html"),
-    ("竞彩网手机版", "https://m.sporttery.cn/mctzc/wqkj/"),
-    ("中国体彩网", "https://www.lottery.gov.cn/"),
-    ("500 开奖页（核对）", "https://kaijiang.500.com/sfc.shtml"),
-    ("500 历史表（核对）", "https://zx.500star.com/zc/lskj.shtml"),
+DAILY = (
+    requests.Request(
+        "GET",
+        API + "getMatchCalculatorV1.qry",
+        params={"poolCode": ",".join(POOLS), "channel": "c"},
+    )
+    .prepare()
+    .url
 )
-RULES_URL = "https://www.lottery.gov.cn/bzzx/yxgz/20191119/10046776.html"
-SITE_LIMIT = 8
-TOTAL_LIMIT = 30
+LOTTERY = "https://webapi.sporttery.cn/gateway/lottery/"
+HISTORY = LOTTERY + "getHistoryPageListV1.qry?gameNo=90&provinceId=0&pageSize=30&isVerify=1&pageNo="
+DRAW = LOTTERY + "getFootBallDrawInfoByDrawNumV1.qry?isVerify=1&lotteryGameNum=90&lotteryDrawNum="
+ENTRY = "https://kaijiang.500.com/sfc.shtml"
 MAX_BYTES = 3 * 1024 * 1024
 # Reference observations from T191, including its single-source and inferred amounts.
 # No missing values are inferred here or copied into the observed records.
@@ -80,202 +89,389 @@ def _compare(record):
     return checks
 
 
-def _priority(link):
-    issue, kind = link["issue"], link["kind"]
-    if kind == "单期":
-        if issue in REFERENCE:
-            return (0, list(REFERENCE).index(issue))
-        return (3, issue)
-    if kind == "列表":
-        return (1, link["label"] not in {"首页", "第一页"})
-    return ({"入口": -1, "末页": 2, "规则": 4, "栏目": 5}[kind], 0)
+def _chunks(response):
+    # read1 returns the bytes already available. A buffered read(65536) can lose
+    # the entire short prefix when the next socket read times out.
+    stream = response.raw
+    if isinstance(stream, HTTPResponse) and hasattr(stream, "read1"):
+        while chunk := stream.read1(65536, decode_content=True):
+            yield chunk
+    else:
+        yield from response.iter_content(chunk_size=65536)
 
 
-def _receive(adapter, row, output, filename):
-    row.update(observed_utc=datetime.now(UTC).isoformat(), http_status=None)
+def _receive(adapter, row, headers, dest):
+    """One anonymous GET. No session cookies, redirects or retries. Never save sentinels."""
+    request = requests.Request("GET", row["url"], headers=headers).prepare()
+    row.update(observed_utc=datetime.now(UTC).isoformat(), http_status=None, headers={})
+    raw = bytearray()
+    started = time.monotonic()
+    response = None
     try:
-        # One anonymous request. The adapter does not follow Location, even to read its body.
-        request = requests.Request("GET", row["url"], headers={"User-Agent": AGENT}).prepare()
         with adapter.send(request, stream=True, timeout=15) as response:
+            version = getattr(response.raw, "version", None)
             row.update(
                 http_status=response.status_code,
+                http_version={10: "HTTP/1.0", 11: "HTTP/1.1", 20: "HTTP/2"}.get(version, version),
                 content_type=response.headers.get("Content-Type"),
                 location=response.headers.get("Location"),
+                headers={
+                    key: None if key.lower() == "set-cookie" else value
+                    for key, value in response.headers.items()
+                },
             )
-            raw = bytearray()
-            for chunk in response.iter_content(chunk_size=65536):
+            for chunk in _chunks(response):
                 if len(raw) + len(chunk) > MAX_BYTES:
                     row.update(reason="响应超过 3 MiB", bytes_at_least=len(raw) + len(chunk))
                     return None
                 raw.extend(chunk)
-    except (requests.RequestException, ValueError) as exc:
-        row.update(reason=type(exc).__name__)
+    except (requests.RequestException, HTTPError, HTTPException, OSError, ValueError) as exc:
+        row.update(transport_error=type(exc).__name__, reason=type(exc).__name__)
+    finally:
+        row["elapsed_s"] = round(time.monotonic() - started, 4)
+
+    # Content-Length counts bytes before decompression. The hash and .bin
+    # describe the decoded body as in T191, including an interrupted prefix.
+    stream = response.raw if response is not None else None
+    wire = stream.tell() if isinstance(stream, HTTPResponse) else len(raw)
+    row.update(wire_bytes=wire, bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+    if response is None:
         return None
-    row.update(raw=filename, bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
-    _atomic_write(output / filename, raw)
-    if row["http_status"] != 200:
-        row.update(reason=f"HTTP {row['http_status']}")
+    if dest is not None:
+        _atomic_write(dest, raw)
+        row["raw"] = dest.name
+    length = response.headers.get("Content-Length", "")
+    if "transport_error" in row:
+        row["result"] = "没读全"
+    elif length.isdecimal() and wire < int(length):
+        row.update(result="没读全", reason="收到的字节少于 Content-Length")
+    elif row["http_status"] == 200 and _html(row) and b"</html>" not in raw.lower():
+        row.update(result="没读全", reason="HTML 没有结束标记")
+    elif row["http_status"] != 200:
+        row["reason"] = f"HTTP {row['http_status']}"
+    if row.get("result") == "没读全":
+        return None
     return bytes(raw)
 
 
+def _html(row):
+    return "html" in (row.get("content_type") or "").lower()
+
+
+def _json(row, raw):
+    if raw is None:
+        return None
+    try:
+        # Preserve e.g. 19886438.00 for exact comparisons and evidence.
+        value = json.loads(raw, parse_float=str)
+    except (ValueError, RecursionError):
+        row["is_json"] = False
+        if row["http_status"] == 200:
+            row.update(result="没读全", reason="无法解析 JSON")
+        return None
+    row["is_json"] = True
+    return value
+
+
 class _Site:
-    def __init__(self, adapter, output, index, name, root, budget):
-        self.adapter = adapter
-        self.output = output
-        self.index = index
-        self.root = root
-        self.domain = urlsplit(root).hostname.removeprefix("www.")
-        self.limiter = RateLimiter(MIN_INTERVAL)
-        self.policies = {}
-        self.budget = min(SITE_LIMIT, budget)
-        self.report = dict(name=name, entry=root, page_requests=0, robots=[], pages=[])
+    """One fixed host and one robots policy. Wait from the end of the last read."""
 
-    def _robots(self, host):
-        if host in self.policies:
-            return self.policies[host]
-        row = dict(url=f"https://{host}/robots.txt")
-        self.report["robots"].append(row)
-        self.limiter.wait()
-        raw = _receive(
-            self.adapter, row, self.output, f"{self.index}-robots-{len(self.policies)}.txt"
-        )
-        rules = None
-        if raw is not None and row["http_status"] in (404, 410):
-            rules = _Robots([], MIN_INTERVAL, [])
-            row.update(result="无规则")
-        elif raw is not None and row["http_status"] == 200:
+    def __init__(self, adapter, output, headers, name, entry, limit, prefix):
+        self.adapter, self.output, self.headers = adapter, output, headers
+        self.prefix, self.limit = prefix, limit
+        self.domain = urlsplit(entry).hostname
+        robots = dict(url=f"https://{self.domain}/robots.txt")
+        self.report = dict(name=name, entry=entry, page_requests=0, robots=[robots], pages=[])
+        raw = _receive(adapter, robots, headers, output / f"{prefix}-robots.txt")
+        self.policy = None
+        if raw is not None and robots["http_status"] in (404, 410):
+            self.policy = _Robots([], MIN_INTERVAL, [])
+            robots["result"] = "无规则"
+        elif raw is not None and robots["http_status"] == 200:
             try:
-                rules = _robot_policy(raw)
+                self.policy = _robot_policy(raw)
             except ValueError as exc:
-                row.update(reason=str(exc))
+                robots["reason"] = str(exc)
             else:
-                row.update(result="可核实", rules=rules.rules)
-        if rules is not None:
-            row.update(min_interval_s=rules.min_interval, utc_windows=rules.windows)
-            self.limiter.min_interval_s = max(self.limiter.min_interval_s, rules.min_interval)
+                robots.update(result="可核实", rules=self.policy.rules)
+        if self.policy is not None:
+            robots.update(min_interval_s=self.policy.min_interval, utc_windows=self.policy.windows)
         else:
-            row.update(result="无法核实")
-        self.policies[host] = rules
-        return rules
+            robots["result"] = "无法核实"
 
-    def _page(self, link):
-        page = {**link, "result": "读不到", "robots": "未核实"}
-        self.report["pages"].append(page)
-        url = link["url"]
-        host = urlsplit(url).hostname
-        if host not in self.policies and len(self.policies) >= SITE_LIMIT:
-            page.update(reason="候选子域过多")
-            return []
-        policy = self._robots(host)
-        if policy is None:
-            page.update(reason="robots 无法核实，跳过该域")
-            return []
-        try:
-            target = requests.Request("GET", url).prepare().path_url
-        except (requests.RequestException, ValueError):
-            page.update(reason="链接无效")
-            return []
-        if not policy.allows(target):
-            page.update(robots="禁止", reason="robots 禁止")
-            return []
-        if not policy.open_now():
+    def decision(self, url):
+        if self.policy is None:
+            return "robots 读不到"
+        target = requests.Request("GET", url).prepare().path_url
+        if url == DAILY and not self.policy.allows(urlsplit(DAILY).path):
+            return "禁止"
+        return "允许" if self.policy.allows(target) else "禁止"
+
+    def get(self, url, kind, issue=None, *, sentinel=False, control=False):
+        page = dict(url=url, kind=kind, issue=issue, robots=self.decision(url), result="读不到")
+        self.report["sentinels" if sentinel else "pages"].append(page)
+        if page["robots"] != "允许":
+            page["reason"] = page["robots"]
+            return page, None
+        allowed_now = self.policy.open_now()
+        if allowed_now:
+            time.sleep(self.policy.min_interval)
+        if not allowed_now or not self.policy.open_now():
             page.update(robots="时段外", reason="不在 robots 允许的 UTC 时段内")
-            return []
-        self.limiter.wait()
-        if not policy.open_now():
-            page.update(robots="时段外", reason="不在 robots 允许的 UTC 时段内")
-            return []
-        page.update(robots="允许")
+            return page, None
+        if self.report["page_requests"] >= self.limit:
+            page["reason"] = "已达请求上限"
+            return page, None
         self.report["page_requests"] += 1
         number = self.report["page_requests"]
-        raw = _receive(self.adapter, page, self.output, f"{self.index}-page-{number}.bin")
-        if raw is None:
-            return []
-        inspection = inspect_page(raw, url, self.domain)
-        if page["http_status"] != 200:
-            for key in ("title", "script_count", "table_count"):
-                page[key] = inspection.get(key)
-            return []
-        page.update(inspection)
-        return page.get("links", [])
+        dest = None if sentinel else self.output / f"{self.prefix}-page-{number}.bin"
+        headers = {"User-Agent": AGENT} if control else self.headers
+        raw = _receive(self.adapter, page, headers, dest)
+        status = page["http_status"] or 0
+        official = urlsplit(url).path.endswith(".qry")
+        page["blocked"] = (
+            status in (403, 429)
+            or 500 <= status < 600
+            or ("transport_error" in page and (official or not page["wire_bytes"]))
+            or (official and status == 200 and _html(page))
+        )
+        if official or "json" in (page.get("content_type") or "").lower():
+            raw = _json(page, raw)
+        return page, raw
 
-    def run(self):
-        links = {self.root: dict(url=self.root, kind="入口", issue=None)}
-        checked = set()
-        done = set()
-        other_hosts = {urlsplit(url).hostname for _, url in CANDIDATES if url != self.root}
-        while links and self.report["page_requests"] < self.budget:
-            link = min(links.values(), key=_priority)
-            url = link["url"]
-            del links[url]
-            checked.add(url)
-            kind = link["kind"]
-            # Reserve one slot per target. Duplicate archives cannot displace the last page.
-            slot = link["issue"] if kind == "单期" and link["issue"] in REFERENCE else kind
-            if slot in done:
-                continue
-            found = self._page(link)
-            if kind == "入口" and self.domain == "lottery.gov.cn":
-                # T191 also names this published game introduction directly.
-                if self.report["pages"][-1]["result"] != "读不到":
-                    links[RULES_URL] = dict(url=RULES_URL, kind="规则", issue=None)
-            if kind != "栏目" and self.report["pages"][-1]["robots"] == "允许":
-                done.add(slot)
-            for item in found:
-                host = urlsplit(item["url"]).hostname
-                # The mobile entry owns its own host and children, including links from www.
-                if item["url"] not in checked and not any(
-                    host == other or host.endswith("." + other) for other in other_hosts
-                ):
-                    links.setdefault(item["url"], item)
-        self.report["pending"] = len(links)
-        self.report.update(_assessment(self.report["pages"]))
-        return self.report
+    def sentinel(self, when):
+        row, body = self.get(DAILY, when, sentinel=True)
+        data = body if isinstance(body, dict) else {}
+        value = data.get("value", data)
+        code = data.get("errorCode")
+        normal = row.get("http_status") == 200 and code == "0"
+        row.update(
+            normal=normal,
+            is_json=row.get("is_json", False),
+            errorCode=code if isinstance(code, (str, int)) else None,
+            has_matchInfoList=isinstance(value, dict) and "matchInfoList" in value,
+        )
+        if "http_status" not in row:
+            row["result"] = "未发送"
+        elif row["result"] != "没读全":
+            row["result"] = "正常" if normal else "异常"
+        return normal
 
 
-def _assessment(pages):
-    outcomes = ("普通网页且字段齐", "普通网页但缺字段", "需要执行脚本", "读不到")
-    records = [(p, r) for p in pages for r in p.get("records", [])]
-    periods = sorted({record["期号"] for _, record in records if "期号" in record})
-    result = min((p["result"] for p in pages), key=outcomes.index)
-    if not any(row.keys() - {"期号"} for _, row in records) and any(
-        p["result"] == "需要执行脚本" for p in pages
-    ):
-        result = "需要执行脚本"
-    absent = "要执行脚本" if result == "需要执行脚本" else "没有"
-    fields = {
-        field: "有" if any(record.get(field) for _, record in records) else absent
-        for field in FIELDS
-    }
-    comparisons = {issue: [] for issue in REFERENCE}
-    for page, record in records:
-        if checks := _compare(record):
-            comparisons[record["期号"]].append(dict(raw=page["raw"], checks=checks))
-    largest = max(pages, key=lambda page: page.get("period_count", 0))
-    per_page = largest.get("period_count", 0)
-    if per_page and any(row.get("赛果串") and row.get("期号") for _, row in records):
-        # T191 counts about 700+ issues since 2023, 184 so far in 2026.
-        estimate = f"按约 740 期、每页 {per_page} 期，约 {math.ceil(740 / per_page)} 次"
-        if per_page > 1 and largest["result"] != outcomes[0]:
-            estimate += "，若需逐期详情另加约 740 次"
-    else:
-        estimate = f"无法估计（{result}，未确认期号和赛果）"
-    return dict(
-        result=result,
-        decisions=sorted({page["robots"] for page in pages}),
-        fields=fields,
-        earliest=periods[0] if periods else None,
-        estimate=estimate,
-        comparisons=comparisons,
+def _official(site):
+    report = site.report
+    report.update(daily_path="每天读竞彩名单的路径：" + site.decision(DAILY), sentinels=[])
+    if not site.sentinel("探测前"):
+        if not report["page_requests"]:
+            report["result"] = "哨兵发不了，没探"
+        else:
+            report["result"] = report["alert"] = "探测前每天的地址就读不到，没探"
+        return
+    try:
+        _guesses(site)
+    finally:
+        if not site.sentinel("探测后"):
+            report["alert"] = "探测后每天读竞彩名单的地址读不到"
+
+
+def _guesses(site):
+    pending = [(HISTORY + "1", "列表首页", None)]
+    pending.extend((DRAW + issue, "单期", issue) for issue in (*REFERENCE, "23001"))
+    failures = 0
+    while pending:
+        url, kind, issue = pending.pop(0)
+        page, data = site.get(url, kind, issue)
+        if page.get("is_json"):
+            page.update(inspect_json(data, issue, REFERENCE, page["http_status"] == 200))
+        if page.get("blocked"):
+            if page["result"] != "没读全":
+                page["result"] = "被拦"
+            site.report["stop_reason"] = "疑似被拦，停止该主机的候选请求"
+            break
+        if page["result"] != "数据":
+            if "http_status" in page:
+                if page["result"] == "读不到":
+                    page["result"] = "报错"
+                failures += 1
+            if failures >= 2 or issue == "26178":
+                site.report["stop_reason"] = "单期首个地址未取得数据或失败已达两次"
+                break
+        elif kind == "列表首页" and (last := page.get("total_pages", 0)) > 1:
+            pending.insert(0, (HISTORY + str(last), "列表末页", None))
+
+
+def _read_500(site, url, kind, issue=None, *, control=False):
+    page, raw = site.get(url, kind, issue, control=control)
+    if page.get("blocked"):
+        site.report["stop_reason"] = "疑似被拦，停止该主机的请求"
+        if page["result"] != "没读全":
+            page["result"] = "被拦"
+    if isinstance(raw, bytes) and page["http_status"] == 200:
+        page.update(inspect_page(raw, url, site.domain))
+        if issue and page.get("periods") and page["periods"] != [issue]:
+            page.update(result="返回期号不符", reason="返回期号与请求不符")
+    return page
+
+
+def _kaijiang(site):
+    entry = _read_500(site, ENTRY, "入口")
+    if "links" not in entry:
+        return
+    links = {item["issue"]: item["url"] for item in entry["links"]}
+    site.report["missing_links"] = [issue for issue in TARGETS if issue not in links]
+    regular = None
+    for issue in TARGETS:
+        if issue not in links:
+            continue
+        page = _read_500(site, links[issue], "单期", issue)
+        if page.get("blocked"):
+            return
+        if issue == "26178":
+            regular = page
+    if regular and "http_status" in regular:
+        control = _read_500(site, links["26178"], "对照", "26178", control=True)
+        site.report["control"] = dict(
+            regular=regular["result"],
+            control=control["result"],
+            same_body=(
+                regular["sha256"] == control["sha256"]
+                if "raw" in regular and "raw" in control
+                else None
+            ),
+        )
+
+
+def _assessment(site):
+    pages = site["pages"]
+    observations = pages + site.get("sentinels", [])
+    incomplete = [p for p in observations if p["result"] == "没读全"]
+    outcomes = (
+        "被拦",
+        "返回期号不符",
+        "数据",
+        "普通网页但缺字段",
+        "需要执行脚本",
+        "普通网页且字段齐",
+        "报错",
+        "读不到",
     )
+    result = next((s for s in outcomes if any(p["result"] == s for p in pages)), "读不到")
+    if incomplete:
+        result = "没读全"
+    site.setdefault("result", result)
+    site.update(
+        decisions=sorted({p["robots"] for p in observations}),
+        incomplete_count=len(incomplete),
+        earliest=min((n for p in pages for n in p.get("periods", [])), default=None),
+    )
+    fields = {name: "要执行脚本" if result == "需要执行脚本" else "没有" for name in FIELDS}
+    comparisons = {issue: [] for issue in REFERENCE}
+    for page in pages:
+        if page["result"] == "返回期号不符":
+            continue
+        for record in page.get("records", []):
+            for name in record:
+                fields[name] = "有"
+            if checks := _compare(record):
+                comparisons[record["期号"]].append(dict(raw=page["raw"], checks=checks))
+        for issue, checks in page.pop("checks", {}).items():
+            comparisons[issue].append(dict(raw=page["raw"], checks=checks))
+        for row in [page, *page.get("json_records", [])]:
+            for name, paths in row.get("fields", {}).items():
+                if isinstance(paths, list):
+                    fields[name] = "找到候选键"
+    if not any("fields" in p or p.get("json_records") for p in pages):
+        fields = {}
+    site.update(fields=fields, comparisons=comparisons)
+    per_page = max((p.get("period_count", 0) for p in pages), default=0)
+    if per_page:
+        # 762 issues since 2023 per the links counted in run 486.
+        estimate = f"按约 762 期、每页 {per_page} 期，约 {math.ceil(762 / per_page)} 次"
+        if per_page > 1:
+            estimate += "，若需逐期详情另加约 762 次"
+    else:
+        estimate = "无法估计（未确认期号）"
+    site["estimate"] = estimate
+
+
+def _display(value):
+    return escape(" ".join(str(value).split())).replace("|", "&#124;")
+
+
+def _sentinel_status(row):
+    if row["result"] == "未发送":
+        return f"{row['kind']}哨兵未发送（{row['reason']}）"
+    detail = [f"HTTP {row['http_status']}" if row["http_status"] else "无响应"]
+    if row["errorCode"] is not None:
+        detail.append(f"errorCode={_display(row['errorCode'])}")
+    elif row["is_json"]:
+        detail.append("缺 errorCode")
+    if row.get("reason") and row["reason"] not in detail:
+        detail.append(row["reason"])
+    return f"{row['kind']}{row['result']}（{'，'.join(detail)}）"
+
+
+def _site_notes(site):
+    pages = site["pages"]
+    if not pages and not site["incomplete_count"]:
+        return []
+    lines = ["", f"## {site['name']}"]
+    if site.get("stop_reason"):
+        lines += ["", site["stop_reason"]]
+    if site.get("missing_links"):
+        lines += ["", "入口页未找到链接：" + "、".join(site["missing_links"])]
+    if pages:
+        lines += ["", "| 页面 | HTTP | 结果 | 说明 |", "|---|---|---|---|"]
+    for page in pages:
+        label = page["kind"] + (page["issue"] or "")
+        notes = []
+        if page.get("reason") and not page["reason"].startswith("HTTP "):
+            notes.append(page["reason"])
+        if page.get("errorCode") is not None:
+            notes.append(f"errorCode={_display(page['errorCode'])}")
+        if page.get("blocked") and page["result"] == "没读全":
+            notes.append("疑似被拦")
+        lines.append(
+            f"| {label} | {page.get('http_status') or '—'} | {page['result']} | "
+            f"{'，'.join(notes)} |"
+        )
+    if site["incomplete_count"]:
+        lines.append("")
+        keys = ("Content-Length", "Content-Encoding", "Transfer-Encoding", "Connection")
+        for page in pages + site.get("sentinels", []):
+            if page["result"] != "没读全":
+                continue
+            headers = requests.structures.CaseInsensitiveDict(page["headers"])
+            detail = "，".join(f"{k}={_display(headers.get(k, '未提供'))}" for k in keys)
+            lines.append(
+                f"- {page['kind']} {page['url']} 没读全，收到 {page['wire_bytes']} 字节，"
+                f"{page['reason']}，{detail}"
+            )
+    if control := site.get("control"):
+        same = {True: "相同", False: "不同", None: "无法比较"}[control["same_body"]]
+        lines += [
+            "",
+            f"26178 常规请求头为「{control['regular']}」，"
+            f"对照为「{control['control']}」，正文{same}。",
+        ]
+    return lines
 
 
 def _summary(report):
+    official = report["candidates"][0]
+    statuses = report["sentinel_status"]
     lines = [
-        "# 往期开奖记录来源探测",
+        (f"**{report['alert']}**　{statuses}" if "alert" in report else "# 往期开奖记录来源探测"),
         "",
-        "| 候选 | robots | 页数 | 结论 | 最早读到 | 2023 年起请求估计 | 差异/可比项 |",
-        "|---|---|---:|---|---|---|---:|",
+        official["daily_path"],
+        "",
+    ]
+    if "alert" not in report:
+        lines += [statuses, ""]
+    lines += [
+        "| 候选 | robots | 请求数 | 没读全几页 | 结论 | 最早读到 | "
+        "2023 年起请求估计 | 三期逐页核对 |",
+        "|---|---|---:|---:|---|---|---|---|",
     ]
     for site in report["candidates"]:
         outcomes = [
@@ -284,36 +480,62 @@ def _summary(report):
             for row in rows
             for check in row["checks"].values()
         ]
-        compared = len(outcomes) - outcomes.count("没有")
-        differences = f"{outcomes.count('不一致')}/{compared}" if compared else "未取得"
+        if not outcomes:
+            checks = "未取得"
+        elif "sentinels" in site:
+            checks = f"按值找到 {outcomes.count('一致')}/{len(outcomes)} 项"
+        else:
+            compared = len(outcomes) - outcomes.count("没有")
+            checks = f"差异 {outcomes.count('不一致')}/{compared} 项" if compared else "未取得"
         lines.append(
             f"| {site['name']} | {'、'.join(site['decisions'])} | {site['page_requests']} "
-            f"| {site['result']} | {site['earliest'] or '未确认'} | {site['estimate']} "
-            f"| {differences} |"
+            f"| {site['incomplete_count']} | {site['result']} | {site['earliest'] or '未确认'} "
+            f"| {site['estimate']} | {checks} |"
         )
-    lines += [
-        "",
-        "差异只计实际可比项。逐字段结果、各期缺项和路径判定见 probe.json。",
-        "请求估计不含 robots、重定向和重试，最早读到的期号不代表已核实完整历史。",
-        "",
-    ]
-    return "\n".join(lines)
+    for site in report["candidates"]:
+        lines.extend(_site_notes(site))
+    return "\n".join(
+        [*lines, "", "按值找到的键仅供核对，不能据此确认字段含义。逐页结果见 probe.json。", ""]
+    )
 
 
 def collect(output):
     output.mkdir(parents=True, exist_ok=True)
-    report = dict(started_utc=datetime.now(UTC).isoformat(), user_agent=AGENT, candidates=[])
-    remaining = TOTAL_LIMIT
+    started = datetime.now(UTC).isoformat()
+    # Copy only the default headers. Send prepared requests directly through
+    # the zero-retry adapter, never through the session's retrying adapters.
+    with make_session() as session:
+        headers = dict(session.headers)
     adapter = requests.adapters.HTTPAdapter(max_retries=0)
     try:
-        for index, (name, root) in enumerate(CANDIDATES, 1):
-            budget = remaining - (len(CANDIDATES) - index)
-            site = _Site(adapter, output, index, name, root, budget).run()
-            remaining -= site["page_requests"]
-            report["candidates"].append(site)
+        official = _Site(
+            adapter,
+            output,
+            {**headers, "Referer": "https://www.sporttery.cn/"},
+            "官方数据地址",
+            HISTORY + "1",
+            8,
+            1,
+        )
+        _official(official)
+        kaijiang = _Site(adapter, output, headers, "500 开奖页（核对）", ENTRY, 7, 2)
+        _kaijiang(kaijiang)
     finally:
         adapter.close()
-    report["page_requests"] = TOTAL_LIMIT - remaining
+    candidates = [official.report, kaijiang.report]
+    for site in candidates:
+        _assessment(site)
+    report = {}
+    if "alert" in official.report:
+        report["alert"] = official.report["alert"]
+    report.update(
+        sentinel_status="，".join(map(_sentinel_status, official.report["sentinels"])),
+        started_utc=started,
+        user_agent=headers["User-Agent"],
+        control_agent=AGENT,
+        page_requests=sum(s["page_requests"] for s in candidates),
+        candidates=candidates,
+    )
     evidence = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     _atomic_write(output / "probe.json", evidence.encode())
     summary = _summary(report)
@@ -335,7 +557,8 @@ def main(argv=None):
         parser.error("options 必须为 JSON 对象")
     if os.environ.get("ZUCAI_OPERATION") != "probe" or options != (("probe_kind", "sfc-draws"),):
         parser.error('仅支持 operation=probe 和 {"probe_kind":"sfc-draws"}')
-    collect(args.out)
+    if "alert" in collect(args.out):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
