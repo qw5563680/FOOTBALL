@@ -96,6 +96,8 @@ T146 随新竞彩批次冻结 `web_facts.json`，保存截点前可见的联网�
 
 ## 快速开始
 
+T191-1 由审查者在 Football cloud feeds 手动选 `operation=probe`，options 只填 `{"probe_kind":"sfc-draws"}`。T206 第二轮只探测官方往期列表、单期数据和 500 开奖页，前后各检查一次每天的竞彩名单地址，另用两套请求头对照 26178 期。采集电脑将原件（哨兵除外）与结论保存为 90 天的 Actions 附件，不入库。[触发时段和异常处理](docs/DATA_SOURCES.md#t191-胜负游戏开奖记录)。
+
 T192 从已还原的同目录存档补比赛轮次，运行 `python -m zucai.round_backfill --database data/zucai.db`，全程断网。
 
 T185 离线体检用 `python -m zucai.predict.goal_pricing.health_check --database <只读库> --batch <冻结批次目录> --parameters data/model/goal_pricing_t164-pre.json --out <输出目录>`。加 `--paths` 对照每日和回放，单用 `--compare <旧输出目录> <新输出目录>` 列出变化。
@@ -786,7 +788,7 @@ T164-1 由审查者在合并后从 main 手动运行 Football cloud feeds，选�
 - `operation=reconcile`：仅手动运行 APIF/FDORG 存量身份合并及显式批准的竞彩比赛身份校正，不触发采集、预测或记分板；
   复用写回锁，保持竞彩水位。普通并队、按赛事并队和竞彩定名都先在临时副本试恢复现有技术分片，再校验并发布归档。
   此步骤只读取本项目 GitHub Release。恢复不了时数据分支保持原样，摘要会列出未能恢复的明细。
-- `operation=backfill`：**一次性历史回填，不定时**。只在 `apis` 托管机运行（120 分钟上限），
+- `operation=backfill`：**一次性历史回填，不定时**。只在 `apis` 托管机运行（180 分钟上限），
   `sporttery` 与 `predict` 跳过；沿用写回锁和发布脚本。
   `source=fd`（默认）保持国内历史回填；`source=fdorg` 默认欧冠 CL 2023 至当季；
   `source=apif` 默认欧罗巴 3、欧协联 848 各 2021–2026 六季；显式 `leagues` 也可选择原有九联赛。

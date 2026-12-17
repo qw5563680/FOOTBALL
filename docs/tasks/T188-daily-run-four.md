@@ -25,11 +25,11 @@
 
 | 文件 | 先后 |
 | --- | --- |
-| `.github/workflows/football-feeds.yml` | T191-1 → T188 → T197-1 → T191-2（要是改它） |
-| `src/zucai/cloud_feeds.py` | #418（T186）→ T192 → T197-1 → T191-2（要是改它）→ #388（T170，新模型换上以后；合并主干时带上前面几张的改动） |
+| `.github/workflows/football-feeds.yml` | T191-1 → T188 → T197-1（T191-2 不改它，12-18 探测以后定） |
+| `src/zucai/cloud_feeds.py` | #418（T186）→ T192 → T191-2 → T197-1 → #388（T170，新模型换上以后；合并主干时带上前面几张的改动） |
 
 - T191-1 排第一个：所有者 12-13 定「#421 合并后，Codex 有空位就做」。它小，又最先能开工。T188 本来就要等 #418、#422 合并；那时 T191-1 还没合并的，T188 等它合并再开工。
-- T191-2 要在新模型最后一次回放（日程第 15 步）之前采齐（所有者 12-13 定）。它改哪些文件，Claude 按探测结果补细节时定，先查能不能这两个文件都不改（见 T191「T191-2」一节第 1 条）：都不改的，不用排队，来源批了就开工；非改不可的，照上表排在 T197-1 后面，估计赶不上回放的，Claude 先告诉所有者，由所有者定谁先。
+- T191-2（12-18 照真实探测的结果定）：不改工作流文件；`cloud_feeds.py` 只在每天采名单那一支加一处调用（见 T191「T191-2」一节第 2 条），排在 T192 之后、T197-1 之前。排在 T197-1 前面的原因：最后一次回放（日程第 15 步）等 T191-2 把往期开奖记录采齐以后才开始（所有者 12-17 定），T197-1 12-18 还没开工。T191-2 不碰 `cloud_feeds.py` 的那些部分（新程序、测试、文档），单子合并就开工，不等 T192；`cloud_feeds.py` 那一处等 T192 合并、把主干合进分支以后再加。
 - T194 不改这两个文件：存进数据分支的进度和摘要都用白名单里已有的文件名。
 - T192 每天自动补轮次，挂在 `cloud_feeds.py` 每天采集里存档（第 1691 行 `export_feeds`）之前，不加 workflow 的步骤。
 - T188 不改 `cloud_feeds.py`；同类清单查出来要改它的，写进 PR，由 Claude 记进任务表另排。
@@ -60,7 +60,7 @@
     - T170（#388，照旧等新模型换上之后）也改 `cloud_predict.py`、`predict/goal_pricing/formal.py`、`t164_daily.py`、`forecast_archive.py`、`digest_views.py`，还改 `cloud_feeds.py`（先后见上面的表）；它合并主干时要带上本单的改动。
     - 同一批写的 T191–T200 里，和本单撞的只有 `football-feeds.yml`，先后照上面的表：
       - T197-1（探路）改 `cloud_feeds.py` 和 `football-feeds.yml`；T197-2 改登记表、`seasons.py` 和测试；
-      - T191-1 在 `football-feeds.yml` 加一种探测和它自己的 job，排在本单前面；T191-2 改 `sources/sfc.py` 一带，改不改这两个共用文件等探测以后定（见上面的表下第二条）；
+      - T191-1 在 `football-feeds.yml` 加一种探测和它自己的 job，排在本单前面；T191-2 不改工作流文件，`cloud_feeds.py` 只加一处调用（见上面的表下第二条）；
       - T192 改采集、入库（`api_common.py`、`api_football.py`、`football_data_org.py`、`models.py`、`apif_ingest.py`、`fdorg_ingest.py`）、`cloud_feeds.py`、`known_schedule.py`，不改 workflow；
       - T193 改赛季规则和积分表一带，T196 在它之后改积分表一带；
       - T194 改 `cloud_catalogue_backfill.py`，在补采那一头（`cloud_stats.py` 的 `tail` 那一支，或者 `football-stats-tail.yml`）加一步；

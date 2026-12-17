@@ -15,6 +15,7 @@ from zucai.digest_context import (
     skip_is_evidence,
 )
 from zucai.forecast_archive import _path, _read
+from zucai.forecast_kickoff import CODES
 from zucai.formal_model import (
     GOAL_PRICING,
     formal_row_context,
@@ -392,6 +393,15 @@ def _row(
             baseline_unavailable="备用赛程尚未核实",
         )
         return row
+    # The current exclusion must not erase a still valid earlier publication.
+    if (
+        identity
+        and rows
+        and rows[0].get("reason") in CODES
+        and all(rows[0].get(k) == identity[k] for k in ("source", "league", "home", "away"))
+        and _time(rows[0].get("kickoff_utc")) == _time(identity["kickoff_utc"])
+    ):
+        row["current_exclusion_reason"] = rows[0]["reason"]
     if formal:
         row["formal_forecast_path"] = formal.get("forecast_path")
         row["formal_kickoff_utc"] = formal["kickoff_utc"]
@@ -416,7 +426,9 @@ def _row(
         ),
         {},
     )
-    if identity and excluded.get("formal_model") == GOAL_PRICING:
+    if "current_exclusion_reason" in row:
+        row["reason"], row["action"] = row["current_exclusion_reason"], "比赛已开球，不补发赛前预测"
+    elif identity and excluded.get("formal_model") == GOAL_PRICING:
         row["reason"], row["action"] = excluded["reason"], "模型维护人核对冻结批次的排除依据"
     else:
         row["reason"], row["action"] = _missing_reason(

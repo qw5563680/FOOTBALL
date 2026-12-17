@@ -52,6 +52,10 @@ BATCH = {
 
 @pytest.fixture
 def technical_case(training_db, tmp_path):
+    return build_technical_case(training_db, tmp_path, league_name="英超")
+
+
+def build_technical_case(training_db, tmp_path, *, league_name):
     engine = create_engine(f"sqlite:///{training_db}")
     with Session(engine) as session, session.begin():
         names = {team.name: team.id for team in session.scalars(select(Team))}
@@ -59,8 +63,8 @@ def technical_case(training_db, tmp_path):
         session.add(new_team)
         session.flush()
         for key, league, away in (
-            (KNOWN, "英超", names["B"]),
-            (NEW_TEAM, "英超", new_team.id),
+            (KNOWN, league_name, names["B"]),
+            (NEW_TEAM, league_name, new_team.id),
             (UNSEEN_LEAGUE, "未训练联赛", names["C"]),
         ):
             session.add(
