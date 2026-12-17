@@ -18,6 +18,7 @@ from zucai.injuries_storage import injury_content_sha256, valid_followup_attachm
 from zucai.stats_archive import (
     INDEX_FILE,
     ROW_TABLES,
+    RowFailures,
     check_stats,
     read_rows_manifest,
     row_snapshot,
@@ -110,6 +111,7 @@ def _scope(db, table, row, fd_seasons, cache):
 
 
 def _download_shards(block, directory, release, tag=None, *, shard_cache=None, diagnostics=None):
+    failures = RowFailures(diagnostics)
     prepared = []
     cache = Path(shard_cache) if shard_cache is not None else None
     if cache is not None:
@@ -155,9 +157,19 @@ def _download_shards(block, directory, release, tag=None, *, shard_cache=None, d
                         or type(values["version"]) is not int
                         or values["version"] < 1
                     ):
-                        raise ValueError("技术数据分片行 ID 或版本无效")
-                    if any(isinstance(value, (dict, list)) for value in entry["row"]):
-                        raise ValueError("技术数据分片必须保留 SQL 原值")
+                        failures.record(
+                            table,
+                            values["match_id"],
+                            values["id"],
+                            ValueError("技术数据分片行 ID 或版本无效"),
+                        )
+                    elif any(isinstance(value, (dict, list)) for value in entry["row"]):
+                        failures.record(
+                            table,
+                            values["match_id"],
+                            values["id"],
+                            ValueError("技术数据分片必须保留 SQL 原值"),
+                        )
                     counts[table] += 1
                     target.write(line)
         except (
@@ -168,6 +180,7 @@ def _download_shards(block, directory, release, tag=None, *, shard_cache=None, d
             TypeError,
         ) as exc:
             raise ValueError("技术数据分片解压或 JSON 校验失败") from exc
+        failures.raise_if_failed()
         if counts != shard["counts"] or sum(counts.values()) != shard["rows"]:
             raise ValueError("技术数据分片行数校验失败")
         prepared.append((shard, plain))
@@ -227,6 +240,7 @@ def _apply(
     diagnostics=None,
     period_relabel=None,
 ):
+    failures = RowFailures(diagnostics)
     inserted = dict.fromkeys(ROW_TABLES, 0)
     fd_seasons, cache, seen = _fd_seasons(database), {}, set()
     redirects = redirects or {}
@@ -239,70 +253,79 @@ def _apply(
                 table, row = entry["table"], entry["row"]
                 columns = STATS_COLUMNS[table]
                 row_id = row[columns.index("id")]
-                if (table, row_id) in seen:
-                    raise ValueError("技术数据分片重复行 ID")
-                seen.add((table, row_id))
-                if _scope(db, table, row, fd_seasons, cache) != (
-                    shard["league"],
-                    shard["provider_season"],
-                ):
-                    raise ValueError("技术数据分片联赛、供应商赛季或身份校验失败")
-                team_column = columns.index("team_id")
-                if verify_only and row[team_column] in redirects:
-                    # Keep the existing FD publication authorization, including its technical rows.
-                    row[team_column] = redirects[row[team_column]]
-                elif revised := scoped.team_for(table, dict(zip(columns, row, strict=True))):
-                    if diagnostics is not None:
-                        key = (
-                            shard["league"],
-                            str(row[columns.index("provider_team_id")]),
-                            str(row[team_column]),
-                        )
-                        diagnostics.setdefault("merged_technical", {}).setdefault(
-                            key, dict.fromkeys(ROW_TABLES, 0)
-                        )[table] += 1
-                    if table == "match_injuries":
-                        content = columns.index("content_sha256")
-                        raw = json.loads(row[columns.index("raw_value")])
-                        identity = {
-                            key: row[columns.index(key)] for key in ("match_id", "team_id", "side")
-                        }
-                        if row[content] != injury_content_sha256(raw, identity):
-                            raise ValueError("并队前伤停内容校验失败")
-                        row[content] = injury_content_sha256(raw, dict(identity, team_id=revised))
-                    row[team_column] = revised
-                existing = db.execute(
-                    f"SELECT {','.join(columns)} FROM {table} WHERE id=?", (row_id,)
-                ).fetchone()
-                if existing is not None:
-                    expected = row.copy()
-                    if verify_only and table == "match_injuries":
-                        last = columns.index("last_captured_utc")
-                        if existing[last] >= expected[last]:
-                            expected[last] = existing[last]
-                        if list(existing) != expected and valid_followup_attachment(
-                            dict(zip(columns, expected, strict=True)),
-                            dict(zip(columns, existing, strict=True)),
-                        ):
-                            # check_stats independently authenticated the newly attached identity.
-                            expected = list(existing)
-                    if list(existing) != expected and not (
-                        verify_only
-                        and period_relabel is not None
-                        and period_relabel.authorizes(table, expected, existing)
+                try:
+                    if (table, row_id) in seen:
+                        raise ValueError("技术数据分片重复行 ID")
+                    seen.add((table, row_id))
+                    if _scope(db, table, row, fd_seasons, cache) != (
+                        shard["league"],
+                        shard["provider_season"],
                     ):
+                        raise ValueError("技术数据分片联赛、供应商赛季或身份校验失败")
+                    team_column = columns.index("team_id")
+                    if verify_only and row[team_column] in redirects:
+                        # Apply the existing FD publication authorization.
+                        row[team_column] = redirects[row[team_column]]
+                    elif revised := scoped.team_for(table, dict(zip(columns, row, strict=True))):
+                        if diagnostics is not None:
+                            key = (
+                                shard["league"],
+                                str(row[columns.index("provider_team_id")]),
+                                str(row[team_column]),
+                            )
+                            diagnostics.setdefault("merged_technical", {}).setdefault(
+                                key, dict.fromkeys(ROW_TABLES, 0)
+                            )[table] += 1
+                        if table == "match_injuries":
+                            content = columns.index("content_sha256")
+                            raw = json.loads(row[columns.index("raw_value")])
+                            identity = {
+                                key: row[columns.index(key)]
+                                for key in ("match_id", "team_id", "side")
+                            }
+                            if row[content] != injury_content_sha256(raw, identity):
+                                raise ValueError("并队前伤停内容校验失败")
+                            row[content] = injury_content_sha256(
+                                raw, dict(identity, team_id=revised)
+                            )
+                        row[team_column] = revised
+                    existing = db.execute(
+                        f"SELECT {','.join(columns)} FROM {table} WHERE id=?", (row_id,)
+                    ).fetchone()
+                    if existing is not None:
+                        expected = row.copy()
+                        if verify_only and table == "match_injuries":
+                            last = columns.index("last_captured_utc")
+                            if existing[last] >= expected[last]:
+                                expected[last] = existing[last]
+                            if list(existing) != expected and valid_followup_attachment(
+                                dict(zip(columns, expected, strict=True)),
+                                dict(zip(columns, existing, strict=True)),
+                            ):
+                                # check_stats authenticated this new attachment.
+                                expected = list(existing)
+                        if list(existing) != expected and not (
+                            verify_only
+                            and period_relabel is not None
+                            and period_relabel.authorizes(table, expected, existing)
+                        ):
+                            raise ValueError(
+                                "技术数据行 ID 冲突；先在仅恢复索引的数据库恢复全部历史 snapshot"
+                            )
+                        continue
+                    if verify_only:
                         raise ValueError(
-                            "技术数据行 ID 冲突；先在仅恢复索引的数据库恢复全部历史 snapshot"
+                            "技术数据历史 snapshot 不完整；必须先恢复全部历史分片后再发布"
                         )
-                    continue
-                if verify_only:
-                    raise ValueError("技术数据历史 snapshot 不完整；必须先恢复全部历史分片后再发布")
-                db.execute(
-                    f"INSERT INTO {table} ({','.join(columns)}) "
-                    f"VALUES ({','.join('?' for _ in columns)})",
-                    row,
-                )
-                inserted[table] += 1
+                    db.execute(
+                        f"INSERT INTO {table} ({','.join(columns)}) "
+                        f"VALUES ({','.join('?' for _ in columns)})",
+                        row,
+                    )
+                    inserted[table] += 1
+                except (ValueError, TypeError, sqlite3.IntegrityError) as exc:
+                    failures.record(table, row[columns.index("match_id")], row_id, exc)
+        failures.raise_if_failed()
     if diagnostics is not None:
         diagnostics.pop("asset", None)
     return inserted
@@ -391,10 +414,14 @@ def restore_rows(
             )
             try:
                 result = _apply(db, prepared, database, scoped=scoped, diagnostics=diagnostics)
-                check_stats(db)
+                check_stats(db, diagnostics=diagnostics)
             except (ValueError, sqlite3.IntegrityError):
                 if diagnostics is not None:
-                    diagnostics["team_rows"] = _unresolved_trial_teams(db, prepared, scoped)
+                    try:
+                        diagnostics["team_rows"] = _unresolved_trial_teams(db, prepared, scoped)
+                    except Exception as exc:
+                        # A secondary audit must not replace the actual rejection.
+                        diagnostics["audit_error"] = f"{type(exc).__name__}: {exc}"
                 raise
             if db.execute("PRAGMA foreign_key_check").fetchone():
                 raise ValueError("技术数据分片外键校验失败")

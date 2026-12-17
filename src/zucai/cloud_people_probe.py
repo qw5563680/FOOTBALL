@@ -22,6 +22,7 @@ from zucai.sources.apif_stats import instant
 from zucai.sources.base import RawStore, _atomic_write
 from zucai.sources.fd_audit import append_unique
 from zucai.stats_client import PEOPLE_ENDPOINTS, PEOPLE_PROBE_LIMIT, StatsClient, StatsStopped
+from zucai.stats_direct import stored_teams
 from zucai.stats_probe import _fields
 from zucai.stats_release import (
     ReleaseRejectedError,
@@ -78,20 +79,17 @@ def _positive_id(value):
     return type(value) is int and value > 0
 
 
-def _provider_team(row, side):
-    ids = set()
+def _provider_teams(row, teams):
+    home, away = row["home_provider_id"], row["away_provider_id"]
     if row["source"] == "apif" and re.fullmatch(r"apif:[1-9][0-9]*", row["match_id"]):
-        prefix = f"apif:{row['league']}:team:"
-        names = (row[f"{side}_name"], *json.loads(row[f"{side}_aliases"]))
-        ids.update(
-            int(label.rsplit(":", 1)[1])
-            for label in names
-            if re.fullmatch(rf"(?:apif:team:|{re.escape(prefix)})[1-9][0-9]*", label)
+        return teams.observed_ids(
+            row["home_team_id"],
+            row["away_team_id"],
+            row["league"],
+            home=(home,) if _positive_id(home) else (),
+            away=(away,) if _positive_id(away) else (),
         )
-    index_id = row[f"{side}_provider_id"]
-    if _positive_id(index_id):
-        ids.add(index_id)
-    return next(iter(ids)) if len(ids) == 1 else None
+    return tuple(key if _positive_id(key) else None for key in (home, away))
 
 
 def sample_teams(database, cutoff):
@@ -99,8 +97,6 @@ def sample_teams(database, cutoff):
     stamp = instant(cutoff).isoformat(timespec="microseconds").replace("+00:00", "Z")
     query = f"""
         SELECT m.match_id,m.source,m.league,m.kickoff_utc,m.home_team_id,m.away_team_id,
-               h.name AS home_name,h.aliases AS home_aliases,
-               a.name AS away_name,a.aliases AS away_aliases,
                i.home_provider_id,i.away_provider_id
         FROM matches m JOIN teams h ON h.id=m.home_team_id JOIN teams a ON a.id=m.away_team_id
         LEFT JOIN apif_fixture_index i ON i.match_id=m.match_id AND i.league=m.league
@@ -111,7 +107,10 @@ def sample_teams(database, cutoff):
     """
     with closing(sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True)) as con:
         con.row_factory = sqlite3.Row
-        rows = con.execute(query, (stamp, *CATEGORIES)).fetchall()
+        teams = stored_teams(con.execute("SELECT id,name,aliases FROM teams"))
+        rows = [
+            (row, _provider_teams(row, teams)) for row in con.execute(query, (stamp, *CATEGORIES))
+        ]
 
     club_ids, club_provider_ids = set(), set()
     # Cup eligibility uses positive membership evidence from both sides in the active league season.
@@ -121,16 +120,16 @@ def sample_teams(database, cutoff):
         else season_bounds(season_for(stamp, league), league)[0]
         for league in LEAGUES
     }
-    for row in rows:
+    for row, ids in rows:
         if row["league"] in starts and instant(row["kickoff_utc"]) >= starts[row["league"]]:
-            for side in ("home", "away"):
+            for side, provider in zip(("home", "away"), ids, strict=True):
                 club_ids.add(row[f"{side}_team_id"])
-                if (provider := _provider_team(row, side)) is not None:
+                if provider is not None:
                     club_provider_ids.add(provider)
     selected = {}
-    for row in rows:
+    for row, (provider, _) in rows:
         category = row["league"]
-        if category in selected or (provider := _provider_team(row, "home")) is None:
+        if category in selected or provider is None:
             continue
         if category in CUPS and (row["home_team_id"] in club_ids or provider in club_provider_ids):
             continue
