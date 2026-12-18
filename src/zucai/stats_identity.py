@@ -1,5 +1,6 @@
 """Merge only owner-approved fd name pairs, retaining all identity prechecks."""
 
+import csv
 import hashlib
 import json
 import os
@@ -10,15 +11,16 @@ from tempfile import TemporaryDirectory
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 
+from zucai.db import read_only_engine
 from zucai.models import ApifFixtureIndex, Match, Result, Team
 from zucai.sources.apif_aliases import validate_approvals
 from zucai.sources.apif_ingest import _Teams
 from zucai.sources.apif_move import TECHNICAL, delete_if_unused, note
 from zucai.sources.apif_reconcile import _references, _sfc_projection, write_audit
 from zucai.sources.fd_apif_counterpart import FixtureIdentity, find_apif_candidate
-from zucai.sources.fd_ingest import WINDOW, normalize_team
+from zucai.sources.fd_ingest import WINDOW, _canonical, fd_match_id, normalize_team
 from zucai.sources.fd_verify import _utc
-from zucai.sources.football_data import ALIASES_PATH, read_json
+from zucai.sources.football_data import ALIASES_PATH, LEAGUES_PATH, FdGame, read_json
 from zucai.stats_people_rows import PEOPLE_MANIFEST, _read_rows, read_people_manifest
 from zucai.stats_release import ReleaseStore
 from zucai.stats_storage import transaction
@@ -29,6 +31,97 @@ PEOPLE_TEAM_COLUMNS = {
     "team_squad_snapshots": ("team_id",),
     "coach_tenures": ("team_id",),
 }
+
+
+def _suspected_games(path):
+    """Collapse weekly observations of the same ordered pair of raw names."""
+    if not path.exists():
+        return
+    times = defaultdict(set)
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream, strict=True):
+            key = row["div_code"], row["home"], row["away"]
+            times[key].add(_utc(row["kickoff_utc"]))
+    for (code, home, away), stamps in times.items():
+        group = []
+        for at in sorted(stamps):
+            if group and at - group[0].kickoff_utc >= WINDOW:
+                yield group
+                group = []
+            group.append(FdGame(code, "", at, home, away, None, None, {}))
+        yield group
+
+
+def _missing_counts(db, audit, fd_ids, names):
+    leagues = read_json(LEAGUES_PATH)
+    aliases = read_json(ALIASES_PATH)
+    missing = Counter()
+
+    def labels(raw, league):
+        options = {normalize_team(raw).casefold()}
+        if canonical := _canonical(aliases, league, raw):
+            options.add(canonical.casefold())
+        return options
+
+    for group in _suspected_games(audit):
+        # A correction across UTC midnight can change even the FD match ID.
+        if any(fd_match_id(game) in fd_ids for game in group):
+            continue
+        first = group[0]
+        league = leagues[first.div_code]["league"]
+        home = labels(first.home_raw, league)
+        away = labels(first.away_raw, league)
+        nearby = select(Match.home_team_id, Match.away_team_id).where(
+            Match.league == league,
+            Match.kickoff_utc.between(first.kickoff_utc - WINDOW, group[-1].kickoff_utc + WINDOW),
+        )
+        if not any(names[h] & home and names[a] & away for h, a in db.execute(nearby)):
+            missing[league] += 1
+    return dict(matches=missing.total(), by_league=dict(sorted(missing.items())))
+
+
+def fd_coverage(database):
+    """Report unresolved FD identities and gaps without authorizing a merge or an import."""
+    engine = read_only_engine(database)
+    try:
+        with engine.connect() as db:
+            owners = defaultdict(set)
+            unaliased = {}
+            names = {}
+            for team, name, aliases in db.execute(select(Team.id, Team.name, Team.aliases)):
+                name = normalize_team(name)
+                normalized = {normalize_team(label) for label in aliases}
+                for label in normalized:
+                    owners[label].add(team)
+                if not aliases:
+                    unaliased[team] = name
+                names[team] = {label.casefold() for label in normalized | {name}}
+
+            fd_ids = set()
+            counts = Counter()
+            games = select(Match.match_id, Match.home_team_id, Match.away_team_id).where(
+                Match.source == "fd"
+            )
+            for key, home, away in db.execute(games):
+                fd_ids.add(key)
+                counts[home] += 1
+                counts[away] += 1
+            # Count one appearance on each affected side, even when two split teams meet.
+            split = {
+                team: owners[name]
+                for team, name in unaliased.items()
+                if team in counts and name in owners
+            }
+            audit = Path(database).parent / "state/audit/fd_suspected_duplicates.csv"
+            return dict(
+                fd_split_identities=dict(
+                    pairs=sum(map(len, split.values())),
+                    matches=sum(counts[team] for team in split),
+                ),
+                fd_suspected_missing=_missing_counts(db, audit, fd_ids, names),
+            )
+    finally:
+        engine.dispose()
 
 
 def check_fd_aliases():

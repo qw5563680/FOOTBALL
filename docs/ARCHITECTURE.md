@@ -1078,6 +1078,17 @@ T164 的完赛批量取数由已核验的探测配置启用。使用官方响应
 逐场端点分母为已链接 fixture，index/fd 的单位分别为页/文件。null_fields 表示空字段，不能作为 0 值；
 不从请求数推算覆盖率。该文件 SHA256 进入 feeds files；daily_digest 仅在异常节照录六项冻结计数、来源链接、
 观测 UTC，旧归档没有该文件时摘要字节不变，不重写任何预测/报告/评分证据。
+
+每次补数据保存进度时，`stats_batch` 在接口球队的 `split_identities` 旁写入 `stats_identity.fd_coverage` 的两项只读统计。
+它们只供排查，不授权并队，也不更改比赛或入库规则。
+
+- `fd_split_identities.pairs` 数有 football-data 比赛且别名为空的球队与另一支持有同名别名的球队组成的身份对。
+  名字和别名均用 `normalize_team` 归一，同一对只数一次。`matches` 按前者名下的 football-data 场次累计，两支都有问题时各计一场。
+- `fd_suspected_missing` 从 `state/audit/fd_suspected_duplicates.csv` 统计仍在库外的场数，`matches` 为合计，`by_league` 按联赛列出。
+  同一联赛代码、同一主客原名的记录按开球时间排序，与本组最早开球相差不到三小时的合为一场。
+  组内任一 `fd_match_id` 已在库里，或任一开球前后三小时内（含边界）同联赛有主客依次相符的比赛，就不计入。
+  分别用队名及别名比原名和该联赛原名下生效的规范名（`approved` 或 `auto_verified`），都归一后忽略大小写。
+
 `stats_identity.reconcile_fd_aliases` 读取正式 fd 别名文件里 status=approved、approved_by=qw5563680 且审批字段完整的精确名称对；
 不使用 proposed / auto_verified 作为合并授权。除已批准目标本身持有同一英文别名外，任意第三方名称冲突仍拒绝；
 并队按 `normalize_team(批准原名)` 精确查球队名，与无对照入库时的起名规则一致。找不到或已是规范身份就跳过，不写审计。
