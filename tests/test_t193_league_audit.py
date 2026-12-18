@@ -129,9 +129,7 @@ def test_read_only_census_on_t16_archive(training_db, capsys):
     main(["--database", str(training_db), "--as-of", "2026-10-24T00:00Z"])
     report = json.loads(capsys.readouterr().out)
     assert report["database_sha256"] == before == _digest(training_db)
-    season = next(
-        s for s in report["seasons"] if s["league"] == "英超" and s["season"] == "2627"
-    )
+    season = next(s for s in report["seasons"] if s["league"] == "英超" and s["season"] == "2627")
     assert season["actual_teams"] == 4
     assert season["matches"] == report["training_matches"] > 0
     assert len(season["clubs"]) == 4

@@ -15,6 +15,7 @@ from zucai.forecast_archive import MANIFEST, _path, verify_forecasts
 from zucai.forecast_publication import _validated_receipt, publication_times
 from zucai.formal_model import GOAL_PRICING, frozen_formal_model
 from zucai.frozen_models import frozen_batch_path, load_frozen_batch, load_old_batch
+from zucai.predict.goal_pricing.t150_report import strict_prediction, weekly_impact
 from zucai.scoreboard.command import _read_markets, read_state
 from zucai.scoreboard.score import (
     instant,
@@ -90,7 +91,11 @@ def _entries(manifest):
     }
 
 
-def _first_formal_goal(archive, entries, publications, at, end):
+def _new_model(version):
+    return bool(re.fullmatch(r"t164-v[1-9][0-9]*", version or ""))
+
+
+def _first_formal_goal(archive, entries, publications, at, end, *, t164=False):
     for path, (run, entry) in sorted(
         entries.items(), key=lambda item: instant(item[1][1]["generated_utc"])
     ):
@@ -101,6 +106,7 @@ def _first_formal_goal(archive, entries, publications, at, end):
             and released
             and generated <= instant(released) <= at
             and frozen_formal_model(run).name == GOAL_PRICING
+            and (not t164 or _new_model(frozen_formal_model(run).version))
             and load_frozen_batch(archive, entry)["mode"] == "prematch"
         ):
             return generated
@@ -218,6 +224,7 @@ def _record(archive, manifest, entries, row, score, result, markets, quotes, cac
     if row.get("formal_fallback_reason"):
         bucket = "fallback"
     scores = {bucket: model, "blind": blind, "odds": odds_scores(quotes, result)}
+    extra = {}
     evidence = {row["forecast_path"]: row["forecast_sha256"]}
     kickoff = instant(row["kickoff_utc"])
     if bucket == "formal":
@@ -231,6 +238,11 @@ def _record(archive, manifest, entries, row, score, result, markets, quotes, cac
                 prediction = source[name].get(key)
                 if prediction and prediction["status"] == "predicted":
                     scores[kind] = probability_scores(prediction["probabilities"], result)
+            if (
+                _new_model(row["model_version"])
+                and {"with_absences", "without_absences"} <= scores.keys()
+            ):
+                extra["strict_absences"] = strict_prediction(source["absences"][key])
         old_time = source["old_published"]
         if (
             old_time is not None
@@ -265,6 +277,7 @@ def _record(archive, manifest, entries, row, score, result, markets, quotes, cac
                 "away",
             )
         },
+        **extra,
         "record_id": score["record_id"],
         "result": {
             name: result[name]
@@ -370,6 +383,7 @@ def _load(archive, day, revision, previous):
     publications = publication_times(archive, manifest)
     entries = _entries(manifest)
     switched = _first_formal_goal(archive, entries, publications, at, end)
+    new_start = _first_formal_goal(archive, entries, publications, at, end, t164=True)
     forecasts = load_forecasts(archive, at, publications=publications)
     with TemporaryDirectory(prefix="zucai-weekly-") as temporary:
         database = Path(temporary) / "data/zucai.db"
@@ -425,6 +439,7 @@ def _load(archive, day, revision, previous):
         "excluded": excluded,
         "period": period,
         "cumulative": cumulative,
+        **({"absence_impact": weekly_impact(records, new_start)} if new_start else {}),
         "previous": previous,
     }
 

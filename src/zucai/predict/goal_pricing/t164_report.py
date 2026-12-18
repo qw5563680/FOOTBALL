@@ -7,6 +7,7 @@ from datetime import timedelta
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.evaluation import BOOTSTRAP, BUCKETS, actual_buckets
 from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE
+from zucai.predict.goal_pricing.t150_report import absence_summary, render_absences
 from zucai.predict.goal_pricing.t157_replay import MARKET_NAMES, _comparison, _measure
 from zucai.predict.goal_pricing.t164_selection import FRESH_START, HOLDOUT_START, VARIANTS
 from zucai.predict.goal_pricing.t182_report_data import RosterCoverage
@@ -38,8 +39,6 @@ MARKET_FIELDS = {
 }
 ABLATIONS = {
     "window_goals_only": "技术近况",
-    "personnel_count_only": "球员伤停分量",
-    "personnel_without_lineup": "首发实力差",
     "team_without_fouls": "球队犯规",
     "team_without_offsides": "球队越位",
     "team_without_saves": "球队扑救",
@@ -150,6 +149,7 @@ def summarize(predictions, references, *, primary):
         leagues[row["league"]].append(item)
     report = dict(
         selected=primary,
+        absences=absence_summary(blocks, primary),
         bootstrap=dict(BOOTSTRAP),
         blocks={
             name: _block(rows, primary, intervals=name != "fresh" or len(rows) >= MIN_FRESH)
@@ -308,11 +308,13 @@ def render(summary, manifest):
             if manifest.get("metric_profile") == FULL_METRIC_PROFILE
             else "`t164-base` 沿用 t148-v1 的计算，只重新选长期实力的五个参数。"
         ),
-        "球员三项选参在月初还无可用强度或使用人数模式时，同组候选共用相同输入。",
+        "月初还没有可用的球员分时，球员三项选参中输入相同的候选共用一次计算。",
         "四种玩法按同场配对。Log Loss 差为左侧减右侧，负数表示左侧损失更低。",
         "95% 区间以 UTC 周整块重抽样 2,000 次，种子 3301。",
         "",
     ]
+    if summary.get("absences", {}).get("monthly"):
+        lines.extend(render_absences(summary["absences"], manifest["data_commit"]))
     if evidence := manifest.get("audit", {}).get("target_evidence"):
         lines.extend(
             (

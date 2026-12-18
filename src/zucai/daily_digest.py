@@ -66,6 +66,7 @@ from zucai.formal_model import (
 )
 from zucai.frozen_models import load_frozen_batch
 from zucai.prediction_disclosure import prior_footnote, prior_label
+from zucai.pregame_schedule import daily_line
 from zucai.scoreboard.command import read_state
 from zucai.scoreboard.paper import PAPER_PAUSE_NOTICE, paper_orders_paused, settled_on
 from zucai.scoreboard.score import (
@@ -833,6 +834,7 @@ def generate(
     # No rows known at the cutoff means no evidence, not a checked empty scope.
     # Only scoped_catalog below may produce [] after usable evidence was found.
     sales_catalog = audit_rows(archive, feed, "jc_catalog", at, all_shards=True)
+    official_catalog = sales_catalog
     sales_catalog, backup_replacement_reasons = _sales_catalog_with_backup(
         archive, feed, sales_catalog, forecast_rows, at
     )
@@ -1089,6 +1091,7 @@ def generate(
             jc_publish_status=jc_publish_status,
         ),
         f"采集状态：{states}。",
+        daily_line(archive, feed, official_catalog, coverage, at),
         *(missed_date_lines(archive, at) if MISSED_DATES_FILE in feed["files"] else []),
         *pending_name_lines(archive, feed, at, run_id=run_id),
         f"采集归档 UTC：{_text(feed.get('created_utc'))}；"

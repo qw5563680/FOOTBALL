@@ -163,7 +163,7 @@ class Checkpoint:
             tmp.rename(path)
 
 
-def freeze_then_replay(replay, directory, end, *, publish_version=None):
+def freeze_then_replay(replay, directory, end, *, publish_version=None, verify_strength=None):
     """Publish the choice and its digest before opening either evaluation window."""
     end = utc(end)
     if end <= utc(HOLDOUT_START):
@@ -206,8 +206,15 @@ def freeze_then_replay(replay, directory, end, *, publish_version=None):
         choice["selection_edges"] = selection_edges(parameters)
     choice.update(profile)
     path = directory / "selection.json"
-    _save(path, choice)
-    digest = _digest(path)
+    # Lock the winner privately before checking its strength. A rejected fit
+    # leaves neither a public selection nor a version, and never tries a runner-up.
+    with TemporaryDirectory(dir=directory) as temporary:
+        locked = Path(temporary) / "locked.json"
+        _save(locked, choice)
+        digest = _digest(locked)
+        if verify_strength is not None:
+            verify_strength(parameters, selected[primary])
+        locked.rename(path)
     _save(
         directory / "t164-base.json",
         dict(
@@ -697,22 +704,20 @@ class Replay:
                 )
             )
         trial = variants[primary]
-        for name, alternative in (
-            ("window_goals_only", replace(trial, form_mode="goals")),
-            ("personnel_count_only", replace(trial, personnel_mode="count")),
-            (
-                "personnel_without_lineup",
-                replace(trial, personnel_mode="weighted")
-                if trial.personnel_mode == "lineup"
-                else trial,
-            ),
-        ):
-            probabilities = (
-                [prediction["probabilities"] for prediction in predictions[primary]]
-                if alternative == trial
-                else context.fold.probabilities(alternative, targets)
-            )
-            predictions[name] = [{"probabilities": item} for item in probabilities]
+        goals = replace(trial, form_mode="goals")
+        probabilities = (
+            [prediction["probabilities"] for prediction in predictions[primary]]
+            if goals == trial
+            else context.fold.probabilities(goals, targets)
+        )
+        predictions["window_goals_only"] = [{"probabilities": item} for item in probabilities]
+        predictions["without_absences"] = [
+            {
+                key: prediction[key]
+                for key in ("probabilities", "expected_home_goals", "expected_away_goals")
+            }
+            for prediction in context.fold.predict(trial, targets, use_absences=False)
+        ]
         same_team_inputs = _same_team_ablation(self.corpus.first_team_technical_utc, cutoff, trial)
         for feature in TEAM_ABLATIONS:
             if same_team_inputs:
@@ -759,6 +764,7 @@ class Replay:
                     league=fixture["league"],
                     kickoff_utc=fixture["kickoff_utc"].isoformat(),
                     cutoff_utc=cutoff.isoformat(),
+                    team_ids=[targets[index][f"{side}_id"] for side in ("home", "away")],
                     scope=chosen["form_scope"],
                     level_change=chosen["level_change"],
                     lineup=lineup,
@@ -1105,6 +1111,14 @@ def run(
         version_file = stage / f"goal_pricing_{version}.json"
         data_comparisons = None
 
+        absence_audit = {}
+
+        def verify_strength(parameters, trial):
+            from zucai.predict.goal_pricing.t150_absences import audit_strength, player_errors
+
+            absence_audit.update(audit_strength(worker, archive, end, parameters, trial))
+            absence_audit["review"] = player_errors(archive, database, coverage)
+
         def publish(choice, digest):
             nonlocal data_comparisons
             selected = choice["candidates"][choice["primary"]]
@@ -1141,12 +1155,17 @@ def run(
             )
             with resume as worker.checkpoint, pool as worker.executor:
                 choice, digest, audit = freeze_then_replay(
-                    worker, stage, end, publish_version=publish
+                    worker,
+                    stage,
+                    end,
+                    publish_version=publish,
+                    verify_strength=verify_strength if full else None,
                 )
         summary = summarize(
             stage / "predictions.jsonl", stage / "references.jsonl", primary=choice["primary"]
         )
         if full:
+            summary["absences"].update(absence_audit)
             summary["selection_data"] = data_comparisons
             full_receipt["selection_edges"] = choice["selection_edges"]
         _save(stage / "summary.json", summary)

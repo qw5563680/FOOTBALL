@@ -28,6 +28,7 @@ LABELS = {
     "events": "事件",
     "lineup": "首发",
     "pregame": "赛前首发",
+    "complete_pregame": "开球前采到完整官方首发的场数",
     "postgame": "开球后首发",
     "absence": "伤停",
     "standings": "积分形势",
@@ -247,6 +248,9 @@ def _counts(values, *, label=_label):
 def _funnel(doc):
     lines = [
         "## 2 采集、挂接、训练和目标",
+        "",
+        "开球前采到完整官方首发（同一份回答，主客各 11 人）"
+        f" {doc['archive'].get('complete_pregame', '—')} 场。",
         "",
         "原始页按库内比赛数，训练按截点可见的同场记录。"
         "目标按本批队次统计，技术档位、事件和球员指最近 20 场窗口内有该类记录，可同时命中多档。"

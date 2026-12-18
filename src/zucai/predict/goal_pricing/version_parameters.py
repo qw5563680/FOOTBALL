@@ -15,6 +15,7 @@ from zucai.predict.goal_pricing.model import (
 
 DIRECTORY = Path(__file__).resolve().parents[4] / "data/model"
 VERSION = re.compile(r"t164-(?:pre|v[1-9][0-9]*)")
+OWNER_PERSONNEL_MODE = "weighted"
 TRIAL_FIELDS = {
     "variant",
     "shrinkage",
@@ -82,7 +83,14 @@ def validate_version_parameters(document, expected_version=None):
         or VERSION.fullmatch(document["model_version"]) is None
         or (expected_version is not None and document["model_version"] != expected_version)
         or not isinstance(trial, dict)
-        or trial.keys() != TRIAL_FIELDS
+        or trial.keys() - {"use_absence_counts"} != TRIAL_FIELDS
+        or (
+            "use_absence_counts" in trial
+            and (
+                trial["use_absence_counts"] is not False
+                or trial["personnel_mode"] != OWNER_PERSONNEL_MODE
+            )
+        )
         or trial["variant"] not in ("t164-a", "t164-b")
         or type(trial["shrinkage"]) is not int
         or trial["shrinkage"] not in (3, 6, 10)

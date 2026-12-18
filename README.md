@@ -162,6 +162,12 @@ T175 离线定名提案使用 `python -m zucai.identity_sfc_notice --archive <�
 从赛后下一个周一 12:00 UTC 起可知。当场官方首发和伤停按实际赛前证据判断。
 当前正式指针沿用原版本。
 
+伤停读法由所有者指定，在 `src/zucai/predict/goal_pricing/version_parameters.py` 的 `OWNER_PERSONNEL_MODE` 定为
+`weighted`（看主力）。从选参起点到每日预测都按缺阵球员的出场占比和实力算，缺阵人数两项不参加回归。
+换上新版本后，每周成绩单的「伤停起了多大作用」只比较至少一侧有赛前名单的比赛，每场取开球前最后发布的正式预测。
+四个玩法各报带伤停减关掉伤停的每场 Log Loss，负数表示带伤停的损失更低。各自满 4 个 UTC 周才列区间，
+不足 12 周的区间不可靠。这行只供核对，不触发换版。
+
 每班 `goal_pricing.json` 同时保存 `t142-v1` 基准和 `absence_variant` 下的 `t148-v1`。
 每日后台的 T148 只用同批次、已确认发布且采集早于预测截点的接口伤停名单。名单缺失的球队不调整；
 双方均无名单时，两版概率和比分矩阵完全一致。附件记录每侧缺阵人数、采集时间、预期进球变化和训练用伤停行数。
@@ -333,6 +339,7 @@ zucai fetch results --source c500 --from 2026-11-02 --to 2026-11-02  # 仅根页
 zucai fetch sfc --issue 26156 --matches-out inputs/26156.csv
 zucai fetch fd --div E0 --season 2526 --season 2627 --assume-known-after 3h
 zucai fetch fd --country JPN --from-season 2021 --to-season 2026 --assume-known-after 3h
+zucai stats pregame-lineups --archive cloud-data  # 仅限主干 Actions，定时和手动共用，只存赛前官方首发附件
 zucai stats migrate --db data/zucai.db  # 创建技术数据附属表与独立 fd 统计关联索引
 zucai stats restore-rows --db data/zucai.db --archive ../cloud-data --release stats-raw-202611  # 从清单恢复该月行表；省略 --release 恢复全部
 python -m zucai.predict.experiments.command --db data/zucai.db --out work/t33-run --source-commit <数据分支SHA>  # T33：恢复行表后离线实验，只读库，不接入每日预测

@@ -40,6 +40,7 @@ class Trial:
     regularization: float
     player_shrinkage_matches: int
     player_half_life_days: int
+    use_absence_counts: bool = True
 
 
 def _fixture(mid, kickoff):
@@ -87,6 +88,21 @@ def test_holdout_and_fresh_are_opened_only_after_selection_hash_is_written(tmp_p
             observed.extend(row["match_id"] for _, batch in folds for row in batch)
             return {}
 
+    def reject(parameters, trial):
+        assert not trial.use_absence_counts and trial.personnel_mode == "weighted"
+        assert observed == ["team_fit"]
+        raise ValueError("力度均为零")
+
+    with pytest.raises(ValueError, match="力度均为零"):
+        freeze_then_replay(
+            Replay(),
+            tmp_path,
+            datetime(2026, 12, 6, tzinfo=UTC),
+            publish_version=lambda *_: pytest.fail("提前发布"),
+            verify_strength=reject,
+        )
+    assert not list(tmp_path.iterdir())
+    observed.clear()
     selected, digest, _ = freeze_then_replay(Replay(), tmp_path, datetime(2026, 12, 6, tzinfo=UTC))
     assert observed == ["team_fit", "heldout", "fresh"]
     assert selected["primary"] == "t164-b"
