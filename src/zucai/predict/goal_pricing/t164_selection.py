@@ -8,6 +8,7 @@ from zucai.predict.base import utc
 from zucai.predict.goal_pricing.replay import HOLDOUT_START as _HOLDOUT_START
 from zucai.predict.goal_pricing.replay import SELECTION_START as _SELECTION_START
 from zucai.predict.goal_pricing.selection import COORDINATES, TOLERANCE
+from zucai.predict.goal_pricing.version_parameters import OWNER_PERSONNEL_MODE
 
 SELECTION_START = datetime.fromisoformat(_SELECTION_START).astimezone(UTC)
 HOLDOUT_START = datetime.fromisoformat(_HOLDOUT_START).astimezone(UTC)
@@ -19,13 +20,13 @@ FULL_BASE_COORDINATES = (
 )
 
 # Each coordinate is evaluated on the same selection matches and frozen once.
-# The order first fixes form and motivation, then personnel and its parameters.
+# The owner fixes the mode before form, motivation and player tuning begin.
 AXES = (
     ("form_mode", ("goals", "earned", "both")),
     ("shrinkage", (10, 6, 3)),
     ("opponent_adjusted", (False, True)),
     ("motivation", (0, 1, 2, 3)),
-    ("personnel_mode", ("count", "weighted", "lineup")),
+    ("personnel_mode", (OWNER_PERSONNEL_MODE,)),
     ("regularization", (10, 3, 1)),
     ("player_shrinkage_matches", (5, 10, 3)),
     ("player_half_life_days", (180, 90, 365)),
@@ -62,7 +63,9 @@ def tune_trials(trial_type, score_candidates):
     """Return both frozen configurations, exact scores, and the rounds examined."""
     losses, rounds = {}, []
     starts = {field: options[0] for field, options in AXES}
-    current = {name: trial_type(variant=name, **starts) for name in VARIANTS}
+    current = {
+        name: trial_type(variant=name, use_absence_counts=False, **starts) for name in VARIANTS
+    }
     for coordinate, options in AXES:
         groups = {
             name: tuple(replace(trial, **{coordinate: value}) for value in options)

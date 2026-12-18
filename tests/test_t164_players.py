@@ -382,6 +382,10 @@ def test_full_player_imputation_preserves_the_rest_of_the_team(injury_database):
     assert observed["strength_basis"] == "position_mean" and observed["minutes_share"] == 1
     assert unknown_position["strength_basis"] == "team_mean"
     assert unseen["strength_basis"] == "no_observed_minutes_share" and unseen["minutes_share"] == 0
+    assert unseen["attack"] == unseen["defense"] == 0
+    other = model.features(target, _AT, rows, absence_roster={"home": (20, 21), "away": ()})
+    for axis in ("absence_attack", "absence_defense"):
+        assert home[axis] is not None and home[axis] == other["home"][axis]
     assert away["absence_attack"] == 0 and away["absence_players_n"] == 0
     assert model.features(target, _AT, rows)["home"]["absence_players_n"] is None
 
@@ -455,7 +459,8 @@ def test_training_players_prefer_a_verified_pregame_list_with_zero_missing(injur
         assert cells["home_absence"]["source"] == "captured"
 
 
-def test_weighted_training_isolates_cutoffs_and_the_pregame_control(injury_database):
+@pytest.mark.parametrize("counts", [True, False])
+def test_weighted_training_isolates_cutoffs_and_the_pregame_control(injury_database, counts):
     _past_players(injury_database)
     ingest(injury_database, daily=False, captured=_BACKFILL_CAPTURE)
     _finish(injury_database)
@@ -464,7 +469,7 @@ def test_weighted_training_isolates_cutoffs_and_the_pregame_control(injury_datab
     archive = PlayerHistory.read(injury_database, full_metrics=True)
     schedule = MotivationSchedule(corpus._fixtures, {}, {}, full_profile=True)
     component_cache, feature_cache = {}, {}
-    trial = Trial("t164-b", 10, False, 0, "goals", "weighted", 10)
+    trial = Trial("t164-b", 10, False, 0, "goals", "weighted", 10, use_absence_counts=counts)
     late = _BACKFILL_AVAILABLE + pd.Timedelta(seconds=1)
 
     def prepare(cutoff, *, captured_only=False, truncate=False):
@@ -491,6 +496,7 @@ def test_weighted_training_isolates_cutoffs_and_the_pregame_control(injury_datab
 
     # Populate the shared cache with the later roster before reading the early fold.
     included, after_counts = training(late)
+    assert included.shape == (2, 10 if counts else 8)
     early, early_counts = training(_BACKFILL_AVAILABLE)
     captured_only, control_counts = training(late, captured_only=True)
     rebuilt, rebuilt_counts = training(late, truncate=True)

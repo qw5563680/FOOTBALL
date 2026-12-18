@@ -111,12 +111,40 @@ def test_full_worker_freezes_actual_equal_clock_receipt_and_archive_reads_it(inj
             validate_apif_document(full, dict(published, formal_model_version=version), RUN)
 
 
+@pytest.mark.parametrize("mode", ["count", "weighted"])
 def test_full_daily_frozen_roster_changes_rates_and_matches_replay_at_exact_cutoff(
-    daily_database, tmp_path, monkeypatch
+    daily_database, tmp_path, monkeypatch, mode
 ):
     config_path = tmp_path / "goal_pricing_t164-v1.json"
     params = dict(selected_document(), model_version="t164-v1", metric_profile=FULL)
-    params["selected_configuration"].update(personnel_mode="count", motivation=1)
+    params["selected_configuration"].update(personnel_mode=mode, motivation=1)
+    if mode == "weighted":
+        from zucai.predict.goal_pricing import t164_context
+
+        params["selected_configuration"]["use_absence_counts"] = False
+        adapter = t164_context.PersonnelAdapter
+
+        class KnownStrengths(adapter):
+            # Synthetic player inputs, real training, forecast and replay matrices.
+            def __init__(self, *args):
+                super().__init__(*args)
+                self.first_strength_cutoff = utc("2000-01-01T00:00:00Z")
+
+            def features(self, target, cutoff, history, **kwargs):
+                result = {}
+                for side in ("home", "away"):
+                    roster = target.get(f"{side}_absence") or {}
+                    n = roster.get("missing_n")
+                    result[side] = dict(
+                        absence_attack=n / 3 if n is not None else None,
+                        absence_defense=0 if n is not None else None,
+                        absence_players_n=n,
+                        absence_unseen_players_n=0,
+                        absence_evidence={"source": roster.get("source")},
+                    )
+                return result
+
+        monkeypatch.setattr(t164_context, "PersonnelAdapter", KnownStrengths)
     write_version_parameters(config_path, params)
     trial = t164_model.Trial(**read_version_parameters("t164-v1", path=config_path).trial)
     contexts = []
@@ -174,9 +202,32 @@ def test_full_daily_frozen_roster_changes_rates_and_matches_replay_at_exact_cuto
         assert daily["t164_inputs"]["absence"]["away"] == {"known": False, "missing_n": None}
         assert daily["absences"]["home"]["captured_utc"] == CUT
         context = contexts[-1]
+        if mode == "weighted":
+            from zucai.predict.goal_pricing.known_schedule import MotivationSchedule
+            from zucai.predict.goal_pricing.t164_replay import Replay
+
+            zones = context.fold.zones
+            schedule = MotivationSchedule(
+                context.corpus._fixtures, zones, context.fold.schedule.rounds, full_profile=True
+            )
+            worker = Replay(
+                context.corpus, daily_database, schedule, zones, None, metric_profile=FULL
+            )
+            saved = read_version_parameters("t164-v1", path=config_path)
+            context = worker._new_fold(utc(CUT), saved.parameters)
         target = context.targets([context.corpus.fixture(KNOWN)])
         [replay] = context.fold.predict(trial, target)
         np.testing.assert_allclose(replay["score_matrix"], daily["score_matrix"], atol=1e-9, rtol=0)
+        if mode == "weighted":
+            fit = daily["t164_fit"]["personnel"]
+            assert "count_own_attack" not in fit and "count_other_defense" not in fit
+            assert fit["weighted_own_attack"] > 0
+            assert {"absence_own_known", "weighted_own_known", "absence_other_unseen"} <= fit.keys()
+            base = next(r for r in document["predictions"] if r["match_id"] == KNOWN)
+            [off] = context.fold.predict(trial, target, use_absences=False)
+            np.testing.assert_allclose(off["score_matrix"], base["score_matrix"], atol=1e-9, rtol=0)
+            if count:
+                assert daily["expected_home_goals"] != base["expected_home_goals"]
         forecasts.append(daily["expected_home_goals"])
     assert forecasts[0] < forecasts[1]
 
