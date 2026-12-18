@@ -20,6 +20,7 @@ REPORT_FILES = ("forecast.json", "report.md", "report.csv", "manifest.json")
 DIXON_COLES_REASONS = {
     "dixon_coles_failed",
     "dixon_coles_timeout",
+    "dixon_coles_memory",
     "dixon_coles_publication_failed",
 }
 

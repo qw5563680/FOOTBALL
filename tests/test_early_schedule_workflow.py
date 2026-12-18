@@ -310,7 +310,8 @@ def test_publication_confirmation_never_reads_an_unverified_local_commit(tmp_pat
     assert confirm_args.exists() is (fetch_status == "0")
     if confirm_args.exists():
         args = confirm_args.read_text().splitlines()
-        assert args[:3] == ["-m", "zucai.sfc_reports", "--archive"]
+        assert args[:6] == ["-m", "zucai.run_resources", "--stage", "确认胜负彩", "--", "python"]
+        assert args[6:9] == ["-m", "zucai.sfc_reports", "--archive"]
         assert "--confirm-publication" in args
         assert args[args.index("--published-ref") + 1] == "refs/remotes/origin/data/football-feeds"
 

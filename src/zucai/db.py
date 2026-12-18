@@ -1,6 +1,7 @@
 """SQLite 连接、建表和事务边界。"""
 
 import os
+import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -11,6 +12,15 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from zucai.models import Base, Match
+
+
+def read_only_engine(database: str | Path) -> Engine:
+    """Open the static job snapshot read-only, including before query_only is set."""
+    uri = Path(database).resolve(strict=True).as_uri() + "?mode=ro&immutable=1"
+    return create_engine(
+        URL.create("sqlite+pysqlite", database=str(database)),
+        creator=lambda: sqlite3.connect(uri, uri=True),
+    )
 
 
 def get_engine(path: str | Path | None = None) -> Engine:

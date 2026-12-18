@@ -19,7 +19,9 @@ from zucai.sources.apif_stats import envelope, identifier, period_for_status
 from zucai.stats_archive import LEGACY_ROW_TABLES, validate_asset
 from zucai.stats_direct import DIRECT_PARSER_SUFFIX, DirectArchiveIdentity, direct_row_season
 from zucai.stats_finished_fixtures import batch_fixture_context
+from zucai.stats_period_queue import history_entries, standalone_period_fixtures
 from zucai.stats_release import sha256, validate_name, validate_tag
+from zucai.stats_schedule import EMPTY_CIRCUIT_REASON
 from zucai.stats_schema import STATS_COLUMNS
 
 _LOCATION = re.compile(
@@ -119,7 +121,7 @@ def _row_scope(table, prefix=""):
     return where
 
 
-def _batch_rows(db, tables):
+def _batch_rows(db, tables, extra_matches):
     """Group observations, not millions of individual technical values."""
     groups = defaultdict(list)
     for table in tables:
@@ -133,8 +135,56 @@ def _batch_rows(db, tables):
     return {
         match_id: rows
         for match_id, rows in groups.items()
-        if any(row["period_basis"] == "unknown" for row in rows)
+        if match_id in extra_matches or any(row["period_basis"] == "unknown" for row in rows)
     }
+
+
+def _standalone_rows(db, tables, pairs, audits):
+    """Validate the original rows themselves, independently of any later response."""
+    targets = defaultdict(list)
+    if not pairs:
+        return targets
+    identity = DirectArchiveIdentity(db)
+    for table in tables:
+        for values in db.execute(
+            f"SELECT DISTINCT {','.join(_COLUMNS)} FROM {table} WHERE {_row_scope(table)} "
+            "AND period_basis='unknown'"
+        ):
+            row = dict(zip(_COLUMNS, values, strict=True))
+            pair = row["provider_fixture_id"], row["endpoint"]
+            if pair not in pairs:
+                continue
+            try:
+                identity.validate(row)
+                context = identity.context(pair[0])
+                if not context or direct_row_season(row) != context["league"]["season"]:
+                    raise ValueError("单项原件与库内直连比赛的赛季不符")
+            except (ValueError, OverflowError) as exc:
+                _audit(audits, row, "identity_mismatch", str(exc))
+                continue
+            targets[pair].append(row)
+    return targets
+
+
+def _cursor_sources(fixtures, targets, entries):
+    """The receipt can belong to another endpoint. A single receipt never proves status."""
+    samples = {fixture: rows[0] for (fixture, _), rows in targets.items()}
+    for (fixture, endpoint), entry in entries.items():
+        location = entry.get("raw_location") or ""
+        if fixture not in samples or not entry.get("received") or entry["outcome"] == "error":
+            continue
+        if "?fixture=" not in location and "stats-fixture-batch_" not in location:
+            continue
+        row = samples[fixture]
+        fixtures.setdefault(row["match_id"], []).append(
+            dict(
+                row,
+                endpoint=endpoint,
+                raw_location=location,
+                raw_sha256=entry.get("raw_sha256") or "",
+                witness=True,
+            )
+        )
 
 
 def _raw_jobs(db, fixtures, audits):
@@ -164,7 +214,8 @@ def _raw_jobs(db, fixtures, audits):
                 _audit(audits, row, "invalid_raw_location")
                 continue
             try:
-                identity.validate(row)
+                if not row.get("witness"):
+                    identity.validate(row)
                 if not context or direct_row_season(row) != context["league"]["season"]:
                     raise ValueError("直连比赛或原解析赛季与库内记录不符")
             except (ValueError, OverflowError) as exc:
@@ -175,7 +226,8 @@ def _raw_jobs(db, fixtures, audits):
             member_jobs = jobs[package][location["member"]]
             if origin not in member_jobs:
                 member_jobs[origin] = (row, context, set())
-            member_jobs[origin][2].add(tuple(row[key] for key in _PERIOD))
+            if not row.get("witness"):
+                member_jobs[origin][2].add(tuple(row[key] for key in _PERIOD))
     return jobs
 
 
@@ -305,7 +357,66 @@ def _update_rows(db, changes, tables):
     return updated
 
 
-def relabel_periods(database, *, raw_archives, release):
+def _finish(entry, source, status):
+    if entry is None:
+        return
+    entry["period_evidence"] = {
+        "status": status,
+        "raw_location": source["raw_location"],
+        "raw_sha256": source["raw_sha256"],
+    }
+    # A sibling proves the period only. Keep independent failures and access denials.
+    if entry["outcome"] in {"error", "missed"} or (
+        entry["outcome"] == "unsupported" and entry.get("reason") != EMPTY_CIRCUIT_REASON
+    ):
+        return
+    entry.update(
+        outcome="ok",
+        reason=f"已按同场批量结束方式 {status} 标记原单项数据",
+        unit=dict(entry["unit"], period_recheck=True),
+    )
+
+
+def _mark_standalone(rows, status, changes):
+    fields = period_for_status(status)
+    target = tuple(fields[key] for key in _PERIOD)
+    if target == _UNKNOWN:
+        return False
+    for row in rows:
+        changes[tuple(row[key] for key in _ORIGIN)] = target
+    return True
+
+
+def apply_fresh_periods(database, pending, receipts, previous):
+    """Apply verified answers before the same checkpoint publishes its technical rows."""
+    audits, changes = {}, {}
+    counts = defaultdict(set)
+    for pair, (status, entry) in receipts.items():
+        rows = pending[pair]
+        if _mark_standalone(rows, status, changes):
+            _finish(entry, entry, status)
+            counts[status].add(pair[0])
+        else:
+            entry.update(
+                outcome="empty",
+                batch_empty=True,
+                reason=f"结束方式 {status} 未识别，保留原时段",
+            )
+            _audit(audits, rows[0], "unrecognized_status", status, outcome="unchanged")
+    with closing(sqlite3.connect(database)) as db, db:
+        updated = _update_rows(db, changes, LEGACY_ROW_TABLES)
+    return PeriodRelabel(
+        changes={**(previous.changes if previous else {}), **changes},
+        summary=dict(
+            updated_rows=updated,
+            updated_by_status={key: len(fixtures) for key, fixtures in counts.items()},
+            unchanged=len(audits),
+        ),
+        audit=tuple(audits.values()),
+    )
+
+
+def relabel_periods(database, *, raw_archives, release, cursor=None, pending=None):
     """Transactionally update period flags on proven rows and return archive authorization.
 
     `raw_archives` are the existing technical manifest's ZIP descriptors. The
@@ -315,13 +426,18 @@ def relabel_periods(database, *, raw_archives, release):
     archives = {(item["tag"], item["name"]): item for item in raw_archives}
     audits, candidates = {}, {}
     statuses = defaultdict(dict)
+    pairs = standalone_period_fixtures(database)
+    entries = history_entries(cursor) if cursor is not None else {}
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         present = {
             name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
         tables = tuple(table for table in LEGACY_ROW_TABLES if table in present)
-        fixtures = _batch_rows(db, tables)
+        targets = _standalone_rows(db, tables, pairs, audits)
+        matches = {rows[0]["match_id"] for rows in targets.values()}
+        fixtures = _batch_rows(db, tables, matches)
+        _cursor_sources(fixtures, targets, entries)
         if fixtures:
             jobs = _raw_jobs(db, fixtures, audits)
             for package, members in sorted(jobs.items()):
@@ -345,6 +461,20 @@ def relabel_periods(database, *, raw_archives, release):
         changes = {
             origin: target for origin, target in candidates.items() if origin[0] not in rejected
         }
+        for pair, rows in targets.items():
+            match = rows[0]["match_id"]
+            if match in rejected:
+                continue
+            entry = entries.get(pair)
+            if match not in statuses:
+                if pending is not None:
+                    pending[pair] = rows
+                if entry and entry.get("outcome") == "unsupported":
+                    _audit(audits, rows[0], "no_batch_receipt", pair[1], outcome="unchanged")
+                continue
+            ((status, source),) = statuses[match].items()
+            if _mark_standalone(rows, status, changes):
+                _finish(entry, source, status)
         changed_matches = {key[0] for key in changes}
         updated = _update_rows(db, changes, tables)
     counts = Counter(next(iter(statuses[match])) for match in changed_matches)
@@ -356,6 +486,7 @@ def relabel_periods(database, *, raw_archives, release):
             updated_by_status={status: counts[status] for status in ("FT", "AET", "PEN")},
             unknown_by_status=dict(sorted(unknown_statuses.items())),
             audited_matches=len(rejected),
+            missing_batch_matches=len({key[0] for key in audits if key[1] == "no_batch_receipt"}),
             audit_reasons=dict(sorted(Counter(row["reason"] for row in audits.values()).items())),
         ),
         audit=tuple(audits[key] for key in sorted(audits)),

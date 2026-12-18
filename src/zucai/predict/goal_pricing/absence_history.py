@@ -10,7 +10,7 @@ from pathlib import Path
 import pandas as pd
 from sqlalchemy import inspect, select
 
-from zucai.features.injuries import InjuryPages
+from zucai.features.injuries import InjuryLookup, InjuryPages
 from zucai.injuries_identity import INDEX_FIELDS, compatible_injury_bindings, direct_injury_bindings
 from zucai.models import ApifFixtureIndex, Match, MatchInjury
 from zucai.predict.base import utc
@@ -76,7 +76,7 @@ class _Capture:
 def _rows(session, model, fields):
     if not inspect(session.connection()).has_table(model.__tablename__):
         return ()
-    return session.execute(select(*(getattr(model, name) for name in fields))).mappings()
+    return session.execute(select(*(model.__table__.c[name] for name in fields))).mappings()
 
 
 def _scope(index):
@@ -163,8 +163,8 @@ class _ReadTimePages(InjuryPages):
         for snapshot in (page.fixtures or {}).values():
             for entry in snapshot["entries"]:
                 key = entry.get("row_id") if isinstance(entry, dict) else None
-                if type(key) is int and key in injuries:
-                    self.injuries[key] = injuries[key]
+                if (row := injuries.get(key)) is not None:
+                    self.injuries[key] = row
 
     def truncated(self, cutoff):
         cropped = _ReadTimePages(
@@ -297,7 +297,7 @@ class AbsenceHistory:
         }
         # Direct fixture bindings must never teach the read-time team mapping.
         read_time = _ReadTimePages(tuple(indices.values()), with_players=with_players)
-        injuries = {row["id"]: row for row in _rows(session, MatchInjury, _ROW_FIELDS)}
+        injuries = InjuryLookup(session, _ROW_FIELDS)
         if injuries:
             indexed = {row["provider_fixture_id"]: row for row in indices.values()}
             for match_id, row in direct_injury_bindings(session).items():
@@ -310,7 +310,9 @@ class AbsenceHistory:
         if not indices:
             return cls()
         leagues = {row["league"] for row in indices.values()}
-        pages = read_pages(root, leagues | {row["league"] for row in injuries.values()})
+        if injuries.present:
+            leagues.update(session.scalars(select(MatchInjury.league).distinct()))
+        pages = read_pages(root, leagues)
         by_scope = defaultdict(dict)
         for row in indices.values():
             by_scope[_scope(row)][row["provider_fixture_id"]] = row

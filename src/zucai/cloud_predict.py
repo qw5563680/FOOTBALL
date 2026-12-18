@@ -17,6 +17,7 @@ from time import perf_counter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from zucai import job_technical, run_resources
 from zucai.archive_originals import scan as scan_originals
 from zucai.archive_originals import write_summary as write_originals_summary
 from zucai.cloud_feeds import archive_info, digest, restore_feeds
@@ -63,15 +64,17 @@ LOG = logging.getLogger(__name__)
 DISCLAIMER = "非购买建议 · BET 禁用 · P2 标签含义见 README"
 EXPERIMENT_UNAVAILABLE_REASONS = (
     "experiment_timeout",
+    "experiment_memory",
     "experiment_cancelled",
     "experiment_failed",
     "experiment_publication_failed",
 )
-GOAL_PRICING_UNAVAILABLE_REASONS = ("timeout", "failed", "publication_failed")
-# The workflow gives the formal stage 90 minutes in total. Leave time for the
-# full Dixon-Coles fallback before the external timer can terminate the job.
-FORMAL_TIMEOUT_SECONDS = 90 * 60
+GOAL_PRICING_UNAVAILABLE_REASONS = ("timeout", "memory", "failed", "publication_failed")
+# The 130-minute job reserves 2 minutes for setup and at least 10 for publication.
+FORMAL_TIMEOUT_SECONDS = 110 * 60
 DIXON_FALLBACK_RESERVE_SECONDS = 30 * 60
+MODEL_SECONDS = 45 * 60
+PREVIOUS_SECONDS = 10 * 60
 
 
 class _FormalGoalFailed(RuntimeError):
@@ -107,8 +110,8 @@ def _summary(archive, run):
     lines += formal_fallback_lines(run)
     if (attempt := run.get("formal_primary_attempt_seconds")) is not None:
         lines += [
-            f"新模型尝试 {attempt:.3f} 秒；"
-            f"回退后旧模型训练加出预测 {run['formal_train_predict_seconds']:.3f} 秒。",
+            f"接班前累计 {attempt:.3f} 秒，"
+            f"接班模型训练加出预测 {run['formal_train_predict_seconds']:.3f} 秒。",
             "",
         ]
     if error := run.get("formal_configuration_error"):
@@ -116,7 +119,7 @@ def _summary(archive, run):
     lines += prediction_source_lines(run)
     if run.get("formal_model") == GOAL_PRICING:
         lines += [
-            f"进球定价正式版：{run['formal_model_version']}，包含技术行取回共 "
+            f"进球定价正式版：{run['formal_model_version']}，计算用时（还原单列）"
             f"{run['formal_train_predict_seconds']:.3f} 秒。",
             "",
         ]
@@ -361,6 +364,7 @@ class _KickoffAtCommit(Exception):
     """publish_forecasts restores the previous archive before this reaches the caller."""
 
 
+@run_resources.measure("写入预测批次", limit=run_resources.PARENT_LIMIT)
 def _publish_daily(
     archive, stage, result, batches, *, clock, outcome_keys, check_snapshot, coverage
 ):
@@ -424,7 +428,7 @@ def _publish_daily(
 def _goal_worker(directory, request, timeout):
     request_path, output_path = directory / "request.json", directory / "result.json"
     _json(request_path, request)
-    subprocess.run(
+    run_resources.supervise(
         [
             sys.executable,
             "-m",
@@ -434,7 +438,8 @@ def _goal_worker(directory, request, timeout):
             "--out",
             str(output_path),
         ],
-        check=True,
+        request["stage"],
+        limit=request["memory_limit"],
         timeout=timeout,
         env={
             **os.environ,
@@ -448,15 +453,15 @@ def _goal_worker(directory, request, timeout):
 
 def _stage_formal_goal_pricing(
     session,
-    archive,
     stage,
     database,
     batches,
     result,
     version,
     *,
-    deadline,
-    cache,
+    budget,
+    memory_limit,
+    job_root,
     clock=None,
     version_parameters=None,
 ):
@@ -468,9 +473,7 @@ def _stage_formal_goal_pricing(
     directory.mkdir()
     database_sha, feed_sha = result["database_sha256"], result["feed_manifest_sha256"]
     try:
-        manifest, manifest_hash = _goal_pricing_technical_source(
-            archive, result, directory, restore=True
-        )
+        job_technical.require_ready(job_root, result)
         code_sha = os.environ.get("GITHUB_SHA")
         if not code_sha:
             code_sha = (
@@ -478,10 +481,13 @@ def _stage_formal_goal_pricing(
             )
         request = {
             "database": str(database),
-            "technical_manifest": str(manifest),
-            "restored_database": str(directory / "restored.db"),
+            "job_root": str(job_root),
+            "feed_manifest_sha256": feed_sha,
+            "stage": ("上一任接班" if result.get("formal_requested_version") else "正式计算")
+            + " "
+            + version,
+            "memory_limit": memory_limit,
             "database_sha256": result["database_sha256"],
-            "technical_manifest_sha256": manifest_hash,
             "batches": batches,
             "run_id": result["run_id"],
             "code_sha": code_sha,
@@ -489,14 +495,9 @@ def _stage_formal_goal_pricing(
         }
         if clock is not None:
             request["generated_utc"] = clock.write.isoformat()
-        if cache is not None:
-            request["shard_cache"] = str(cache)
         if version_parameters is not None:
             request["version_parameters"] = version_parameters
-        remaining = deadline - perf_counter()
-        if remaining <= 0:
-            raise _FormalGoalFailed("goal_pricing_timeout")
-        computed = _goal_worker(directory, request, remaining)
+        computed = _goal_worker(directory, request, budget)
         if reason := computed.get("reason_code"):
             from zucai.predict.goal_pricing.technical import TECHNICAL_RESTORE_REASONS
 
@@ -529,6 +530,10 @@ def _stage_formal_goal_pricing(
         raise _FormalGoalFailed(
             exc.reason_code, database_sha=database_sha, feed_sha=feed_sha
         ) from exc
+    except run_resources.MemoryExceeded as exc:
+        raise _FormalGoalFailed(
+            "goal_pricing_memory", database_sha=database_sha, feed_sha=feed_sha
+        ) from exc
     except subprocess.TimeoutExpired as exc:
         raise _FormalGoalFailed(
             "goal_pricing_timeout", database_sha=database_sha, feed_sha=feed_sha
@@ -542,49 +547,94 @@ def _stage_formal_goal_pricing(
         ) from exc
 
 
-def run(
+def run(archive, params, run_id, *, formal_model=None, **options):
+    """Read the pointer once and freeze only the effective formal stream."""
+    selected = load_formal_model(override=formal_model)
+    return _run_selected(archive, params, run_id, selected, **options)
+
+
+def _run_selected(archive, params, run_id, selected, *, production_state=None, **options):
+    with (
+        TemporaryDirectory(prefix="zucai-job-") as tmp,
+        run_resources.local_summary(tmp, production_state),
+        run_resources.measure("正式阶段父进程", limit=run_resources.PARENT_LIMIT),
+    ):
+        return _attempts(
+            archive,
+            params,
+            run_id,
+            selected,
+            production_state=production_state,
+            job_root=Path(production_state or tmp).resolve() / "technical",
+            **options,
+        )
+
+
+def _attempts(
     archive,
     params,
     run_id,
+    selected,
     *,
+    job_root,
+    production_state,
     sporttery_status="unknown",
     sporttery_publish_status=None,
     feed_commit=None,
-    production_state=None,
-    formal_model=None,
     technical_cache=None,
     formal_timeout=None,
     offline_clock=None,
+    restore_timeout=None,
+    memory_limit_mb=None,
+    previous_memory_limit_mb=None,
 ):
-    """Read the pointer once and freeze only the effective formal stream."""
     from zucai.publication_history import PublicationHistoryError, git_read
 
-    selected = load_formal_model(override=formal_model)
-    if os.environ.get("GITHUB_ACTIONS") == "true" and (
-        technical_cache is not None or formal_timeout is not None or offline_clock is not None
-    ):
-        raise ValueError("技术缓存、正式计算超时覆盖和拨钟仅用于离线演练")
+    overrides = (
+        technical_cache,
+        formal_timeout,
+        offline_clock,
+        restore_timeout,
+        memory_limit_mb,
+        previous_memory_limit_mb,
+    )
+    if os.environ.get("GITHUB_ACTIONS") == "true" and any(v is not None for v in overrides):
+        raise ValueError("技术缓存、时限、内存上限覆盖和拨钟仅用于离线演练")
+    if restore_timeout is None:
+        restore_timeout = run_resources.RESTORE_SECONDS
+    if not 0 < restore_timeout <= run_resources.RESTORE_SECONDS:
+        raise ValueError("技术统计还原时限无效")
+    for mb in (memory_limit_mb, previous_memory_limit_mb):
+        if mb is not None and not 0 < mb * 10**6 <= run_resources.CHILD_LIMIT:
+            raise ValueError("内存上限无效")
     clock = OfflineClock.parse(offline_clock) if offline_clock is not None else None
     cutoff = clock.training if clock else _now()
-    if formal_timeout is None:
-        formal_timeout = FORMAL_TIMEOUT_SECONDS - DIXON_FALLBACK_RESERVE_SECONDS
-    if not 0 < formal_timeout <= FORMAL_TIMEOUT_SECONDS - DIXON_FALLBACK_RESERVE_SECONDS:
+    if formal_timeout is not None and not 0 < formal_timeout <= 60 * 60:
         raise ValueError("新模型正式计算超时须在允许的范围内")
     archive = Path(archive).resolve()
-    if selected.name == GOAL_PRICING and feed_commit is None:
+    if feed_commit is None and (
+        selected.name == GOAL_PRICING or technical_cache is not None or job_technical.daily_job()
+    ):
         try:
             feed_commit = git_read(archive, "rev-parse", "HEAD").decode().strip()
         except PublicationHistoryError:
             LOG.warning("缺少可核实的采集提交，仍可尝试旧模型")
     started = perf_counter()
+    has_previous = selected.previous_version is not None
+    primary = MODEL_SECONDS - PREVIOUS_SECONDS if has_previous else MODEL_SECONDS
+    if formal_timeout is not None:
+        primary = formal_timeout / 2 if has_previous else formal_timeout
     arguments = {
+        "job_root": job_root,
+        "restore_timeout": restore_timeout,
+        "memory_limit": memory_limit_mb * 10**6 if memory_limit_mb else run_resources.CHILD_LIMIT,
+        "budget_start": started,
         "sporttery_status": sporttery_status,
         "sporttery_publish_status": sporttery_publish_status,
         "feed_commit": feed_commit,
         "production_state": production_state,
         "technical_cache": Path(technical_cache).resolve() if technical_cache is not None else None,
-        "formal_deadline": started
-        + (formal_timeout / 2 if selected.previous_version is not None else formal_timeout),
+        "formal_deadline": started + primary,
         "cutoff": cutoff,
         "clock": clock,
     }
@@ -597,8 +647,14 @@ def run(
             raise
         LOG.warning("新模型本班未生成（%s），尝试配置的顶班模型", exc.reason_code, exc_info=True)
         failure = exc
-        if selected.previous_version is not None:
-            arguments["formal_deadline"] = started + formal_timeout
+        from zucai.predict.goal_pricing.technical import TECHNICAL_RESTORE_REASONS
+
+        restore_failed = exc.reason_code in TECHNICAL_RESTORE_REASONS - {"technical_training_empty"}
+        if has_previous and not restore_failed:
+            arguments["formal_deadline"] = started + (formal_timeout or MODEL_SECONDS)
+            arguments["budget_start"] = started + primary
+            if previous_memory_limit_mb is not None:
+                arguments["memory_limit"] = previous_memory_limit_mb * 10**6
             arguments["requested_version"] = selected.version
             previous = FormalModel(
                 GOAL_PRICING,
@@ -647,6 +703,10 @@ def _run_formal(
     fallback_reason=None,
     technical_cache=None,
     formal_deadline,
+    budget_start,
+    job_root,
+    restore_timeout,
+    memory_limit,
     cutoff,
     clock=None,
     expected_feed_sha=None,
@@ -696,11 +756,12 @@ def _run_formal(
     with TemporaryDirectory(prefix="zucai-forecast-") as temporary:
         stage = Path(temporary)
         database = (production_state or stage / "work/data") / "zucai.db"
-        feed = (
-            archive_info(archive)
-            if production_state is not None and frozen_database_sha is not None
-            else restore_feeds(archive, database)
-        )
+        with run_resources.measure("读取冻结数据", limit=run_resources.PARENT_LIMIT):
+            feed = (
+                archive_info(archive)
+                if production_state is not None and frozen_database_sha is not None
+                else restore_feeds(archive, database)
+            )
         write_originals_summary(scan_originals(archive), os.environ.get("GITHUB_STEP_SUMMARY"))
         backup_state = read_backup_state(database.parent)
         jc_backup = backup_state["active"]
@@ -710,9 +771,10 @@ def _run_formal(
         if formal.name == "goal-pricing":
             outcomes, fitted, own_shares, reference_shares, formal_seconds = {}, {}, {}, {}, 0.0
         else:
-            outcomes, fitted, own_shares, reference_shares, formal_seconds = _train_dixon_coles(
-                database, stage, run_id, config, params, cutoff
-            )
+            with run_resources.measure("Dixon–Coles 训练", limit=run_resources.PARENT_LIMIT):
+                outcomes, fitted, own_shares, reference_shares, formal_seconds = _train_dixon_coles(
+                    database, stage, run_id, config, params, cutoff
+                )
         prediction_time = clock.prediction if clock else _now()
         active_backup = {
             key: evidence
@@ -869,18 +931,33 @@ def _run_formal(
                             _write_formal_batch(
                                 batch, stage, result, clock.write if clock else _now()
                             )
+                    # Native legacy runs still need the same database for the optional stages.
+                    if formal.name == GOAL_PRICING or (
+                        production_state is not None
+                        and (technical_cache is not None or job_technical.daily_job())
+                        and feed.get("technical_data", {}).get("version") in (2, 3)
+                    ):
+                        job_technical.prepare(
+                            job_root,
+                            archive,
+                            database,
+                            result,
+                            cache=technical_cache,
+                            timeout=restore_timeout,
+                            limit=run_resources.CHILD_LIMIT,
+                        )
                     if formal.name == "goal-pricing":
                         started = perf_counter()
                         batches = _stage_formal_goal_pricing(
                             session,
-                            archive,
                             stage,
                             database,
                             batches,
                             result,
                             formal.version,
-                            deadline=formal_deadline,
-                            cache=technical_cache,
+                            budget=formal_deadline - budget_start,
+                            memory_limit=memory_limit,
+                            job_root=job_root,
                             clock=clock,
                             **(
                                 {"version_parameters": formal.parameter_documents[formal.version]}
@@ -977,6 +1054,7 @@ def _freeze_additions(
     *,
     state=None,
     old_batches=None,
+    offline_experiments=False,
     unavailable_batches=(),
     clock=None,
 ):
@@ -1035,7 +1113,7 @@ def _freeze_additions(
         except Exception:
             LOG.exception("新来源候选失败状态写入失败；已冻结主运行保持原样")
 
-    from zucai.experimental_archive import freeze_parallel
+    from zucai.experimental_archive import OfflineExperimentRelease, freeze_parallel
     from zucai.parlay.archive import capture_injury_views
     from zucai.predict.experiments.parallel import raw_json, sha
 
@@ -1062,6 +1140,11 @@ def _freeze_additions(
                 state / "parlay-injuries.json", raw_json(dict(payload=staged, sha256=sha(staged)))
             )
 
+    options = {}
+    if unavailable_batches:
+        options["unavailable_batches"] = unavailable_batches
+    if offline_experiments:
+        options["release_factory"] = lambda: OfflineExperimentRelease(state)
     try:
         result = freeze_parallel(
             archive,
@@ -1071,7 +1154,7 @@ def _freeze_additions(
             result,
             clock=clock,
             on_restored=on_restored,
-            **({"unavailable_batches": unavailable_batches} if unavailable_batches else {}),
+            **options,
         )
     except Exception:
         if state is not None:
@@ -1362,9 +1445,14 @@ def run_dixon_coles(archive, run_id, production_state, *, params=None, reason=No
     return run
 
 
-def run_experiments(archive, params, run_id, production_state):
+def run_experiments(archive, params, run_id, production_state, *, offline_experiments=False):
     """Continue the same frozen run in the separately publishable experiment worktree."""
     archive, state = Path(archive).resolve(), Path(production_state).resolve()
+    if offline_experiments:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            raise ValueError("本地保存实验附件仅用于离线演练")
+        if not (state / "technical" / "receipt.json").is_file():
+            raise ValueError("离线实验需要本班的技术统计还原记录")
     run, database, batches = _resume_run(archive, run_id, state)
     config, params_sha = read_parameters(parameters_path(params))
     if params_sha != run["params_sha256"]:
@@ -1382,6 +1470,7 @@ def run_experiments(archive, params, run_id, production_state):
             config,
             state=state,
             old_batches=old_batches,
+            offline_experiments=offline_experiments,
             unavailable_batches=unavailable,
         )
 
@@ -1468,7 +1557,6 @@ def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None
     )
     from zucai.predict.goal_pricing.technical import (
         TechnicalRestoreError,
-        restore_technical_database,
     )
 
     archive = Path(archive).resolve()
@@ -1488,20 +1576,10 @@ def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None
         started = perf_counter()
         try:
             directory = Path(temporary)
-            technical_manifest, manifest_sha = _goal_pricing_technical_source(
-                archive, run, directory, restore=reason is None
+            database, technical, technical_restore_seconds, manifest_sha = job_technical.background(
+                archive, run, production_state, directory, reason=reason, release=release
             )
             if reason is None:
-                database = directory / "restored.db"
-                technical = restore_technical_database(
-                    Path(production_state).resolve() / "zucai.db",
-                    database,
-                    technical_manifest,
-                    expected_database_sha256=run["database_sha256"],
-                    expected_manifest_sha256=manifest_sha,
-                    release=release,
-                )
-                technical_restore_seconds = perf_counter() - started
                 technical_rows = technical.rows
                 documents = build_attachments(
                     database,
@@ -1557,8 +1635,8 @@ def run_goal_pricing(archive, run_id, production_state, *, code_sha, reason=None
             fit = sum(fit_by_cutoff.values())
             predict = sum(batch["predict"] for batch in timings)
             duration = (
-                f"{restore + read + fit + predict:.3f} 秒"
-                f"（取回技术行 {restore:.3f}、读数 {read:.3f}、"
+                f"{read + fit + predict:.3f} 秒"
+                f"（本班取回技术行 {restore:.3f} 秒另计，读数 {read:.3f}、"
                 f"拟合 {fit:.3f}、出预测 {predict:.3f} 秒）"
             )
         else:
@@ -1601,7 +1679,13 @@ def main():
     parser.add_argument("--code-sha")
     parser.add_argument("--formal-model", help="仅离线：dixon-coles 或 goal-pricing:<版本>")
     parser.add_argument("--technical-cache", type=Path, help="离线演练使用的技术统计附件目录")
-    parser.add_argument("--formal-timeout", type=float, help="仅离线：新模型尝试的秒数")
+    parser.add_argument(
+        "--offline-experiments", action="store_true", help="仅离线：实验附件存入本班临时目录"
+    )
+    parser.add_argument("--formal-timeout", type=float, help="仅离线：进球定价尝试的总秒数")
+    parser.add_argument("--restore-timeout", type=float, help="仅离线：技术统计还原秒数")
+    parser.add_argument("--memory-limit-mb", type=int, help="仅离线：正式计算进程树内存上限")
+    parser.add_argument("--previous-memory-limit-mb", type=int, help="仅离线：上一任接班内存上限")
     parser.add_argument(
         "--offline-clock",
         nargs=5,
@@ -1609,13 +1693,32 @@ def main():
         help="仅离线演练：训练、预测、写批、发布前、发布时五个带时区时间",
     )
     args = parser.parse_args()
-    if args.offline_clock is not None and args.command != "run":
-        parser.error("--offline-clock 仅支持 run")
-    logging.basicConfig(level=logging.INFO)
+    if args.offline_experiments and args.command != "experiments":
+        parser.error("--offline-experiments 仅支持 experiments")
+    if args.command != "run" and any(
+        value is not None
+        for value in (
+            args.offline_clock,
+            args.restore_timeout,
+            args.formal_timeout,
+            args.technical_cache,
+            args.memory_limit_mb,
+            args.previous_memory_limit_mb,
+            args.formal_model,
+        )
+    ):
+        parser.error("--offline-clock 等离线覆盖仅支持 run")
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     if args.command != "run" and args.production_state is None:
         parser.error("独立实验阶段需要 --production-state")
     if args.command == "experiments":
-        result = run_experiments(args.archive, args.params, args.run_id, args.production_state)
+        result = run_experiments(
+            args.archive,
+            args.params,
+            args.run_id,
+            args.production_state,
+            offline_experiments=args.offline_experiments,
+        )
         if "experimental_release" not in result and (
             summary := os.environ.get("GITHUB_STEP_SUMMARY")
         ):
@@ -1670,6 +1773,9 @@ def main():
         formal_model=args.formal_model,
         technical_cache=args.technical_cache,
         formal_timeout=args.formal_timeout,
+        restore_timeout=args.restore_timeout,
+        memory_limit_mb=args.memory_limit_mb,
+        previous_memory_limit_mb=args.previous_memory_limit_mb,
         offline_clock=args.offline_clock,
     )
 

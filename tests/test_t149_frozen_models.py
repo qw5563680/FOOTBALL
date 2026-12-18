@@ -86,7 +86,9 @@ def test_switched_route_projects_validated_old_rows_and_training_provenance(scor
     )
 
 
-@pytest.mark.parametrize("reason", [None, "dixon_coles_failed", "dixon_coles_timeout"])
+@pytest.mark.parametrize(
+    "reason", [None, "dixon_coles_failed", "dixon_coles_timeout", "dixon_coles_memory"]
+)
 def test_missing_old_artifact_never_uses_new_probabilities(scoreboard_archive, reason):
     from zucai.frozen_models import load_old_batch
 

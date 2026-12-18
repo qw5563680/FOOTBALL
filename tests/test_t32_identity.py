@@ -19,6 +19,7 @@ from zucai.stats_storage import link_archive, read_audit
 ROOT = Path(__file__).parents[1]
 FIX = ROOT / "data/fixtures/t32"
 ALIASES_PATH = ROOT / "data/team_aliases/api_football.json"
+SAMPLE_ALIASES = ROOT / "data/fixtures/t208/api_football.json"
 APPROVAL = "https://github.com/qw5563680/FOOTBALL/pull/49#issuecomment-6627072639"
 
 
@@ -40,7 +41,7 @@ def link(session, raw):
         raw,
         league_id=int(raw["parameters"]["league"]),
         season=int(raw["parameters"]["season"]),
-        aliases=read(ALIASES_PATH),
+        aliases=read(SAMPLE_ALIASES),
         metadata=metadata(raw),
     )
 
@@ -54,7 +55,7 @@ def single_page():
 
 
 def seed(session, pages):
-    aliases = read(ALIASES_PATH)
+    aliases = read(SAMPLE_ALIASES)
     teams = {}
     for page in pages:
         for row in page["response"]:
@@ -101,6 +102,7 @@ def database(tmp_path):
     return database
 
 
+@pytest.mark.committed_team_aliases
 def test_exact_45_owner_approved_aliases_and_narrow_fd_alias():
     expected = read(FIX / "identity_approved.json")
     followup = read(FIX / "followup_approvals.json")
@@ -151,6 +153,7 @@ def test_exact_45_owner_approved_aliases_and_narrow_fd_alias():
     validate_approvals(aliases, require_metadata=True)
 
 
+@pytest.mark.committed_team_aliases
 def test_fourth_batch_formal_aliases_match_only_the_owner_approved_table():
     expected = read(FIX / "followup_approvals.json")
     fd = read(ROOT / "data/team_aliases/football_data_co_uk.json")
@@ -216,7 +219,7 @@ def test_fd_preference_retains_fixture_context_and_audit_is_idempotent(database,
         url="https://v3.football.api-sports.io/fixtures?league=39&season=2024",
         status_code=200,
     )
-    kwargs = dict(league_id=39, season=2024, aliases_path=ALIASES_PATH)
+    kwargs = dict(league_id=39, season=2024, aliases_path=SAMPLE_ALIASES)
     assert link_archive(database, path, **kwargs) == dict(linked=1, unchanged=0, rejected=0)
     audit = database.parent / "state/audit/stats_link_audit.csv"
     before = audit.read_bytes()
@@ -333,7 +336,7 @@ def test_malformed_first_sibling_does_not_block_valid_fixture_context(database, 
     ],
 )
 def test_approval_comment_validation_rejects_malformed_urls(url):
-    alias = copy.deepcopy(read(ALIASES_PATH)["英超"]["51"])
+    alias = copy.deepcopy(read(SAMPLE_ALIASES)["英超"]["51"])
     alias["approval_pr"] = url
     with pytest.raises(ValueError, match="approval_pr"):
         validate_approvals({"英超": {"51": alias}}, require_metadata=True)

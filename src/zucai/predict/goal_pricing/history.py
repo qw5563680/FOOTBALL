@@ -283,7 +283,7 @@ def _read_observations(
     ).where(*conditions)
     if require_regular_time:
         query = query.where(model.eligible_90.is_(True), model.extra_time_included.is_(False))
-    for row in session.execute(query):
+    for row in session.execute(query.execution_options(yield_per=4096)):
         match = fixtures[row.match_id]
         if row.team_id != match[f"{row.side}_id"]:
             continue

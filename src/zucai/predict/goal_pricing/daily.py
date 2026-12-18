@@ -51,7 +51,7 @@ _ROW_REASONS = {
     "competition_not_in_training",
     *_FORMAL_EXCLUSION_REASONS,
 }
-_STAGE_REASONS = {"timeout", "failed", "publication_failed"}
+_STAGE_REASONS = {"timeout", "memory", "failed", "publication_failed"}
 _LEGACY_TIMING_FIELDS = {"read", "fit", "predict", "formal_train_predict"}
 _TECHNICAL_FIELDS = {"technical_manifest_sha256", "technical_rows", "technical_training_matches"}
 _PARAMETER_FIELDS = {"half_life_days", "mix", "shrink", "season_discount", "coach_discount"}

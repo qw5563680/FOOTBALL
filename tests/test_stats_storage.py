@@ -206,17 +206,16 @@ def test_fd_existing_matches_only(database, tmp_path):
         url="https://www.football-data.co.uk/mmz4281/2425/E0.csv",
         status_code=200,
     )
-    result = ingest_fd(
-        database, raw, div="E0", season="2425", leagues_path=FIX / "t31/fd_leagues.json"
+    options = dict(
+        div="E0",
+        season="2425",
+        leagues_path=FIX / "t31/fd_leagues.json",
+        aliases_path=FIX / "t208/football_data_co_uk.json",
     )
+    result = ingest_fd(database, raw, **options)
     assert result["inserted"] == 16
     assert all(r[4] is None for r in stats(database))
-    assert (
-        ingest_fd(database, raw, div="E0", season="2425", leagues_path=FIX / "t31/fd_leagues.json")[
-            "inserted"
-        ]
-        == 0
-    )
+    assert ingest_fd(database, raw, **options)["inserted"] == 0
     engine = get_engine(database)
     with session_scope(engine) as session:
         assert len(list(session.scalars(select(Match)))) == 2

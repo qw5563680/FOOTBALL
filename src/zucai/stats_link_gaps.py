@@ -3,6 +3,7 @@
 import sqlite3
 from collections import Counter
 from contextlib import closing
+from itertools import islice
 from pathlib import Path
 
 from zucai.sources.apif_stats import instant
@@ -57,12 +58,29 @@ def injury_index_units(database, selection, now):
         )
 
 
+def registered_fixtures(db, candidates):
+    """Resolve only the fixture keys being rechecked, within SQLite's parameter limit."""
+    keys = iter(candidates)
+    found = set()
+    while batch := tuple(islice(keys, 500)):
+        markers = ",".join("?" for _ in batch)
+        found.update(
+            key
+            for (key,) in db.execute(
+                "SELECT provider_fixture_id FROM apif_fixture_index "
+                f"WHERE provider_fixture_id IN ({markers})",
+                batch,
+            )
+        )
+    return found
+
+
 def link_gaps(database, now):
     latest = latest_fixture_audit(database, now)
     with closing(sqlite3.connect(database)) as db:
-        linked = {
-            key for (key,) in db.execute("SELECT provider_fixture_id FROM apif_fixture_index")
-        }
+        linked = registered_fixtures(
+            db, (key for key, row in latest.items() if row["outcome"] == "rejected")
+        )
         (injuries,) = db.execute(
             "SELECT count(DISTINCT provider_fixture_id) FROM match_injuries "
             "WHERE provider='apif' AND match_id IS NULL AND julianday(captured_utc)<=julianday(?)",
