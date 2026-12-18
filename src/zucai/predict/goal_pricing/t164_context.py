@@ -1,6 +1,6 @@
 """One cutoff preparation shared by frozen daily inference and T164 replay."""
 
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import partial
@@ -264,6 +264,13 @@ class PersonnelAdapter:
             if key not in self._lineups:
                 cache = self.cache.setdefault(key, {})
                 positions = self.cache.setdefault(("positions", half_life_days), {})
+                # Player skills depend on the month-start fit, not on the
+                # match's roster. Share a bounded set across expected trials.
+                squads_cache = self.cache.setdefault(("expected", "squads"), OrderedDict())
+                clock = ("expected", "cutoff")
+                if expected_cutoff < self.cache.get(clock, expected_cutoff):
+                    squads_cache.clear()
+                self.cache[clock] = expected_cutoff
 
                 # The predictor lives on this adapter. Don't retain the whole fold
                 # through a callback or through the first caller's roster kwargs.
@@ -279,6 +286,7 @@ class PersonnelAdapter:
                             half_life_days,
                             shrinkage,
                             10,
+                            lineup_cache=squads_cache,
                         )
                         positions[month] = squads.player_positions
                     return positions[month]
@@ -294,6 +302,7 @@ class PersonnelAdapter:
                 )
             self.expected = self._lineups[key]
             kwargs["expected"] = self.expected
+            kwargs["lineup_cache"] = self.cache["expected", "squads"]
         fitted = self.fitted(cutoff, regularization)
         month = utc(cutoff).normalize().replace(day=1)
         return fitted.features(

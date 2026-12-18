@@ -419,3 +419,85 @@ def test_all_monthly_groups_and_both_prediction_variants_match_original(monkeypa
         patch.setattr(el, "candidates", _old_candidates)
         reference = run(_Original)
     assert run(el.ExpectedLineups) == reference
+
+
+def test_monthly_accumulation_keeps_the_order_of_every_float_and_tie():
+    from functools import partial
+
+    from zucai.predict.goal_pricing.t164_players import (
+        FULL_PLAYER_FEATURES,
+        _add_batch,
+        _add_lineup_totals,
+        _PlayerMatch,
+        _scores,
+        _totals,
+    )
+
+    rng = np.random.default_rng(467)
+    dimensions = len(FULL_PLAYER_FEATURES)
+    games = []
+    for n in range(1047):
+        # Several batches, indicators, missing metrics, position ties and
+        # additions where a different grouping changes the last bit.
+        values = rng.standard_normal((7, dimensions))
+        values[rng.random(values.shape) < 0.2] = np.nan
+        game = _PlayerMatch(
+            None,
+            [],
+            [],
+            (
+                (0, "F" if n % 2 else "M"),
+                (1, None),
+                (2, "D"),
+                (3, "G"),
+                (4, "D"),
+                (5, "F"),
+                (6 + n % 16, "F"),
+            ),
+            np.array([90, 1, 33, 90, 0, 51, 90]),
+            values,
+        )
+        games.append((game, 0.7 ** (n // 2 % 10)))
+    make = partial(_totals, FULL_PLAYER_FEATURES)
+    players, positions = defaultdict(make), defaultdict(make)
+    for i in range(0, len(games), 256):
+        _add_batch(games[i : i + 256], players, positions)
+    observed, groups = defaultdict(make), defaultdict(make)
+    _add_lineup_totals(games, observed, groups)
+    for new, old in ((observed, players), (groups, positions)):
+        assert list(new) == list(old)
+        for key in old:
+            assert new[key].minutes.tobytes() == old[key].minutes.tobytes()
+            assert new[key].weighted.tobytes() == old[key].weighted.tobytes()
+            assert list(new[key].positions.items()) == list(old[key].positions.items())
+    weights = rng.standard_normal((dimensions, 2))
+    assert _scores(observed, groups, weights, 450) == _scores(players, positions, weights, 450)
+
+
+def test_squads_cache_is_bounded_and_never_aliases_another_fit(injury_database):
+    from collections import OrderedDict
+
+    from test_t164_players import _MONTH, _load, _past_players
+
+    _past_players(injury_database)
+    fitted, _, rows = _load(injury_database, full_metrics=True)
+    other, _, _ = _load(injury_database, full_metrics=True)
+    cache = OrderedDict()
+    args = rows, utc(_MONTH), 180, 450, 10
+    original = fitted._squads(*args)
+    current = fitted._squads(*args, lineup_cache=cache)
+    assert current is not original
+    assert current.scores == original.scores and current.scores
+    assert current.player_positions == original.player_positions
+    assert current.rosters == original.rosters
+    fitted.clear_squads()
+    assert fitted._squads(*args, lineup_cache=cache) is current
+    assert other._squads(*args, lineup_cache=cache) is not current
+    for days in (90, 365):
+        for minutes in (270, 900):
+            assert (
+                fitted._squads(rows, utc(_MONTH), days, minutes, 10, lineup_cache=cache)
+                is not current
+            )
+    assert len(cache) == 4
+    assert fitted._squads(*args, lineup_cache=cache) is not current
