@@ -38,6 +38,12 @@ FEATURES = (
 )
 GROUPS = ("league", "uefa", "cup", "national_other")
 WEIGHTS = tuple(0.7**k for k in range(10))
+# Bit k means the game at distance k. Sum in exactly the original (newest
+# first) order, even for a non-contiguous subset, never by subtraction.
+_WEIGHT_SUM = tuple(
+    sum(weight for k, weight in enumerate(WEIGHTS) if mask & (1 << k))
+    for mask in range(1 << len(WEIGHTS))
+)
 
 
 def model_group(league):
@@ -67,36 +73,38 @@ def clear(games):
 def candidates(games, kickoff, league, missing, positions):
     """Newest first. A skip in either denominator does not renumber older games."""
     kind = competition_kind(league)
-    starts = defaultdict(list)
+    starts = {}
     lines = defaultdict(list)
     appeared = set()
-    same = set()
-    unavailable = defaultdict(list)
+    same = 0
+    unavailable = {}
     age = []
     for k, g in enumerate(games):
+        bit = 1 << k
         age.append((kickoff - g.kickoff).total_seconds() / 86400)
         same_kind = g.league == league if kind == "league" else competition_kind(g.league) == kind
         if same_kind:
-            same.add(k)
+            same |= bit
         for p in g.starters:
-            starts[p].append(k)
+            starts[p] = starts.get(p, 0) | bit
             if line := g.lines.get(p):
                 lines[p].append(line)
         appeared.update(p for p, n in g.minutes.items() if n > 0)
         for p in g.missing:
-            unavailable[p].append(k)
-    anchor = min(same) if same and kind == "league" else 0
-    total = sum(WEIGHTS[: len(games)])
-    same_total = sum(WEIGHTS[k] for k in sorted(same))
+            unavailable[p] = unavailable.get(p, 0) | bit
+    anchor = (same & -same) if same and kind == "league" else 1
+    all_games = (1 << len(games)) - 1
+    total = _WEIGHT_SUM[all_games]
+    same_total = _WEIGHT_SUM[same]
     short, medium = age[0] < 4, 4 <= age[0] < 7
     pool = {}
     for p in sorted((appeared | starts.keys()).difference(missing or ())):
-        # Counter preserves first occurrence in ties, hence the most recent line.
         if p in starts:
-            if not lines[p]:
+            votes = lines[p]
+            if not votes:
                 continue
-            votes = Counter(lines[p])
-            line = max(votes, key=votes.get)
+            # At most ten votes. max takes the first (most recent) in a tie.
+            line = max(votes, key=votes.count)
         else:
             line = positions.get(p)
         if line in ("G", "D", "M", "F"):
@@ -104,22 +112,22 @@ def candidates(games, kickoff, league, missing, positions):
     counts = Counter(pool.values())
     result = {}
     for p, line in pool.items():
-        indices = starts.get(p, ())
-        last = 0 in indices
-        absent = unavailable.get(p, ())
-        weight = sum(WEIGHTS[k] for k in indices)
-        avail = sum(WEIGHTS[k] for k in range(len(games)) if k not in absent) if absent else total
-        available_weight = sum(WEIGHTS[k] for k in indices if k not in absent)
+        played = starts.get(p, 0)
+        last = bool(played & 1)
+        absent = unavailable.get(p, 0)
+        available = all_games & ~absent
+        avail = _WEIGHT_SUM[available]
+        latest = (played & -played).bit_length() - 1
         result[p] = (
             line,
             [
-                anchor in indices,
+                bool(played & anchor),
                 last,
-                weight / total,
-                sum(WEIGHTS[k] for k in indices if k in same) / same_total if same else 0,
+                _WEIGHT_SUM[played] / total,
+                _WEIGHT_SUM[played & same] / same_total if same else 0,
                 bool(same),
-                available_weight / avail if avail else 0,
-                0 in absent,
+                _WEIGHT_SUM[played & available] / avail if avail else 0,
+                bool(absent & 1),
                 sum(g.minutes.get(p, 0) for g in games[:3]) / 270,
                 short and games[0].minutes.get(p, 0) >= 60,
                 short,
@@ -127,7 +135,7 @@ def candidates(games, kickoff, league, missing, positions):
                 last and short,
                 last and medium,
                 last and age[0] >= 7,
-                min(1.0, age[indices[0]] / 120) if indices else 1.0,
+                min(1.0, age[latest] / 120) if played else 1.0,
                 line == "D",
                 line == "M",
                 line == "F",
@@ -176,7 +184,9 @@ def formation(lines):
     return "-".join(str(counts[k]) for k in "DMF") if sum(counts.values()) == 11 else None
 
 
-def predict_lineup(games, kickoff, league, missing, positions, beta, *, details=True):
+def predict_lineup(
+    games, kickoff, league, missing, positions, beta, *, details=True, save_design=None
+):
     """Only the first selection goes into strength. The second is for display and scoring."""
     if not clear(games):
         return dict(reason="看得清的场不足")
@@ -188,6 +198,8 @@ def predict_lineup(games, kickoff, league, missing, positions, beta, *, details=
         if not pool:
             return []
         features = np.asarray([values for _, values in pool.values()], dtype=float)
+        if save_design is not None:
+            save_design(tuple(pool), features)
         probabilities = expit(beta[0] + features @ beta[1:])
         return [
             dict(player_id=p, line=line, probability=float(prob))
@@ -255,24 +267,38 @@ class ExpectedLineups:
         self.positions = positions
         self.position_cache = position_cache
         self.captured_only = captured_only
-        self.models = cache.setdefault("models", {})
-        self.samples = cache.setdefault("samples", {group: {} for group in GROUPS})
-        self.cache = cache
+        # A new read of the archive gets a new token, even for the same path.
+        # Only roll forward. Leave old readers their own tables on a reset.
+        scope = players.cache_token, captured_only
+        if cache.get("scope") != scope or cutoff < cache["cutoff"]:
+            cache.update(scope=scope, rolling={})
+        cache["cutoff"] = cutoff
+        self.cache = cache["rolling"]
+        self.models = self.cache.setdefault("models", {})
+        self.samples = self.cache.setdefault("samples", {group: {} for group in GROUPS})
         self.teams = defaultdict(list)
-        self.events = []
+        self._training = []
+        self.events = None
         self.games = {}
+        self._pending = {}
         self.used = set()
         self.learning_seconds = 0.0
         for row in players.snapshot_rows(rows, cutoff):
-            stamps = self._clocks(row)
-            ref = (row["kickoff_utc"], row, stamps)
+            ref = (row["kickoff_utc"], row, [])
             for side in SIDES:
                 self.teams[row[f"{side}_id"]].append((ref, side))
             if ref[0] >= START:
-                self.events.extend((stamp, ref) for stamp in stamps)
+                self._training.append(ref)
         for team in self.teams.values():
             team.sort(key=lambda item: (item[0][0], item[0][1]["match_id"]))
-        self.events.sort(key=itemgetter(0))
+
+    def _versions(self, ref):
+        # On a warm replay week the monthly models may all be known. In that
+        # case resolve only the matches actually read for a team's history.
+        _, row, stamps = ref
+        if not stamps:
+            stamps.extend(self._clocks(row))
+        return stamps
 
     def _clocks(self, row):
         first = row["available_utc"]
@@ -305,8 +331,8 @@ class ExpectedLineups:
         return sorted(t for t in stamps if first <= t < self.cutoff)
 
     def _read(self, ref, at):
-        kickoff, row, stamps = ref
-        key = (row["match_id"], bisect_left(stamps, at))
+        kickoff, row, _ = ref
+        key = (row["match_id"], bisect_left(self._versions(ref), at))
         if key not in self.games:
             members = self.players._members(row, at)
             missing, _ = self.players._absences.training_players(
@@ -339,7 +365,7 @@ class ExpectedLineups:
         i = bisect_left(history, at, key=lambda item: item[0][0])
         for j in range(i - 1, -1, -1):
             ref, side = history[j]
-            if ref[2][0] >= at:
+            if ref[1]["available_utc"] >= at:
                 continue
             game = self._read(ref, at).get(side)
             if game is None:
@@ -356,6 +382,27 @@ class ExpectedLineups:
                 break
         return games
 
+    def _label_design(self, row, side, missing):
+        kickoff = row["kickoff_utc"]
+        team = row[f"{side}_id"]
+        saved = self._pending.pop((row["match_id"], team), None)
+        if saved is not None:
+            when, league, excluded, lines, ids, x = saved
+            if (
+                when == kickoff
+                and league == row["league"]
+                and excluded == missing
+                and lines is self.positions(month_of(kickoff))
+            ):
+                return ids, x
+        games = self.recent(team, kickoff)
+        if not clear(games):
+            return None
+        pool = candidates(games, kickoff, row["league"], missing, self.positions(month_of(kickoff)))
+        if not pool:
+            return None
+        return tuple(pool), np.asarray([values for _, values in pool.values()], dtype=float)
+
     def _update(self, ref, until):
         kickoff, row, _ = ref
         actual = self._read(ref, until)
@@ -365,35 +412,43 @@ class ExpectedLineups:
             samples.pop(key, None)
             if side not in actual:
                 continue
-            games = self.recent(row[f"{side}_id"], kickoff)
-            if not clear(games):
-                continue
             label = actual[side]
-            pool = candidates(
-                games, kickoff, row["league"], label.missing, self.positions(month_of(kickoff))
-            )
-            if pool:
-                x = np.asarray([values for _, values in pool.values()], dtype=float)
-                y = np.asarray([p in label.starters for p in pool], dtype=float)
+            design = self._label_design(row, side, label.missing)
+            if design is not None:
+                ids, x = design
+                y = np.asarray([p in label.starters for p in ids], dtype=float)
                 samples[key] = (kickoff, x, y)
 
     def models_at(self, month):
         until = min(self.cutoff, month)
         if until not in self.models:
+            if self.events is None:
+                self.events = sorted(
+                    ((t, ref) for ref in self._training for t in self._versions(ref)),
+                    key=itemgetter(0),
+                )
             start = perf_counter()
             since = self.cache.get("through", START)
+            previous = self.models.get(since)
             if until < since:
                 for sample in self.samples.values():
                     sample.clear()
                 since = START
+                previous = None
             begin = bisect_left(self.events, since, key=itemgetter(0))
             end = bisect_left(self.events, until, key=itemgetter(0))
             changes = {ref[1]["match_id"]: ref for _, ref in self.events[begin:end]}
+            changed_groups = set()
             for ref in changes.values():
                 self._update(ref, until)
+                changed_groups.add(model_group(ref[1]["league"]))
             self.cache["through"] = until
             self.models[until] = {
-                group: fit_group([data[key] for key in sorted(data)])
+                group: (
+                    previous[group]
+                    if previous is not None and group not in changed_groups
+                    else fit_group([data[key] for key in sorted(data)])
+                )
                 for group, data in self.samples.items()
             }
             self.learning_seconds += perf_counter() - start
@@ -411,15 +466,40 @@ class ExpectedLineups:
         )
 
     def predict(self, target, team, at, missing, positions, *, details=True):
+        games = self.recent(team, min(at, target["kickoff_utc"]), names=details)
+        return self._predict(target, team, at, games, missing, positions, details)
+
+    def _predict(self, target, team, at, games, missing, positions, details):
         kickoff = target["kickoff_utc"]
         month = month_of(kickoff)
         if details:
             self.used.add(month)
         group = model_group(target["league"])
-        games = self.recent(team, min(at, kickoff), names=details)
         beta = self.models_at(month)[group]["coefficients"]
+
+        def save_design(ids, x):
+            # Only pre-kickoff X flows forward to the later label join. Never
+            # borrow a label, a probability, or a design from another fold.
+            if len(self._pending) >= 4096:
+                self._pending.clear()
+            self._pending[target["match_id"], team] = (
+                kickoff,
+                target["league"],
+                frozenset(missing or ()),
+                positions,
+                ids,
+                x,
+            )
+
         result = predict_lineup(
-            games, kickoff, target["league"], missing, positions, beta, details=details
+            games,
+            kickoff,
+            target["league"],
+            missing,
+            positions,
+            beta,
+            details=details,
+            save_design=save_design if not details and at == kickoff else None,
         )
         result.update(month=month.isoformat(), group=group)
         return result
@@ -428,6 +508,7 @@ class ExpectedLineups:
         self.position_cache.setdefault(month, positions)
 
     def evidence(self, target, team, at, missing, lineup, squads, absence, *, details):
+        recent = None
         if lineup:
             expected = dict(
                 source="official",
@@ -437,8 +518,9 @@ class ExpectedLineups:
             )
             positions = lineup.positions
         else:
-            expected = self.predict(
-                target, team, at, missing, squads.player_positions, details=details
+            recent = self.recent(team, min(at, target["kickoff_utc"]), names=details)
+            expected = self._predict(
+                target, team, at, recent, missing, squads.player_positions, details
             )
             expected["source"] = "unavailable" if expected["reason"] else "predicted"
             positions = tuple((p["player_id"], p["line"]) for p in expected.get("candidates", ()))
@@ -447,7 +529,8 @@ class ExpectedLineups:
         attack = defense = imputed = None
         count = 0
         if xi and (missing is not None or details):
-            recent = self.recent(team, at)
+            if recent is None or at > target["kickoff_utc"]:
+                recent = self.recent(team, at)
             typical, count = squads.recent_strength(team, reversed(recent))
             current, imputed = squads.lineup_strength(team, xi, positions=positions)
             if typical is not None and current is not None:
