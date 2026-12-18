@@ -5,8 +5,8 @@ from datetime import timedelta
 
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.evaluation import BUCKETS, _paired
+from zucai.predict.goal_pricing.t150_lineup_report import render_example, render_quality
 from zucai.predict.goal_pricing.t157_replay import MARKET_NAMES
-from zucai.predict.goal_pricing.version_parameters import OWNER_PERSONNEL_MODE
 
 # Frozen comparison printed in the T150 task, never an input to fitting or selection.
 _PREVIOUS = {
@@ -63,6 +63,8 @@ def absence_summary(blocks, primary):
             inputs = row["predictions"][primary]["t164_inputs"]
             for side, flag in inputs["absence"].items():
                 slot = inputs["personnel"][side]
+                if "expected_lineup" in slot:
+                    continue
                 if slot["absence_attack"] is None or slot["absence_defense"] is None:
                     coverage["empty_sides"] += 1
                     coverage["listed_empty"] += int(flag["known"])
@@ -161,13 +163,17 @@ def _example(sample, commit):
 
 
 def render_absences(result, commit):
-    yield "## 伤停"
+    mode = result["example"]["configuration"]["personnel_mode"]
+    expected = mode == "expected"
+    yield "## 猜首发" if expected else "## 伤停"
     yield ""
-    yield (
-        f"伤停读法是所有者 2026-12-18 定的，这一项没有让程序挑。"
-        f"按 {OWNER_PERSONNEL_MODE} 看主力，人数两项不进回归。"
-    )
-    yield ""
+    if expected:
+        yield "按 expected 猜首发，比较攻防与平时的差。人数和缺阵球员分量不再单独计入。"
+        yield ""
+        yield from render_quality(result["quality"])
+    else:
+        yield "伤停读法由所有者指定，按 weighted 看主力，人数两项不进回归。"
+        yield ""
     yield "### 每月初学到的力度"
     yield ""
     yield "赛前和补采两列数的是训练中有名单且能算出分量的球队场次，两组共用同一批样本。"
@@ -186,8 +192,18 @@ def render_absences(result, commit):
     latest = result["monthly"][-1]["personnel"]["league"]
     yield ""
     for key, meaning in (
-        ("weighted_own_attack", "本队缺阵的进攻分不会直接扣减本队进球"),
-        ("weighted_other_defense", "对手缺阵的防守分不会直接增加本队进球"),
+        (
+            f"{mode}_own_attack",
+            "本队首发进攻变化不直接影响本队进球"
+            if expected
+            else "本队缺阵的进攻分不会直接扣减本队进球",
+        ),
+        (
+            f"{mode}_other_defense",
+            "对手首发防守变化不直接影响本队进球"
+            if expected
+            else "对手缺阵的防守分不会直接增加本队进球",
+        ),
     ):
         if latest[key] == 0:
             yield f"最后一个月初联赛组 {key} 为 0，{meaning}。"
@@ -209,16 +225,17 @@ def render_absences(result, commit):
                 f"| {label}（{block['n']} 场 / {block['weeks']} 周） | "
                 f"{MARKET_NAMES[pool]} | {pair_text(pair)} | {note} |"
             )
-    c = Counter(result["coverage"])
-    yield ""
-    yield (
-        f"严格表共缺阵 {c['players']} 人次，出场占比和球员分都量到 {c['measured']}，"
-        f"无出场记录 {c['no_observed_minutes_share']}，按位置平均补 {c['position_mean']}，"
-        f"按球队平均补 {c['team_mean']}。"
-        f"无法补分 {c['strength_unavailable']} 人次。"
-        f"整侧合计记空 {c['empty_sides']} 个球队场次，其中有名单的 {c['listed_empty']} 个。"
-    )
-    yield ""
+    if not expected:
+        c = Counter(result["coverage"])
+        yield ""
+        yield (
+            f"严格表共缺阵 {c['players']} 人次，出场占比和球员分都量到 {c['measured']}，"
+            f"无出场记录 {c['no_observed_minutes_share']}，按位置平均补 {c['position_mean']}，"
+            f"按球队平均补 {c['team_mean']}。"
+            f"无法补分 {c['strength_unavailable']} 人次。"
+            f"整侧合计记空 {c['empty_sides']} 个球队场次，其中有名单的 {c['listed_empty']} 个。"
+        )
+        yield ""
     counts = result["review"]["counts"]
     yield (
         f"本赛季出错待核的球队统计 {counts['statistics']} 场、比赛事件 {counts['events']} 场、"
@@ -244,4 +261,4 @@ def render_absences(result, commit):
         "这是可能波及的范围，无法由待核场数推算偏差大小。"
     )
     yield ""
-    yield from _example(result["example"], commit)
+    yield from (render_example if expected else _example)(result["example"], commit)

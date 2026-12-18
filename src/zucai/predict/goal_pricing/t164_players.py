@@ -180,6 +180,7 @@ class _Record:
     pregame: bool
     appearance: _Appearance | None
     lineup_position: str | None = None
+    name: str | None = None
 
 
 @lru_cache(maxsize=4096)
@@ -235,6 +236,9 @@ def _decode(row, *, full_metrics=False):
         row.captured_before_kickoff,
         appearance,
         _POSITION.get(row.position) if full_metrics and row.role == "start" else None,
+        _shared_text(name)
+        if full_metrics and isinstance(name := _path(row.value, "player", "name"), str)
+        else None,
     )
 
 
@@ -1054,6 +1058,10 @@ class _Squads:
         if team in self._typical:
             return self._typical[team]
         recent = [row for row in self.teams.get(team, ()) if row.starters][-self.lineup_matches :]
+        self._typical[team] = self.recent_strength(team, recent)
+        return self._typical[team]
+
+    def recent_strength(self, team, recent):
         values, weights = [], []
         for row in recent:
             strength, _ = self.lineup_strength(team, row.starters, positions=row.starter_positions)
@@ -1061,8 +1069,7 @@ class _Squads:
                 values.append(strength)
                 weights.append(self._decay(row.kickoff))
         value = tuple(np.average(values, axis=0, weights=weights)) if values else None
-        self._typical[team] = value, len(values)
-        return self._typical[team]
+        return value, len(values)
 
     def _club_priors(self, team, *, extra_players=()):
         members = self.rosters.get(team, set())
@@ -1263,6 +1270,7 @@ class PlayerFold:
         absence_roster=None,
         training_cutoff=None,
         captured_training_only=False,
+        expected=None,
     ):
         """Use fixed as-of skills while separately checking target XI and injury evidence."""
         kickoff = utc(target["kickoff_utc"])
@@ -1282,6 +1290,8 @@ class PlayerFold:
         squads = self._squads(
             history_rows, score_at, half_life_days, shrinkage_minutes, lineup_matches
         )
+        if expected is not None:
+            expected.remember_positions(score_at, squads.player_positions)
         members = self.history._members(target, at)
         fixture = dict(target, member_ids=members, kickoff_utc=kickoff)
         if self.history.full_metrics and training_cutoff is not None:
@@ -1305,6 +1315,18 @@ class PlayerFold:
                 missing = absence_roster[side]
                 side_evidence = fixture.get(f"{side}_absence") or side_evidence
             lineup = self.history._lineup(members, side, at, pregame=True)
+            if expected is not None:
+                result[side] = expected.evidence(
+                    fixture,
+                    team,
+                    at,
+                    missing,
+                    lineup,
+                    squads,
+                    _for_output(side_evidence),
+                    details=training_cutoff is None,
+                )
+                continue
             typical, count = squads.typical(team) if lineup else (None, 0)
             current, imputed = (
                 squads.lineup_strength(team, lineup.players, positions=lineup.positions)

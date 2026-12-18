@@ -258,6 +258,17 @@ def _change(after, delta):
 
 
 def _reading(mode):
+    if mode == "expected":
+        return (
+            "读法：先猜这场两队各派哪 11 个人——给每个球员算一个「这场首发的把握」"
+            "（看他最近十场首发了几场、越近越算数，是不是伤好刚回来，这场是联赛还是杯赛"
+            "欧战，几天前是不是刚踢过；教练们在这些情况下一般怎么排，是拿过去的比赛学的"
+            "），缺阵的人不算，把握最高的 11 个人（门将 1 个、外场 10 个）就"
+            "是猜的首发——再和这支队最近平时派的 11 人比，弱了多少就扣多少。猜的首"
+            "发不一定和实际一样（过去的比赛上平均 11 人里猜对 8 人左右，杯赛只有"
+            " 5 人左右）；教练针对对手临时变阵、新来还没出过场的人，猜不到。扣多少的"
+            "力度也是拿历史比赛学的。"
+        )
     if mode == "count":
         return (
             "读法：现在的正式版本只数确定缺阵的人数（一侧最多按 10 人），不看缺的是谁、是不是主力；"
@@ -303,7 +314,62 @@ def _weighted_side(label, players, roster, *, brief):
     return text
 
 
+def _expected_note(match):
+    weights = match["t164_fit"].get("personnel", {})
+    zero = weights.get("expected_own_attack", 0) == weights.get("expected_other_defense", 0) == 0
+    parts, changes = [], []
+    for side, label in (("home", "主队"), ("away", "客队")):
+        impact = match["absences"][side]
+        n = impact["missing_n"]
+        count = f"{label}缺 {n} 人" if n is not None else f"{label}没查到名单（不调整）"
+        if zero:
+            parts.append(count)
+            continue
+        changes.append(
+            _change(
+                match["team_strengths"][f"{side}_expected_goals"], impact["expected_goals_delta"]
+            )
+        )
+        slot = match["t164_inputs"]["personnel"][side]
+        info = slot["expected_lineup"]
+        if n is None:
+            parts.append(count)
+            continue
+        if info.get("reason"):
+            reason = info["reason"].replace("看得清的场不足", "最近看得清首发的比赛不足 3 场")
+            parts.append(f"{label}猜不出首发（{reason}），缺阵没有计入")
+            continue
+        if info["source"] == "official":
+            text = "按官方首发计入：" + count
+        else:
+
+            def names(field, info=info):
+                return "、".join(_text(info["names"].get(str(pid)) or pid) for pid in info[field])
+
+            text = f"按猜的首发计入：{count}，其中本来会首发的 {len(info['would_start'])} 人"
+            if info["would_start"]:
+                text += f"（{names('would_start')}），顶上来的是 {names('replacements')}"
+            text += f"；猜的阵型 {info['formation']}"
+        attack, defense = slot["lineup_attack_delta"], slot["lineup_defense_delta"]
+        if attack is None or defense is None:
+            text += "，缺少实力对照，缺阵没有计入"
+        elif attack == defense == 0:
+            text += "，和平时一样"
+        elif max(attack, defense) <= 0:
+            text += "，比平时弱"
+        elif min(attack, defense) >= 0:
+            text += "，比平时强"
+        else:
+            text += "，进攻比平时强、防守比平时弱" if attack > 0 else "，进攻比平时弱、防守比平时强"
+        parts.append(text)
+    if zero:
+        return f"按猜的首发计入：这一班学到的力度是 0，缺阵没有改动预测；{'、'.join(parts)}"
+    return f"{'；'.join(parts)}；主队预期进球 {changes[0]}，客队 {changes[1]}"
+
+
 def _impact_note(match, apif, mode):
+    if mode == "expected":
+        return _expected_note(match)
     method = {
         "count": "按人数计入（不分主力替补，存疑的不算）",
         "weighted": "按缺阵球员的分量计入（看主力）",
