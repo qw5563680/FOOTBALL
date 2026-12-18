@@ -198,6 +198,7 @@ def test_propagation_write_failure_restores_both_formal_files(history, tmp_path,
     assert {p: paths[p].read_bytes() for p in paths} == before
 
 
+@pytest.mark.committed_team_aliases
 def test_approved_batch_and_propagated_entries_match_owner_record():
     approval = json.loads((ROOT / "data/fixtures/t29/approved_batch.json").read_bytes())
     formal = {

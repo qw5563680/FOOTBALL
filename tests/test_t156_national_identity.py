@@ -137,6 +137,7 @@ def test_new_approval_conflicts_never_merge_that_side(national_db, approvals, bl
         assert _match(db, JC) == (1, 2, None)
 
 
+@pytest.mark.committed_team_aliases
 def test_new_section_preserves_existing_european_projection(approvals):
     original = scoped.ALIASES.read_bytes()
     aliases = json.loads(original)
