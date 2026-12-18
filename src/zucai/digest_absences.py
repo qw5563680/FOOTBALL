@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 from collections import Counter
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from urllib.parse import quote
 
@@ -218,7 +219,122 @@ def _sources(match, apif, web, uses_web):
     return " / ".join(sources) or "—"
 
 
-def _model_note(formal, match, apif, web, original):
+def _personnel_mode(formal, archive, parameter_path, files):
+    if not model_uses_absences(formal):
+        return None
+    if formal.version == "t148-v1":
+        return "count"
+
+    from zucai.predict.goal_pricing.version_parameters import (
+        read_version_parameters,
+        validate_version_parameters,
+    )
+
+    # Prefer the parameter file frozen with this prediction over a later checkout.
+    if parameter_path is None:
+        try:
+            return read_version_parameters(formal.version).trial["personnel_mode"]
+        except FileNotFoundError:
+            # A roster alone does not imply this model made a prediction.
+            return None
+    attachment, sha = _json_bytes(archive, parameter_path)
+    if sha != files[parameter_path] or attachment["model_version"] != formal.version:
+        raise ValueError("伤停读法对应的正式模型附件不符")
+    if attachment.get("status") == "unavailable":
+        return None
+    params = validate_version_parameters(attachment["version_parameters"], formal.version)
+    return params["selected_configuration"]["personnel_mode"]
+
+
+def _change(after, delta):
+    before = after - delta
+    rate = "—"
+    if before:
+        pct = (Decimal(str(delta)) * 100 / Decimal(str(before))).quantize(
+            Decimal("0.1"), rounding=ROUND_HALF_UP
+        )
+        rate = f"{pct:+.1f}%".replace("-", "−") if pct else "0.0%"
+    return f"{before:.2f}→{after:.2f}（{rate}）"
+
+
+def _reading(mode):
+    if mode == "count":
+        return (
+            "读法：现在的正式版本只数确定缺阵的人数（一侧最多按 10 人），不看缺的是谁、是不是主力；"
+            "两边都缺得多会相互抵消。新模型换上以后改成看缺的是谁。"
+        )
+    return (
+        "读法：正式版本看缺的是不是主力——平时出场越多、球员数据越好的人缺阵，扣得越多；"
+        "存疑的不算，没有出场记录的人按 0 算。扣多少的力度是拿历史比赛学的；"
+        "历史上没有赛前名单，没法回头验证它比数人数更准，起了多大作用看每周成绩单「伤停起了多大作用」那一行。"
+    )
+
+
+def _weighted_side(label, players, roster, *, brief):
+    if players is None or len(players) != roster["missing_n"]:
+        raise ValueError("冻结预测缺少对应的逐人伤停明细")
+    text = f"{label}缺 {len(players)} 人"
+    if brief:
+        return text
+    names = {
+        row["player_id"]: row["player_name"]
+        for row in roster["records"]
+        if row["status"] == "确定缺阵"
+    }
+    ranked = []
+    unseen = 0
+    for player in players:
+        if player.get("strength_basis") == "no_observed_minutes_share":
+            unseen += 1
+            continue
+        pid = str(player["player_id"])
+        if not names.get(pid) or player["minutes_share"] is None:
+            raise ValueError("冻结件缺少确定缺阵球员的人名或出场占比")
+        ranked.append((player["minutes_share"], int(pid), _text(names[pid])))
+    if ranked:
+        ranked.sort(key=lambda row: (-row[0], row[1]))
+        people = []
+        for share, _, name in ranked[:3]:
+            percent = (Decimal(str(share)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+            people.append(f"{name}（{percent}%）")
+        text += "，平时出场最多的是 " + "、".join(people)
+    if unseen:
+        text += f"，另有 {unseen} 人没有出场记录，按 0 算"
+    return text
+
+
+def _impact_note(match, apif, mode):
+    method = {
+        "count": "按人数计入（不分主力替补，存疑的不算）",
+        "weighted": "按缺阵球员的分量计入（看主力）",
+        "lineup": "按缺阵球员的分量计入（看主力，含赛前公布的首发）",
+    }[mode]
+    zero = False
+    if mode != "count":
+        weights = match["t164_fit"]["personnel"]
+        zero = weights["weighted_own_attack"] == weights["weighted_other_defense"] == 0
+    counts, changes = [], []
+    for side, label in (("home", "主队"), ("away", "客队")):
+        impact = match["absences"][side]
+        n = impact["missing_n"]
+        if n is None:
+            counts.append(f"{label}没查到名单（不调整）")
+        elif mode == "count":
+            cap = "（按 10 人算）" if n > 10 else ""
+            counts.append(f"{label}缺 {n} 人{cap}")
+        else:
+            players = match["t164_inputs"]["personnel"][side]["absence_players"]
+            counts.append(_weighted_side(label, players, apif[side], brief=zero))
+        if not zero:
+            after = match["team_strengths"][f"{side}_expected_goals"]
+            changes.append(_change(after, impact["expected_goals_delta"]))
+    if zero:
+        return f"{method}：这一班学到的力度是 0，缺阵没有改动预测；{'、'.join(counts)}"
+    separator = "、" if mode == "count" else "；"
+    return f"{method}：{separator.join(counts)}；主队预期进球 {changes[0]}，客队 {changes[1]}"
+
+
+def _model_note(formal, match, apif, web, original, mode):
     if formal.name != GOAL_PRICING:
         return "未计入（正式模型不读伤停）"
     if match.get("status") == "excluded":
@@ -226,12 +342,9 @@ def _model_note(formal, match, apif, web, original):
     if not model_uses_absences(formal):
         return "未计入（这个版本不带伤停）"
     if original and formal_used_roster(formal, match, apif):
-        changes = []
-        for side in SIDES:
-            after = match["team_strengths"][f"{side}_expected_goals"]
-            before = after - match["absences"][side]["expected_goals_delta"]
-            changes.append(f"{before:.2f}→{after:.2f}")
-        return f"已计入：主队预期进球 {changes[0]}，客队 {changes[1]}"
+        if mode is None:
+            raise ValueError("找不到正式预测对应的伤停参数文件")
+        return _impact_note(match, apif, mode)
     if any(_listed(apif, side) for side in SIDES):
         return "未计入（这份接口名单未用于本场正式预测）"
     if any(_listed(web, side) for side in SIDES):
@@ -282,7 +395,7 @@ def section(
     )
     manifest = manifest or {}
     entries = {
-        entry["path"] + "/forecast.json": (run_id, entry.get("absences_path"), run)
+        entry["path"] + "/forecast.json": (run_id, entry, run)
         for run_id, run in manifest.get("runs", {}).items()
         for entry in run["forecasts"].values()
     }
@@ -290,20 +403,30 @@ def section(
     parents = {path: batch for _, path, batch in batches}
     rows, cache, hashes, unavailable = [], {}, {}, Counter()
     has_goal_rows = False
+    modes = {}
+    current = None
     api_n = web_n = both_n = 0
     for match in _match_rows(
         latest, batches, publications, kickoffs or {}, now, planned_days, spillover or {}
     ):
         path = match["forecast_path"]
-        run_id, absence_path, run = entries.get(path, (None, None, {}))
+        run_id, entry, run = entries.get(path, (None, {}, {}))
         parent = parents.get(path, run)
         formal = frozen_formal_model(parent)
         has_goal_rows |= formal.name == GOAL_PRICING
+        if path not in modes:
+            modes[path] = _personnel_mode(
+                formal, archive, entry.get("goal_pricing_path"), manifest.get("files", {})
+            )
+        # A report can include earlier batches. Explain the latest selection once.
+        cutoff = _instant(match["as_of_utc"])
+        if current is None or cutoff > current[0]:
+            current = (cutoff, modes[path])
         apif = _apif(
             archive,
             match,
             run_id,
-            absence_path,
+            entry.get("absences_path"),
             parent,
             publications,
             manifest.get("files", {}),
@@ -337,7 +460,7 @@ def section(
             unavailable[
                 "、".join(sorted(reasons)) or ("没有冻结名单" if not a and not w else "来源未提及")
             ] += 1
-        note = _model_note(formal, match, a, w, apif is not None and apif[3])
+        note = _model_note(formal, match, a, w, apif is not None and apif[3], modes[path])
         rows.append(_render_row(match, a, w, note))
     if not hashes and not has_goal_rows:
         return [], {}
@@ -352,14 +475,16 @@ def section(
         summary = f"{len(rows)} 场中接口取得 {api_n} 场，联网取得 {web_n} 场，未取得 {n} 场"
     if details:
         summary += f"（{details}）"
-    model_label = "正式模型" if has_goal_rows else "球队模型"
+    model_label = "正式模型怎么计入" if has_goal_rows else "球队模型是否计入"
+    if current and current[1]:
+        rows.extend(["", _reading(current[1])])
     return [
         "## 赛前缺阵一览",
         "",
         summary + "。",
         "",
         "| 竞彩编号 | 对阵 | 主队缺阵名单 | 客队缺阵名单 | 存疑人数 |"
-        f" 来源与采集时间 | {model_label}是否计入 |",
+        f" 来源与采集时间 | {model_label} |",
         "| --- | --- | --- | --- | --- | --- | --- |",
         *rows,
         "",
