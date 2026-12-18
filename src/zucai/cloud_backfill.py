@@ -250,12 +250,13 @@ def collect_backfill(
                     item["status"] = report["status"] = "partial"
                     report["errors"].append(f"{label}: 单行拒绝或疑似重复，详见 state/audit")
                 LOG.info(
-                    "FD回填 %s：新增%d，未变化%d，拒绝%d，可疑重复%d",
+                    "FD回填 %s：新增%d，未变化%d，拒绝%d，可疑重复%d，夏令时取晚%d",
                     label,
                     imported["inserted"],
                     imported["unchanged"],
                     imported["rejected_rows"],
                     imported["suspected_duplicates"],
+                    imported["dst_resolved_rows"],
                 )
             except Exception as exc:
                 if defer_scope(
@@ -303,11 +304,12 @@ def collect_backfill(
         "json",
     )
     LOG.info(
-        "FD回填 CSV请求%d，robots请求%d，实际CSV最短间隔%s秒，总新增%d",
+        "FD回填 CSV请求%d，robots请求%d，实际CSV最短间隔%s秒，总新增%d，夏令时取晚%d",
         report["csv_requests"],
         report["robots_requests"],
         report["csv_min_interval_seconds"],
         report["inserted"],
+        report["dst_resolved_rows"],
     )
     return report
 
