@@ -554,32 +554,44 @@ def _detail_fixtures(session, games, selection, linked_finished):
         LOG.info("直连技术赛程有 %s 场未能从已存证据唯一确定供应商赛季", ambiguous_season)
 
 
+def pregame_links(games, sales, groups, indexes):
+    """Resolve only the same direct, counterpart and uniquely proven fixture links."""
+    targets = defaultdict(set)
+    for key in sales:
+        if key not in games:
+            continue
+        targets[key].add(key)
+        if peer := games[key].counterpart_id:
+            targets[peer].add(key)
+    claims = defaultdict(set)
+    for match, fixture in indexes:
+        if members := groups.get(match):
+            claims[members].add(fixture)
+    resolved = defaultdict(set)
+    for key, fixture in indexes:
+        if key not in games:
+            continue
+        resolved[fixture].update(targets.get(key, ()))
+        if games[key].counterpart_id in sales:
+            resolved[fixture].add(games[key].counterpart_id)
+        members = groups.get(key)
+        if members and claims[members] == {fixture} and matches_provider_fixture(members, fixture):
+            resolved[fixture].update(members & sales)
+    return resolved
+
+
 def _pregame_matches(session, games, fixtures, now):
     sales = set(session.scalars(select(Odds.match_id).where(Odds.pool == "had", Odds.line == 0)))
     sale_jc_ids = {match_id for match_id in sales if games[match_id].source == "jc"}
-    sale_targets = sale_jc_ids | {
-        games[key].counterpart_id for key in sale_jc_ids if games[key].counterpart_id
-    }
-    groups = verified_match_groups(session, as_of=now)
-    claims = defaultdict(set)
-    # Count all indexed claims, including other scopes, before granting a sale link.
     query = select(ApifFixtureIndex.match_id, ApifFixtureIndex.provider_fixture_id)
-    for index in session.execute(query.execution_options(yield_per=1024)):
-        members = groups.get(index.match_id, frozenset({index.match_id}))
-        claims[members].add(index.provider_fixture_id)
+    links = pregame_links(
+        games, sale_jc_ids, verified_match_groups(session, as_of=now), session.execute(query).all()
+    )
     yesterday = now.astimezone(BEIJING).date() - timedelta(days=1)
     for fixture in fixtures:
-        if fixture.direct or fixture.linked_finished:
+        if fixture.direct or fixture.linked_finished or not links.get(fixture.fixture_id):
             continue
         game = fixture.match
-        members = groups.get(game.match_id, frozenset())
-        verified = (
-            members & sale_jc_ids
-            and claims[members] == {fixture.fixture_id}
-            and matches_provider_fixture(members, fixture.fixture_id)
-        )
-        if not (game.match_id in sale_targets or game.counterpart_id in sale_jc_ids or verified):
-            continue
         minutes = (fixture.kickoff - now).total_seconds() / 60
         if 30 <= minutes <= 60 and game.status == "scheduled":
             yield fixture.observation("lineups", phase="pregame")

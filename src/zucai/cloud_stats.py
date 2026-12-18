@@ -226,6 +226,11 @@ def main(argv=None):
             and not (args.leagues or args.seasons or args.endpoints),
             resume=args.resume,
             max_requests=maximum,
+            import_lineups=(
+                args.command in {"daily", "tail"}
+                and selection["endpoints"] != ["fd"]
+                and os.environ.get("GITHUB_REF") == "refs/heads/main"
+            ),
             **({"publish_checkpoint": _publish_tail} if args.command == "tail" else {}),
             **({"fixture_batch_charge": charge} if charge is not None else {}),
         )
