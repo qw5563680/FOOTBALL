@@ -202,6 +202,7 @@ def main(argv=None):
             else None
         )
         if args.command == "tail" and os.environ.get("GITHUB_REF") == "refs/heads/main":
+            from zucai.identity_retry import retry_before_stats
             from zucai.season_refresh import refresh_before_stats
 
             refresh_before_stats(
@@ -210,6 +211,14 @@ def main(argv=None):
                 args.run_id,
                 budget,
                 _publish_refresh,
+                now=lambda: datetime.now(UTC),
+            )
+            retry_before_stats(
+                args.db,
+                args.archive,
+                args.run_id,
+                budget,
+                _publish_identity_retry,
                 now=lambda: datetime.now(UTC),
             )
         report = collect_batch(
@@ -251,6 +260,11 @@ def main(argv=None):
 def _publish_refresh(archive):
     publisher = Path(__file__).resolve().parents[2] / "scripts/publish-football-feeds.sh"
     publish_feed_checkpoint(archive, {"checkpoint": "season-refresh"}, publisher=publisher)
+
+
+def _publish_identity_retry(archive):
+    publisher = Path(__file__).resolve().parents[2] / "scripts/publish-football-feeds.sh"
+    publish_feed_checkpoint(archive, {"checkpoint": "identity-retry"}, publisher=publisher)
 
 
 def _publish_tail(archive, receipt):
