@@ -64,6 +64,26 @@ def _table_line(scope, name, row, pool):
     return "| " + " | ".join(cells) + " |"
 
 
+def _absence_line(impact):
+    from zucai.predict.goal_pricing.t150_report import pair_text
+    from zucai.scoreboard.score import instant
+    from zucai.sources.sporttery import BEIJING
+
+    start = instant(impact["start_utc"]).astimezone(BEIJING).date()
+    pairs = impact["pools"]
+    text = "，".join(f"{name} {pair_text(pairs[key])}" for key, name in POOLS.items())
+    warning = (
+        "不足 12 周的玩法周数不够，区间不可靠。"
+        if any(pair["blocks"] < 12 for pair in pairs.values())
+        else ""
+    )
+    return (
+        f"**伤停起了多大作用**　从北京时间 {start} 起，至少一侧有赛前名单的 {impact['n']} 场。"
+        f"每场 Log Loss 带伤停减不带，负数表示带上后损失更低。{text}。"
+        f"各玩法满 4 个 UTC 周才列区间（按周重抽 2,000 次，种子 3301）。{warning}"
+    )
+
+
 def render(card):
     period, cumulative = (card[key]["markets"] for key in ("period", "cumulative"))
     lines = [
@@ -80,6 +100,8 @@ def render(card):
         "每场取开球前已发布的最后一批正式预测。累计从首批已发布的新模型预测起算。BET 禁用。",
         "",
     ]
+    if impact := card.get("absence_impact"):
+        lines.extend([_absence_line(impact), ""])
     for pool, title in POOLS.items():
         name = dict(crs=" | 前五命中率", ttg=" | 预期进球 | 实际进球").get(pool, "")
         divider = dict(crs=" | ---:", ttg=" | ---: | ---:").get(pool, "")

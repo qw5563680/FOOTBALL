@@ -67,6 +67,8 @@ class Trial:
     regularization: int
     player_shrinkage_matches: int = 5
     player_half_life_days: int = 180
+    # Pre-T150 frozen configurations have no switch and retain their original design.
+    use_absence_counts: bool = True
 
     def __post_init__(self):
         if (
@@ -78,6 +80,8 @@ class Trial:
             or self.motivation not in range(4)
             or self.form_mode not in FORM_MODES
             or self.personnel_mode not in PERSONNEL_MODES
+            or type(self.use_absence_counts) is not bool
+            or (not self.use_absence_counts and self.personnel_mode == "count")
             or type(self.regularization) not in (int, float)
             or self.regularization not in _REGULARIZATION
             or type(self.player_shrinkage_matches) is not int
@@ -168,13 +172,16 @@ def _personnel_columns(mode, counts, evidence, *, use_absences):
     return output
 
 
-def _full_personnel_fields(mode):
+def _full_personnel_fields(trial):
+    mode = trial.personnel_mode
     unknown = _FULL_KNOWN
     if mode != "count":
         unknown += _FULL_UNSEEN + _FULL_WEIGHTED_KNOWN
     if mode == "lineup":
         unknown += _FULL_LINEUP_KNOWN
-    signals = _FULL_COUNTS + (_PERSONNEL_FIELDS[mode] if mode != "count" else ())
+    signals = (_FULL_COUNTS if trial.use_absence_counts else ()) + (
+        _PERSONNEL_FIELDS[mode] if mode != "count" else ()
+    )
     return unknown, signals
 
 
@@ -203,12 +210,17 @@ def _full_absence_counts(row, at, *, training):
     return _absence_values(clean)
 
 
-def _full_personnel_columns(mode, counts, evidence, *, use_absences, disabled):
-    absent = use_absences and "absence_count" not in disabled
+def _full_personnel_columns(trial, counts, evidence, *, use_absences, disabled):
+    mode = trial.personnel_mode
+    absent = trial.use_absence_counts and use_absences and "absence_count" not in disabled
     weighted = use_absences and not {"weighted_absence", "player_strength"} & disabled
     lineup = not {"lineup_strength", "player_strength"} & disabled
     signals = _personnel_columns(mode, counts, evidence, use_absences=weighted)
-    raw_counts = _personnel_columns("count", counts, evidence, use_absences=absent)
+    raw_counts = (
+        _personnel_columns("count", counts, evidence, use_absences=absent)
+        if trial.use_absence_counts
+        else ((), ())
+    )
     output = []
     for i, side in enumerate(SIDES):
         other = SIDES[1 - i]
@@ -366,17 +378,17 @@ class CandidateFold(FormCandidateFold):
             **roster,
         )
 
-    def _personnel_columns(self, mode, row, at, evidence, *, use_absences, training=False):
+    def _personnel_columns(self, trial, row, at, evidence, *, use_absences, training=False):
         if self.full_profile:
             return _full_personnel_columns(
-                mode,
+                trial,
                 _full_absence_counts(row, at, training=training),
                 evidence,
                 use_absences=use_absences,
                 disabled=self.disabled_features,
             )
         return _personnel_columns(
-            mode, _absence_values(row, at), evidence, use_absences=use_absences
+            trial.personnel_mode, _absence_values(row, at), evidence, use_absences=use_absences
         )
 
     def _training_evidence(self, trial, row, at):
@@ -427,7 +439,7 @@ class CandidateFold(FormCandidateFold):
         return compact
 
     def _training_personnel(self, trial):
-        key = (trial.personnel_mode, trial.player_parameters)
+        key = (trial.personnel_mode, trial.player_parameters, trial.use_absence_counts)
         if key not in self._personnel_arrays:
             values = []
             roster_counts = dict(captured=0, backfilled=0)
@@ -453,12 +465,13 @@ class CandidateFold(FormCandidateFold):
                                 source = "backfilled"
                             if (
                                 source in roster_counts
-                                and slot.get("absence_players_n") is not None
+                                and slot.get("absence_attack") is not None
+                                and slot.get("absence_defense") is not None
                             ):
                                 roster_counts[source] += 1
                 values.extend(
                     self._personnel_columns(
-                        trial.personnel_mode,
+                        trial,
                         row,
                         self.cutoff if self.full_profile else at,
                         evidence,
@@ -474,7 +487,7 @@ class CandidateFold(FormCandidateFold):
     def training_player_absence_counts(self, trial):
         """Return the counted roster sources for this fitted personnel configuration."""
         return self._training_player_absence_counts.get(
-            (trial.personnel_mode, trial.player_parameters)
+            (trial.personnel_mode, trial.player_parameters, trial.use_absence_counts)
         )
 
     def fit(self, trial):
@@ -492,7 +505,7 @@ class CandidateFold(FormCandidateFold):
                 offset = base
             ratio_count = 2 * len(WINDOWS) * len(trial.families)
             positive_personnel = (
-                _full_personnel_fields(trial.personnel_mode)[1]
+                _full_personnel_fields(trial)[1]
                 if self.full_profile
                 else _PERSONNEL_FIELDS[trial.personnel_mode]
             )
@@ -521,7 +534,7 @@ class CandidateFold(FormCandidateFold):
         width = 2 * len(WINDOWS)
         counts_start = width * len(trial.families)
         fields = (
-            sum(_full_personnel_fields(trial.personnel_mode), ())
+            sum(_full_personnel_fields(trial), ())
             if self.full_profile
             else _PERSONNEL_FIELDS[trial.personnel_mode]
         )
@@ -609,7 +622,7 @@ class CandidateFold(FormCandidateFold):
                     _form_columns(form, trial.families),
                     self._context_features(row, entry["motivation"], trial.motivation, reference),
                     self._personnel_columns(
-                        trial.personnel_mode,
+                        trial,
                         row,
                         at,
                         entry["personnel"],
