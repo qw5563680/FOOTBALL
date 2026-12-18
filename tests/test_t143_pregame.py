@@ -284,12 +284,15 @@ def _projection(tmp_path):
         )
         rows.append([item.get(k) for k in STATS_COLUMNS["apif_fixture_index"]])
     save(INDEX_FILE, "".join(json.dumps(row) + "\n" for row in rows))
+    withdrawn = (KICK - timedelta(minutes=45)).isoformat()
     save(
         "state/audit/jc_catalog/2026-11.csv",
         "business_date,match_id,captured_utc,matchStatus,sellStatus,retained\n"
         + "".join(f"2026-11-08,jc:{i},{base.isoformat()},Selling,1,1\n" for i in [1, 2, 3, 4])
         + f"2026-11-08,jc:1,{(base + timedelta(seconds=2)).isoformat()},Selling,1,1\n"
-        + f"2026-11-08,jc:3,{(base + timedelta(seconds=2)).isoformat()},Selling,2,0\n",
+        + f"2026-11-08,jc:3,{(base + timedelta(seconds=2)).isoformat()},Selling,2,0\n"
+        + f"2026-11-08,jc:1,{withdrawn},Selling,1,1\n"
+        + f"2026-11-08,jc:3,{withdrawn},Closed,0,0\n",
     )
     for issue, keys in (("26170", ["jc:3"]), ("26171", ["jc:2", "jc:6", "jc:7"])):
         save(
@@ -302,6 +305,50 @@ def _projection(tmp_path):
             ),
         )
     return feed
+
+
+def test_previous_sales_day_pause_still_eligible_until_withdrawn(tmp_path):
+    from zucai.pregame_schedule import schedule
+
+    feed = _projection(tmp_path)
+    # 01:15 in Beijing, kickoff at 02:15. The sales day was November 8.
+    now = instant("2026-11-08T17:15:00Z")
+    assert KICK - now == timedelta(minutes=60)
+    selected = schedule(tmp_path, feed, now)
+    assert {item["match_id"] for item in selected} == {"apif:1494796", "jc:2", "jc:3", "jc:7"}
+    withdrawn = schedule(tmp_path, feed, now + timedelta(minutes=15))
+    assert "jc:3" not in {item["match_id"] for item in withdrawn}
+
+
+def test_pregame_uses_each_games_latest_visible_status_and_requires_a_retained_sale():
+    from zucai.pregame_schedule import sale_ids
+
+    now = instant("2026-12-18T16:44:53Z")
+
+    def row(key, minutes, status="Selling", sell="1", retained="1"):
+        return dict(
+            match_id=key,
+            business_date="2026-12-18",
+            captured_utc=(now + timedelta(minutes=minutes)).isoformat(),
+            matchStatus=status,
+            sellStatus=sell,
+            retained=retained,
+        )
+
+    rows = [
+        row("jc:1", -80),
+        row("jc:1", -30, sell="2", retained="0"),
+        row("jc:1", 1, "Closed", "0", "0"),
+        row("jc:2", -20, sell="2", retained="0"),
+        row("jc:2", 1),
+        row("jc:3", -80, retained="0"),
+        row("jc:3", -20, sell="2", retained="0"),
+        row("jc:4", -80),
+        row("jc:4", -10, "NotSelling", "0", "0"),
+        row("jc:5", 0),
+    ]
+    for snapshots in (rows, reversed(rows)):
+        assert sale_ids(snapshots, now) == {"jc:1", "jc:5"}
 
 
 def test_schedule_projection_and_daily_counts(tmp_path):
