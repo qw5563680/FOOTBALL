@@ -105,7 +105,15 @@ def test_formal_worker_freezes_actual_roster_usage_and_digest_reads_it(
                     after = row["team_strengths"][f"{side}_expected_goals"]
                     assert after - before == row["absences"][side]["expected_goals_delta"]
                     changes.append(f"{before:.2f}→{after:.2f}")
-                assert f"已计入：主队预期进球 {changes[0]}，客队 {changes[1]}" in line
+                assert "按人数计入（不分主力替补，存疑的不算）" in line
+                assert f"主队预期进球 {changes[0]}（" in line and f"客队 {changes[1]}（" in line
+                for side, label in (("home", "主队"), ("away", "客队")):
+                    n = roster[side]["missing_n"]
+                    expected = (
+                        f"{label}缺 {n} 人" if n is not None else f"{label}没查到名单（不调整）"
+                    )
+                    assert expected in line
+    assert injury_table.count("读法：现在的正式版本只数") == (version == "t148-v1")
     assert targets == {LISTED_TARGET, UNLISTED_TARGET}
 
 
@@ -154,7 +162,11 @@ def test_web_late_and_pre_t151_rosters_follow_the_original_frozen_inputs(tmp_pat
         )
         return "\n".join(lines)
 
-    assert "已计入：主队预期进球 1.50→1.25，客队 0.75→0.88" in render()
+    assert (
+        "按人数计入（不分主力替补，存疑的不算）：主队缺 1 人、客队没查到名单（不调整）；"
+        "主队预期进球 1.50→1.25（−16.7%），客队 0.75→0.88（+16.7%）"
+    ) in render()
+    assert render().count("新模型换上以后改成看缺的是谁。") == 1
     pubs[apif_path] = dict(original, commit="b" * 40)
     assert "未计入（这份接口名单未用于本场正式预测）" in render()
     web_path = "web_research/facts/2026-12-02/jc-12/16-1.json"
@@ -203,3 +215,193 @@ def test_listed_zero_and_excluded_match_are_distinct():
     assert record_formal_usage(document, batch)["matches"][MATCH_ID]["model_used"] is True
     match["status"] = "excluded"
     assert record_formal_usage(document, batch)["matches"][MATCH_ID]["model_used"] is False
+
+
+@pytest.mark.parametrize(
+    ("version", "mode", "prefix"),
+    [
+        ("t148-v1", "count", "按人数计入（不分主力替补，存疑的不算）"),
+        ("t164-pre", "count", "按人数计入（不分主力替补，存疑的不算）"),
+        ("t164-pre", "weighted", "按缺阵球员的分量计入（看主力）"),
+        ("t164-pre", "lineup", "按缺阵球员的分量计入（看主力，含赛前公布的首发）"),
+    ],
+)
+def test_digest_uses_each_frozen_parameter_choice_and_unrounded_delta(
+    tmp_path, version, mode, prefix
+):
+    from zucai.predict.goal_pricing.version_parameters import read_version_parameters
+
+    formal = {"formal_model": "goal-pricing", "formal_model_version": version}
+    collected = _reader()["page"]["collected_utc"]
+
+    def side(n, change):
+        return dict(
+            missing_n=n, source="captured", captured_utc=collected, expected_goals_delta=change
+        )
+
+    key = "jc:2043538"
+    match = dict(
+        MATCH,
+        match_id=key,
+        model_name="goal-pricing",
+        model_version=version,
+        status="predicted",
+        team_strengths=dict(
+            home_expected_goals=4.006193806591093, away_expected_goals=0.9000280089502509
+        ),
+        absences=dict(
+            reason=None, home=side(8, 0.021456473971065648), away=side(10, -0.0005862409825505566)
+        ),
+    )
+    if mode != "count":
+        match["t164_inputs"] = {
+            "personnel": {
+                side: {
+                    "absence_players": [
+                        {
+                            "player_id": i,
+                            "minutes_share": 0 if i in (5, 6) else i / 10,
+                            "strength_basis": "no_observed_minutes_share"
+                            if i in (5, 6)
+                            else "measured",
+                        }
+                        for i in range(1, n + 1)
+                    ]
+                }
+                for side, n in (("home", 8), ("away", 10))
+            }
+        }
+        match["t164_fit"] = {
+            "personnel": {"weighted_own_attack": 0.25, "weighted_other_defense": 0.0}
+        }
+    batch = dict(BATCH, **formal, generated_utc=GENERATED, predictions=[match])
+    features = _reader(8)
+    features["away"] = dict(missing_n={"value": 10}, questionable_n={"value": 0})
+    features["sides"]["away"] = _reader(10)["sides"]["home"]
+    for team, values in features["sides"].items():
+        for player in values["records"]:
+            player.update(match_id=key, side=team, player_name=f"{team}-{player['player_id']}")
+    doc = make_apif_document(batch, RUN, {key: features}, generated_utc=GENERATED)
+    roster = DIRECTORY + "/absences.json"
+    entry = {"path": DIRECTORY, "absences_path": roster}
+    files = {roster: _freeze(tmp_path, roster, doc)}
+    if version == "t164-pre":
+        params = read_version_parameters(version).document
+        params["selected_configuration"]["personnel_mode"] = mode
+        attachment = DIRECTORY + "/goal_pricing.json"
+        entry["goal_pricing_path"] = attachment
+        files[attachment] = _freeze(
+            tmp_path, attachment, dict(model_version=version, version_parameters=params)
+        )
+    manifest = {"runs": {RUN: {**formal, "forecasts": {"2026-12-02": entry}}}, "files": files}
+    receipt = {"published_utc": PUBLISHED, "commit": "a" * 40}
+    path = match["forecast_path"]
+    lines, _ = section(
+        tmp_path,
+        DIGEST_NOW,
+        manifest=manifest,
+        publications={roster: receipt, path: receipt},
+        latest={key: match},
+        batches=[("2026-12-02", path, batch)],
+        planned_days=["2026-12-02"],
+    )
+    row = next(line for line in lines if "周三001" in line)
+    expected = "主队缺 8 人、客队缺 10 人"
+    reading = (
+        "读法：现在的正式版本只数确定缺阵的人数（一侧最多按 10 人），不看缺的是谁、是不是主力；"
+        "两边都缺得多会相互抵消。新模型换上以后改成看缺的是谁。"
+    )
+    if mode != "count":
+        expected = (
+            "主队缺 8 人，平时出场最多的是 home-8（80%）、home-7（70%）、home-4（40%），"
+            "另有 2 人没有出场记录，按 0 算；"
+            "客队缺 10 人，平时出场最多的是 away-10（100%）、away-9（90%）、away-8（80%），"
+            "另有 2 人没有出场记录，按 0 算"
+        )
+        reading = (
+            "读法：正式版本看缺的是不是主力——平时出场越多、球员数据越好的人缺阵，扣得越多；"
+            "存疑的不算，没有出场记录的人按 0 算。扣多少的力度是拿历史比赛学的；"
+            "历史上没有赛前名单，没法回头验证它比数人数更准，起了多大作用看每周成绩单「伤停起了多大作用」那一行。"
+        )
+    assert row.split(" | ")[-1].removesuffix(" |") == (
+        f"{prefix}：{expected}；主队预期进球 3.98→4.01（+0.5%），客队 0.90→0.90（−0.1%）"
+    )
+    assert [line for line in lines if line.startswith("读法：")] == [reading]
+
+
+def test_frozen_players_use_numeric_ties_unlisted_side_and_zero_strength():
+    from zucai.digest_absences import _model_note
+    from zucai.formal_model import FormalModel
+
+    roster = make_apif_document(BATCH, RUN, {MATCH_ID: _reader(2)}, generated_utc=GENERATED)[
+        "matches"
+    ][MATCH_ID]
+    stamp = roster["page"]["collected_utc"]
+    details = []
+    for record, pid, name in zip(
+        roster["home"]["records"], ("10", "2"), ("Kane", "Musiala"), strict=True
+    ):
+        record.update(player_id=pid, player_name=name)
+        details.append(dict(player_id=int(pid), minutes_share=0.885, strength_basis="measured"))
+    match = dict(
+        MATCH,
+        status="predicted",
+        model_name="goal-pricing",
+        model_version="t164-pre",
+        team_strengths=dict(home_expected_goals=0.0, away_expected_goals=1.0001),
+        absences=dict(
+            reason=None,
+            home=dict(missing_n=2, source="captured", captured_utc=stamp, expected_goals_delta=0.0),
+            away=dict(missing_n=None, expected_goals_delta=0.0001),
+        ),
+        t164_inputs={
+            "personnel": {"home": {"absence_players": details}, "away": {"absence_players": None}}
+        },
+        t164_fit={"personnel": {"weighted_own_attack": 0, "weighted_other_defense": 0.1}},
+    )
+
+    def render():
+        return _model_note(
+            FormalModel("goal-pricing", "t164-pre"), match, roster, None, True, "weighted"
+        )
+
+    assert render() == (
+        "按缺阵球员的分量计入（看主力）：主队缺 2 人，"
+        "平时出场最多的是 Musiala（89%）、Kane（89%）；"
+        "客队没查到名单（不调整）；主队预期进球 0.00→0.00（—），客队 1.00→1.00（0.0%）"
+    )
+    roster["home"]["records"][0]["player_name"] = None
+    with pytest.raises(ValueError, match="人名"):
+        render()
+    roster["home"]["records"][0]["player_name"] = "Kane"
+    match["t164_fit"]["personnel"]["weighted_other_defense"] = 0
+    assert render() == (
+        "按缺阵球员的分量计入（看主力）：这一班学到的力度是 0，缺阵没有改动预测；"
+        "主队缺 2 人、客队没查到名单（不调整）"
+    )
+
+
+def test_count_limit_zero_baseline_and_rounded_zero():
+    from zucai.digest_absences import _model_note
+    from zucai.formal_model import FormalModel
+
+    stamp = _reader()["page"]["collected_utc"]
+    match = dict(
+        MATCH,
+        model_name="goal-pricing",
+        model_version="t148-v1",
+        status="predicted",
+        team_strengths=dict(home_expected_goals=0.25, away_expected_goals=0.9999),
+        absences={"reason": None},
+    )
+    roster = {"match_id": MATCH_ID, "page": {"collected_utc": stamp}}
+    for side, n, delta in [("home", 12, 0.25), ("away", 0, -0.0001)]:
+        match["absences"][side] = dict(
+            missing_n=n, source="captured", captured_utc=stamp, expected_goals_delta=delta
+        )
+        roster[side] = dict(status="已列出", missing_n=n)
+    formal = FormalModel("goal-pricing", "t148-v1")
+    assert _model_note(formal, match, roster, None, True, "count") == (
+        "按人数计入（不分主力替补，存疑的不算）：主队缺 12 人（按 10 人算）、客队缺 0 人；"
+        "主队预期进球 0.00→0.25（—），客队 1.00→1.00（0.0%）"
+    )
