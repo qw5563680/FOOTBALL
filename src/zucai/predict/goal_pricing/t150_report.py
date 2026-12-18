@@ -6,7 +6,6 @@ from datetime import timedelta
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.evaluation import BUCKETS, _paired
 from zucai.predict.goal_pricing.t150_lineup_report import render_example, render_quality
-from zucai.predict.goal_pricing.t157_replay import MARKET_NAMES
 
 # Frozen comparison printed in the T150 task, never an input to fitting or selection.
 _PREVIOUS = {
@@ -163,6 +162,10 @@ def _example(sample, commit):
 
 
 def render_absences(result, commit):
+    # Loaded here, not at the top: the replay module needs the optional model engine, and
+    # the scoreboard and the daily digest load this file in jobs that do not install it.
+    from zucai.predict.goal_pricing.t157_replay import MARKET_NAMES
+
     mode = result["example"]["configuration"]["personnel_mode"]
     expected = mode == "expected"
     yield "## 猜首发" if expected else "## 伤停"

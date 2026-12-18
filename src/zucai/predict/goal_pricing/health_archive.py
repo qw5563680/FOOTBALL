@@ -8,6 +8,7 @@ from itertools import combinations, pairwise
 
 from zucai import identity_inventory
 from zucai.predict.base import utc
+from zucai.pregame_import import complete_lineups
 from zucai.stats_link_gaps import LINK_AUDIT, latest_fixture_audit
 
 TECHNICAL = ("match_stats", "match_events", "match_lineups")
@@ -211,6 +212,7 @@ def inventory(db, database, cutoff, linked_inputs):
         rows=sum(v["rows"] for v in missing.values()),
     )
     return dict(
+        complete_pregame=len(complete_lineups(db, database)),
         years=years,
         incorrect_teams=incorrect,
         teams=_identity(db, cutoff, technical, any_detail),

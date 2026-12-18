@@ -7,7 +7,6 @@ from zucai.predict.base import utc
 from zucai.predict.goal_pricing.absence_history import SIDES
 from zucai.predict.goal_pricing.same_level_form import competition_kind
 from zucai.predict.goal_pricing.t164_expected_lineup import formation
-from zucai.predict.goal_pricing.t164_selection import FRESH_START, HOLDOUT_START
 
 LABELS = {
     "all": "全部",
@@ -105,6 +104,9 @@ def actual_lineup(players, row, side, end):
 
 def replay_quality(worker, end, path, primary):
     """Open the labels only after model selection and all forecast writes."""
+    # The weekly scorecard imports this module without the replay dependencies.
+    from zucai.predict.goal_pricing.t164_selection import FRESH_START, HOLDOUT_START
+
     truth = {r["match_id"]: r for r in worker.fixtures(HOLDOUT_START, end)}
     reports = {key: Quality() for key in ("holdout", "fresh", "combined")}
     players = worker._player_history()
