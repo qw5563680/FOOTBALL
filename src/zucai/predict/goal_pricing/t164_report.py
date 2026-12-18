@@ -205,7 +205,12 @@ def _requirements(manifest):
     return lines
 
 
-def _selection_data(selection, manifest):
+def _selection_data(selection, manifest, *, expected=False):
+    comparison = (
+        "猜首发的对照组训练只用开赛前名单。"
+        if expected
+        else "人数和按人算缺阵均参加训练只用开赛前名单的对照。"
+    )
     edges = manifest.get("selection_edges", ())
     lines = [
         "",
@@ -214,7 +219,7 @@ def _selection_data(selection, manifest):
         f"选参窗口共 {selection['n']:,} 场。覆盖是该项在截点前有有效输入的比例。",
         "每列依次为「用」「不用」「用减不用」的同场 Log Loss 和配对场数，差为负表示用了更准。",
         "训练使用事后补到的伤停名单，学出的分量可能偏乐观。"
-        "对照组训练只用开赛前名单。目标比赛只使用截点内的赛前名单。",
+        f"{comparison}目标比赛只使用截点内的赛前名单。",
         "回放按周冻结截点，周截点之后到开球之前取得的名单不会进入该周预测。",
         "",
         "| 功能 | 覆盖 | 胜平负 | 比分 | 半全场 | 总进球 | 结论 |",
@@ -238,7 +243,7 @@ def _selection_data(selection, manifest):
         lines.extend(
             (
                 "",
-                "### 训练计算球员影响时读到的名单",
+                "### 训练猜首发读到的名单" if expected else "### 训练按人算缺阵读到的名单",
                 "",
                 "每折以实际读到球员名单的队次计数，包含已知零缺阵。",
                 "",
@@ -331,7 +336,12 @@ def render(summary, manifest):
     if manifest.get("data_prerequisites"):
         lines[4:4] = _requirements(manifest)
     if selection := summary.get("selection_data"):
-        lines.extend(_selection_data(selection, manifest))
+        config = summary.get("absences", {}).get("example", {}).get("configuration", {})
+        lines.extend(
+            _selection_data(
+                selection, manifest, expected=config.get("personnel_mode") == "expected"
+            )
+        )
         if coverage := selection.get("roster_coverage"):
             lines.extend(_roster_lines(coverage, "选参"))
     if audit := manifest.get("competition_coverage"):

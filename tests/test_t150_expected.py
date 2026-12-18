@@ -428,3 +428,19 @@ def test_categories_are_fitted_separately_and_delayed_labels_wait():
     later = utc("2024-12-01T00:00:00Z")
     assert late.models_at(later) != changed_late.models_at(later)
     assert late.models_at(later) == _history(late=True)[0].models_at(later)
+
+
+def test_expected_report_uses_frozen_mode_and_real_candidate_labels():
+    from zucai.predict.goal_pricing.t150_lineup_report import render_example
+    from zucai.predict.goal_pricing.t164_report import _selection_data
+
+    lines = _selection_data(dict(n=10, features={}), {}, expected=True)
+    assert "猜首发的对照组训练只用开赛前名单" in "".join(lines)
+    assert "人数和按人算缺阵" not in "".join(lines)
+    lineup = predict_lineup(games(), NOW, "德甲", [2], {14: "M"}, (0,) * 20)
+    lineup.update(source="predicted")
+    lineup["names"].update({"2": "Kane", "12": "Karl"})
+    side = dict(lineup=lineup, attack=-0.1, defense=-0.05, with_absences=1.3, without_absences=1.5)
+    sample = dict(cutoff_utc=NOW.isoformat(), sides=dict(home=side, away=side))
+    output = "\n".join(render_example(sample, "commit"))
+    assert "Kane" in output and "Karl" in output and "4.340 / 0.859" in output
