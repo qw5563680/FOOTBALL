@@ -15,7 +15,6 @@ from zucai.predict.goal_pricing.known_schedule import read_schedule_rounds
 from zucai.predict.goal_pricing.league_standings import read_league_zones
 from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE
 from zucai.predict.goal_pricing.national_targets import route_national_target
-from zucai.predict.goal_pricing.replay import _read_session
 from zucai.predict.goal_pricing.t164_context import DailySchedule, prepare_fold
 from zucai.predict.goal_pricing.version_parameters import (
     VersionParameters,
@@ -122,6 +121,9 @@ def build_attachments(
     on_fitted=None,
     exclusions=None,
 ):
+    # Loaded here, not at the top: replay needs the optional model engine, while jobs
+    # without it load this file to check a published full-version attachment.
+    from zucai.predict.goal_pricing.replay import _read_session
     from zucai.predict.goal_pricing.t164_model import Trial
 
     config = (
