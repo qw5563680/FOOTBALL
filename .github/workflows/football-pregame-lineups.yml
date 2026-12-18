@@ -1,0 +1,54 @@
+name: Football pregame lineups
+on:
+  schedule:
+    - cron: '3,13,23,33,43,53 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: football-pregame-lineups
+  cancel-in-progress: false
+
+# Release assets need contents:write. Neither checkout retains credentials.
+permissions:
+  contents: write
+
+jobs:
+  collect:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: data/football-feeds
+          path: cloud-data
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /feed_manifest.json
+            /state/api_football_quota.json
+            /state/stats_coverage.json
+            /state/stats_backfill_cursor.json
+            /state/stats_backfill_cursor/meta.json
+            /state/apif_fixture_index.jsonl
+            /state/matches.jsonl
+            /state/result_source_links.jsonl
+            /state/audit/jc_catalog.csv
+            /state/audit/jc_catalog/*.csv
+            /state/sfc/*.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: app/pyproject.toml
+      - run: python -m pip install -e ./app
+      - name: Collect official starting lineups to the dedicated Release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
+          ZUCAI_APIF_DAILY_CAP: ${{ vars.ZUCAI_APIF_DAILY_CAP }}
+        run: zucai stats pregame-lineups --archive cloud-data

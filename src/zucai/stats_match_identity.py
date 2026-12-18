@@ -37,6 +37,11 @@ def verified_match_groups(session, *, as_of=None):
         match.match_id: match
         for match in session.scalars(select(Match).where(Match.match_id.in_(ids)))
     }
+    return groups_from_links(matches, links, as_of=as_of)
+
+
+def groups_from_links(matches, links, *, as_of):
+    """Group validated current identities, ignoring proof observed after the cutoff."""
     cutoff = instant(as_of) if as_of is not None else None
     groups = {}
     for left, right, verified in links:

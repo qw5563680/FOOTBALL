@@ -263,6 +263,7 @@ def collect_batch(
     phase=None,
     tail_budget=None,
     include_people=False,
+    import_lineups=False,
     resume=True,
     max_requests=7000,
     fixture_batch_charge=None,
@@ -394,6 +395,7 @@ def collect_batch(
         stopped = None
         restored_scoped_snapshot = {}
         saved_observations = {}
+        lineup_state = None
         period_relabel = None
         period_rechecks = {}
         period_receipts = {}
@@ -1245,6 +1247,14 @@ def collect_batch(
                 prior = json.loads(prior_coverage.read_bytes())
                 if "identity_recheck" in prior:
                     summary["identity_recheck"] = prior["identity_recheck"]
+                if "pregame_lineups" in prior and lineup_state is None:
+                    summary["pregame_lineups"] = prior["pregame_lineups"]
+            if lineup_state is not None:
+                from zucai.pregame_import import update_coverage
+
+                if not tail or checkpoint_number == 1:
+                    update_coverage(staged, lineup_state, cursor, source.now())
+                summary["pregame_lineups"] = lineup_state
             summary["link_gaps"] = linkage
             if tail or fixture_batch_charge is not None:
                 summary["fixture_progress"] = report["stats_progress"]
@@ -1277,6 +1287,7 @@ def collect_batch(
                 or identity_changed
                 or relabeled
                 or injury_relink_dirty
+                or (checkpoint_number == 1 and report.get("pregame_import", {}).get("inserted"))
             )
             needs_release = requests or match_or_fd or restored_scoped_snapshot or previous is None
             if needs_release:
@@ -1437,6 +1448,19 @@ def collect_batch(
                     shard_cache=shard_cache,
                     scoped_snapshot=restored_scoped_snapshot,
                 )
+            if import_lineups:
+                from zucai.pregame_import import import_pending
+
+                prior = state / "stats_coverage.json"
+                lineup_state = (
+                    json.loads(prior.read_bytes()).get("pregame_lineups", {})
+                    if prior.exists()
+                    else {}
+                )
+                intake = import_pending(staged, release, lineup_state, source.now())
+                report["pregame_import"] = intake
+                report["inserted"] += intake["inserted"]
+                LOG.info("赛前首发附件入库 %s", intake)
             if tail:
                 from zucai.stats_period_relabel import relabel_periods
 
