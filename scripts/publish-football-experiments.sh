@@ -5,6 +5,7 @@ set -euo pipefail
 archive=$(cd "$1" && pwd -P)
 compute_budget=$3
 publisher="$(cd "$(dirname "$0")" && pwd -P)/publish-football-feeds.sh"
+monitor=(python3 "$(dirname "$publisher")/../src/zucai/run_resources.py")
 run_id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 official=$(git -C "$archive" rev-parse HEAD)
 ref=refs/remotes/origin/data/football-feeds
@@ -31,6 +32,13 @@ within_budget() {
   shift
   (( remaining > 0 )) || return 124
   if (( remaining > limit )); then remaining=$limit; fi
+  # The computation commands already carry a monitor. Cover the publication
+  # scripts and their descendants in the same slot, without nesting the lock.
+  if [[ "$1" == bash || "$1" == python ]]; then
+    local label=后台发布
+    if [[ "$1" == python ]]; then label="${3##*.}"; fi
+    set -- "${monitor[@]}" --stage "$label" --seconds "$remaining" -- "$@"
+  fi
   timeout --signal=TERM --kill-after=5s "${remaining}s" "$@"
 }
 
@@ -79,7 +87,7 @@ run_experiments() {
   # Reserve the duration of a Release request (120s) and a little cleanup time.
   ZUCAI_GITHUB_DEADLINE="$(($(date -u +%s) + budget - 125))" \
     timeout --signal=TERM --kill-after=30s "${budget}s" \
-      python -m zucai.cloud_predict experiments --archive "$scratch" --run-id "$run_id" \
+      "${monitor[@]}" --stage 并行实验 --seconds "$budget" -- python -m zucai.cloud_predict experiments --archive "$scratch" --run-id "$run_id" \
       --production-state "$state"
 }
 
@@ -101,7 +109,8 @@ run_existing_stage() (
     reason=experiment_publication_failed
   else
     case $? in
-      124|137) reason=experiment_timeout ;;
+      86) reason=experiment_memory ;;
+      124) reason=experiment_timeout ;;
       130|143) reason=experiment_cancelled ;;
       *) reason=experiment_failed ;;
     esac
@@ -114,7 +123,7 @@ run_existing_stage() (
     return 0
   fi
   if new_worktree "$base" t88-experiments && within_budget 180 \
-    python -m zucai.cloud_predict experiment-unavailable --archive "$scratch" --run-id "$run_id" \
+    "${monitor[@]}" --stage 实验缺席 --seconds 180 -- python -m zucai.cloud_predict experiment-unavailable --archive "$scratch" --run-id "$run_id" \
     --production-state "$state" --reason "$reason" && publish_with_receipts "$base"; then
     result+="；缺席原因及发布回执已确认。"
   else
@@ -127,7 +136,7 @@ run_dixon_coles() {
   local budget=$((deadline - SECONDS - 300))
   if (( budget > 1495 )); then budget=1495; fi
   (( budget > 0 )) || return 124
-  within_budget "$budget" python -m zucai.cloud_predict dixon-coles --archive "$scratch" \
+  within_budget "$budget" "${monitor[@]}" --stage 旧模型后台 --seconds "$budget" -- python -m zucai.cloud_predict dixon-coles --archive "$scratch" \
     --run-id "$run_id" --production-state "$state"
 }
 
@@ -153,7 +162,7 @@ run_dixon_coles_stage() (
     reason=publication_failed
   else
     case $? in
-      124|137) reason=timeout ;;
+      86) reason=memory ;; 124) reason=timeout ;;
       *) reason=failed ;;
     esac
   fi
@@ -164,7 +173,7 @@ run_dixon_coles_stage() (
     return 0
   fi
   if new_worktree "$base" t149-dixon-coles && within_budget 60 \
-    python -m zucai.cloud_predict dixon-coles --archive "$scratch" --run-id "$run_id" \
+    "${monitor[@]}" --stage 旧模型后台缺席 --seconds 60 -- python -m zucai.cloud_predict dixon-coles --archive "$scratch" --run-id "$run_id" \
     --production-state "$state" --reason "$reason" &&
     publish_with_receipts "$base" --dixon-coles-run "$run_id"; then
     result+="；缺席原因及发布回执已确认。"
@@ -183,7 +192,7 @@ run_previous_goal_stage() (
     reason=timeout
   elif new_worktree "$base" t164-previous-goal &&
     PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
-      within_budget "$budget" python -m zucai.cloud_predict previous-goal-pricing \
+      within_budget "$budget" "${monitor[@]}" --stage 补算上一任 --seconds "$budget" -- python -m zucai.cloud_predict previous-goal-pricing \
         --archive "$scratch" --run-id "$run_id" --production-state "$state" --code-sha "$GITHUB_SHA"; then
     if publish_with_receipts "$base" --previous-goal-run "$run_id"; then
       printf '\n上一任模型后台附件及发布回执已确认。\n' >> "$GITHUB_STEP_SUMMARY"
@@ -192,12 +201,12 @@ run_previous_goal_stage() (
     [[ "$attachment_pushed" == true ]] && return 0
     reason=publication_failed
   else
-    case $? in 124|137) reason=timeout ;; *) reason=failed ;; esac
+    case $? in 86) reason=memory ;; 124) reason=timeout ;; *) reason=failed ;; esac
   fi
   if remove_worktree && refresh_data_ref "$archive" &&
      [[ $(git -C "$archive" rev-parse "$ref") == "$base" ]] &&
      new_worktree "$base" t164-previous-goal && within_budget 60 \
-       python -m zucai.cloud_predict previous-goal-pricing --archive "$scratch" \
+       "${monitor[@]}" --stage 补算上一任缺席 --seconds 60 -- python -m zucai.cloud_predict previous-goal-pricing --archive "$scratch" \
        --run-id "$run_id" --production-state "$state" --code-sha "$GITHUB_SHA" --reason "$reason"; then
     publish_with_receipts "$base" --previous-goal-run "$run_id" || true
   fi
@@ -269,13 +278,13 @@ code_sha=$(git -C "$(dirname "$publisher")/.." rev-parse --verify HEAD)
 
 run_goal_pricing() {
   # Reserve time to discard an interrupted worktree and confirm two pinned pushes.
-  # Both technical-row restoration and inference share this 15-minute compute budget.
+  # Inference reuses the same read-only snapshot as the other optional stages.
   local budget=$((deadline - SECONDS - 300))
   if (( budget > 895 )); then budget=895; fi
   (( budget > 0 )) || return 124
   ZUCAI_GITHUB_DEADLINE="$(($(date -u +%s) + budget))" \
     PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
-    within_budget "$budget" python -m zucai.cloud_predict goal-pricing --archive "$scratch" \
+    within_budget "$budget" "${monitor[@]}" --stage 新模型后台 --seconds "$budget" -- python -m zucai.cloud_predict goal-pricing --archive "$scratch" \
       --run-id "$run_id" --production-state "$state" --code-sha "$code_sha"
 }
 
@@ -291,7 +300,7 @@ if new_worktree "$goal_base" t147-goal-pricing && run_goal_pricing; then
   reason=publication_failed
 else
   case $? in
-    124|137) reason=timeout ;;
+    86) reason=memory ;; 124) reason=timeout ;;
     *) reason=failed ;;
   esac
 fi
@@ -302,7 +311,7 @@ if ! remove_worktree || ! refresh_data_ref "$archive" ||
   exit 0
 fi
 if new_worktree "$goal_base" t147-goal-pricing && within_budget 60 \
-  python -m zucai.cloud_predict goal-pricing --archive "$scratch" --run-id "$run_id" \
+  "${monitor[@]}" --stage 新模型后台缺席 --seconds 60 -- python -m zucai.cloud_predict goal-pricing --archive "$scratch" --run-id "$run_id" \
   --production-state "$state" --code-sha "$code_sha" --reason "$reason" &&
   publish_with_receipts "$goal_base" --goal-pricing-run "$run_id"; then
   result+="；缺席原因及发布回执已确认。"

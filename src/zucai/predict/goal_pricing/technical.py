@@ -26,6 +26,7 @@ from zucai.stats_rows import restore_rows
 TECHNICAL_RESTORE_REASONS = {
     "technical_data_empty",
     "technical_restore_failed",
+    "technical_restore_timeout",
     "technical_data_invalid",
     "technical_training_empty",
 }
@@ -172,7 +173,7 @@ def restore_technical_database(
         ) from exc
 
 
-def read_technical_inputs(database):
+def read_technical_inputs(database, *, checked_sha256=None):
     """Verify the restored database against the manifest and provenance of its original copy."""
     database = Path(database)
     try:
@@ -194,8 +195,12 @@ def read_technical_inputs(database):
             != {table: block["counts"].get(table, 0) for table in snapshot_tables}
         ):
             raise ValueError("并队后技术行复算快照不完整")
+        # A job receipt binds the exact file whose snapshot was checked at restore.
+        # Standalone readers have no such receipt and must recompute the snapshot.
+        if checked_sha256 is not None and sha256(database) != checked_sha256:
+            raise ValueError("还原库 SHA256 与本班已核验行快照不符")
         counts = _restored_counts(
-            database, block, verify_snapshot=True, scoped_snapshot=scoped_snapshot
+            database, block, verify_snapshot=checked_sha256 is None, scoped_snapshot=scoped_snapshot
         )
         return TechnicalInputs(proof["database_sha256"], manifest_sha, counts)
     except TechnicalRestoreError:

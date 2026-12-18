@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from zucai.absences import batch_match_ids
 from zucai.cloud_feeds import archive_info, digest
-from zucai.db import get_engine
+from zucai.db import read_only_engine
 from zucai.digest_context import audit_rows
 from zucai.features.injuries import InjuryFeatures
 from zucai.forecast_archive import MANIFEST, _path, verify_forecasts
@@ -37,7 +37,7 @@ def capture_injuries(database, batches):
 
 def capture_injury_views(database, batches, *, catalogue_scope=False):
     """Keep the paper model's evidence apart from extra catalogue fixtures."""
-    engine = get_engine(database)
+    engine = read_only_engine(database)
     evidence, catalogue = {}, {}
     try:
         with engine.connect() as connection:
@@ -93,7 +93,7 @@ def _injury_diagnostics(batch, matches):
 
 
 def _identities(database):
-    engine = get_engine(database)
+    engine = read_only_engine(database)
     try:
         with engine.connect() as connection:
             connection.exec_driver_sql("PRAGMA query_only=ON")

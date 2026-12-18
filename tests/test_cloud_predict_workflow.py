@@ -60,7 +60,7 @@ def test_prediction_job_runs_after_every_schedule_or_explicit_dispatch(
     assert (
         "options: [apis, sync, verify, predict, backfill, scoreboard, probe, "
         "identity, reconcile, relink-fdorg, relink-jc, digest, stats-backfill, "
-        "candidate-review, web-research, repair-originals, daily]" in text
+        "candidate-review, web-research, repair-originals, daily, trial]" in text
     )
 
 
@@ -98,7 +98,7 @@ def test_backfill_is_dispatch_only_apis_job_with_existing_publish_and_artifact(o
     assert (
         "options: [apis, sync, verify, predict, backfill, scoreboard, probe, "
         "identity, reconcile, relink-fdorg, relink-jc, digest, stats-backfill, "
-        "candidate-review, web-research, repair-originals, daily]" in text
+        "candidate-review, web-research, repair-originals, daily, trial]" in text
     )
     jobs = dict(
         re.findall(r"^  (apis|sporttery|predict):\n(.*?)(?=^  \w+:\n|\Z)", text, re.M | re.S)
@@ -413,6 +413,8 @@ def test_production_publication_is_complete_before_optional_experiments():
     [
         ("success", "generated"),
         ("error", "experiment_failed"),
+        ("memory", "experiment_memory"),
+        ("killed", "experiment_failed"),
         ("timeout", "experiment_timeout"),
         ("near_job_deadline", "experiment_timeout"),
         ("cancel", "experiment_cancelled"),
@@ -497,6 +499,8 @@ def test_optional_shell_keeps_production_and_confirms_only_published_evidence(
         printf 'generated\\n' > "$candidate/{path}"
         case "$MODE" in
           error) exit 12 ;;
+          memory) exit 86 ;;
+          killed) exit 137 ;;
           timeout) sleep 10 ;;
           cancel) kill -TERM "$$" ;;
         esac

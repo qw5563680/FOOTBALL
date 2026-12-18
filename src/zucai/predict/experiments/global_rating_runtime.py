@@ -6,7 +6,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from zucai.db import get_engine
+from zucai.db import read_only_engine
 from zucai.models import Match, Result, Team
 from zucai.predict.availability import (
     fd_counterpart_replay_time,
@@ -51,7 +51,7 @@ def score_session(database, end, *, restore_fd_availability=False):
         )
         return assumed is not None and assumed < upper
 
-    engine = get_engine(database)
+    engine = read_only_engine(database)
     try:
         with engine.connect() as connection:
             connection.connection.driver_connection.create_function(

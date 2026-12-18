@@ -335,19 +335,27 @@ def compute_request(request, *, release=None):
     started = perf_counter()
     version = request["requested_version"]
     metric_profile = _require_version(version, request.get("version_parameters"))
-    if release is None and (cache := request.get("shard_cache")) is not None:
-        release = _LocalRelease(Path(cache))
-    database = Path(request["restored_database"])
-    technical = restore_technical_database(
-        request["database"],
-        database,
-        request["technical_manifest"],
-        expected_database_sha256=request["database_sha256"],
-        expected_manifest_sha256=request["technical_manifest_sha256"],
-        release=release,
-        shard_cache=request.get("shard_cache"),
-    )
-    restore_seconds = perf_counter() - started
+    if "job_root" in request:
+        from zucai.job_technical import verified
+
+        database, technical, restore_seconds = verified(
+            Path(request["job_root"]), request["database"], request
+        )
+    else:
+        # Standalone requests predating the daily shared database.
+        if release is None and (cache := request.get("shard_cache")) is not None:
+            release = _LocalRelease(Path(cache))
+        database = Path(request["restored_database"])
+        technical = restore_technical_database(
+            request["database"],
+            database,
+            request["technical_manifest"],
+            expected_database_sha256=request["database_sha256"],
+            expected_manifest_sha256=request["technical_manifest_sha256"],
+            release=release,
+            shard_cache=request.get("shard_cache"),
+        )
+        restore_seconds = perf_counter() - started
     batches, run_id = request["batches"], request["run_id"]
     absences = request.get("absences")
     if _supports_absences() and absences is None:
