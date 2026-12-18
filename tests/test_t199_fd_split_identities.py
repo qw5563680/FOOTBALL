@@ -311,6 +311,35 @@ def test_unmovable_rows_or_failed_delete_roll_back_one_savepoint(two_clubs, case
         assert json.loads(failed["alias_source"])["remaining_references"] == {"extra_fk": 2}
     else:
         assert "match_half_stats" in failed["reason"] and "1" in failed["reason"]
+        assert json.loads(failed["alias_source"])["technical_conflicts"] == {"match_half_stats": 1}
+
+
+def test_late_failure_keeps_the_first_clubs_rows_and_report(two_clubs):
+    _listing(two_clubs)
+    with sqlite3.connect(two_clubs) as db:
+        db.execute("CREATE TABLE extra_fk (club INTEGER REFERENCES teams(id))")
+        db.execute("INSERT INTO extra_fk VALUES (8)")
+    report = reconcile_fd_aliases(two_clubs, "late")
+    assert report["status"] == "partial" and report["skipped_conflicts"] == 1
+    assert report["merged_teams"] == report["deleted_teams"] == report["rekeyed_matches"] == 1
+    assert report["rekeyed_stats"] == report["sfc_same_games"] == 1
+    assert [item["old_team_id"] for item in report["identity_redirects"]] == [7]
+    audit = _audit(two_clubs)
+    assert audit["Pau FC"]["reason"] == "merged"
+    assert json.loads(audit["Toulouse"]["alias_source"])["remaining_references"] == {"extra_fk": 1}
+    with sqlite3.connect(two_clubs) as db:
+        assert db.execute("SELECT team_id FROM match_half_stats").fetchall() == [(4,)]
+        assert db.execute("SELECT aliases FROM teams WHERE id=5").fetchone() == ("[]",)
+        query = "SELECT home_team_id FROM matches WHERE match_id='fd:second'"
+        assert db.execute(query).fetchone() == (8,)
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_no_archive_read_when_only_candidate_fails_prechecks(database, monkeypatch):
+    _listing(database, "minute")
+    monkeypatch.setattr(stats_identity, "read_people_manifest", lambda _: pytest.fail("unused"))
+    report = reconcile_fd_aliases(database, "blocked")
+    assert report["skipped_conflicts"] == 1 and "people_check" not in report
 
 
 def _archive(database, table="player_transfers", column="from_team_id"):
@@ -354,23 +383,44 @@ def test_archive_alone_blocks_orphaned_people_rows(two_clubs, table, column):
             assert db.execute(f"SELECT count(*) FROM {name}").fetchone() == (0,)
 
 
-@pytest.mark.parametrize("case", ["missing", "wrong_count", "manifest"])
+@pytest.mark.parametrize(
+    "case", ["missing", "wrong_count", "manifest", "broken_link", "corrupt", "timeout"]
+)
 def test_unreadable_archive_stops_all_merges_before_any_deletion(two_clubs, case):
     release = _archive(two_clubs)
     manifest = two_clubs.parent / PEOPLE_MANIFEST
     block = read_json(manifest)
     shard = block["shards"]["team_squad_snapshots"]
+    path = release.root / shard["tag"] / shard["name"]
     if case == "missing":
-        (release.root / shard["tag"] / shard["name"]).unlink()
+        path.unlink()
+    elif case == "corrupt":
+        path.write_bytes(bytes(path.stat().st_size))
+    elif case == "timeout":
+
+        def timeout(*args):
+            raise TimeoutError("signed-url?signature=private")
+
+        release.download = timeout
     elif case == "wrong_count":
         shard["rows"] += 1
-    else:
+    elif case == "manifest":
         shard["columns"] = []
-    manifest.write_text(json.dumps(block), encoding="utf-8")
+    if case == "broken_link":
+        manifest.unlink()
+        manifest.symlink_to("missing.json")
+    else:
+        manifest.write_text(json.dumps(block), encoding="utf-8")
     before = two_clubs.read_bytes()
     report = reconcile_fd_aliases(two_clubs, "incomplete", release=release)
     assert report["status"] == "partial" and "读取失败" in report["people_check"]
     assert report["merged_teams"] == report["deleted_teams"] == report["rekeyed_matches"] == 0
     assert not report["identity_redirects"]
     assert two_clubs.read_bytes() == before
+    if case in {"manifest", "broken_link"}:
+        assert "清单" in report["people_check"]
+    elif case == "timeout":
+        assert "TimeoutError" in report["people_check"] and "private" not in str(report)
+    else:
+        assert "team_squad_snapshots" in report["people_check"]
     assert not (two_clubs.parent / "state/audit" / AUDIT_NAME).exists()

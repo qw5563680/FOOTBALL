@@ -1063,11 +1063,13 @@ T164 的完赛批量取数由已核验的探测配置启用。使用官方响应
 跨联赛授权、写入规范球队的别名、审计的 `team_id` 和 `identity_redirects.source_name` 一律保留批准原名（如 `Paris FC`）。
 `check_fd_aliases` 在测试中只读检查同联赛生效的原名和归一名是否指向同一规范名。入库查对照仍用原名。
 并到已有身份前，检查原身份 aliases 为空、仅被批准联赛 fd 比赛引用、主客不同、比赛时段无冲突。
-全场和半场统计、事件、首发、伤停及 `apif_fixture_index` 须与这些比赛的主客一致，随比赛改球队编号。比赛 ID、原件、技术版本和赛果不变。
-删队前用 `apif_move.delete_if_unused` 查库里所有指向 `teams.id` 的外键，包括 ORM 未登记的表。还有引用就记录表名和行数。
+复用 `apif_move.TECHNICAL` 的全场和半场统计、事件、首发、伤停五张表。它们和 `apif_fixture_index` 里属于这些比赛的行须与主客一致，随比赛改球队编号。
+旧球队名下挂在别场的技术行、主客不符的行都阻止该队合并。审计的 `alias_source.technical_conflicts` 按表记行数。比赛 ID、原件、技术版本和赛果不变。
+删队前用 `apif_move.delete_if_unused` 查库里所有指向 `teams.id` 的外键，包括 ORM 未登记的表。存档人员或库里仍有引用时，审计的 `alias_source.remaining_references` 按表记行数。
 人员数据在采集尾段才还原。首次有能合并的球队时，先按 `state/stats_people_rows_manifest.json` 流式核验并读完所有人员分片，
-统计 `player_transfers` 的转出和转入球队，以及 `team_squad_snapshots`、`coach_tenures` 的球队引用。只读一次，不写入采集库。
-无清单按零行处理，清单或分片读取失败则本批不并队，批次报告的 `people_check` 写明原因。
+统计 `player_transfers` 的转出和转入球队，以及 `team_squad_snapshots`、`coach_tenures` 的球队引用。每批只读一次，不写入采集库。只有原地改名或没有通过预检的候选时不读。
+清单不存在时按零行处理，`people_check` 记「存档里没有人员数据」。清单路径无效、分片取不到、大小、哈希或行数不符时，本批不并队。
+`people_check` 记录出错的环节和异常类型，读取分片时还标明表名，不记录下载地址。下次运行重新核对。
 每队一个保存点。引用不能迁移、核对未过或违反约束时只回滚该队，审计写原因，其他队继续。成功后才登记并队记录、计数和成功审计。
 审计文件与数据库仍同事务提交。
 历史分片的 identity_redirects 记录来源联赛、英文名、规范名、前后球队 ID 和审批链接，并对照正式批准清单验证；

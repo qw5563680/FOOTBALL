@@ -19,7 +19,7 @@ from zucai.sources.fd_apif_counterpart import FixtureIdentity, find_apif_candida
 from zucai.sources.fd_ingest import WINDOW, normalize_team
 from zucai.sources.fd_verify import _utc
 from zucai.sources.football_data import ALIASES_PATH, read_json
-from zucai.stats_people_rows import _read_rows, read_people_manifest
+from zucai.stats_people_rows import PEOPLE_MANIFEST, _read_rows, read_people_manifest
 from zucai.stats_release import ReleaseStore
 from zucai.stats_storage import transaction
 
@@ -143,7 +143,7 @@ def _same_game(session, old, target, source, game, other):
     return candidate is not None and candidate.match_id == other.match_id
 
 
-def _plan(session, old, target, leagues, source, canonical):
+def _plan(session, old, target, leagues, source, canonical, audit_row):
     lookup = _Teams(session, {})
     if target is None or lookup.one(canonical) is not target:
         raise ValueError("规范球队缺失或存在全局名称别名冲突")
@@ -219,6 +219,7 @@ def _plan(session, old, target, leagues, source, canonical):
         ):
             conflicts[ApifFixtureIndex.__tablename__] += 1
     if conflicts:
+        note(audit_row, technical_conflicts=conflicts)
         raise ValueError(f"技术数据或索引与 fd 比赛身份不一致：{dict(conflicts)}")
     return games, technical, indices, twins, sfc_pairs
 
@@ -227,38 +228,45 @@ class _PeopleUnavailable(Exception):
     """No deletion is safe until the entire archive has been checked."""
 
 
-def _people_references(root, release, shard_cache):
-    """Exhaust and verify the same shards as restore_people_rows, without installing them."""
-    manifest = read_people_manifest(root)
-    if manifest is None:
-        return {}, "存档里没有人员数据"
-    if (
-        release is None
-        and shard_cache is None
-        and os.environ.get("GITHUB_ACTIONS") == "true"
-        and os.environ.get("GITHUB_TOKEN")
-    ):
-        release = ReleaseStore()
-    refs = defaultdict(Counter)
-    with TemporaryDirectory(prefix="fd-people-") as temp:
-        for table, shard in manifest["shards"].items():
-            positions = [shard["columns"].index(key) for key in PEOPLE_TEAM_COLUMNS[table]]
-            with _read_rows(shard, Path(temp), release, shard_cache) as rows:
-                for values in rows:
-                    # A transfer mentioning a club twice is still one referencing row.
-                    for team_id in {values[i] for i in positions} - {None}:
-                        if type(team_id) is not int:
-                            raise ValueError(f"{table} 人员分片球队编号无效")
-                        refs[team_id][table] += 1
-    return refs, "已核对存档人员分片"
+def _count_people_references(refs, table, columns, rows):
+    positions = [columns.index(key) for key in PEOPLE_TEAM_COLUMNS[table]]
+    for values in rows:
+        # A transfer mentioning a club twice is still one referencing row.
+        for team_id in {values[i] for i in positions} - {None}:
+            if type(team_id) is not int:
+                raise ValueError(f"{table} 人员分片球队编号无效")
+            refs[team_id][table] += 1
 
 
 def _check_people(database, release, shard_cache):
+    """Exhaust and verify the same shards as restore_people_rows, without installing them."""
+    root = Path(database).parent
+    stage = "清单"
     try:
-        return _people_references(Path(database).parent, release, shard_cache)
+        # A dangling symlink fails exists() but is not a missing archive.
+        if (root / PEOPLE_MANIFEST).is_symlink():
+            raise ValueError("人员清单路径无效")
+        manifest = read_people_manifest(root)
+        if manifest is None:
+            return {}, "存档里没有人员数据"
+        stage = "分片"
+        if (
+            release is None
+            and shard_cache is None
+            and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("GITHUB_TOKEN")
+        ):
+            release = ReleaseStore()
+        refs = defaultdict(Counter)
+        with TemporaryDirectory(prefix="fd-people-") as temp:
+            for table, shard in manifest["shards"].items():
+                stage = f"分片 {table}"
+                with _read_rows(shard, Path(temp), release, shard_cache) as rows:
+                    _count_people_references(refs, table, shard["columns"], rows)
+        return refs, "已核对存档人员分片"
     except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
         # Download errors may contain signed URLs. Avoid publishing their text.
-        raise _PeopleUnavailable(f"存档人员清单或分片读取失败：{type(exc).__name__}") from exc
+        raise _PeopleUnavailable(f"存档人员{stage}读取失败（{type(exc).__name__}）") from exc
 
 
 def _merge(session, old, target, source, plan, row, people):
@@ -353,7 +361,7 @@ def reconcile_fd_aliases(database, run_id, *, release=None, shard_cache=None):
                         if source not in old.aliases:
                             old.aliases = [*old.aliases, source]
                     else:
-                        plan = _plan(session, old, target, leagues, source, canonical)
+                        plan = _plan(session, old, target, leagues, source, canonical, row)
                         # The first viable merge checks the entire archive before any deletion.
                         if people is None:
                             people, report["people_check"] = _check_people(
