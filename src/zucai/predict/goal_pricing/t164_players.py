@@ -763,7 +763,38 @@ class PlayerHistory:
 
     def _match_appearances(self, members, kickoff, cutoff, *, counts=None):
         sides = tuple(self._appearances(members, side, kickoff, cutoff) for side in SIDES)
-        return _normalize_blanks(*sides, counts=counts) if self.full_metrics else sides
+        if not self.full_metrics:
+            return sides
+        normalized = _normalize_blanks(*sides, counts=counts)
+        return tuple(
+            self._normalize_flags(members, side, cutoff, squad)
+            for side, squad in zip(SIDES, normalized, strict=True)
+        )
+
+    def _normalize_flags(self, members, side, cutoff, squad):
+        """Check each side independently, after selecting the visible appearances."""
+        substitute, captain = _INDICATOR_COLUMNS
+        too_many_starters = sum(p.starter for p in squad) > 11
+        has_captain = any(p.per90[captain] == 1 for p in squad)
+        if not squad or (not too_many_starters and has_captain):
+            return squad
+
+        lineup = self._lineup(members, side, cutoff) if too_many_starters else None
+        updated = []
+        for player in squad:
+            # Other cutoffs can see the same player record with a different XI.
+            per90 = array("d", player.per90)
+            starter = player.starter
+            if lineup is not None:
+                starter = player.player in lineup.players
+                per90[substitute] = 0.0 if starter else 1.0
+            elif too_many_starters:
+                starter = False
+                per90[substitute] = np.nan
+            if not has_captain:
+                per90[captain] = np.nan
+            updated.append(replace(player, per90=per90, starter=starter))
+        return tuple(updated)
 
     def blank_counts(self, rows, cutoff):
         """Recount the full-profile census for the score-visible match cohort without fitting."""

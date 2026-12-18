@@ -309,9 +309,11 @@ def formal_fallback_lines(run):
     messages = {
         "technical_data_empty": "技术统计归档没有可用记录",
         "technical_data_invalid": "技术统计归档校验失败",
+        "technical_restore_timeout": "技术统计还原超时",
         "technical_restore_failed": "技术统计未取回",
         "technical_training_empty": "没有可用于训练的技术统计",
         "goal_pricing_version_unavailable": "指定的新模型版本未生成",
+        "goal_pricing_memory": "内存超过上限",
         "goal_pricing_timeout": "计算超时",
         "goal_pricing_deadline": "计算期间比赛已开球",
         "goal_pricing_failed": "计算失败",
@@ -326,6 +328,13 @@ def formal_fallback_lines(run):
         ):
             return [f"新模型本班未生成（{label}），由上一任 {previous} 顶班。", ""]
         previous_reason = run.get("formal_previous_fallback_reason")
+        if reason.startswith("technical_") and not previous_reason:
+            return [
+                f"新模型和上一任 {previous} 都需要技术统计（{label}），由 dixon-coles 顶班。",
+                "",
+            ]
+        if previous_reason in messages:
+            previous_reason = f"{messages[previous_reason]}，`{previous_reason}`"
         return [
             f"新模型本班未生成（{label}）；上一任 {previous} 同样未生成"
             f"（{previous_reason or '计算失败'}），由 dixon-coles 顶班。",

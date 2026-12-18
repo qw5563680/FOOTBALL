@@ -3,18 +3,17 @@
 import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import perf_counter
 
 from zucai.cloud_feeds import digest
 from zucai.forecast_archive import attach_previous_goal
 from zucai.predict.goal_pricing import daily
-from zucai.predict.goal_pricing.technical import TechnicalRestoreError, restore_technical_database
+from zucai.predict.goal_pricing.technical import TechnicalRestoreError
 
 LOG = logging.getLogger(__name__)
 
 
 def run(archive, run_id, production_state, *, code_sha, reason=None, release=None):
-    from zucai import cloud_predict
+    from zucai import cloud_predict, job_technical
 
     archive = Path(archive).resolve()
     if reason is not None and reason not in cloud_predict.GOAL_PRICING_UNAVAILABLE_REASONS:
@@ -42,21 +41,11 @@ def run(archive, run_id, production_state, *, code_sha, reason=None, release=Non
     try:
         with TemporaryDirectory(prefix="zucai-previous-goal-") as temporary:
             root = Path(temporary)
-            started = perf_counter()
-            manifest, manifest_sha = cloud_predict._goal_pricing_technical_source(
-                archive, current, root, restore=reason is None
+            database, technical, restore_seconds, manifest_sha = job_technical.background(
+                archive, current, production_state, root, reason=reason, release=release
             )
             if reason is None:
-                database = root / "restored.db"
-                technical = restore_technical_database(
-                    Path(production_state).resolve() / "zucai.db",
-                    database,
-                    manifest,
-                    expected_database_sha256=current["database_sha256"],
-                    expected_manifest_sha256=manifest_sha,
-                    release=release,
-                )
-                restore_seconds, technical_rows = perf_counter() - started, technical.rows
+                technical_rows = technical.rows
                 builder, extra = daily.build_attachments, {}
                 if previous not in (daily.MODEL_VERSION, daily.ABSENCE_VERSION):
                     from zucai.predict.goal_pricing import t164_daily
@@ -71,14 +60,15 @@ def run(archive, run_id, production_state, *, code_sha, reason=None, release=Non
                     technical=technical,
                     technical_restore_seconds=restore_seconds,
                     generated_utc=cloud_predict._now(),
+                    exclusions={b["batch_id"]: daily.frozen_exclusions(b) for b in batches},
                     absences=cloud_predict._read_frozen_absences(archive, current, batches, files),
                     **extra,
                 )
     except TechnicalRestoreError as exc:
-        reason, manifest_sha = exc.reason_code, manifest_sha or exc.manifest_sha256
+        reason, manifest_sha = reason or exc.reason_code, manifest_sha or exc.manifest_sha256
         LOG.warning("上一任模型技术数据未生成（%s）", reason, exc_info=True)
     except Exception:
-        reason = "failed"
+        reason = reason or "failed"
         LOG.exception("上一任模型后台未生成；正式预测保留")
     if reason is not None:
         documents = {}

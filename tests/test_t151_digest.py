@@ -91,7 +91,7 @@ def test_new_digest_and_fallback_read_only_the_effective_formal_forecasts(
         r"(?:主胜|平局|客胜)，(?:正式模型|市场参考)高 \d+\.\d 个百分点。",
         forecast,
     )
-    assert "正式模型是否计入" in text
+    assert "正式模型怎么计入" in text
     headings = ("### 旧模型，到 11 月 3 日 02:00 止", "### 新模型，自 11 月 3 日 02:01 起")
     assert all(title in text for title in headings)
     score_archive(archive, as_of=clock + timedelta(seconds=3))

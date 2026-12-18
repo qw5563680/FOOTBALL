@@ -1,6 +1,7 @@
 """Check archived technical rows against a proposed identity change before export."""
 
 import csv
+import html
 import json
 import logging
 import os
@@ -26,8 +27,43 @@ def _summary(text):
             output.write(f"\n### 并队发布前试恢复\n\n{text}\n")
 
 
-def _rejection(details, error):
-    lines = [REJECTED + "。", f"失败类型为 `{type(error).__name__}`。"]
+def _cell(value):
+    if value is None:
+        return "未核实"
+    text = " ".join(str(value).splitlines())
+    return html.escape(text, quote=False).replace("|", "&#124;").replace("`", "&#96;")
+
+
+def _failed_rows(database, rows):
+    # The staged database has already been rolled back. The proposed teams and
+    # matches are identical in the read-only source of this trial.
+    lines = [
+        "\n逐行校验失败的前 20 条（按检查顺序）\n",
+        "| 技术表 | 行号 | match_id | 赛事 | 主队行号 | 主队 | 客队行号 | 客队 |",
+        "| --- | --- | --- | --- | ---: | --- | ---: | --- |",
+    ]
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+        for table, match_id, row_id in rows:
+            match = db.execute(
+                "SELECT m.league,m.home_team_id,h.name,m.away_team_id,a.name "
+                "FROM matches m LEFT JOIN teams h ON h.id=m.home_team_id "
+                "LEFT JOIN teams a ON a.id=m.away_team_id WHERE m.match_id=?",
+                (match_id,),
+            ).fetchone()
+            fields = (table, row_id, match_id, *(match or (None,) * 5))
+            lines.append("| " + " | ".join(map(_cell, fields)) + " |")
+    return lines
+
+
+def _rejection(details, error, database):
+    lines = [REJECTED + "。", f"失败类型为 `{type(error).__name__}`。原因为 {_cell(error)}"]
+    if rows := details.get("failed_rows"):
+        try:
+            lines.extend(_failed_rows(database, rows))
+        except sqlite3.Error as exc:
+            lines.append(f"补查比赛和球队失败，{_cell(exc)}")
+    if audit_error := details.get("audit_error"):
+        lines.append(f"球队行号复核失败，{_cell(audit_error)}")
     if counts := details.get("team_rows"):
         lines.extend(
             [
@@ -38,9 +74,9 @@ def _rejection(details, error):
         )
         for (tag, name, old, current), number in sorted(counts.items()):
             lines.append(f"| `{tag}/{name}` | {old} | {current} | {number} |")
-    elif asset := details.get("asset"):
+    elif not rows and (asset := details.get("asset")):
         lines.append(f"分片 `{asset[0]}/{asset[1]}` 校验失败，未能核实球队行号及行数。")
-    else:
+    elif not rows:
         lines.append("无法定位到球队行号；分片及行数未核实。")
     return "\n".join(lines)
 
@@ -92,7 +128,7 @@ def verify_merge_restore(database, block, run_id=None):
             ):
                 source.backup(copy)
                 if block["version"] == 1:
-                    check_stats(copy)
+                    check_stats(copy, diagnostics=diagnostics)
                     if copy.execute("PRAGMA foreign_key_check").fetchone():
                         raise ValueError("内联技术数据外键校验失败")
             if block["version"] != 1:
@@ -124,10 +160,10 @@ def verify_merge_restore(database, block, run_id=None):
                 )
                 _technical_audit(database, run_id, diagnostics.get("merged_technical"))
     except Exception as exc:
-        message = _rejection(diagnostics, exc)
+        message = _rejection(diagnostics, exc, database)
         _summary(message)
         LOG.error("%s", message)
-        raise ValueError(REJECTED) from None
+        raise ValueError(REJECTED) from exc
     count = len(block.get("row_shards", []))
     rows = sum(number for table, number in block["counts"].items() if table != "apif_fixture_index")
     message = f"试恢复通过。已核对 {count} 个技术分片、{rows} 条技术行，可以发布。"

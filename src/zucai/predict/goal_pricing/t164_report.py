@@ -319,6 +319,7 @@ def render(summary, manifest):
                 "认比赛用的是最新的对照表，只决定截点前采到的哪份名单挂到哪场比赛上。"
                 f"目标比赛中，对照采集时间晚于折截点的有 {evidence['after_cutoff']:,} 场，"
                 f"新增按同赛事、同开球时间、同主客编号认出的有 {evidence['exact_fallback']:,} 场。",
+                f"目标比赛中，靠读的时候临时认球队认出的有 {evidence.get('read_time', 0):,} 场。",
                 "赛程用的是最新的开球时间；回放里『离下一场还有几天』可能含截点之后才改的开球时间，不带进赛果。"
                 f"目标队次里读到下一场的有 {evidence['next_known']:,} 个，"
                 f"读不到的有 {evidence['next_unknown']:,} 个。",

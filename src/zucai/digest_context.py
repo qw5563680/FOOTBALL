@@ -7,6 +7,7 @@ from datetime import UTC, date, timedelta
 from decimal import Decimal
 
 from zucai.forecast_archive import _path
+from zucai.forecast_kickoff import CODES
 from zucai.formal_model import formal_row_context, frozen_formal_model
 from zucai.scoreboard.score import instant, prematch_rows
 from zucai.sources.sporttery import BEIJING, LEGACY_AUDIT_MONTH, paused_listing
@@ -296,6 +297,8 @@ def frozen_exclusions(batches, now, *, kickoffs=None):
             if original < kickoff:
                 if reason == "预测截点时已开赛" and original <= cutoff:
                     historical_reason = "原批次截点已过原定开球时间"
+                elif reason in CODES and cutoff < original <= generated:
+                    historical_reason = f"原批次{reason}"
                 elif reason == "当前场次状态不适用于赛前预测":
                     historical_reason = "原批次按当时比赛状态排除"
             if historical_reason:

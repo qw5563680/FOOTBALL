@@ -2,9 +2,11 @@
 
 import json
 import re
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 
 from sqlalchemy import or_, select
 
@@ -86,7 +88,21 @@ def same_fixture_identity(fd, api, names):
     return _canonical(api_names[known]) and _pair(fd)[known] == _pair(api)[known]
 
 
-def find_apif_candidate(fd, rows, names, *, incoming=(), fd_bound=None, aliases=None):
+@lru_cache(maxsize=32768)
+def _name_key(value):
+    # Only the text transformation is stable across imports, never its owners.
+    return normalize_team(value).casefold()
+
+
+def _name_owners(names, aliases):
+    owners = defaultdict(set)
+    for team, name in names.items():
+        for value in (name, *aliases.get(team, ())):
+            owners[_name_key(value)].add(team)
+    return owners
+
+
+def find_apif_candidate(fd, rows, names, *, incoming=(), fd_bound=None, aliases=None, owners=None):
     """Check both directions and every claim, with at most one row per source.
 
     Shared teams only veto alternatives. A link needs the exact oriented pair,
@@ -127,10 +143,8 @@ def find_apif_candidate(fd, rows, names, *, incoming=(), fd_bound=None, aliases=
     if getattr(api, "result_provider", None) not in (None, "apif"):
         raise CounterpartConflict("apif 候选的赛果来源与自身来源不符", [api.match_id])
     if aliases is not None:
-        owners = defaultdict(set)
-        for team, name in names.items():
-            for value in (name, *aliases.get(team, ())):
-                owners[normalize_team(value).casefold()].add(team)
+        if owners is None:
+            owners = _name_owners(names, aliases)
         pattern = rf"apif:{re.escape(api.league)}:team:[1-9][0-9]*"
         for side, team in enumerate(_pair(api)):
             name = names[team]
@@ -188,6 +202,14 @@ def find_apif_candidate(fd, rows, names, *, incoming=(), fd_bound=None, aliases=
     return api
 
 
+def _team_data(session):
+    names, aliases = {}, {}
+    for team, name, values in session.execute(select(Team.id, Team.name, Team.aliases)):
+        names[team] = name
+        aliases[team] = values
+    return names, aliases
+
+
 def apif_candidate(session, fd, *, incoming=(), fd_bound=None):
     """Read the neighborhood plus out-of-window claims without writing evidence."""
     when = _utc(fd.kickoff_utc)
@@ -212,19 +234,14 @@ def apif_candidate(session, fd, *, incoming=(), fd_bound=None):
     indexed = {row.match_id: row for row in [*rows, *related, fd]}
     # An isolated Team can still own a conflicting provider binding. Only
     # actual APIF candidates need this full owner inventory.
-    teams = (
-        list(session.scalars(select(Team)))
-        if _neighbors(fd, list(indexed.values()), "apif")
-        else []
-    )
-    names = {team.id: team.name for team in teams}
+    names, aliases = _team_data(session) if _neighbors(fd, indexed.values(), "apif") else ({}, {})
     candidate = find_apif_candidate(
         fd,
         list(indexed.values()),
         names,
         incoming=incoming,
         fd_bound=fd_bound,
-        aliases={team.id: team.aliases for team in teams},
+        aliases=aliases,
     )
     return indexed[candidate.match_id] if candidate else None
 
@@ -249,28 +266,89 @@ def check_linked_observation(session, existing, game, pair):
     return fd
 
 
-def _training_claims(session):
-    return session.scalars(
-        select(Match).where(Match.source == "apif", Match.counterpart_id.like("fd:%"))
-    )
+class _LinkIndex:
+    """One immutable batch. Keep input order for the first conflicting claim."""
+
+    def __init__(self, rows, names, aliases):
+        self.rows = rows
+        self.names = names
+        self.aliases = aliases
+        self.owners = _name_owners(names, aliases)
+        self.by_id = {}
+        self.by_league = defaultdict(list)
+        self.claims = defaultdict(list)
+        for pos, row in enumerate(rows):
+            self.by_id[row.match_id] = pos
+            self.by_league[row.league].append((_utc(row.kickoff_utc), pos))
+            if row.counterpart_id:
+                self.claims[row.counterpart_id].append(pos)
+        for games in self.by_league.values():
+            games.sort()
+
+    def candidate(self, fd, *, nearby_first=False):
+        # Reverse uniqueness can reach another WINDOW past the first candidate.
+        games = self.by_league[fd.league]
+        when = _utc(fd.kickoff_utc)
+        start = bisect_left(games, (when - 2 * WINDOW,))
+        stop = bisect_right(games, (when + 2 * WINDOW, len(self.rows)))
+        nearby = {pos for _, pos in games[start:stop]}
+        nearby.update(self.claims.get(fd.match_id, ()))
+        # A claim in either direction may be outside the time window or league.
+        related = set()
+        for pos in nearby:
+            row = self.rows[pos]
+            related.update(self.claims.get(row.match_id, ()))
+            if row.counterpart_id in self.by_id:
+                related.add(self.by_id[row.counterpart_id])
+        # Training used apif_candidate's two queries, export used table order.
+        positions = (
+            sorted(nearby) + sorted(related - nearby) if nearby_first else sorted(nearby | related)
+        )
+        return find_apif_candidate(
+            fd,
+            [self.rows[i] for i in positions],
+            self.names,
+            aliases=self.aliases,
+            owners=self.owners,
+        )
+
+    def verify(self, api, *, nearby_first=False):
+        pos = self.by_id.get(api.counterpart_id)
+        if pos is None or self.rows[pos].source != "fd":
+            raise CounterpartConflict("apif→fd 链接目标不存在或来源错误", [api.match_id])
+        fd = self.rows[pos]
+        candidate = self.candidate(fd, nearby_first=nearby_first)
+        if candidate is None or candidate.match_id != api.match_id:
+            raise CounterpartConflict("apif→fd 链接无法唯一复核", [api.match_id])
+        return fd.match_id
 
 
-def _verify_training_claim(session, api):
-    fd = session.get(Match, api.counterpart_id)
-    if fd is None or fd.source != "fd":
-        raise CounterpartConflict("apif→fd 链接目标不存在或来源错误", [api.match_id])
-    candidate = apif_candidate(session, fd)
-    if candidate is None or candidate.match_id != api.match_id:
-        raise CounterpartConflict("apif→fd 链接无法唯一复核", [api.match_id])
-    return fd.match_id
+def _training_claims(session, present=None):
+    # The match ID prefix is enforced by the matches table. Leagues without
+    # APIF rows cannot have claims, so skip loading the graph for them.
+    if present is not None and not any(key.startswith("apif:") for key in present):
+        return
+    columns = [getattr(Match, key) for key in _COLUMNS]
+    query = select(*columns, Match.counterpart_id.like("fd:%"))
+    rows, claims = [], []
+    for row in session.execute(query):
+        match = FixtureIdentity(*row[:-1])
+        rows.append(match)
+        if row[-1] and match.source == "apif" and (present is None or match.match_id in present):
+            claims.append(match)
+    if not claims:
+        return
+    index = _LinkIndex(rows, *_team_data(session))
+    for api in claims:
+        yield api, index
 
 
 def read_archive_training_claims(session):
     """Verify immutable claims once, retaining conflicts for each relevant later fold."""
     claims = []
-    for api in _training_claims(session):
+    for api, index in _training_claims(session):
         try:
-            _verify_training_claim(session, api)
+            index.verify(api, nearby_first=True)
         except CounterpartConflict as exc:
             failure = (str(exc), tuple(exc.candidates))
         else:
@@ -291,33 +369,25 @@ def verified_training_links(session, match_ids, *, archive_claims=None):
                 raise CounterpartConflict(*failure)
             pairs.append((api, fd))
         return sorted(pairs)
-    pairs = set()
-    for api in _training_claims(session):
-        if api.match_id not in present:
-            continue
-        pairs.add((api.match_id, _verify_training_claim(session, api)))
-    return sorted(pairs)
+    return sorted(
+        (api.match_id, index.verify(api, nearby_first=True))
+        for api, index in _training_claims(session, present)
+    )
 
 
 def validate_apif_fd_links(db):
     """Export/restore must recheck explicit links against the complete stored graph."""
-    if not db.execute(
-        "SELECT 1 FROM matches WHERE source='apif' AND counterpart_id LIKE 'fd:%' LIMIT 1"
-    ).fetchone():
-        return
     rows = [
         FixtureIdentity(*row) for row in db.execute(f"SELECT {','.join(_COLUMNS)} FROM matches")
     ]
-    indexed = {row.match_id: row for row in rows}
+    claims = [
+        row for row in rows if row.source == "apif" and (row.counterpart_id or "").startswith("fd:")
+    ]
+    if not claims:
+        return
     teams = list(db.execute("SELECT id,name,aliases FROM teams"))
     names = {row[0]: row[1] for row in teams}
     aliases = {row[0]: json.loads(row[2]) for row in teams}
-    for api in rows:
-        if api.source != "apif" or not (api.counterpart_id or "").startswith("fd:"):
-            continue
-        fd = indexed.get(api.counterpart_id)
-        if fd is None or fd.source != "fd":
-            raise CounterpartConflict("apif→fd 链接目标不存在或来源错误", [api.match_id])
-        candidate = find_apif_candidate(fd, rows, names, aliases=aliases)
-        if candidate is None or candidate.match_id != api.match_id:
-            raise CounterpartConflict("apif→fd 链接无法唯一复核", [api.match_id])
+    index = _LinkIndex(rows, names, aliases)
+    for api in claims:
+        index.verify(api)

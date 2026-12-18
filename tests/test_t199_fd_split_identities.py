@@ -38,6 +38,7 @@ def _aliases(tmp_path, monkeypatch, aliases):
     monkeypatch.setattr(stats_identity, "ALIASES_PATH", path)
 
 
+@pytest.mark.committed_team_aliases
 def test_active_keys_agree_with_normalized_names(tmp_path, monkeypatch):
     check_fd_aliases()
     aliases = read_json(ALIASES_PATH)
@@ -73,13 +74,20 @@ def _game(mid, home, away, kickoff=AT):
 
 @pytest.fixture
 def database(tmp_path, monkeypatch):
-    aliases = read_json(ALIASES_PATH)
+    # T208's small replay table has no Pau. Keep this approval local to the fixture.
+    pau = dict(
+        canonical="波城",
+        status="approved",
+        approved_by="qw5563680",
+        approved_utc="2026-11-18T22:18:54Z",
+        approval_pr="https://github.com/qw5563680/FOOTBALL/pull/206",
+    )
     _aliases(
         tmp_path,
         monkeypatch,
         {
-            "法乙": {"Pau FC": aliases["法乙"]["Pau"]},
-            "荷甲": {"Den Haag": aliases["荷甲"]["Den Haag"]},
+            "法乙": {"Pau FC": pau},
+            "荷甲": {"Den Haag": read_json(ALIASES_PATH)["荷甲"]["Den Haag"]},
         },
     )
     path = tmp_path / "feeds.db"

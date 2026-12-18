@@ -42,6 +42,7 @@ COUNT_KEYS = (
     "unchanged",
     "assumed",
     "rejected_rows",
+    "dst_resolved_rows",
     "suspected_duplicates",
     "closing_groups",
 )
@@ -476,10 +477,16 @@ def fetch_fd(
             seen = datetime.fromisoformat(metadata["fetched_at_utc"])
             if seen.utcoffset() is None:
                 raise ValueError("原件采集时间须含UTC偏移")
-            games = source.parse(raw)
+            games = source.parse(raw, resolve_dst=True)
+            resolved = source.dst_resolved
             parser_rejected = source.rejected
             if country:
                 games = [g for g in games if from_season <= season_start(g.season) <= to_season]
+                resolved = [
+                    row
+                    for row in resolved
+                    if from_season <= season_start(row["season"]) <= to_season
+                ]
                 parser_rejected = []
                 for row in source.rejected:
                     try:
@@ -493,6 +500,27 @@ def fetch_fd(
                 result = import_fd_games(
                     session, games, seen=seen, assume=assume, aliases=aliases, leagues=leagues
                 )
+            result["dst_resolved_rows"] = len(resolved)
+            append_unique(
+                Path(audit_dir) / "fd_dst_resolved_rows.csv",
+                (
+                    "div_code",
+                    "row_number",
+                    "raw_sha256",
+                    "date",
+                    "time",
+                    "home",
+                    "away",
+                    "season",
+                    "time_basis",
+                    "dst_kind",
+                    "earlier_utc",
+                    "later_utc",
+                    "kickoff_utc",
+                ),
+                resolved,
+                lambda row: (row["div_code"], row["row_number"], row["raw_sha256"]),
+            )
             result["rejected_rows"] += len(parser_rejected)
             rejected = parser_rejected + result["rejected"]
             result["rejected"] = rejected
@@ -539,7 +567,8 @@ def fetch_fd(
         engine.dispose()
     total["unmatched_teams"] = len(names)
     LOG.info(
-        "FD下载%d文件，处理%d，入库%d，linked_existing=%d，拒绝%d，可疑重复%d，未对齐%d，assumed=%d",
+        "FD下载%d文件，处理%d，入库%d，linked_existing=%d，拒绝%d，可疑重复%d，未对齐%d，"
+        "assumed=%d，dst_resolved_rows=%d",
         total["downloaded_files"],
         total["processed_files"],
         total["inserted"],
@@ -548,5 +577,6 @@ def fetch_fd(
         total["suspected_duplicates"],
         total["unmatched_teams"],
         total["assumed"],
+        total["dst_resolved_rows"],
     )
     return dict(total, files=audits)

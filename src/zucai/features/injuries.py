@@ -4,12 +4,17 @@ import json
 from collections import defaultdict
 from copy import copy
 from datetime import timedelta
-from functools import cache
+from functools import cache, lru_cache
 from pathlib import Path
 
 from sqlalchemy import inspect, select
 
-from zucai.injuries_identity import compatible_injury_bindings, direct_injury_bindings
+from zucai.injuries_identity import (
+    INDEX_FIELDS,
+    KICKOFF_TOLERANCE,
+    compatible_injury_bindings,
+    direct_injury_bindings,
+)
 from zucai.injuries_storage import (
     AUDIT_NAME,
     RECEIPT_VERSION,
@@ -34,7 +39,6 @@ VERSION = "t38-injury-features-v1"
 REPLAY_ASSUMPTION = "latest_archived_fixture_list_assumed_known_immediately_before_kickoff"
 METRICS = ("missing_n", "questionable_n", "missing_last_starters_n")
 SOURCE_ORDER = {"jc": 0, "fd": 1, "fdorg": 2, "apif": 3}
-KICKOFF_TOLERANCE = timedelta(hours=3)
 
 
 @cache
@@ -46,10 +50,56 @@ def _catalogue_injury_routes():
     return {league: next(iter(codes)) for league, codes in routes.items() if len(codes) == 1}
 
 
+def _query_rows(session, query):
+    # A view may outlive the transaction that created it. Don't silently
+    # reopen the caller's session to resolve an injury or lineup page.
+    if session.in_transaction():
+        yield from session.execute(query).mappings()
+    else:
+        with session.get_bind().engine.connect() as connection:
+            yield from connection.execute(query).mappings()
+
+
+class InjuryLookup:
+    """Receipts reference immutable injury IDs. Keep only a bounded set of pages."""
+
+    def __init__(self, session, fields=None):
+        table = MatchInjury.__table__
+        columns = [table.c[name] for name in fields] if fields else list(table.c)
+        self.present = inspect(session.connection()).has_table(table.name)
+        # A rowid-only probe adds an anonymous table read to SQLite's
+        # authorization log. Probe a projected column and count even null rows.
+        self.nonempty = (
+            self.present
+            and session.execute(select(MatchInjury.league).limit(1)).first() is not None
+        )
+
+        @lru_cache(maxsize=32)
+        def page(start):
+            query = select(*columns).where(table.c.id.between(start, start + 255))
+            return {row["id"]: dict(row) for row in _query_rows(session, query)}
+
+        self._page = page
+
+    def __bool__(self):
+        return self.nonempty
+
+    def get(self, key):
+        if self.present and type(key) is int and 0 <= key < 2**63:
+            return self._page(key // 256 * 256).get(key)
+        return None
+
+
 def _read_rows(session, model, tables):
     if model.__tablename__ not in tables:
         return []
-    return [dict(row) for row in session.execute(select(model.__table__)).mappings()]
+    table = model.__table__
+    query = select(table)
+    if model is ApifFixtureIndex:
+        # All bindings are needed to detect ambiguity across scopes. Never
+        # materialize the (large) original fixture evidence for this lookup.
+        query = select(*(table.c[key] for key in (*INDEX_FIELDS, "captured_utc")))
+    return (dict(row) for row in session.execute(query).mappings())
 
 
 def _receipt_rows(directory, name, outcomes=("ingested",)):
@@ -98,172 +148,25 @@ def _cell(value=None, *, reason=None, n=0, evidence=None, provenance=None, **ext
     )
 
 
-class InjuryFeatures:
-    """Read rows and their archived capture receipts into a working view.
+class InjuryPages:
+    """Strict daily page selection and read-time identity, shared with offline replay."""
 
-    Line-up rows are the exception: the table holds every backfilled season, so only
-    the fixtures a previous-match lookup names are read, each on first use.
-    """
-
-    def __init__(self, session):
-        bind = session.get_bind()
-        tables = set(inspect(bind).get_table_names())
-        self.matches = {row["match_id"]: row for row in _read_rows(session, Match, tables)}
-        self.result_links = load_result_links(session)
-        self._proof_views = {}
-        self.indices = _read_rows(session, ApifFixtureIndex, tables)
+    def __init__(self, indices, injuries):
+        self.indices = indices
+        self.injuries = injuries
+        self.groups = {}
+        self.page_scopes = defaultdict(list)
         self.injury_leagues = {
             entry["league"]: int(lid)
             for lid, entry in read_json(LEAGUES).items()
             if int(lid) in INJURY_LEAGUES
         }
         self._team_binding_cache = (None, {})
-        self.injuries = {row["id"]: row for row in _read_rows(session, MatchInjury, tables)}
-        self.direct_indices = (
-            tuple(direct_injury_bindings(session).values()) if self.injuries else ()
-        )
-        self._session = session
-        self._has_lineups = MatchLineup.__tablename__ in tables
-        self._fixture_lineups = {}
-        database = bind.engine.url.database
-        directory = (
-            Path(database).parent / "state/audit" if database and database != ":memory:" else None
-        )
-        self.pages = _injury_pages(directory)
-        self.lineup_receipts = [
-            row
-            for row in _receipt_rows(directory, "stats_ingest_audit.csv")
-            if row["endpoint"] == "lineups"
-        ]
-        self.groups = {key: key for key in self.matches}
-        exact = {}
-        # Exact canonical team IDs and UTC kickoff agree with the experiment host's
-        # history deduplication. No provider names or approximate matching are used.
-        for game in self.matches.values():
-            identity = (
-                game["league"],
-                instant(game["kickoff_utc"]),
-                game["home_team_id"],
-                game["away_team_id"],
-            )
-            previous = exact.setdefault(identity, game["match_id"])
-            left, right = self._group(game["match_id"]), self._group(previous)
-            self.groups[max(left, right)] = min(left, right)
-        # Consistent explicit counterparts additionally cover recorded clock offsets.
-        for game in self.matches.values():
-            other = self.matches.get(game["counterpart_id"])
-            if (
-                other
-                and all(
-                    game[key] == other[key] for key in ("league", "home_team_id", "away_team_id")
-                )
-                and abs(instant(game["kickoff_utc"]) - instant(other["kickoff_utc"]))
-                <= timedelta(hours=3)
-            ):
-                left, right = self._group(game["match_id"]), self._group(other["match_id"])
-                self.groups[max(left, right)] = min(left, right)
-        self.index_groups = defaultdict(list)
-        self.direct_index_groups = defaultdict(list)
-        self.histories = defaultdict(list)
-        self.page_scopes = defaultdict(list)
-        self.lineup_capture_groups = defaultdict(list)
-        self.group_clocks = {}
-        for row in self.indices:
-            self.index_groups[self._group(row["match_id"])].append(row)
-        for row in self.direct_indices:
-            self.direct_index_groups[self._group(row["match_id"])].append(row)
-        for row in self.matches.values():
-            group = self._group(row["match_id"])
-            kickoff = instant(row["kickoff_utc"])
-            earliest, latest = self.group_clocks.get(group, (kickoff, kickoff))
-            self.group_clocks[group] = min(earliest, kickoff), max(latest, kickoff)
-            if row["status"] == "finished":
-                for side in ("home", "away"):
-                    self.histories[row[side + "_team_id"]].append(row)
-        for row in self.pages:
-            detail = row["detail"]
-            self.page_scopes[detail["provider_league_id"], detail["provider_season"]].append(row)
-        for row in self.lineup_receipts:
-            self.lineup_capture_groups[row["provider_fixture_id"]].append(row)
 
     def _group(self, match_id):
         while self.groups.get(match_id, match_id) != match_id:
             match_id = self.groups[match_id]
         return match_id
-
-    def _proof_view(self, cutoff):
-        links = tuple(link for link in self.result_links if instant(link[2]) < cutoff)
-        if not links:
-            return self
-        if links not in self._proof_views:
-            view = copy(self)
-            view.groups = dict(self.groups)
-            merge_known_result_groups(view.groups, self.matches, links, cutoff)
-            view.index_groups = defaultdict(list)
-            view.direct_index_groups = defaultdict(list)
-            view.group_clocks = {}
-            for row in self.indices:
-                view.index_groups[view._group(row["match_id"])].append(row)
-            for row in self.direct_indices:
-                view.direct_index_groups[view._group(row["match_id"])].append(row)
-            for row in self.matches.values():
-                group = view._group(row["match_id"])
-                kickoff = instant(row["kickoff_utc"])
-                first, last = view.group_clocks.get(group, (kickoff, kickoff))
-                view.group_clocks[group] = min(first, kickoff), max(last, kickoff)
-            self._proof_views[links] = view
-        return self._proof_views[links]
-
-    def _index(self, game, cutoff=None):
-        group = self._group(game["match_id"])
-        candidates = self.index_groups.get(group, [])
-        if cutoff is not None:
-            candidates = [row for row in candidates if instant(row["captured_utc"]) < cutoff]
-        direct = self.direct_index_groups.get(group, [])
-        if not candidates:
-            candidates = direct
-        elif len(candidates) == len(direct) == 1 and not compatible_injury_bindings(
-            candidates[0], direct[0]
-        ):
-            return None, "fixture_identity_mismatch"
-        if len(candidates) != 1:
-            return (
-                None,
-                "fixture_identity_missing" if not candidates else "fixture_identity_ambiguous",
-            )
-        row = candidates[0]
-        if (
-            any(row[key] != game[key] for key in ("league", "home_team_id", "away_team_id"))
-            or abs(instant(row["kickoff_utc"]) - instant(game["kickoff_utc"])) > KICKOFF_TOLERANCE
-        ):
-            return None, "fixture_identity_mismatch"
-        return row, None
-
-    def _lineups(self, fixture_id):
-        rows = self._fixture_lineups.get(fixture_id)
-        if rows is None:
-            rows = []
-            if self._has_lineups:
-                table = MatchLineup.__table__
-                # Ascending id is the order the former whole-table read returned.
-                query = (
-                    select(table)
-                    .where(
-                        table.c.provider == "apif",
-                        table.c.endpoint == "lineups",
-                        table.c.provider_fixture_id == fixture_id,
-                    )
-                    .order_by(table.c.id)
-                )
-                if self._session.in_transaction():
-                    rows = [dict(row) for row in self._session.execute(query).mappings()]
-                else:
-                    # A view kept after its unit of work ended reads on a connection of its
-                    # own, so the caller's session is not reopened behind its back.
-                    with self._session.get_bind().engine.connect() as connection:
-                        rows = [dict(row) for row in connection.execute(query).mappings()]
-            self._fixture_lineups[fixture_id] = rows
-        return rows
 
     @staticmethod
     def _row_available(row, cutoff, mode, replay_at):
@@ -326,44 +229,6 @@ class InjuryFeatures:
         if detail["empty"]:
             return None, provenance, "empty_capture"
         return page, provenance, None
-
-    def _snapshot(self, index, cutoff, mode, kickoff):
-        page, provenance, reason = self._capture_page(
-            (index["provider_league_id"], index["season"]), cutoff, mode, kickoff
-        )
-        if provenance:
-            provenance["provider_fixture_id"] = index["provider_fixture_id"]
-        if reason:
-            return [], provenance, reason
-        detail = page["detail"]
-        snapshot = detail["fixtures"].get(index["provider_fixture_id"])
-        if snapshot is None:
-            return [], provenance, "fixture_absent_from_capture"
-        if snapshot["conflicts"]:
-            return [], provenance, "same_day_content_conflict"
-        if unresolved_capture_identity(snapshot, self.injuries):
-            return [], provenance, "unresolved_injury_identity"
-        members = self._capture_members(page, snapshot)
-        if members is None:
-            return [], provenance, "capture_rows_missing"
-        replay_at = kickoff - timedelta(microseconds=1)
-        accepted = []
-        for row in members:
-            side = row["side"]
-            if (
-                side not in {"home", "away"}
-                or row["provider_fixture_id"] != index["provider_fixture_id"]
-                or row["match_id"] is None
-                or self._group(row["match_id"]) != self._group(index["match_id"])
-                or row["team_id"] != index[side + "_team_id"]
-                or row["provider_team_id"] != index[side + "_provider_id"]
-            ):
-                return [], provenance, "unresolved_injury_identity"
-            if not unusable_injury_player(row):
-                accepted.append(row)
-        if not accepted:
-            return [], provenance, "incomplete_capture"
-        return self._available_snapshot(accepted, provenance, cutoff, mode, replay_at)
 
     def _capture_members(self, page, snapshot):
         rows = {}
@@ -563,6 +428,196 @@ class InjuryFeatures:
             if season is not None and unsupported_reason(code, season, "injuries") is None:
                 return code, season
         return None
+
+
+class InjuryFeatures(InjuryPages):
+    """Read rows and their archived capture receipts into a working view.
+
+    Line-up rows are the exception: the table holds every backfilled season, so only
+    the fixtures a previous-match lookup names are read, each on first use.
+    """
+
+    def __init__(self, session):
+        bind = session.get_bind()
+        tables = set(inspect(bind).get_table_names())
+        super().__init__(
+            tuple(_read_rows(session, ApifFixtureIndex, tables)),
+            InjuryLookup(session),
+        )
+        self.matches = {row["match_id"]: row for row in _read_rows(session, Match, tables)}
+        self.result_links = load_result_links(session)
+        self._proof_views = {}
+        self.direct_indices = (
+            tuple(direct_injury_bindings(session).values()) if self.injuries else ()
+        )
+        self._session = session
+        self._has_lineups = MatchLineup.__tablename__ in tables
+        self._fixture_lineups = {}
+        database = bind.engine.url.database
+        directory = (
+            Path(database).parent / "state/audit" if database and database != ":memory:" else None
+        )
+        self.pages = _injury_pages(directory)
+        self.lineup_receipts = [
+            row
+            for row in _receipt_rows(directory, "stats_ingest_audit.csv")
+            if row["endpoint"] == "lineups"
+        ]
+        self.groups = {key: key for key in self.matches}
+        exact = {}
+        # Exact canonical team IDs and UTC kickoff agree with the experiment host's
+        # history deduplication. No provider names or approximate matching are used.
+        for game in self.matches.values():
+            identity = (
+                game["league"],
+                instant(game["kickoff_utc"]),
+                game["home_team_id"],
+                game["away_team_id"],
+            )
+            previous = exact.setdefault(identity, game["match_id"])
+            left, right = self._group(game["match_id"]), self._group(previous)
+            self.groups[max(left, right)] = min(left, right)
+        # Consistent explicit counterparts additionally cover recorded clock offsets.
+        for game in self.matches.values():
+            other = self.matches.get(game["counterpart_id"])
+            if (
+                other
+                and all(
+                    game[key] == other[key] for key in ("league", "home_team_id", "away_team_id")
+                )
+                and abs(instant(game["kickoff_utc"]) - instant(other["kickoff_utc"]))
+                <= timedelta(hours=3)
+            ):
+                left, right = self._group(game["match_id"]), self._group(other["match_id"])
+                self.groups[max(left, right)] = min(left, right)
+        self.index_groups = defaultdict(list)
+        self.direct_index_groups = defaultdict(list)
+        self.histories = defaultdict(list)
+        self.lineup_capture_groups = defaultdict(list)
+        self.group_clocks = {}
+        for row in self.indices:
+            self.index_groups[self._group(row["match_id"])].append(row)
+        for row in self.direct_indices:
+            self.direct_index_groups[self._group(row["match_id"])].append(row)
+        for row in self.matches.values():
+            group = self._group(row["match_id"])
+            kickoff = instant(row["kickoff_utc"])
+            earliest, latest = self.group_clocks.get(group, (kickoff, kickoff))
+            self.group_clocks[group] = min(earliest, kickoff), max(latest, kickoff)
+            if row["status"] == "finished":
+                for side in ("home", "away"):
+                    self.histories[row[side + "_team_id"]].append(row)
+        for row in self.pages:
+            detail = row["detail"]
+            self.page_scopes[detail["provider_league_id"], detail["provider_season"]].append(row)
+        for row in self.lineup_receipts:
+            self.lineup_capture_groups[row["provider_fixture_id"]].append(row)
+
+    def _proof_view(self, cutoff):
+        links = tuple(link for link in self.result_links if instant(link[2]) < cutoff)
+        if not links:
+            return self
+        if links not in self._proof_views:
+            view = copy(self)
+            view.groups = dict(self.groups)
+            merge_known_result_groups(view.groups, self.matches, links, cutoff)
+            view.index_groups = defaultdict(list)
+            view.direct_index_groups = defaultdict(list)
+            view.group_clocks = {}
+            for row in self.indices:
+                view.index_groups[view._group(row["match_id"])].append(row)
+            for row in self.direct_indices:
+                view.direct_index_groups[view._group(row["match_id"])].append(row)
+            for row in self.matches.values():
+                group = view._group(row["match_id"])
+                kickoff = instant(row["kickoff_utc"])
+                first, last = view.group_clocks.get(group, (kickoff, kickoff))
+                view.group_clocks[group] = min(first, kickoff), max(last, kickoff)
+            self._proof_views[links] = view
+        return self._proof_views[links]
+
+    def _index(self, game, cutoff=None):
+        group = self._group(game["match_id"])
+        candidates = self.index_groups.get(group, [])
+        if cutoff is not None:
+            candidates = [row for row in candidates if instant(row["captured_utc"]) < cutoff]
+        direct = self.direct_index_groups.get(group, [])
+        if not candidates:
+            candidates = direct
+        elif len(candidates) == len(direct) == 1 and not compatible_injury_bindings(
+            candidates[0], direct[0]
+        ):
+            return None, "fixture_identity_mismatch"
+        if len(candidates) != 1:
+            return (
+                None,
+                "fixture_identity_missing" if not candidates else "fixture_identity_ambiguous",
+            )
+        row = candidates[0]
+        if (
+            any(row[key] != game[key] for key in ("league", "home_team_id", "away_team_id"))
+            or abs(instant(row["kickoff_utc"]) - instant(game["kickoff_utc"])) > KICKOFF_TOLERANCE
+        ):
+            return None, "fixture_identity_mismatch"
+        return row, None
+
+    def _lineups(self, fixture_id):
+        rows = self._fixture_lineups.get(fixture_id)
+        if rows is None:
+            rows = []
+            if self._has_lineups:
+                table = MatchLineup.__table__
+                # Ascending id is the order the former whole-table read returned.
+                query = (
+                    select(table)
+                    .where(
+                        table.c.provider == "apif",
+                        table.c.endpoint == "lineups",
+                        table.c.provider_fixture_id == fixture_id,
+                    )
+                    .order_by(table.c.id)
+                )
+                rows = [dict(row) for row in _query_rows(self._session, query)]
+            self._fixture_lineups[fixture_id] = rows
+        return rows
+
+    def _snapshot(self, index, cutoff, mode, kickoff):
+        page, provenance, reason = self._capture_page(
+            (index["provider_league_id"], index["season"]), cutoff, mode, kickoff
+        )
+        if provenance:
+            provenance["provider_fixture_id"] = index["provider_fixture_id"]
+        if reason:
+            return [], provenance, reason
+        detail = page["detail"]
+        snapshot = detail["fixtures"].get(index["provider_fixture_id"])
+        if snapshot is None:
+            return [], provenance, "fixture_absent_from_capture"
+        if snapshot["conflicts"]:
+            return [], provenance, "same_day_content_conflict"
+        if unresolved_capture_identity(snapshot, self.injuries):
+            return [], provenance, "unresolved_injury_identity"
+        members = self._capture_members(page, snapshot)
+        if members is None:
+            return [], provenance, "capture_rows_missing"
+        replay_at = kickoff - timedelta(microseconds=1)
+        accepted = []
+        for row in members:
+            side = row["side"]
+            if (
+                side not in {"home", "away"}
+                or row["provider_fixture_id"] != index["provider_fixture_id"]
+                or row["match_id"] is None
+                or self._group(row["match_id"]) != self._group(index["match_id"])
+                or row["team_id"] != index[side + "_team_id"]
+                or row["provider_team_id"] != index[side + "_provider_id"]
+            ):
+                return [], provenance, "unresolved_injury_identity"
+            if not unusable_injury_player(row):
+                accepted.append(row)
+        if not accepted:
+            return [], provenance, "incomplete_capture"
+        return self._available_snapshot(accepted, provenance, cutoff, mode, replay_at)
 
     def _strict_snapshot(self, game, cutoff, kickoff, *, catalogue_scope=False):
         index, index_reason = self._index(game, cutoff)

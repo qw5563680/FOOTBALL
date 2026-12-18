@@ -9,6 +9,7 @@ import pytest
 from test_injuries_storage import CAPTURE, KICKOFF, document, ingest
 from test_injuries_storage import injury_database as injury_database
 from test_t110_absence_pages import _page, _seal
+from test_t112_injury_features import change
 from test_t142_history import KICKOFF as START
 from test_t142_history import _fixture, _observation, _stat
 from test_t142_history import db_session as db_session
@@ -16,7 +17,7 @@ from test_t148_absence_history import _finish
 from test_t164_players import _past_players
 from test_t164_report import _row, _write
 from zucai.db import get_engine, session_scope
-from zucai.models import Match, MatchLineup, Team
+from zucai.models import ApifFixtureIndex, Match, MatchLineup, Team
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing import formal, history, model, t164_model
 from zucai.predict.goal_pricing.absence_replay import BASELINE
@@ -290,20 +291,34 @@ def test_overlapping_games_with_different_opponents_are_retained(db_session):
     )
 
 
-def test_holdout_report_counts_exact_fallback_late_links_and_schedule(tmp_path, injury_database):
+@pytest.mark.parametrize("read_time", [False, True])
+def test_holdout_report_counts_identity_and_schedule(tmp_path, injury_database, read_time):
+    if read_time:
+        change(injury_database, ApifFixtureIndex, "100")
     ingest(injury_database)
     _seal(injury_database)
     corpus = history.load_corpus(injury_database, with_absences=True)
     target = dict(corpus.fixture("fd:target"), match_id="jc:other")
     archive = corpus._absences.full
-    archive.indices["fd:target"]["captured_utc"] = "2026-08-02T10:09:00Z"
+    if not read_time:
+        archive.indices["fd:target"]["captured_utc"] = "2026-08-02T10:09:00Z"
     prediction = {
         "t164_inputs": {
             "motivation": {"home": {"next_match": {"days": 3}}, "away": {"next_match": None}}
         }
     }
-    receipt = _target_evidence_counts(archive, [target], [prediction], utc(CAPTURE))
-    assert receipt == dict(exact_fallback=1, after_cutoff=1, next_known=1, next_unknown=1)
+    receipts = []
+    receipt = _target_evidence_counts(
+        archive, [target], [prediction], utc(CAPTURE), receipts=receipts
+    )
+    assert receipts[0]["read_time"] is read_time
+    assert receipt == dict(
+        exact_fallback=int(not read_time),
+        after_cutoff=int(not read_time),
+        read_time=int(read_time),
+        next_known=1,
+        next_unknown=1,
+    )
     forecasts, refs = tmp_path / "forecasts.jsonl", tmp_path / "refs.jsonl"
     row = _row("test:1", "2026-12-01T12:00:00+00:00")
     _write(forecasts, [row])
@@ -330,7 +345,8 @@ def test_holdout_report_counts_exact_fallback_late_links_and_schedule(tmp_path, 
     )
     text = render(summary, manifest)
     assert "认比赛用的是最新的对照表，只决定截点前采到的哪份名单挂到哪场比赛上" in text
-    assert "对照采集时间晚于折截点的有 1 场" in text
+    assert f"对照采集时间晚于折截点的有 {int(not read_time)} 场" in text
+    assert f"靠读的时候临时认球队认出的有 {int(read_time)} 场" in text
     assert (
         "赛程用的是最新的开球时间；回放里『离下一场还有几天』可能含截点之后才改的开球时间，不带进赛果"
         in text

@@ -61,19 +61,34 @@ def verified_league(leagues, code):
 
 
 def local_kickoff(day, clock, time_basis):
+    """Identity, zone verification and statistics always require a unique instant."""
+    when, _ = _kickoff(day, clock, time_basis, resolve_dst=False)
+    return when
+
+
+def _kickoff(day, clock, time_basis, *, resolve_dst):
     if not re.fullmatch(r"\d{2}:\d{2}", clock):
         raise ValueError("Time缺失或无效")
     fmt = "%d/%m/%Y" if len(day.split("/")[-1]) == 4 else "%d/%m/%y"
     naive = datetime.strptime(day + " " + clock, fmt + " %H:%M")
     zone = ZoneInfo(time_basis)
-    candidates = set()
-    for fold in (0, 1):
-        instant = naive.replace(tzinfo=zone, fold=fold).astimezone(UTC)
-        if instant.astimezone(zone).replace(tzinfo=None) == naive:
-            candidates.add(instant)
-    if len(candidates) != 1:
+    candidates = {naive.replace(tzinfo=zone, fold=fold).astimezone(UTC) for fold in (0, 1)}
+    valid = [t for t in candidates if t.astimezone(zone).replace(tzinfo=None) == naive]
+    if len(valid) == 1:
+        return valid[0], None
+    if not resolve_dst or len(candidates) != 2:
         raise ValueError("Time处于夏令时歧义或不存在的本地时刻")
-    return candidates.pop()
+    # A fold round-trips twice, a gap never does. UTC order reverses between
+    # the two cases, so always choose by instant to avoid early score availability.
+    early, late = sorted(candidates)
+    return late, dict(
+        time=clock,
+        time_basis=time_basis,
+        dst_kind="ambiguous" if valid else "nonexistent",
+        earlier_utc=early.isoformat(),
+        later_utc=late.isoformat(),
+        kickoff_utc=late.isoformat(),
+    )
 
 
 def season_start(value):
@@ -127,6 +142,7 @@ class FootballDataCoUk(Source[FdGame]):
         self.leagues = provider_config("fd") if leagues is None else leagues
         self.div_code, self.season = div_code, season
         self.rejected = []
+        self.dst_resolved = []
 
     def fetch_raw(self, *, div=None, season=None, country=None):
         url = csv_url(div=div, season=season, country=country)
@@ -154,11 +170,13 @@ class FootballDataCoUk(Source[FdGame]):
     def parse_statistics(self, raw):
         from zucai.sources.fd_stats import parse_fd_statistics
 
+        self.dst_resolved = []
         games, self.rejected = parse_fd_statistics(raw, self.div_code, self.season, self.leagues)
         return games
 
-    def parse(self, raw):
+    def parse(self, raw, *, resolve_dst=False):
         self.rejected = []
+        self.dst_resolved = []
         entry = verified_league(self.leagues, self.div_code)
         try:
             text = raw.decode("utf-8-sig")
@@ -203,7 +221,7 @@ class FootballDataCoUk(Source[FdGame]):
                 try:
                     if raw_row.get(None):
                         raise ValueError("CSV行列数溢出")
-                    game = self._row(row, row_number, digest, entry, main)
+                    game = self._row(row, audit, entry, main, resolve_dst=resolve_dst)
                     key = (game.season, game.kickoff_utc, game.home_raw, game.away_raw)
                     if key in seen:
                         if key not in invalid:
@@ -219,17 +237,22 @@ class FootballDataCoUk(Source[FdGame]):
             raise ValueError("CSV结构无法完整读取，未导入此文件") from exc
         return list(games.values())
 
-    def _row(self, row, row_number, digest, entry, main):
+    def _row(self, row, audit, entry, main, *, resolve_dst):
         home, away = (row["HomeTeam"], row["AwayTeam"]) if main else (row["Home"], row["Away"])
         if not home or not away or home.casefold() == away.casefold():
             raise ValueError("主客队缺失或相同")
-        when = local_kickoff(row["Date"], row.get("Time", ""), entry["time_basis"])
+        day, clock = row["Date"], row.get("Time", "")
+        when, resolution = _kickoff(day, clock, entry["time_basis"], resolve_dst=resolve_dst)
         for equivalent in entry.get("equivalent_time_bases_in_observed_sample", []):
-            if local_kickoff(row["Date"], row.get("Time", ""), equivalent) != when:
+            other, detail = _kickoff(day, clock, equivalent, resolve_dst=resolve_dst)
+            if other != when:
                 raise ValueError("样本中等价的时区在本行不再一致，须重新核验")
-        season = self.season if main else row["Season"]
+            resolution = resolution or detail
+        season = audit["season"]
         if not main:
             season_start(season)
+        if resolution:
+            self.dst_resolved.append(dict(audit, home=home, away=away, **resolution))
         full = _goals(row["FTHG"], row["FTAG"]) if main else _goals(row["HG"], row["AG"])
         half = _goals(row.get("HTHG", ""), row.get("HTAG", ""), optional=True)
         if row["FTR" if main else "Res"] != _outcome(full):
@@ -247,5 +270,14 @@ class FootballDataCoUk(Source[FdGame]):
             if all(math.isfinite(v) and v > 1 for v in values):
                 closing[book] = values
         return FdGame(
-            self.div_code, season, when, home, away, full, half, closing, row_number, digest
+            self.div_code,
+            season,
+            when,
+            home,
+            away,
+            full,
+            half,
+            closing,
+            audit["row_number"],
+            audit["raw_sha256"],
         )

@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from zucai.cloud_feeds import digest
+from zucai.forecast_kickoff import check_attachment_kickoffs, validate_kickoffs
 from zucai.formal_model import DIXON_COLES, GOAL_PRICING, frozen_formal_model
 from zucai.report.render import _timestamp, _validate_batch, load_batch
 from zucai.sources.base import _atomic_write
@@ -19,6 +20,7 @@ REPORT_FILES = ("forecast.json", "report.md", "report.csv", "manifest.json")
 DIXON_COLES_REASONS = {
     "dixon_coles_failed",
     "dixon_coles_timeout",
+    "dixon_coles_memory",
     "dixon_coles_publication_failed",
 }
 
@@ -156,6 +158,7 @@ def _run_files(run_id: str, run: dict) -> set[str]:
 def _validate_formal_goal(document, batch, run):
     from zucai.predict.goal_pricing.daily import validate_attachment
 
+    validate_kickoffs(batch)
     validate_attachment(document, batch, run["run_id"])
     version = run.get("formal_model_version")
     selected = document.get("absence_variant") if version != "t142-v1" else document
@@ -265,6 +268,7 @@ def validate_dixon_coles(document, batch, run_id, *, allow_unknown_odds_time=Fal
         "predictions": document["predictions"],
     }
     _validate_batch(legacy, allow_unknown_odds_time=allow_unknown_odds_time)
+    check_attachment_kickoffs(batch, legacy["predictions"], dixon=True)
     ids = [row["match_id"] for row in legacy["predictions"]]
     if (
         len(ids) != len(set(ids))

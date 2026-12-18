@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: 'daily 整条每日链，apis 日常采集，sync 竞彩，verify 校验，predict 预测，backfill 历史回填，scoreboard 记分板，digest 每日摘要推送，probe 权限探测，identity 身份核验，reconcile 合并已核验存量身份，relink-fdorg 补 fd/fdorg 链接，relink-jc 补后到竞彩链接，stats-backfill 技术数据回填，repair-originals 修复存档原件'
+        description: 'daily 整条每日链，apis 日常采集，sync 竞彩，verify 校验，predict 预测，trial 只试算不发布，backfill 历史回填，scoreboard 记分板，digest 每日摘要推送，probe 权限探测，identity 身份核验，reconcile 合并已核验存量身份，relink-fdorg 补 fd/fdorg 链接，relink-jc 补后到竞彩链接，stats-backfill 技术数据回填，repair-originals 修复存档原件'
         type: choice
-        options: [apis, sync, verify, predict, backfill, scoreboard, probe, identity, reconcile, relink-fdorg, relink-jc, digest, stats-backfill, candidate-review, web-research, repair-originals, daily]
+        options: [apis, sync, verify, predict, backfill, scoreboard, probe, identity, reconcile, relink-fdorg, relink-jc, digest, stats-backfill, candidate-review, web-research, repair-originals, daily, trial]
         default: verify
       source:
         description: 'backfill 来源；probe / identity 固定使用 apif'
@@ -26,7 +26,7 @@ on:
         type: string
         default: ''
       options:
-        description: 'JSON 选项：from_season、to_season、probe_kind（seasons/leagues/stats/catalogue/jc-catalogue/jc-kickoffs/jc-supplement/okooo-sfc/backup-sources/team-countries/people/fixture-batch；默认 seasons）、catalogue（backfill 按目录赛季，默认 false）、max_requests（jc-kickoffs 默认5，先导后可扩量）、per_scope（默认 1）、slot（默认 auto；daily 固定 auto）、canonical_approvals（reconcile 且 leagues 为空时应用批准创建）、identity_evidence（reconcile 且 leagues 为赛事编号时离线生成开启证据并跑开启检查）；candidate-review 仅接受 {"plan":"data/jc_candidate_reviews/<file>.json"}；web-research 的 T70 单场试跑使用 web_research_max_cost，T109 用 mode: facts、max_matches（至多 10）和 facts_max_cost。scoreboard 可指定 weekly_end（周五日期）及 weekly_reissue（默认 false）'
+        description: 'JSON 选项：trial 用 {"version":"t164-pre"} 指定版本；from_season、to_season、probe_kind（seasons/leagues/stats/catalogue/jc-catalogue/jc-kickoffs/jc-supplement/okooo-sfc/backup-sources/sfc-draws/team-countries/people/fixture-batch；默认 seasons）、catalogue（backfill 按目录赛季，默认 false）、max_requests（jc-kickoffs 默认5，先导后可扩量）、per_scope（默认 1）、slot（默认 auto；daily 固定 auto）、canonical_approvals（reconcile 且 leagues 为空时应用批准创建）、identity_evidence（reconcile 且 leagues 为赛事编号时离线生成开启证据并跑开启检查）；candidate-review 仅接受 {"plan":"data/jc_candidate_reviews/<file>.json"}；web-research 的 T70 单场试跑使用 web_research_max_cost，T109 用 mode: facts、max_matches（至多 10）和 facts_max_cost。scoreboard 可指定 weekly_end（周五日期）及 weekly_reissue（默认 false）'
         type: string
         default: '{}'
       endpoints:
@@ -56,7 +56,7 @@ permissions:
   contents: write
 # The read-only gate stays outside the writer lock. An admitted chain enters as a separate run.
 concurrency:
-  group: ${{ ((github.event_name == 'schedule' && github.event.schedule == '40 7 * * *') || (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily' && inputs.gate)) && format('football-feed-deadline-gate-{0}-{1}', github.run_id, github.run_attempt) || 'write-football-feed-data' }}
+  group: ${{ (github.event_name == 'workflow_dispatch' && inputs.operation == 'trial') && format('football-feed-trial-{0}-{1}', github.run_id, github.run_attempt) || ((github.event_name == 'schedule' && github.event.schedule == '40 7 * * *') || (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily' && inputs.gate)) && format('football-feed-deadline-gate-{0}-{1}', github.run_id, github.run_attempt) || 'write-football-feed-data' }}
   cancel-in-progress: false
 
 defaults:
@@ -150,9 +150,9 @@ jobs:
 
   apis:
     needs: [schedule-gate]
-    if: ${{ !cancelled() && inputs.operation != 'candidate-review' && inputs.operation != 'web-research' && inputs.operation != 'repair-originals' && (inputs.operation != 'probe' || fromJSON(inputs.options || '{}').probe_kind != 'jc-catalogue' && fromJSON(inputs.options || '{}').probe_kind != 'jc-kickoffs' && fromJSON(inputs.options || '{}').probe_kind != 'jc-supplement' && fromJSON(inputs.options || '{}').probe_kind != 'okooo-sfc' && fromJSON(inputs.options || '{}').probe_kind != 'backup-sources') && (github.event_name != 'schedule' || github.event.schedule != '40 7 * * *') && (github.event_name != 'workflow_dispatch' || inputs.operation != 'daily' || inputs.gate == false) && (inputs.operation != 'daily' || inputs.options != '{"internal_early_schedule_handoff":"T164-5"}') && (github.event_name == 'schedule' || inputs.operation == 'apis' || inputs.operation == 'verify' || (github.event_name == 'workflow_dispatch' && (inputs.operation == 'daily' || inputs.operation == 'backfill' || inputs.operation == 'probe' || inputs.operation == 'identity' || inputs.operation == 'reconcile' || inputs.operation == 'relink-fdorg' || inputs.operation == 'relink-jc')) || (inputs.operation != 'stats-backfill' && inputs.operation != 'scoreboard' && inputs.operation != 'digest' && startsWith(github.ref_name, 'football-ingest-verify-'))) }}
+    if: ${{ !cancelled() && inputs.operation != 'trial' && inputs.operation != 'candidate-review' && inputs.operation != 'web-research' && inputs.operation != 'repair-originals' && (inputs.operation != 'probe' || fromJSON(inputs.options || '{}').probe_kind != 'jc-catalogue' && fromJSON(inputs.options || '{}').probe_kind != 'jc-kickoffs' && fromJSON(inputs.options || '{}').probe_kind != 'jc-supplement' && fromJSON(inputs.options || '{}').probe_kind != 'okooo-sfc' && fromJSON(inputs.options || '{}').probe_kind != 'backup-sources' && fromJSON(inputs.options || '{}').probe_kind != 'sfc-draws') && (github.event_name != 'schedule' || github.event.schedule != '40 7 * * *') && (github.event_name != 'workflow_dispatch' || inputs.operation != 'daily' || inputs.gate == false) && (inputs.operation != 'daily' || inputs.options != '{"internal_early_schedule_handoff":"T164-5"}') && (github.event_name == 'schedule' || inputs.operation == 'apis' || inputs.operation == 'verify' || (github.event_name == 'workflow_dispatch' && (inputs.operation == 'daily' || inputs.operation == 'backfill' || inputs.operation == 'probe' || inputs.operation == 'identity' || inputs.operation == 'reconcile' || inputs.operation == 'relink-fdorg' || inputs.operation == 'relink-jc')) || (inputs.operation != 'stats-backfill' && inputs.operation != 'scoreboard' && inputs.operation != 'digest' && startsWith(github.ref_name, 'football-ingest-verify-'))) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     outputs:
       slot: ${{ steps.collect.outputs.slot }}
       stats_apif_status: ${{ steps.collect_apif_stats.outputs.status || steps.collect_apif_stats.outcome }}
@@ -160,13 +160,14 @@ jobs:
       stats_fd_status: ${{ steps.collect_fd_stats.outputs.status || steps.collect_fd_stats.outcome }}
       stats_fd_reason_codes: ${{ steps.collect_fd_stats.outputs.reason_codes }}
     env:
+      ZUCAI_RESOURCE_LOG: ${{ github.workspace }}/apis-resources.md
       ZUCAI_GITHUB_RESERVE: '25'
       WORK_DIR: work-apis-${{ github.run_id }}-${{ github.run_attempt }}
       ZUCAI_APIF_DAILY_CAP: ${{ vars.ZUCAI_APIF_DAILY_CAP }}
     steps:
       - name: Set GitHub API budget
         run: |
-          printf 'ZUCAI_GITHUB_DEADLINE=%s\n' "$(($(date -u +%s) + 115 * 60))" >> "$GITHUB_ENV"
+          printf 'ZUCAI_GITHUB_DEADLINE=%s\n' "$(($(date -u +%s) + 175 * 60))" >> "$GITHUB_ENV"
           printf 'ZUCAI_GITHUB_USAGE_FILE=%s/zucai-github-api-%s-%s-%s.jsonl\n' \
             "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_JOB" >> "$GITHUB_ENV"
       - name: Identify manual daily chain
@@ -422,7 +423,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cd "$WORK_DIR"
-          python -m zucai.cloud_stats daily --archive ../cloud-data --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --max-requests 300 --phase recent
+          python -m zucai.run_resources --collection --stage 接口技术统计 -- python -m zucai.cloud_stats daily --archive ../cloud-data --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --max-requests 300 --phase recent
       - name: Preserve captured statistics from already downloaded fd files
         id: collect_fd_stats
         if: ${{ env.FEED_MODE == 'apis' }}
@@ -432,7 +433,7 @@ jobs:
         run: |
           cd "$WORK_DIR"
           if [[ -d data/raw/football-data-co-uk ]]; then
-            python -m zucai.cloud_stats daily --archive ../cloud-data --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-fd" --endpoints fd --max-requests 1
+            python -m zucai.run_resources --collection --stage 本地文件技术统计 -- python -m zucai.cloud_stats daily --archive ../cloud-data --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-fd" --endpoints fd --max-requests 1
           fi
       - name: Publish verified data
         if: ${{ env.FEED_MODE == 'apis' || env.FEED_MODE == 'backfill' || env.FEED_MODE == 'probe' || env.FEED_MODE == 'identity' || env.FEED_MODE == 'reconcile' || env.FEED_MODE == 'relink-fdorg' || env.FEED_MODE == 'relink-jc' }}
@@ -451,6 +452,10 @@ jobs:
             ${{ env.WORK_DIR }}/publication-recovery
           retention-days: 90
           if-no-files-found: ignore
+      - name: Summarize resource use
+        if: ${{ always() && env.FEED_MODE == 'apis' }}
+        continue-on-error: true
+        run: python -m zucai.run_resources --summary
       - name: Summarize GitHub API calls
         if: ${{ always() }}
         continue-on-error: true
@@ -550,6 +555,59 @@ jobs:
           path: ${{ runner.temp }}/backup-sources-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: error
           retention-days: 30
+      - name: Summarize GitHub API calls
+        if: ${{ always() }}
+        continue-on-error: true
+        shell: powershell
+        env:
+          ZUCAI_SUMMARY_LINE: 'GitHub 接口调用 0 次，余量未知，恢复时间未知。'
+        run: |
+          $env:ZUCAI_SUMMARY_LINE | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+  sfc-draws-probe:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'probe' && fromJSON(inputs.options || '{}').probe_kind == 'sfc-draws' }}
+    runs-on: [self-hosted, football-local]
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    steps:
+      - name: Validate dispatch options before any request
+        shell: powershell
+        env:
+          DISPATCH_OPTIONS: ${{ inputs.options }}
+        run: |
+          $allowed = '\A\s*\{\s*"probe_kind"\s*:\s*"sfc-draws"\s*\}\s*\z'
+          if ($env:DISPATCH_OPTIONS -cnotmatch $allowed) { throw "Invalid sfc-draws options" }
+      - uses: actions/checkout@v4
+        with:
+          path: app
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Probe public draw records
+        shell: powershell
+        env:
+          DISPATCH_OPTIONS: ${{ inputs.options }}
+        run: |
+          $run = "$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $venv = Join-Path $env:RUNNER_TEMP "sfc-draws-venv-$run"
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = Join-Path $venv 'Scripts/python.exe'
+          & $python -m pip install -e ./app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $output = Join-Path $env:RUNNER_TEMP "sfc-draws-$run"
+          & $python -m zucai.sfc_draws_probe --out $output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve draw probe evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sfc-draws-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sfc-draws-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 90
       - name: Summarize GitHub API calls
         if: ${{ always() }}
         continue-on-error: true
@@ -959,6 +1017,51 @@ jobs:
         run: |
           printf '%s\n' 'GitHub 接口调用 0 次，余量未知，恢复时间未知。' >> "$GITHUB_STEP_SUMMARY"
 
+  trial:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'trial' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 130
+    permissions:
+      contents: read
+    env:
+      ZUCAI_RESOURCE_LOG: ${{ github.workspace }}/trial-resources.md
+      ZUCAI_PARAMS: ${{ github.workspace }}/app/data/model/params.json
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: data/football-feeds
+          path: cloud-data
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install project and existing model extra
+        run: python -m pip install -e "./app[model]"
+      - name: Measure the requested model in a disposable copy
+        timeout-minutes: 110
+        env:
+          TRIAL_VERSION: ${{ fromJSON(inputs.options || '{}').version || 't164-pre' }}
+        run: |
+          python -m zucai.prediction_trial --archive cloud-data --version "$TRIAL_VERSION" \
+            --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --out "$RUNNER_TEMP/trial-output"
+      - name: Keep trial batches
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: trial-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/trial-output
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Summarize GitHub API calls
+        if: ${{ always() }}
+        continue-on-error: true
+        run: echo 'GitHub 接口调用 0 次，试算只下载公开附件。' >> "$GITHUB_STEP_SUMMARY"
+
   predict:
     # Wait for the facts job to finish writing before the forecast takes its data snapshot.
     needs: [schedule-gate, apis, sporttery, web-facts]
@@ -969,6 +1072,7 @@ jobs:
       publication_confirmed: ${{ steps.publish_confirmed_forecasts.outcome }}
       model_packaging: ${{ steps.model_packaging_ready.outputs.publication }}
     env:
+      ZUCAI_RESOURCE_LOG: ${{ github.workspace }}/predict-resources.md
       ZUCAI_GITHUB_RESERVE: '25'
       WORK_DIR: work-predict-${{ github.run_id }}-${{ github.run_attempt }}
       ZUCAI_PARAMS: ${{ github.workspace }}/app/data/model/params.json
@@ -998,7 +1102,7 @@ jobs:
       - name: Install project and existing model extra
         run: python -m pip install -e "./app[model]"
       - name: Train configured leagues and freeze two Beijing days
-        timeout-minutes: 90
+        timeout-minutes: 110
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SPORTTERY_STATUS: ${{ needs.sporttery.result }}
@@ -1010,21 +1114,21 @@ jobs:
           python -m zucai.cloud_predict run --archive ../cloud-data --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --sporttery-status "$SPORTTERY_STATUS" --feed-commit "$(git -C ../cloud-data rev-parse HEAD)" --production-state production-state
       - name: Freeze SFC14 diagnostics from today's model reports
         continue-on-error: true
-        run: python -m zucai.sfc_reports --archive cloud-data --summary "$GITHUB_STEP_SUMMARY"
+        run: python -m zucai.run_resources --stage 胜负彩诊断 -- python -m zucai.sfc_reports --archive cloud-data --summary "$GITHUB_STEP_SUMMARY"
       - name: Publish frozen models and forecasts
         id: publish_forecasts
         working-directory: cloud-data
-        run: bash ../app/scripts/publish-football-feeds.sh
+        run: python -m zucai.run_resources --stage 发布预测 -- bash ../app/scripts/publish-football-feeds.sh
       - name: Confirm forecast and SFC publication from the published data branch
         if: ${{ success() && steps.publish_forecasts.outcome == 'success' }}
         run: |
           git -C cloud-data fetch origin refs/heads/data/football-feeds:refs/remotes/origin/data/football-feeds
-          python -m zucai.forecast_publication --archive cloud-data --published-ref refs/remotes/origin/data/football-feeds
-          python -m zucai.sfc_reports --archive cloud-data --confirm-publication --published-ref refs/remotes/origin/data/football-feeds --summary "$GITHUB_STEP_SUMMARY"
+          python -m zucai.run_resources --stage 确认预测 -- python -m zucai.forecast_publication --archive cloud-data --published-ref refs/remotes/origin/data/football-feeds
+          python -m zucai.run_resources --stage 确认胜负彩 -- python -m zucai.sfc_reports --archive cloud-data --confirm-publication --published-ref refs/remotes/origin/data/football-feeds --summary "$GITHUB_STEP_SUMMARY"
       - name: Publish confirmed forecast and SFC publication evidence
         id: publish_confirmed_forecasts
         working-directory: cloud-data
-        run: bash ../app/scripts/publish-football-feeds.sh
+        run: python -m zucai.run_resources --stage 发布回执 -- bash ../app/scripts/publish-football-feeds.sh
       - name: Record production publication duration
         if: ${{ !cancelled() }}
         env:
@@ -1067,6 +1171,10 @@ jobs:
         if: ${{ success() && steps.publish_confirmed_forecasts.outcome == 'success' }}
         continue-on-error: true
         run: printf 'publication=success\n' >> "$GITHUB_OUTPUT"
+      - name: Summarize resource use
+        if: ${{ always() }}
+        continue-on-error: true
+        run: python -m zucai.run_resources --summary --state "$WORK_DIR/production-state"
       - name: Summarize GitHub API calls
         if: ${{ always() }}
         continue-on-error: true
@@ -1421,7 +1529,7 @@ jobs:
     outputs:
       publish_status: ${{ steps.publish_jc.outcome }}
     needs: [schedule-gate, apis]
-    if: ${{ !cancelled() && inputs.operation != 'candidate-review' && inputs.operation != 'web-research' && inputs.operation != 'repair-originals' && (github.event_name != 'schedule' || github.event.schedule != '40 7 * * *') && (github.event_name != 'workflow_dispatch' || inputs.operation != 'daily' || inputs.gate == false) && inputs.operation != 'stats-backfill' && inputs.operation != 'backfill' && inputs.operation != 'digest' && inputs.operation != 'scoreboard' && inputs.operation != 'probe' && inputs.operation != 'identity' && inputs.operation != 'reconcile' && inputs.operation != 'relink-fdorg' && inputs.operation != 'relink-jc' && vars.FOOTBALL_FEEDS_RUNNER != '' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily') || inputs.operation == 'sync' || startsWith(github.ref_name, 'football-ingest-run-')) }}
+    if: ${{ !cancelled() && inputs.operation != 'trial' && inputs.operation != 'candidate-review' && inputs.operation != 'web-research' && inputs.operation != 'repair-originals' && (github.event_name != 'schedule' || github.event.schedule != '40 7 * * *') && (github.event_name != 'workflow_dispatch' || inputs.operation != 'daily' || inputs.gate == false) && inputs.operation != 'stats-backfill' && inputs.operation != 'backfill' && inputs.operation != 'digest' && inputs.operation != 'scoreboard' && inputs.operation != 'probe' && inputs.operation != 'identity' && inputs.operation != 'reconcile' && inputs.operation != 'relink-fdorg' && inputs.operation != 'relink-jc' && vars.FOOTBALL_FEEDS_RUNNER != '' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily') || inputs.operation == 'sync' || startsWith(github.ref_name, 'football-ingest-run-')) }}
     runs-on: ${{ vars.FOOTBALL_FEEDS_RUNNER }}
     timeout-minutes: 60
     env:

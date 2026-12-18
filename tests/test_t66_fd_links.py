@@ -80,7 +80,7 @@ def seed(tmp_path, pointer=None):
         div="N1",
         season="2627",
         leagues_path=ROOT / "data/football_data_co_uk/leagues.json",
-        aliases_path=ROOT / "data/team_aliases/football_data_co_uk.json",
+        aliases_path=ROOT / "data/fixtures/t208/football_data_co_uk.json",
     )
     assert result["inserted"] > 0 and result["rejected"] == 0
     with sqlite3.connect(database) as db:
@@ -98,7 +98,7 @@ def import_result(database):
         raw_root=database.parent / "raw",
         audit_dir=database.parent / "state/audit",
         leagues_path=ROOT / "data/football_data_co_uk/leagues.json",
-        aliases_path=ROOT / "data/team_aliases/football_data_co_uk.json",
+        aliases_path=ROOT / "data/fixtures/t208/football_data_co_uk.json",
     )
 
 
@@ -227,7 +227,7 @@ def test_later_stats_capture_still_appends_observation_after_fd_result_import(tm
             div="N1",
             season="2627",
             leagues_path=ROOT / "data/football_data_co_uk/leagues.json",
-            aliases_path=ROOT / "data/team_aliases/football_data_co_uk.json",
+            aliases_path=ROOT / "data/fixtures/t208/football_data_co_uk.json",
         ) == {"inserted": 0, "rejected": 0}
     with sqlite3.connect(database) as db:
         checked = validate_fd_links(db)[FD_ID]

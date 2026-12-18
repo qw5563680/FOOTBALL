@@ -346,7 +346,7 @@ def test_schedule_stage_controls_stale_even_when_sync_succeeds_today(
     assert (archive / "feed_manifest.json").read_bytes() == before
 
 
-def test_kickoff_during_export_rolls_back_run(scheduled_archive, monkeypatch):
+def test_kickoff_during_export_preserves_other_matches(scheduled_archive, monkeypatch):
     from zucai import cloud_predict
 
     archive, params = scheduled_archive
@@ -359,10 +359,11 @@ def test_kickoff_during_export_rolls_back_run(scheduled_archive, monkeypatch):
         clock[0] = datetime(2026, 11, 3, 15, tzinfo=UTC)
 
     monkeypatch.setattr(cloud_predict, "write_report", slow_export)
-    before = {p: p.read_bytes() for p in archive.rglob("*") if p.is_file()}
-    with pytest.raises(ValueError, match="已开赛"):
-        cloud_predict.run(archive, params, "late")
-    assert {p: p.read_bytes() for p in archive.rglob("*") if p.is_file()} == before
+    result = cloud_predict.run(archive, params, "late")
+    today, tomorrow = result["forecasts"].values()
+    assert today["reasons"]["报告冻结时已开赛"] == 1 and today["predicted"] == 0
+    assert tomorrow["predicted"] == 1
+    assert result["leagues"]["英超"]["predicted"] == 1
 
 
 @pytest.mark.parametrize("bad", ["missing", "empty", "source", "run_id"])

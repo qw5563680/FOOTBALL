@@ -6,6 +6,7 @@ import json
 import math
 import re
 from datetime import datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 
 from sqlalchemy import JSON
@@ -40,39 +41,62 @@ def manifest_columns(block):
     }
 
 
-def row_snapshot(db, tables=ROW_TABLES, *, original_teams=None):
-    result = {"counts": {}, "max_ids": {}, "sha256": {}}
-    present = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    for table in tables:
-        digest = hashlib.sha256()
-        count, last = 0, None
-        values = (
-            db.execute(f"SELECT {','.join(STATS_COLUMNS[table])} FROM {table} ORDER BY id")
-            if table in present
-            else ()
-        )
-        old_teams = (original_teams or {}).get(table, {})
-        id_pos = STATS_COLUMNS[table].index("id")
-        team_pos = STATS_COLUMNS[table].index("team_id") if old_teams else None
-        for sql_row in values:
-            row = list(sql_row)
-            if team_pos is not None and row[id_pos] in old_teams:
-                row[team_pos] = old_teams[row[id_pos]]
-                if table == "match_injuries":
-                    from zucai.injuries_storage import injury_content_sha256
+_ID = {table: STATS_COLUMNS[table].index("id") for table in ROW_TABLES}
 
-                    columns = STATS_COLUMNS[table]
-                    row[columns.index("content_sha256")] = injury_content_sha256(
-                        json.loads(row[columns.index("raw_value")]),
-                        {key: row[columns.index(key)] for key in ("match_id", "team_id", "side")},
-                    )
-            digest.update(
-                (json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
-            )
-            count, last = count + 1, row[id_pos]
-        result["counts"][table], result["max_ids"][table] = count, last
-        result["sha256"][table] = digest.hexdigest()
-    return result
+
+class RowSnapshot:
+    """Hash the exact ordered SQL values, optionally reversing scoped team merges."""
+
+    def __init__(self, tables=ROW_TABLES, *, original_teams=None, allow_nan=True):
+        self.encode = json.JSONEncoder(
+            ensure_ascii=False, separators=(",", ":"), allow_nan=allow_nan
+        ).encode
+        self.counts = dict.fromkeys(tables, 0)
+        self.max_ids = dict.fromkeys(self.counts)
+        self.hashes = {table: hashlib.sha256() for table in self.counts}
+        self.original_teams = original_teams or {}
+
+    def add(self, table, values):
+        if not isinstance(values, (tuple, list)):
+            values = tuple(values)  # Also support sqlite3.Row connections.
+        row_id = values[_ID[table]]
+        old = self.original_teams.get(table)
+        if old and row_id in old:
+            columns = STATS_COLUMNS[table]
+            values = list(values)
+            values[columns.index("team_id")] = old[row_id]
+            if table == "match_injuries":
+                from zucai.injuries_storage import injury_content_sha256
+
+                values[columns.index("content_sha256")] = injury_content_sha256(
+                    json.loads(values[columns.index("raw_value")]),
+                    {key: values[columns.index(key)] for key in ("match_id", "team_id", "side")},
+                )
+        encoded = self.encode(values).encode()
+        self.hashes[table].update(encoded)
+        self.hashes[table].update(b"\n")
+        self.counts[table] += 1
+        self.max_ids[table] = row_id
+        return encoded
+
+    def result(self):
+        return dict(
+            counts=self.counts,
+            max_ids=self.max_ids,
+            sha256={t: h.hexdigest() for t, h in self.hashes.items()},
+        )
+
+
+def row_snapshot(db, tables=ROW_TABLES, *, original_teams=None):
+    snapshot = RowSnapshot(tables, original_teams=original_teams)
+    present = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table in snapshot.counts:
+        if table in present:
+            for values in db.execute(
+                f"SELECT {','.join(STATS_COLUMNS[table])} FROM {table} ORDER BY id"
+            ):
+                snapshot.add(table, values)
+    return snapshot.result()
 
 
 def write_rows_manifest(database, block):
@@ -88,12 +112,152 @@ def read_rows_manifest(database):
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
-def check_stats(db, *, rows=True):
-    fd_links = validate_fd_links(db)
+class RowFailures:
+    """Keep the first rejection. Only an isolated trial samples more bad rows."""
+
+    def __init__(self, diagnostics):
+        self.diagnostics = diagnostics
+        self.first = None
+
+    def record(self, table, match_id, row_id, error, *, finish_audit=False):
+        if self.diagnostics is None:
+            raise error
+        if self.first is None:
+            self.first = error
+        rows = self.diagnostics.setdefault("failed_rows", [])
+        if len(rows) < 20:
+            rows.append((table, match_id, row_id))
+        if len(rows) >= 20 and not finish_audit:
+            raise self.first
+
+    def raise_if_failed(self):
+        if self.first is not None:
+            raise self.first
+
+
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_TIME_COLUMNS = (
+    "captured_utc",
+    "available_utc",
+    "kickoff_utc",
+    "fixture_kickoff_utc",
+    "last_captured_utc",
+)
+
+
+@lru_cache(maxsize=4096)
+def _check_utc(value):
+    try:
+        stamp = datetime.fromisoformat(value)
+    except (ValueError, TypeError) as exc:
+        raise ValueError("技术数据时间无效") from exc
+    if stamp.utcoffset() != timedelta(0):
+        raise ValueError("技术数据时间必须为明确的 UTC")
+
+
+def _check_values(table, row, timestamps, objects):
+    for key in timestamps:
+        if row[key] is not None:
+            _check_utc(row[key])
+    if not _SHA256.fullmatch(row["raw_sha256"]):
+        raise ValueError("技术数据原件哈希无效")
+    if not row["raw_location"] or not row["parser_version"]:
+        raise ValueError("技术数据原件位置或解析版本缺失")
+    for key in objects:
+        try:
+            # SQLite's NUMERIC affinity may return JSON numbers as int/float.
+            raw = row[key]
+            value = raw if type(raw) in (int, float) else json.loads(raw)
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ValueError("JSON 数值非有限值")
+        except (ValueError, TypeError) as exc:
+            raise ValueError("技术数据 JSON 字段无效") from exc
+    if table == "match_stats" and row["value"] is not None and not math.isfinite(row["value"]):
+        raise ValueError("技术数据数值非有限值")
+
+
+def _legacy_validator(db, fd_links):
+    # Neighboring observations typically share their match and fixture. Keep
+    # bounded projections rather than rejoining three full tables for each check.
+    direct_identity = None
+
+    @lru_cache(maxsize=4096)
+    def match(key):
+        return db.execute(
+            "SELECT home_team_id,away_team_id,source,counterpart_id FROM matches WHERE match_id=?",
+            (key,),
+        ).fetchone()
+
+    @lru_cache(maxsize=4096)
+    def fixture(key):
+        return db.execute(
+            "SELECT home_provider_id,away_provider_id,match_id "
+            "FROM apif_fixture_index WHERE provider_fixture_id=?",
+            (key,),
+        ).fetchone()
+
+    @lru_cache(maxsize=4096)
+    def known_team(key):
+        return db.execute("SELECT 1 FROM teams WHERE id=?", (key,)).fetchone() is not None
+
+    def validate(table, row):
+        nonlocal direct_identity
+        match_id, fixture_id = row["match_id"], row["provider_fixture_id"]
+        game = match(match_id)
+        if game is None or not known_team(row["team_id"]) or row["version"] < 1:
+            raise ValueError(f"技术数据 {table} 身份、版本或外键校验失败")
+        side = 0 if row["side"] == "home" else 1
+        mismatch = game[side] != row["team_id"]
+        if row["provider"] == "apif":
+            index = fixture(fixture_id)
+            mismatch = (
+                mismatch
+                or "+t139-direct:" in row["parser_version"].lower()
+                or index is None
+                or index[2] != match_id
+                or index[side] != row["provider_team_id"]
+            )
+        if mismatch:
+            if direct_row_season(row) is None:
+                raise ValueError(f"技术数据 {table} 身份或主客校验失败")
+            if direct_identity is None:
+                direct_identity = DirectArchiveIdentity(db)
+            direct_identity.validate(row)
+        if row["provider"] == "fd":
+            source, counterpart = game[2:]
+            link = fd_links.get(fixture_id)
+            legacy = (source == "fd" and fixture_id == match_id) or (
+                source == "jc" and counterpart == fixture_id
+            )
+            if link is None and legacy:
+                return
+            if (
+                source != "jc"
+                or link is None
+                or not fd_link_authorizes(
+                    link,
+                    match_id=match_id,
+                    raw_sha256=row["raw_sha256"],
+                    raw_location=row["raw_location"],
+                    captured_utc=row["captured_utc"],
+                )
+            ):
+                raise ValueError(f"技术数据 {table} fd 身份或原件证据校验失败")
+
+    return validate
+
+
+def check_stats(db, *, rows=True, diagnostics=None, visit=None):
+    """Run every check before publication. Consumers share the ordered SQL scan."""
+    failures = RowFailures(diagnostics)
+    validate = _legacy_validator(db, validate_fd_links(db))
+    # T204 reports malformed values before any identity rejection, even
+    # when an earlier row has a bad binding. Defer at most one sample.
+    identity_errors = []
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     present = tables & STATS_COLUMNS.keys()
     if not present:
-        return False  # Legacy DB, read without migrating or changing it.
+        return False
     if present not in (STATS_COLUMNS.keys(), STATS_COLUMNS.keys() - {"match_injuries"}):
         raise ValueError("技术数据表不完整")
     for model in STATS_MODELS if rows else STATS_MODELS[:1]:
@@ -101,119 +265,52 @@ def check_stats(db, *, rows=True):
         if table not in present:
             continue
         columns = STATS_COLUMNS[table]
-        for values in db.execute(f"SELECT {','.join(columns)} FROM {table}"):
+        timestamps = tuple(key for key in _TIME_COLUMNS if key in columns)
+        objects = tuple(c.name for c in model.__table__.columns if isinstance(c.type, JSON))
+        order = " ORDER BY id" if table in ROW_TABLES else ""
+        for values in db.execute(f"SELECT {','.join(columns)} FROM {table}{order}"):
             row = dict(zip(columns, values, strict=True))
-            for key in (
-                "captured_utc",
-                "available_utc",
-                "kickoff_utc",
-                "fixture_kickoff_utc",
-                "last_captured_utc",
-            ):
-                value = row.get(key)
-                if value is not None:
-                    try:
-                        stamp = datetime.fromisoformat(value)
-                    except (ValueError, TypeError) as exc:
-                        raise ValueError("技术数据时间无效") from exc
-                    if stamp.utcoffset() != timedelta(0):
-                        raise ValueError("技术数据时间必须为明确的 UTC")
-            if not re.fullmatch(r"[0-9a-f]{64}", row["raw_sha256"]):
-                raise ValueError("技术数据原件哈希无效")
-            if not row["raw_location"] or not row["parser_version"]:
-                raise ValueError("技术数据原件位置或解析版本缺失")
-            for column in model.__table__.columns:
-                if isinstance(column.type, JSON):
-                    try:
-                        # SQLite gives JSON columns NUMERIC affinity: unquoted JSON
-                        # numbers can come back as int/float, unlike objects/strings.
-                        raw = row[column.name]
-                        value = raw if type(raw) in (int, float) else json.loads(raw)
-                        if isinstance(value, float) and not math.isfinite(value):
-                            raise ValueError("JSON 数值非有限值")
-                    except (ValueError, TypeError) as exc:
-                        raise ValueError("技术数据 JSON 字段无效") from exc
-            if (
-                table == "match_stats"
-                and row["value"] is not None
-                and not math.isfinite(row["value"])
-            ):
-                raise ValueError("技术数据数值非有限值")
-    direct_identity = None
-    for table in LEGACY_ROW_TABLES if rows else ():
-        direct_columns = (
-            "provider",
-            "provider_fixture_id",
-            "match_id",
-            "team_id",
-            "provider_team_id",
-            "side",
-            "period_basis",
-            "eligible_90",
-            "extra_time_included",
-            "parser_version",
-            "raw_sha256",
-        )
-        for values in db.execute(f"""SELECT {",".join("t." + field for field in direct_columns)}
-            FROM {table} t JOIN matches m USING(match_id)
-            WHERE t.team_id <> CASE t.side WHEN 'home' THEN m.home_team_id ELSE m.away_team_id END
-            OR (t.provider='apif' AND (t.parser_version LIKE '%+t139-direct:%' OR NOT EXISTS (
-                SELECT 1 FROM apif_fixture_index i WHERE i.provider_fixture_id=t.provider_fixture_id
-                AND i.match_id=t.match_id AND t.provider_team_id=CASE t.side
-                    WHEN 'home' THEN i.home_provider_id ELSE i.away_provider_id END)))
-            """):
-            row = dict(zip(direct_columns, values, strict=True))
-            if direct_row_season(row) is None:
-                raise ValueError(f"技术数据 {table} 身份或主客校验失败")
-            if direct_identity is None:
-                direct_identity = DirectArchiveIdentity(db)
-            direct_identity.validate(row)
-        for fixture_id, match_id, sha, location, captured, source, counterpart in db.execute(f"""
-            SELECT t.provider_fixture_id,t.match_id,t.raw_sha256,t.raw_location,t.captured_utc,
-                m.source,m.counterpart_id FROM {table} t JOIN matches m USING(match_id)
-            WHERE t.provider='fd'
-            """):
-            link = fd_links.get(fixture_id)
-            legacy = (source == "fd" and fixture_id == match_id) or (
-                source == "jc" and counterpart == fixture_id
-            )
-            if link is None and legacy:
-                continue
-            # As in the writer, an existing proof remains authoritative even
-            # after a later import also supplies an exact legacy counterpart.
-            if (
-                source != "jc"
-                or link is None
-                or not fd_link_authorizes(
-                    link,
-                    match_id=match_id,
-                    raw_sha256=sha,
-                    raw_location=location,
-                    captured_utc=captured,
+            try:
+                _check_values(table, row, timestamps, objects)
+            except (ValueError, TypeError) as exc:
+                failures.record(
+                    table, row["match_id"], row.get("id", row.get("provider_fixture_id")), exc
                 )
-            ):
-                raise ValueError(f"技术数据 {table} fd 身份或原件证据校验失败")
-    if rows:
-        for table in LEGACY_ROW_TABLES:
-            if db.execute(
-                f"SELECT 1 FROM {table} t LEFT JOIN matches m USING(match_id) "
-                "LEFT JOIN teams k ON k.id=t.team_id WHERE m.match_id IS NULL OR k.id IS NULL "
-                "OR t.version<1 LIMIT 1"
-            ).fetchone():
-                raise ValueError(f"技术数据 {table} 身份、版本或外键校验失败")
-        if "match_injuries" in present:
-            check_injuries(db)
-    if db.execute("""SELECT 1 FROM apif_fixture_index i JOIN matches m USING(match_id)
+                continue
+            if table in LEGACY_ROW_TABLES and len(identity_errors) < 20:
+                try:
+                    validate(table, row)
+                except (ValueError, TypeError) as exc:
+                    identity_errors.append((table, row["match_id"], row["id"], exc))
+                    continue
+            if visit is not None and table in ROW_TABLES and not identity_errors:
+                visit(table, values, row)
+    failures.raise_if_failed()
+    for error in identity_errors:
+        failures.record(*error)
+    failures.raise_if_failed()
+    if rows and "match_injuries" in present:
+        check_injuries(db, diagnostics=diagnostics)
+    for fixture_id, match_id in db.execute("""
+        SELECT i.provider_fixture_id,i.match_id
+        FROM apif_fixture_index i JOIN matches m USING(match_id)
         WHERE i.home_team_id<>m.home_team_id OR i.away_team_id<>m.away_team_id
         OR i.league<>m.league OR abs(julianday(i.kickoff_utc)-julianday(m.kickoff_utc))>0.125
-        LIMIT 1""").fetchone():
-        raise ValueError("技术数据索引身份或开球时间校验失败")
+        LIMIT 20"""):
+        failures.record(
+            "apif_fixture_index",
+            match_id,
+            fixture_id,
+            ValueError("技术数据索引身份或开球时间校验失败"),
+        )
+    failures.raise_if_failed()
     return True
 
 
-def check_injuries(db):
+def check_injuries(db, *, diagnostics=None):
     """Unlinked injuries are retained; partial or inconsistent links are rejected."""
-    if db.execute("""SELECT 1 FROM match_injuries r
+    failures = RowFailures(diagnostics)
+    for row_id, match_id in db.execute("""SELECT r.id,r.match_id FROM match_injuries r
         LEFT JOIN matches m ON m.match_id=r.match_id
         WHERE r.version < 1 OR r.provider <> 'apif'
         OR r.captured_day <> substr(r.captured_utc,1,10)
@@ -231,15 +328,19 @@ def check_injuries(db):
         OR (r.availability_basis='captured' AND (r.available_utc IS NULL
             OR r.available_utc<>r.captured_utc
             OR julianday(r.captured_utc)>=julianday(r.fixture_kickoff_utc)))
-        LIMIT 1""").fetchone():
-        raise ValueError("伤停身份、版本或可知时间校验失败")
-    _check_direct_injuries(db)
+        LIMIT 20"""):
+        failures.record(
+            "match_injuries", match_id, row_id, ValueError("伤停身份、版本或可知时间校验失败")
+        )
+    failures.raise_if_failed()
+    _check_direct_injuries(db, failures)
+    failures.raise_if_failed()
 
 
-def _check_direct_injuries(db):
+def _check_direct_injuries(db, failures):
     matches = ",".join(f"m.{key}" for key in MATCH_FIELDS)
     direct = db.execute(f"""
-        SELECT {matches},r.provider_fixture_id,r.provider_season,r.fixture_kickoff_utc,
+        SELECT {matches},r.id,r.provider_fixture_id,r.provider_season,r.fixture_kickoff_utc,
             r.provider_team_id,r.side,r.raw_value
         FROM match_injuries r JOIN matches m ON m.match_id=r.match_id
         LEFT JOIN apif_fixture_index i ON i.provider_fixture_id=r.provider_fixture_id
@@ -254,37 +355,40 @@ def _check_direct_injuries(db):
     teams, checked = None, {}
     for values in direct:
         match = dict(zip(MATCH_FIELDS, values[: len(MATCH_FIELDS)], strict=True))
-        fixture, season, kickoff, team, side, raw = values[len(MATCH_FIELDS) :]
+        row_id, fixture, season, kickoff, team, side, raw = values[len(MATCH_FIELDS) :]
         match_id = match["match_id"]
-        if match_id not in checked:
-            if teams is None:
-                teams = DirectArchiveIdentity(db).teams
-            binding = direct_injury_binding(match, teams)
-            index = db.execute(
-                f"SELECT {','.join(INDEX_FIELDS)} FROM apif_fixture_index "
-                "WHERE provider_fixture_id=?",
-                (fixture,),
-            ).fetchone()
-            if binding is None or (
-                index is not None
-                and not compatible_injury_bindings(
-                    binding, dict(zip(INDEX_FIELDS, index, strict=True))
-                )
-            ):
-                raise ValueError("直连伤停与比赛身份或索引校验失败")
-            checked[match_id] = binding
-        binding = checked[match_id]
-        league_id = retained_injury_league_id(json.loads(raw), fixture, season, kickoff, team)
-        expected, _ = binding_side(
-            binding,
-            league=match["league"],
-            league_id=league_id,
-            season=season,
-            kickoff=kickoff,
-            team=team,
-        )
-        if expected is None or side != expected or binding["provider_fixture_id"] != fixture:
-            raise ValueError("直连伤停与比赛身份、主客或时段校验失败")
+        try:
+            if match_id not in checked:
+                if teams is None:
+                    teams = DirectArchiveIdentity(db).teams
+                binding = direct_injury_binding(match, teams)
+                index = db.execute(
+                    f"SELECT {','.join(INDEX_FIELDS)} FROM apif_fixture_index "
+                    "WHERE provider_fixture_id=?",
+                    (fixture,),
+                ).fetchone()
+                if binding is None or (
+                    index is not None
+                    and not compatible_injury_bindings(
+                        binding, dict(zip(INDEX_FIELDS, index, strict=True))
+                    )
+                ):
+                    raise ValueError("直连伤停与比赛身份或索引校验失败")
+                checked[match_id] = binding
+            binding = checked[match_id]
+            league_id = retained_injury_league_id(json.loads(raw), fixture, season, kickoff, team)
+            expected, _ = binding_side(
+                binding,
+                league=match["league"],
+                league_id=league_id,
+                season=season,
+                kickoff=kickoff,
+                team=team,
+            )
+            if expected is None or side != expected or binding["provider_fixture_id"] != fixture:
+                raise ValueError("直连伤停与比赛身份、主客或时段校验失败")
+        except (ValueError, TypeError) as exc:
+            failures.record("match_injuries", match_id, row_id, exc)
 
 
 def export_stats(db, archive, source=None):
@@ -304,11 +408,17 @@ def export_stats(db, archive, source=None):
         for table in STATS_COLUMNS
     }
     if any(counts[t] for t in ROW_TABLES):
-        check_stats(db)
         snapshot = block.get("snapshot") if block else None
+        actual = RowSnapshot(snapshot["counts"] if snapshot else ())
+
+        def visit(table, values, row):
+            if table in actual.counts:
+                actual.add(table, values)
+
+        check_stats(db, visit=visit)
         if (
             snapshot is None
-            or snapshot != row_snapshot(db, snapshot["counts"])
+            or snapshot != actual.result()
             or (counts["match_injuries"] and "match_injuries" not in snapshot["counts"])
         ):
             raise ValueError(

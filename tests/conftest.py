@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 import responses
 
@@ -47,3 +49,40 @@ def sfc_fixture_clock(monkeypatch):
     monkeypatch.setattr(
         sfc, "_sequence_time", lambda meta: datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
     )
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "committed_team_aliases: verify the repository's actual team approvals"
+    )
+
+
+@pytest.fixture(scope="session")
+def alias_tables():
+    root = Path(__file__).resolve().parents[1] / "data"
+    tables = {
+        root / "team_aliases" / name: root / "fixtures/t208" / name
+        for name in ("api_football.json", "football_data_co_uk.json", "football_data_org.json")
+    }
+    before = {path: path.read_bytes() for path in tables}
+    yield tables
+    assert {path: path.read_bytes() for path in tables} == before
+
+
+@pytest.fixture(autouse=True)
+def frozen_team_aliases(request, alias_tables, monkeypatch):
+    """Pin only the three default reads, including paths bound at import time.
+
+    Cloud entry points have no aliases_path parameter. Leave custom paths and
+    approval checks alone. Keep verifying the actual files for accidental writes.
+    """
+    if request.node.get_closest_marker("committed_team_aliases"):
+        return
+    original = Path.open
+
+    def read_fixture(path, mode="r", *args, **kwargs):
+        if mode in ("r", "rt", "rb"):
+            path = alias_tables.get(path, path)
+        return original(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", read_fixture)

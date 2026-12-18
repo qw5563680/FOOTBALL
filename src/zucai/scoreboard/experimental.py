@@ -665,6 +665,7 @@ def render_experiments(summary, *, include_comparison=False):
             "fit_failed": "拟合失败",
             "prediction_failed": "计算失败",
             "experiment_failed": "实验数据或计算失败",
+            "experiment_memory": "实验内存超过上限",
             "experiment_timeout": "实验超过时间预算",
             "experiment_cancelled": "实验运行被取消",
             "experiment_archive_failed": "实验附件上传失败",
