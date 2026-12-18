@@ -16,6 +16,7 @@ from zucai.sources.football_data import read_json
 from zucai.sources.football_data_org import COMPETITIONS_PATH, FdorgHttpError, FootballDataOrg
 
 FIXTURES = Path(__file__).resolve().parents[1] / "data/fixtures/t09"
+SAMPLE_ALIASES = FIXTURES.parent / "t208/football_data_org.json"
 API = "https://api.football-data.org/v4"
 FIRST_URL = API + "/matches?dateFrom=2026-10-26&dateTo=2026-11-05&competitions=PL"
 SECOND_URL = API + "/matches?dateFrom=2026-11-05&dateTo=2026-11-10&competitions=PL"
@@ -78,6 +79,7 @@ def test_split_windows_archive_and_replay_individually_across_utc_midnight(tmp_p
         http.get(FIRST_URL, body=window_payload(0))
         http.get(SECOND_URL, body=window_payload(1))
         result = fetch_fdorg(
+            aliases_path=SAMPLE_ALIASES,
             competition="PL",
             days=7,
             db=tmp_path / "live.db",
@@ -93,6 +95,7 @@ def test_split_windows_archive_and_replay_individually_across_utc_midnight(tmp_p
     monkeypatch.delenv("FOOTBALL_DATA_ORG_TOKEN")
     for sidecar in sidecars:
         replay = fetch_fdorg(
+            aliases_path=SAMPLE_ALIASES,
             competition="PL",
             days=7,
             db=tmp_path / "replay.db",
@@ -117,6 +120,7 @@ def test_later_window_http_failure_keeps_prior_committed_rows_and_both_archives(
         http.get(SECOND_URL, body=(FIXTURES / "synthetic_http_error.json").read_bytes(), status=400)
         with pytest.raises(FdorgHttpError):
             fetch_fdorg(
+                aliases_path=SAMPLE_ALIASES,
                 competition="PL",
                 days=7,
                 db=tmp_path / "live.db",
@@ -147,6 +151,7 @@ def test_unknown_team_audit_keeps_earliest_observation_without_duplicate_ids(tmp
     raw = (FIXTURES / "synthetic_command.json").read_bytes()
     first = archived(tmp_path, raw, SEEN)
     kwargs = dict(
+        aliases_path=SAMPLE_ALIASES,
         competition="PL",
         seasons=[2026],
         assume=timedelta(hours=3),
@@ -175,6 +180,7 @@ def test_unknown_team_audit_keeps_earliest_observation_without_duplicate_ids(tmp
     ]
 
 
+@pytest.mark.committed_team_aliases
 def test_live_crop_import_uses_committed_id_aliases_by_default(tmp_path):
     path = archived(tmp_path, (FIXTURES / "live_pl_season.json").read_bytes(), SEEN)
     fetch_fdorg(
@@ -211,6 +217,7 @@ def test_replay_rejects_invalid_or_future_window_anchor_before_import(tmp_path, 
     sidecar.write_text(json.dumps(meta), encoding="utf8")
     with pytest.raises(ValueError):
         fetch_fdorg(
+            aliases_path=SAMPLE_ALIASES,
             competition="PL",
             days=7,
             raw_file=path,
@@ -229,6 +236,7 @@ def test_replay_rejects_non_string_url_before_import(tmp_path, url):
     sidecar.write_text(json.dumps(meta), encoding="utf8")
     with pytest.raises(ValueError):
         fetch_fdorg(
+            aliases_path=SAMPLE_ALIASES,
             competition="PL",
             seasons=[2026],
             assume=timedelta(hours=3),
@@ -243,6 +251,7 @@ def test_multi_season_replay_does_not_silently_import_only_one_requested_season(
     path = archived(tmp_path, (FIXTURES / "synthetic_command.json").read_bytes(), SEEN)
     with pytest.raises(ValueError):
         fetch_fdorg(
+            aliases_path=SAMPLE_ALIASES,
             competition="PL",
             seasons=[2025, 2026],
             assume=timedelta(hours=3),

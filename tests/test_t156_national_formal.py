@@ -4,6 +4,7 @@ import json
 import sqlite3
 from contextlib import closing
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -134,7 +135,12 @@ def test_formal_route_preserves_club_bytes_and_uses_joined_league(
     if alternate:
         approvals[0]["other_jc_names"] = [alternate]
     _national_matches(daily_database, alternate=alternate)
-    report = apif_scoped_reconcile.reconcile_scoped(daily_database, ["10"], "t156-model")
+    report = apif_scoped_reconcile.reconcile_scoped(
+        daily_database,
+        ["10"],
+        "t156-model",
+        aliases_path=Path(__file__).parents[1] / "data/fixtures/t208/api_football.json",
+    )
     assert report["linked"] == 1 and report["rekeyed_matches"] == 4
     formal, attachment = _models(daily_database, injected_roster_counts)
     assert formal["formal_model"] == "goal-pricing"

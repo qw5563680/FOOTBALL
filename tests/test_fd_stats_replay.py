@@ -66,6 +66,8 @@ def run_replay(database, plan):
             str(plan),
             "--leagues-file",
             str(FIX / "fd_leagues.json"),
+            "--aliases-file",
+            str(FIX.parent / "t208/football_data_co_uk.json"),
         ],
         capture_output=True,
         text=True,
