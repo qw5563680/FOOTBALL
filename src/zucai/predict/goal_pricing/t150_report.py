@@ -5,7 +5,6 @@ from datetime import timedelta
 
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.evaluation import BUCKETS, _paired
-from zucai.predict.goal_pricing.t157_replay import MARKET_NAMES
 from zucai.predict.goal_pricing.version_parameters import OWNER_PERSONNEL_MODE
 
 # Frozen comparison printed in the T150 task, never an input to fitting or selection.
@@ -161,6 +160,10 @@ def _example(sample, commit):
 
 
 def render_absences(result, commit):
+    # Loaded here, not at the top: the replay module needs the optional model engine, and
+    # the scoreboard and the daily digest load this file in jobs that do not install it.
+    from zucai.predict.goal_pricing.t157_replay import MARKET_NAMES
+
     yield "## 伤停"
     yield ""
     yield (
