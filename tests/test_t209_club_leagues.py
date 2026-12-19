@@ -457,3 +457,27 @@ def test_old_shard_cannot_use_incomplete_automatic_evidence(tmp_path, monkeypatc
         audit["alias_source"] = json.dumps(evidence)
         with pytest.raises(ScopedIdentityRedirectError):
             reader.team_for("match_stats", technical)
+
+
+def test_later_owner_confirmation_preserves_technical_restore(tmp_path, monkeypatch):
+    from test_t119_identity_guard import FIXTURE
+    from zucai.sources.apif_scoped_reconcile import reconcile_scoped
+    from zucai.stats_scoped_identity import ScopedRedirects
+
+    db, path = _stock(tmp_path, monkeypatch, "荷甲", "荷乙")
+    aliases = json.loads(path.read_bytes())
+    aliases["荷甲"]["9101"]["evidence"] = [dict(kind="fixture")]
+    path.write_text(json.dumps(aliases))
+    monkeypatch.setattr("zucai.stats_scoped_identity.ALIASES", path)
+    reconcile_scoped(db, ["89"], "auto", aliases_path=path)
+    aliases["荷乙"]["9101"] = dict(FIXTURE["approval"], canonical="合成甲")
+    path.write_text(json.dumps(aliases))
+    technical = dict(
+        provider="apif", team_id=3, provider_team_id=9101, id=1, match_id="apif:91001", side="home"
+    )
+    with sqlite3.connect(db) as conn:
+        # A newly observed, explicitly approved binding no longer needs the automatic marker.
+        conn.execute(
+            "UPDATE teams SET aliases=? WHERE id=1", (json.dumps(["apif:荷乙:team:9101"]),)
+        )
+        assert ScopedRedirects(conn, db).team_for("match_stats", technical) == 1

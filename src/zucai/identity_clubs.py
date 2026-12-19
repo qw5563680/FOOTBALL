@@ -432,6 +432,8 @@ class ClubIndex:
 
     def monitored(self):
         for (league, pid), tid in sorted(self.bound.items()):
+            if _canonical(self.aliases, league, pid):
+                continue
             games = [
                 g for g in self.by_team[tid] if g.source == self.provider and g.league == league
             ]

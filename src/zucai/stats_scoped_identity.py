@@ -211,6 +211,15 @@ class ScopedRedirects:
         entry = self.aliases[origin][provider_id]
         target = evidence["canonical_team_row_id"]
         hours = evidence["closest_hours"]
+        # Explicit confirmation replaces the automatic marker on the next
+        # observation. Still require the same stored binding and original proof.
+        local = self.aliases.get(league, {}).get(provider_id, {})
+        confirmed = _canonical(self.aliases, league, provider_id)
+        if confirmed:
+            validate_approvals({league: {provider_id: local}}, require_metadata=True)
+            if local["status"] == "auto_verified" and not local.get("evidence"):
+                raise ValueError("本赛事自动核验条目缺少证据")
+        stored = self.clubs.owners.get(provider_id, {}).get(target)
         if (
             evidence["basis"] != AUTO
             or (evidence["league"], evidence["provider"], evidence["team_id"])
@@ -220,7 +229,9 @@ class ScopedRedirects:
             or entry != archived
             or entry.get("status") not in {"approved", "auto_verified"}
             or (entry["status"] == "auto_verified" and not entry.get("evidence"))
-            or self.clubs.bound.get((league, provider_id)) != target
+            or not stored
+            or league not in stored[2]
+            or (not confirmed and self.clubs.bound.get((league, provider_id)) != target)
             or type(evidence["checked_matches"]) is not int
             or evidence["checked_matches"] < 0
             or (hours is not None and not hours >= CLASH.total_seconds() / 3600)
@@ -230,7 +241,7 @@ class ScopedRedirects:
         # Each restored kickoff is checked against the original scope in team_for.
         authority = self.clubs.authority(league, provider_id, [])
         if (
-            authority.get("section")
+            authority.get("section") != ("previous" if confirmed else None)
             or authority.get("canonical") != audit["canonical"]
             or authority.get("canonical_team_row_id") != target
             or origin not in {s["league"] for s in authority["sources"]}
@@ -348,6 +359,10 @@ class ScopedRedirects:
         entry, archived, target, receipt, scope_league = self._approval(
             (league, old, str(provider_id))
         )
+        if scope_league != league and _canonical(self.aliases, league, str(provider_id)):
+            local = self.aliases[league][str(provider_id)]
+            if not binding_scope_allows(local, league, kickoff_utc=kickoff):
+                raise ScopedIdentityRedirectError("规范球队不在后续本赛事批准范围内")
         if target != expected or not all(
             binding_scope_allows(value, scope_league, kickoff_utc=kickoff)
             for value in (entry, archived)
