@@ -164,7 +164,7 @@ def test_daily_preserves_failure_guards_status_arguments_and_run_provenance():
     assert "--require-notified-history" in render
     assert "ZUCAI_OPERATION: ${{ inputs.operation }}" in WORKFLOW.read_text()
     inputs = WORKFLOW.read_text().split("    inputs:\n", 1)[1].split("  push:", 1)[0]
-    assert "daily]" in inputs
+    assert "daily, trial]" in inputs
     gate = inputs.split("      gate:\n", 1)[1]
     assert "type: boolean" in gate and "default: false" in gate
 

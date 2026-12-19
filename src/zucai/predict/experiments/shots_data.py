@@ -102,7 +102,7 @@ class ShotHistory:
                 MatchStat.availability_basis.in_(("backfilled", "captured")),
             )
         )
-        for row in session.execute(query):
+        for row in session.execute(query.execution_options(yield_per=4096)):
             match = self._matches[row.match_id]
             captured = utc(row.captured_utc)
             if captured <= self._kickoffs[row.match_id]:

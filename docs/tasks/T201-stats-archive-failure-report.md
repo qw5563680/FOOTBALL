@@ -27,8 +27,8 @@
     - 需要的话：`src/zucai/stats_captured_fd.py`（第 13–65 行）。
     - 测试；文档 `docs/ARCHITECTURE.md`（数据分支里多记了什么就写什么）。
   - **不许动**：
-    - `.github/workflows/football-feeds.yml`（改它的先后表是 T191-1 → T188 → T197-1 → T191-2，本单不排进去）；
-    - `src/zucai/cloud_feeds.py`（先后表 #418 → T192 → T197-1 → T191-2 → #388）；
+    - `.github/workflows/football-feeds.yml`（改它的先后表是 T191-1 → T188 → T197-1，T191-2 不改它；本单不排进去）；
+    - `src/zucai/cloud_feeds.py`（先后表 #418 → T192 → T191-2 → T197-1 → #388）；
     - `scripts/publish-football-feeds.sh`；
     - `state/fd_collection.json` 的格式（存档和还原都严格核对这个文件，`fd_collection.py` 第 23–42 行）。
     - 要在数据分支新加文件、或者非改上面几样不可的，停下来在 PR 里说明，由所有者定。

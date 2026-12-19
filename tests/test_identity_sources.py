@@ -35,6 +35,7 @@ def test_verified_bridge_metadata_matches_actions_audit_and_stays_identity_only(
         source.session.close()
 
 
+@pytest.mark.committed_team_aliases
 def test_promoted_bridge_aliases_keep_all_130_original_records_and_evidence():
     provenance = json.loads((ROOT / "data/fixtures/t23/stage1_provenance.json").read_bytes())
     metadata = (ROOT / "data/fixtures/t23/apif_league_probes.csv").read_bytes()
@@ -61,6 +62,7 @@ def test_promoted_bridge_aliases_keep_all_130_original_records_and_evidence():
         assert links[0].endswith("/49#issuecomment-6627072639")
 
 
+@pytest.mark.committed_team_aliases
 def test_formal_cup_aliases_preserve_inferred_names_and_entire_audit_evidence():
     fixture = ROOT / "data/fixtures/t23"
     provenance = json.loads((fixture / "stage3_provenance.json").read_bytes())
@@ -82,6 +84,7 @@ def test_formal_cup_aliases_preserve_inferred_names_and_entire_audit_evidence():
         }
 
 
+@pytest.mark.committed_team_aliases
 def test_owner_approved_batch_exactly_matches_the_41_row_comment_table():
     from zucai.sources.apif_aliases import validate_approvals
     from zucai.sources.fd_ingest import _canonical

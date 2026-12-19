@@ -19,6 +19,7 @@ from zucai.sources.base import _atomic_write
 
 MONTH_TAG = r"(?:stats-raw|experiments|models)-[0-9]{4}(?:0[1-9]|1[0-2])"
 TAG = MONTH_TAG + r"(?:-(?:[2-9]|[1-9][0-9]))?"
+LINEUP_TAG = r"pregame-lineups-[0-9]{8}"
 RELEASE_ASSET_LIMIT = 1000
 MIN_RELEASE_HEADROOM = 300
 MAX_RELEASE_NUMBER = 99
@@ -35,6 +36,12 @@ def validate_tag(tag):
         raise ValueError(
             "Release tag 须为 stats-raw、experiments 或 models 的月度库，可接 -2 至 -99"
         )
+
+
+def _asset_tag(tag):
+    # Daily lineup ZIPs are valid generic assets, never technical row shards.
+    if not isinstance(tag, str) or not re.fullmatch(LINEUP_TAG, tag):
+        validate_tag(tag)
 
 
 def write_release_summary(usage):
@@ -60,7 +67,7 @@ def sha256(path):
 
 def descriptor(tag, path):
     path = Path(path)
-    validate_tag(tag)
+    _asset_tag(tag)
     validate_name(path.name)
     return dict(tag=tag, name=path.name, sha256=sha256(path), size=path.stat().st_size)
 
@@ -190,7 +197,7 @@ class ReleaseStore:
             raise error(status, body, token=self.token)
 
     def _release(self, tag, *, create=False):
-        validate_tag(tag)
+        _asset_tag(tag)
         if tag in self._releases:
             return self._releases[tag]
         response = self._request("GET", f"{self.base}/releases/tags/{quote(tag, safe='')}")
@@ -227,6 +234,19 @@ class ReleaseStore:
     def asset_usage(self, tag):
         assets = self._assets(self._release(tag))
         return {"tag": tag, "used": len(assets)}
+
+    def lineup_days(self):
+        """List only the independent pregame tags, including any missed feed runs."""
+        prefix = "refs/tags/"
+        response = self._request("GET", f"{self.base}/git/matching-refs/tags/pregame-lineups-")
+        self._raise_for_status(response)
+        tags = [item["ref"].removeprefix(prefix) for item in response.json()]
+        return sorted(tag for tag in tags if re.fullmatch(LINEUP_TAG, tag))
+
+    def lineup_assets(self, tag):
+        if not re.fullmatch(LINEUP_TAG, tag):
+            raise ValueError("赛前首发附件库名无效")
+        return self._assets(self._release(tag))
 
     def model_package_locations(self, names):
         """Locate every requested package in all model releases without creating one."""
@@ -296,8 +316,11 @@ class ReleaseStore:
                 time.sleep(wait)
         raise AssertionError("unreachable")
 
+    def _asset_url(self, asset):
+        return f"{self.base}/releases/assets/{int(asset['id'])}"
+
     def _download_once(self, asset, dest):
-        url = f"{self.base}/releases/assets/{int(asset['id'])}"
+        url = self._asset_url(asset)
         for _ in range(6):
             response = self._request(
                 "GET",
@@ -391,7 +414,7 @@ class ReleaseStore:
         return want
 
     def download(self, tag: str, name: str, dest: Path) -> Path:
-        validate_tag(tag)
+        _asset_tag(tag)
         validate_name(name)
         release = self._release(tag)
         asset = self._assets(release).get(name)

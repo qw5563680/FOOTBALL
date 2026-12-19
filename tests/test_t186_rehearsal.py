@@ -330,9 +330,7 @@ def test_group_rejection_names_only_the_owners_of_the_blocking_match(request, tm
             [(4, "丙队"), (5, "apif:team:95912"), (6, "apif:team:95913")],
         )
         conn.execute("UPDATE matches SET away_team_id=5 WHERE match_id='apif:102'")
-        conn.execute(
-            "UPDATE matches SET home_team_id=5, away_team_id=6 WHERE match_id='apif:103'"
-        )
+        conn.execute("UPDATE matches SET home_team_id=5, away_team_id=6 WHERE match_id='apif:103'")
         if both:
             conn.execute("UPDATE matches SET away_team_id=5 WHERE match_id='apif:101'")
             conn.execute("UPDATE apif_fixture_index SET away_team_id=5")

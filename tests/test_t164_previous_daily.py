@@ -74,8 +74,9 @@ def test_previous_attaches_only_after_official_and_weekly_reads_it(previous_arch
     assert _official_bytes(archive) == before
 
 
+@pytest.mark.parametrize("reason", [None, "timeout", "memory"])
 def test_prior_compute_failure_records_reason_without_touching_official(
-    previous_archive, tmp_path, monkeypatch
+    previous_archive, tmp_path, monkeypatch, reason
 ):
     archive, _ = previous_archive
     confirm_fixture(archive, PUBLISHED.isoformat())
@@ -86,10 +87,12 @@ def test_prior_compute_failure_records_reason_without_touching_official(
         raise OSError("offline fixture unavailable")
 
     monkeypatch.setattr(cloud_predict, "_goal_pricing_technical_source", failed)
-    result = previous_goal_pricing.run(archive, RUN, tmp_path / "state", code_sha="a" * 40)
+    result = previous_goal_pricing.run(
+        archive, RUN, tmp_path / "state", code_sha="a" * 40, reason=reason
+    )
     for entry in result["forecasts"].values():
         doc = json.loads((archive / entry["goal_pricing_previous_path"]).read_bytes())
-        assert doc["status"] == "unavailable" and doc["reason_code"] == "failed"
+        assert doc["status"] == "unavailable" and doc["reason_code"] == (reason or "failed")
         assert doc["predictions"] == doc["absence_variant"]["predictions"] == []
     assert _official_bytes(archive) == before
 

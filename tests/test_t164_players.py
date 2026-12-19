@@ -26,6 +26,7 @@ from zucai.predict.goal_pricing.t164_players import (
     PLAYER_FEATURES,
     PlayerHistory,
     _add,
+    _add_batch,
     _Appearance,
     _per90,
     _scores,
@@ -133,6 +134,83 @@ def _load(database, *, at=_AT, full_metrics=False):
     history = corpus.view(at, with_schedule=False)
     player = PlayerHistory.read(database, full_metrics=full_metrics)
     return player.fit(at, known, forecasts), target, history
+
+
+def _flag_team(team, ids, *, substitutes=(), captain=None):
+    squad = _team(team, ids, 1)
+    for player in squad["players"]:
+        pid = player["player"]["id"]
+        games = player["statistics"][0]["games"]
+        games.update(substitute=pid in substitutes, captain=pid == captain)
+    return squad
+
+
+@pytest.mark.parametrize("marked", [(), (13, 14)])
+def test_invalid_player_flags_use_only_the_visible_xi_per_side(injury_database, marked):
+    database = injury_database
+    home = _flag_team(1, range(10, 24), substitutes=marked)
+    away = _flag_team(3, range(31, 45), substitutes=(31, 32, 33), captain=34)
+    _store(database, "players", "103", [home, away], _PAST)
+    capture = "2024-08-21T12:00:00Z"
+    # Both XIs disagree with the flags. Only the broken side should change.
+    xi = range(13, 24)
+    _lineup(database, capture, home=xi, away=range(31, 42), fixture="103", away_team=3)
+    before = database.read_bytes()
+    history = PlayerHistory.read(database, full_metrics=True)
+    members = ("fd:older",)
+    kickoff = history._fixtures["fd:older"]["kickoff_utc"]
+    at = pd.Timestamp(capture)
+    later = at + pd.Timedelta(seconds=1)
+    sub = history.feature_names.index("substitute")
+    cap = history.feature_names.index("captain")
+
+    # Read the later view first to catch mutations of the shared player records.
+    fixed, valid = history._match_appearances(members, kickoff, later)
+    assert [p.player for p in fixed if p.starter] == list(xi)
+    assert [p.per90[sub] for p in fixed] == [1] * 3 + [0] * 11
+    assert all(math.isnan(p.per90[cap]) for p in fixed)
+    assert valid == history._appearances(members, "away", kickoff, later)
+    assert [p.per90[sub] for p in valid] == [1] * 3 + [0] * 11
+    assert [p.player for p in valid if p.per90[cap] == 1] == [34]
+    game = history._match_data(members, kickoff, later)
+    np.testing.assert_array_equal(game.vectors[0][[sub, cap]], [3, np.nan])
+    np.testing.assert_array_equal(game.vectors[1][[sub, cap]], [3, 1])
+
+    unknown, other = history._match_appearances(members, kickoff, at)
+    assert len(unknown) == 14 and other == valid
+    assert all(not p.starter and math.isnan(p.per90[sub]) for p in unknown)
+    assert all(math.isnan(p.per90[cap]) for p in unknown)
+    early = history._match_data(members, kickoff, at)
+    assert np.isnan(early.vectors[0][[sub, cap]]).all()
+    raw = history._appearances(members, "home", kickoff, at)
+    assert [p.player for p in raw if p.per90[sub] == 1] == list(marked)
+    assert all(p.per90[cap] == 0 for p in raw)
+    players = {pid: _totals(history.feature_names) for pid, _ in early.identities}
+    _add_batch([(early, 1)], players, {"F": _totals(history.feature_names)})
+    assert players[10].minutes[sub] == players[10].minutes[cap] == 0
+    assert players[10].minutes[history.feature_names.index("shots")] == 90
+
+    legacy = PlayerHistory.read(database)
+    for cutoff in (at, later):
+        original = tuple(
+            legacy._appearances(members, side, kickoff, cutoff) for side in ("home", "away")
+        )
+        assert legacy._match_appearances(members, kickoff, cutoff) == original
+        assert [p.player for p in original[0] if not p.starter] == list(marked)
+    assert database.read_bytes() == before
+
+
+@pytest.mark.parametrize("starters", [10, 11])
+def test_valid_starter_count_ignores_nonplaying_rows(injury_database, starters):
+    home = _flag_team(1, range(10, 10 + starters), captain=10)
+    home["players"].extend([_player(21, 0, minutes=0), _player(22, 0, minutes=121)])
+    _store(injury_database, "players", "103", [home], _PAST)
+    history = PlayerHistory.read(injury_database, full_metrics=True)
+    kickoff = history._fixtures["fd:older"]["kickoff_utc"]
+    at = pd.Timestamp(_MONTH)
+    squad, _ = history._match_appearances(("fd:older",), kickoff, at)
+    assert squad == history._appearances(("fd:older",), "home", kickoff, at)
+    assert len(squad) == starters and all(p.starter for p in squad)
 
 
 def test_convert_player_fields_per_90_without_zero_filling():
@@ -304,6 +382,10 @@ def test_full_player_imputation_preserves_the_rest_of_the_team(injury_database):
     assert observed["strength_basis"] == "position_mean" and observed["minutes_share"] == 1
     assert unknown_position["strength_basis"] == "team_mean"
     assert unseen["strength_basis"] == "no_observed_minutes_share" and unseen["minutes_share"] == 0
+    assert unseen["attack"] == unseen["defense"] == 0
+    other = model.features(target, _AT, rows, absence_roster={"home": (20, 21), "away": ()})
+    for axis in ("absence_attack", "absence_defense"):
+        assert home[axis] is not None and home[axis] == other["home"][axis]
     assert away["absence_attack"] == 0 and away["absence_players_n"] == 0
     assert model.features(target, _AT, rows)["home"]["absence_players_n"] is None
 
@@ -377,7 +459,8 @@ def test_training_players_prefer_a_verified_pregame_list_with_zero_missing(injur
         assert cells["home_absence"]["source"] == "captured"
 
 
-def test_weighted_training_isolates_cutoffs_and_the_pregame_control(injury_database):
+@pytest.mark.parametrize("counts", [True, False])
+def test_weighted_training_isolates_cutoffs_and_the_pregame_control(injury_database, counts):
     _past_players(injury_database)
     ingest(injury_database, daily=False, captured=_BACKFILL_CAPTURE)
     _finish(injury_database)
@@ -386,7 +469,7 @@ def test_weighted_training_isolates_cutoffs_and_the_pregame_control(injury_datab
     archive = PlayerHistory.read(injury_database, full_metrics=True)
     schedule = MotivationSchedule(corpus._fixtures, {}, {}, full_profile=True)
     component_cache, feature_cache = {}, {}
-    trial = Trial("t164-b", 10, False, 0, "goals", "weighted", 10)
+    trial = Trial("t164-b", 10, False, 0, "goals", "weighted", 10, use_absence_counts=counts)
     late = _BACKFILL_AVAILABLE + pd.Timedelta(seconds=1)
 
     def prepare(cutoff, *, captured_only=False, truncate=False):
@@ -413,6 +496,7 @@ def test_weighted_training_isolates_cutoffs_and_the_pregame_control(injury_datab
 
     # Populate the shared cache with the later roster before reading the early fold.
     included, after_counts = training(late)
+    assert included.shape == (2, 10 if counts else 8)
     early, early_counts = training(_BACKFILL_AVAILABLE)
     captured_only, control_counts = training(late, captured_only=True)
     rebuilt, rebuilt_counts = training(late, truncate=True)

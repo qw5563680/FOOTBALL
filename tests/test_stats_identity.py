@@ -228,7 +228,7 @@ def test_prechecks_reject_conflicts_before_any_identity_mutation(database, case)
 def test_exact_formal_approval_is_required(database, tmp_path, monkeypatch, field):
     from zucai import stats_identity
 
-    entry = json.loads((ROOT / "data/team_aliases/football_data_co_uk.json").read_text())["荷甲"][
+    entry = json.loads((ROOT / "data/fixtures/t208/football_data_co_uk.json").read_text())["荷甲"][
         "Den Haag"
     ]
     entry[field] = "" if field == "canonical" else "unapproved"
@@ -248,7 +248,7 @@ def test_inferred_or_proposed_fd_alias_does_not_authorize_merge(
 ):
     from zucai import stats_identity
 
-    aliases = json.loads((ROOT / "data/team_aliases/football_data_co_uk.json").read_text())
+    aliases = json.loads((ROOT / "data/fixtures/t208/football_data_co_uk.json").read_text())
     entry = aliases["荷甲"]["Den Haag"]
     entry["status"] = status
     path = tmp_path / "unapproved.json"
@@ -265,7 +265,7 @@ def test_all_ten_approved_pairs_merge_and_premier_league_index_has_no_identity_r
 
     fixture = json.loads((ROOT / "data/fixtures/t32/followup_identity.json").read_text())
     approval = json.loads((ROOT / "data/fixtures/t32/followup_approvals.json").read_text())
-    aliases = json.loads((ROOT / "data/team_aliases/api_football.json").read_text())
+    aliases = json.loads((ROOT / "data/fixtures/t208/api_football.json").read_text())
     aliases["英超"].update(approval["synthetic_opponents"])
     path = tmp_path / "feeds.db"
     engine = get_engine(path)
@@ -482,7 +482,7 @@ def test_rename_needs_an_approval_for_every_fd_league_the_identity_serves(databa
 def _two_tier_aliases(tmp_path, monkeypatch):
     from zucai import stats_identity
 
-    entry = json.loads((ROOT / "data/team_aliases/football_data_co_uk.json").read_text())["荷甲"][
+    entry = json.loads((ROOT / "data/fixtures/t208/football_data_co_uk.json").read_text())["荷甲"][
         "Den Haag"
     ]
     path = tmp_path / "two-tier.json"

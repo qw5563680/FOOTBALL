@@ -175,6 +175,7 @@ def test_render_api_and_opposite_side_web_data_and_evidence(tmp_path):
     assert "Away A" in rendered and "Unknown" not in rendered
     assert "联网，来源提及" in rendered and "距截点 1 小时" in rendered
     assert "未计入（正式模型不读伤停）" in rendered
+    assert "球队模型是否计入" in rendered and "现在的正式版本只数" not in rendered
     assert hashes == {path: manifest["files"][path], web_path: sha}
 
 

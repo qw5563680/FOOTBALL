@@ -3,13 +3,17 @@
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import sqlite3
 from collections import Counter
 from contextlib import ExitStack
+from functools import wraps
+from itertools import groupby, islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 
 import zstandard
 
@@ -19,9 +23,9 @@ from zucai.stats_archive import (
     INDEX_FILE,
     ROW_TABLES,
     RowFailures,
+    RowSnapshot,
     check_stats,
     read_rows_manifest,
-    row_snapshot,
     validate_stats_manifest,
     write_rows_manifest,
 )
@@ -38,6 +42,34 @@ from zucai.stats_release import (
 )
 from zucai.stats_schema import STATS_COLUMNS
 from zucai.stats_scoped_identity import ScopedRedirects
+
+LOG = logging.getLogger(__name__)
+_BATCH = 512
+_COLUMNS = {k: list(STATS_COLUMNS[k]) for k in ROW_TABLES}
+_PREFIXES = {
+    table: json.dumps({"table": table, "columns": columns}, separators=(",", ":"))[:-1] + ',"row":'
+    for table, columns in _COLUMNS.items()
+}
+_ROW_STARTS = tuple((table, prefix + "[") for table, prefix in _PREFIXES.items())
+_DECODE = json.JSONDecoder().raw_decode
+
+
+def _timed(function):
+    @wraps(function)
+    def measured(*args, **kwargs):
+        started = perf_counter()
+        LOG.info("%s 开始", function.__name__)
+        result = "失败"
+        try:
+            value = function(*args, **kwargs)
+            result = "成功"
+            return value
+        finally:
+            LOG.info(
+                "%s 结束（%s），用时 %.3f 秒", function.__name__, result, perf_counter() - started
+            )
+
+    return measured
 
 
 def _manifest(database, archive):
@@ -67,8 +99,7 @@ def _fd_seasons(database):
     return result
 
 
-def _scope(db, table, row, fd_seasons, cache):
-    values = dict(zip(STATS_COLUMNS[table], row, strict=True))
+def _scope(db, table, values, fd_seasons, cache):
     if table == "match_injuries":
         # Unlinked injury rows still belong to their explicit provider scope.
         return values["league"], str(values["provider_season"])
@@ -110,85 +141,100 @@ def _scope(db, table, row, fd_seasons, cache):
     return cache[key]
 
 
-def _download_shards(block, directory, release, tag=None, *, shard_cache=None, diagnostics=None):
+def _decode_row(line):
+    # Our writer repeats an identical table and columns array on every line.
+    # Match all its bytes before decoding the SQL values at their exact offset.
+    for table, start in _ROW_STARTS:
+        if line.startswith(start):
+            row, end = _DECODE(line, len(start) - 1)
+            if line[end:] in ("}\n", "}"):
+                return table, row
+            break
+    # Older or externally produced shards may use different key order or spacing.
+    entry = json.loads(line)
+    table = entry.get("table")
+    if table not in _COLUMNS or entry.get("columns") != _COLUMNS[table]:
+        raise ValueError("技术数据分片表、字段或行格式无效")
+    return table, entry.get("row")
+
+
+def _read_shard(compressed, shard, diagnostics):
+    """Yield SQL values once. The caller stages writes until all counts match."""
+    counts = dict.fromkeys(shard["counts"], 0)
     failures = RowFailures(diagnostics)
-    prepared = []
+    try:
+        with (
+            compressed.open("rb") as source,
+            zstandard.ZstdDecompressor().stream_reader(source) as reader,
+            io.TextIOWrapper(reader, encoding="utf-8") as stream,
+        ):
+            for line in stream:
+                table, row = _decode_row(line)
+                if (
+                    table not in counts
+                    or not isinstance(row, list)
+                    or len(row) != len(_COLUMNS[table])
+                ):
+                    raise ValueError("技术数据分片表、字段或行格式无效")
+                values = dict(zip(STATS_COLUMNS[table], row, strict=True))
+                counts[table] += 1
+                if (
+                    type(values["id"]) is not int
+                    or values["id"] < 1
+                    or type(values["version"]) is not int
+                    or values["version"] < 1
+                ):
+                    failures.record(
+                        table,
+                        values["match_id"],
+                        values["id"],
+                        ValueError("技术数据分片行 ID 或版本无效"),
+                    )
+                elif any(type(value) in (dict, list) for value in row):
+                    failures.record(
+                        table,
+                        values["match_id"],
+                        values["id"],
+                        ValueError("技术数据分片必须保留 SQL 原值"),
+                    )
+                else:
+                    yield table, row, values
+    except (
+        zstandard.ZstdError,
+        UnicodeError,
+        json.JSONDecodeError,
+        AttributeError,
+        TypeError,
+    ) as exc:
+        raise ValueError("技术数据分片解压或 JSON 校验失败") from exc
+    failures.raise_if_failed()
+    if counts != shard["counts"] or sum(counts.values()) != shard["rows"]:
+        raise ValueError("技术数据分片行数校验失败")
+
+
+def _download_shards(block, directory, release, tag=None, *, shard_cache=None, diagnostics=None):
     cache = Path(shard_cache) if shard_cache is not None else None
     if cache is not None:
         cache.mkdir(parents=True, exist_ok=True)
-    for number, shard in enumerate(block["row_shards"]):
+    found = False
+    for shard in block["row_shards"]:
         if tag is not None and shard["tag"] != tag:
             continue
+        found = True
         if diagnostics is not None:
             diagnostics["asset"] = (shard["tag"], shard["name"])
-        compressed = (
-            cache / f"{shard['sha256']}.jsonl.zst"
-            if cache is not None
-            else directory / f"{number}.jsonl.zst"
-        )
+        compressed = (cache or directory) / f"{shard['sha256']}.jsonl.zst"
         if cache is None or not compressed.exists():
             release.download(shard["tag"], shard["name"], compressed)
-        # Batch-local cached bytes save the second download, not integrity checks.
         if compressed.stat().st_size != shard["size"] or sha256(compressed) != shard["sha256"]:
             raise ValueError("技术数据分片 SHA256 或大小校验失败")
-        plain = directory / f"{number}.jsonl"
-        counts = dict.fromkeys(shard["counts"], 0)
-        try:
-            with (
-                compressed.open("rb") as source,
-                zstandard.ZstdDecompressor().stream_reader(source) as reader,
-                io.TextIOWrapper(reader, encoding="utf-8") as stream,
-                plain.open("w", encoding="utf-8") as target,
-            ):
-                for line in stream:
-                    entry = json.loads(line)
-                    table = entry.get("table")
-                    if (
-                        table not in counts
-                        or entry.get("columns") != list(STATS_COLUMNS[table])
-                        or not isinstance(entry.get("row"), list)
-                        or len(entry["row"]) != len(STATS_COLUMNS[table])
-                    ):
-                        raise ValueError("技术数据分片表、字段或行格式无效")
-                    values = dict(zip(STATS_COLUMNS[table], entry["row"], strict=True))
-                    if (
-                        type(values["id"]) is not int
-                        or values["id"] < 1
-                        or type(values["version"]) is not int
-                        or values["version"] < 1
-                    ):
-                        failures.record(
-                            table,
-                            values["match_id"],
-                            values["id"],
-                            ValueError("技术数据分片行 ID 或版本无效"),
-                        )
-                    elif any(isinstance(value, (dict, list)) for value in entry["row"]):
-                        failures.record(
-                            table,
-                            values["match_id"],
-                            values["id"],
-                            ValueError("技术数据分片必须保留 SQL 原值"),
-                        )
-                    counts[table] += 1
-                    target.write(line)
-        except (
-            zstandard.ZstdError,
-            UnicodeError,
-            json.JSONDecodeError,
-            AttributeError,
-            TypeError,
-        ) as exc:
-            raise ValueError("技术数据分片解压或 JSON 校验失败") from exc
-        failures.raise_if_failed()
-        if counts != shard["counts"] or sum(counts.values()) != shard["rows"]:
-            raise ValueError("技术数据分片行数校验失败")
-        prepared.append((shard, plain))
-    if tag is not None and not prepared:
+        yield shard, _read_shard(compressed, shard, diagnostics)
+        if cache is None:
+            compressed.unlink()
+    if tag is not None and not found:
         raise ValueError(f"技术数据清单没有 Release {tag}")
     if diagnostics is not None:
         diagnostics.pop("asset", None)
-    return prepared
 
 
 def _identity_redirects(db, previous):
@@ -229,6 +275,78 @@ def _identity_redirects(db, previous):
     return result
 
 
+def _redirect(table, row, values, shard, scoped, redirects, diagnostics):
+    columns = STATS_COLUMNS[table]
+    old = values["team_id"]
+    if old in redirects:
+        row[columns.index("team_id")] = redirects[old]
+        return
+    revised = scoped.team_for(table, values)
+    if revised is None:
+        return
+    if diagnostics is not None:
+        key = (shard["league"], str(values["provider_team_id"]), str(old))
+        diagnostics.setdefault("merged_technical", {}).setdefault(
+            key, dict.fromkeys(ROW_TABLES, 0)
+        )[table] += 1
+    if table == "match_injuries":
+        raw = json.loads(values["raw_value"])
+        identity = {key: values[key] for key in ("match_id", "team_id", "side")}
+        if values["content_sha256"] != injury_content_sha256(raw, identity):
+            raise ValueError("并队前伤停内容校验失败")
+        row[columns.index("content_sha256")] = injury_content_sha256(
+            raw, dict(identity, team_id=revised)
+        )
+    row[columns.index("team_id")] = revised
+
+
+def _verify_existing(table, expected, existing, verify_only, period_relabel):
+    if verify_only and table == "match_injuries":
+        columns = STATS_COLUMNS[table]
+        last = columns.index("last_captured_utc")
+        if existing[last] >= expected[last]:
+            expected[last] = existing[last]
+        if list(existing) != expected and valid_followup_attachment(
+            dict(zip(columns, expected, strict=True)), dict(zip(columns, existing, strict=True))
+        ):
+            # check_stats authenticates the updated attachment before publication.
+            return
+    if list(existing) != expected and not (
+        verify_only
+        and period_relabel is not None
+        and period_relabel.authorizes(table, expected, existing)
+    ):
+        raise ValueError("技术数据行 ID 冲突；先在仅恢复索引的数据库恢复全部历史 snapshot")
+
+
+def _audit_team(shard, table, values, matches, scoped, diagnostics):
+    teams = matches.get(values["match_id"])
+    old = values["team_id"]
+    if not teams or old is None or values["side"] not in {"home", "away"}:
+        return
+    current = teams[values["side"] == "away"]
+    if old == current:
+        return
+    try:
+        if scoped.team_for(table, values) == current:
+            return
+    except ScopedIdentityRedirectError:
+        pass
+    counts = diagnostics.setdefault("team_rows", Counter())
+    counts[shard["tag"], shard["name"], old, current] += 1
+
+
+def _mark_seen(pages, row_id):
+    # IDs are usually dense. Sparse pages also handle a high, isolated ID
+    # without allocating a vector up to its value.
+    page, offset = divmod(row_id, 256)
+    bits = pages.get(page, 0)
+    mask = 1 << offset
+    if bits & mask:
+        raise ValueError("技术数据分片重复行 ID")
+    pages[page] = bits | mask
+
+
 def _apply(
     db,
     prepared,
@@ -239,129 +357,82 @@ def _apply(
     redirects=None,
     diagnostics=None,
     period_relabel=None,
+    fd_seasons=None,
 ):
     failures = RowFailures(diagnostics)
     inserted = dict.fromkeys(ROW_TABLES, 0)
-    fd_seasons, cache, seen = _fd_seasons(database), {}, set()
+    if fd_seasons is None:
+        fd_seasons = _fd_seasons(database)
+    seen = {table: {} for table in ROW_TABLES}
     redirects = redirects or {}
-    for shard, plain in prepared:
-        if diagnostics is not None:
-            diagnostics["asset"] = (shard["tag"], shard["name"])
-        with plain.open(encoding="utf-8") as stream:
-            for line in stream:
-                entry = json.loads(line)
-                table, row = entry["table"], entry["row"]
-                columns = STATS_COLUMNS[table]
-                row_id = row[columns.index("id")]
-                try:
-                    if (table, row_id) in seen:
-                        raise ValueError("技术数据分片重复行 ID")
-                    seen.add((table, row_id))
-                    if _scope(db, table, row, fd_seasons, cache) != (
-                        shard["league"],
-                        shard["provider_season"],
-                    ):
-                        raise ValueError("技术数据分片联赛、供应商赛季或身份校验失败")
-                    team_column = columns.index("team_id")
-                    if verify_only and row[team_column] in redirects:
-                        # Apply the existing FD publication authorization.
-                        row[team_column] = redirects[row[team_column]]
-                    elif revised := scoped.team_for(table, dict(zip(columns, row, strict=True))):
-                        if diagnostics is not None:
-                            key = (
-                                shard["league"],
-                                str(row[columns.index("provider_team_id")]),
-                                str(row[team_column]),
-                            )
-                            diagnostics.setdefault("merged_technical", {}).setdefault(
-                                key, dict.fromkeys(ROW_TABLES, 0)
-                            )[table] += 1
-                        if table == "match_injuries":
-                            content = columns.index("content_sha256")
-                            raw = json.loads(row[columns.index("raw_value")])
-                            identity = {
-                                key: row[columns.index(key)]
-                                for key in ("match_id", "team_id", "side")
-                            }
-                            if row[content] != injury_content_sha256(raw, identity):
-                                raise ValueError("并队前伤停内容校验失败")
-                            row[content] = injury_content_sha256(
-                                raw, dict(identity, team_id=revised)
-                            )
-                        row[team_column] = revised
-                    existing = db.execute(
-                        f"SELECT {','.join(columns)} FROM {table} WHERE id=?", (row_id,)
-                    ).fetchone()
-                    if existing is not None:
-                        expected = row.copy()
-                        if verify_only and table == "match_injuries":
-                            last = columns.index("last_captured_utc")
-                            if existing[last] >= expected[last]:
-                                expected[last] = existing[last]
-                            if list(existing) != expected and valid_followup_attachment(
-                                dict(zip(columns, expected, strict=True)),
-                                dict(zip(columns, existing, strict=True)),
-                            ):
-                                # check_stats authenticated this new attachment.
-                                expected = list(existing)
-                        if list(existing) != expected and not (
-                            verify_only
-                            and period_relabel is not None
-                            and period_relabel.authorizes(table, expected, existing)
-                        ):
-                            raise ValueError(
-                                "技术数据行 ID 冲突；先在仅恢复索引的数据库恢复全部历史 snapshot"
-                            )
-                        continue
-                    if verify_only:
-                        raise ValueError(
-                            "技术数据历史 snapshot 不完整；必须先恢复全部历史分片后再发布"
-                        )
-                    db.execute(
-                        f"INSERT INTO {table} ({','.join(columns)}) "
-                        f"VALUES ({','.join('?' for _ in columns)})",
-                        row,
-                    )
-                    inserted[table] += 1
-                except (ValueError, TypeError, sqlite3.IntegrityError) as exc:
-                    failures.record(table, row[columns.index("match_id")], row_id, exc)
-        failures.raise_if_failed()
+    occupied = {
+        table
+        for table in ROW_TABLES
+        if verify_only or db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+    }
     if diagnostics is not None:
-        diagnostics.pop("asset", None)
+        matches = {
+            m: (h, a)
+            for m, h, a in db.execute("SELECT match_id,home_team_id,away_team_id FROM matches")
+        }
+    for shard, stream in prepared:
+        cache = {}
+        scope = (shard["league"], shard["provider_season"])
+        for table, items in groupby(stream, key=lambda item: item[0]):
+            columns = STATS_COLUMNS[table]
+            names = ",".join(columns)
+            insert = f"INSERT INTO {table} ({names}) VALUES ({','.join('?' for _ in columns)})"
+            id_pos = columns.index("id")
+            while batch := list(islice(items, _BATCH)):
+                existing = {}
+                if table in occupied:
+                    ids = [row[id_pos] for _, row, _ in batch]
+                    marks = ",".join("?" for _ in ids)
+                    existing = {
+                        item[id_pos]: item
+                        for item in db.execute(
+                            f"SELECT {names} FROM {table} WHERE id IN ({marks})", ids
+                        )
+                    }
+                pending = []
+                for _, row, values in batch:
+                    row_id = values["id"]
+                    if diagnostics is not None:
+                        try:
+                            _audit_team(shard, table, values, matches, scoped, diagnostics)
+                        except Exception as exc:
+                            diagnostics["audit_error"] = f"{type(exc).__name__}: {exc}"
+                        if len(diagnostics.get("failed_rows", ())) >= 20:
+                            continue  # Still count unmatched teams across *all* assets.
+                    try:
+                        _mark_seen(seen[table], row_id)
+                        if _scope(db, table, values, fd_seasons, cache) != scope:
+                            raise ValueError("技术数据分片联赛、供应商赛季或身份校验失败")
+                        _redirect(table, row, values, shard, scoped, redirects, diagnostics)
+                        if row_id in existing:
+                            _verify_existing(
+                                table, row, existing[row_id], verify_only, period_relabel
+                            )
+                        elif verify_only:
+                            raise ValueError(
+                                "技术数据历史 snapshot 不完整；必须先恢复全部历史分片后再发布"
+                            )
+                        elif diagnostics is not None:
+                            # Keep SQLite rejections attributable to individual trial rows.
+                            db.execute(insert, row)
+                            inserted[table] += 1
+                        else:
+                            pending.append(row)
+                    except (ValueError, TypeError, sqlite3.IntegrityError) as exc:
+                        failures.record(table, values["match_id"], row_id, exc, finish_audit=True)
+                if pending:
+                    db.executemany(insert, pending)
+                    inserted[table] += len(pending)
+    failures.raise_if_failed()
     return inserted
 
 
-def _unresolved_trial_teams(db, prepared, scoped):
-    """Count stale team IDs from already-verified assets after a failed trial."""
-    matches = {
-        match_id: (home, away)
-        for match_id, home, away in db.execute(
-            "SELECT match_id,home_team_id,away_team_id FROM matches"
-        )
-    }
-    counts = Counter()
-    for shard, plain in prepared:
-        with plain.open(encoding="utf-8") as stream:
-            for line in stream:
-                entry = json.loads(line)
-                table = entry["table"]
-                row = dict(zip(STATS_COLUMNS[table], entry["row"], strict=True))
-                teams = matches.get(row["match_id"])
-                old = row["team_id"]
-                if not teams or old is None or row["side"] not in {"home", "away"}:
-                    continue
-                current = teams[row["side"] == "away"]
-                if old == current:
-                    continue
-                try:
-                    if scoped.team_for(table, row) == current:
-                        continue
-                except ScopedIdentityRedirectError:
-                    pass  # This stale row has no usable approved redirect.
-                counts[shard["tag"], shard["name"], old, current] += 1
-    return counts
-
-
+@_timed
 def restore_rows(
     database,
     archive=None,
@@ -373,7 +444,7 @@ def restore_rows(
     scoped_snapshot=None,
     diagnostics=None,
 ):
-    """Hash/decompress every requested asset before staging a fully validated DB replacement."""
+    """Stream into a private database and replace only after all checks pass."""
     database = Path(database)
     if not database.is_file():
         raise ValueError("restore-rows 需要已有 feeds 数据库")
@@ -408,39 +479,39 @@ def restore_rows(
             engine.dispose()
         with sqlite3.connect(staged) as db:
             db.execute("PRAGMA foreign_keys=ON")
+            db.execute("PRAGMA cache_size=-131072")
             db.execute("BEGIN IMMEDIATE")
             scoped = ScopedRedirects(
                 db, database, scoped_audit=scoped_audit, audit_sha256=audit_sha
             )
-            try:
-                result = _apply(db, prepared, database, scoped=scoped, diagnostics=diagnostics)
-                check_stats(db, diagnostics=diagnostics)
-            except (ValueError, sqlite3.IntegrityError):
-                if diagnostics is not None:
-                    try:
-                        diagnostics["team_rows"] = _unresolved_trial_teams(db, prepared, scoped)
-                    except Exception as exc:
-                        # A secondary audit must not replace the actual rejection.
-                        diagnostics["audit_error"] = f"{type(exc).__name__}: {exc}"
-                raise
+            result = _apply(db, prepared, database, scoped=scoped, diagnostics=diagnostics)
+            expected = block.get("snapshot") if tag is None else None
+            tables = expected["counts"] if expected is not None else ROW_TABLES
+            original = RowSnapshot(tables, original_teams=scoped.original_teams)
+            current = (
+                RowSnapshot(tables)
+                if scoped_snapshot is not None and scoped.original_teams
+                else None
+            )
+            counts = dict.fromkeys(ROW_TABLES, 0)
+
+            def visit(table, values, row):
+                counts[table] += 1
+                if table in original.counts:
+                    if expected is not None:
+                        original.add(table, values)
+                    if current is not None:
+                        current.add(table, values)
+
+            check_stats(db, diagnostics=diagnostics, visit=visit)
             if db.execute("PRAGMA foreign_key_check").fetchone():
                 raise ValueError("技术数据分片外键校验失败")
-            if tag is None and any(
-                db.execute(f"SELECT count(*) FROM {t}").fetchone()[0] != block["counts"].get(t, 0)
-                for t in ROW_TABLES
-            ):
+            if tag is None and any(counts[t] != block["counts"].get(t, 0) for t in ROW_TABLES):
                 raise ValueError("技术数据恢复后总行数不符；请使用只含索引的 feeds 数据库")
-            if (
-                tag is None
-                and "snapshot" in block
-                and row_snapshot(
-                    db, block["snapshot"]["counts"], original_teams=scoped.original_teams
-                )
-                != block["snapshot"]
-            ):
+            if expected is not None and original.result() != expected:
                 raise ValueError("技术数据恢复 snapshot 哈希或版本校验失败")
-            if scoped_snapshot is not None and scoped.original_teams:
-                transformed = row_snapshot(db, block.get("snapshot", {}).get("counts", ROW_TABLES))
+            if current is not None:
+                transformed = current.result()
             db.commit()
         install_receipts(receipts)
         write_rows_manifest(database, block)
@@ -455,6 +526,7 @@ def restore_rows(
     return result
 
 
+@_timed
 def publish_rows(
     database,
     out,
@@ -483,10 +555,32 @@ def publish_rows(
         sqlite3.connect(database) as db,
         TemporaryDirectory(prefix="stats-publish-", dir=out) as temporary,
     ):
+        db.execute("PRAGMA cache_size=-131072")
         db.execute("BEGIN")
-        check_stats(db)
         redirects = _identity_redirects(db, previous or {})
         scoped = ScopedRedirects(db, database)
+        fd_seasons = _fd_seasons(database)
+        cache, groups = {}, {}
+        snapshot_rows = RowSnapshot(allow_nan=False)
+        # Share the exact compact row encoding between JSONL and the ordered snapshot.
+        prefixes = {table: prefix.encode() for table, prefix in _PREFIXES.items()}
+        with ExitStack() as stack:
+
+            def write_row(table, values, row):
+                scope = _scope(db, table, row, fd_seasons, cache)
+                if scope not in groups:
+                    compressed = Path(temporary) / f"shard-{len(groups)}.zst"
+                    target = stack.enter_context(compressed.open("wb"))
+                    stream = stack.enter_context(
+                        zstandard.ZstdCompressor(level=3).stream_writer(target)
+                    )
+                    groups[scope] = (compressed, stream, dict.fromkeys(ROW_TABLES, 0))
+                _, stream, counts = groups[scope]
+                counts[table] += 1
+                stream.write(prefixes[table] + snapshot_rows.add(table, values) + b"}\n")
+
+            check_stats(db, visit=write_row)
+        snapshot = snapshot_rows.result()
         verified_shards = {}
         if previous and previous.get("row_shards"):
             prepared = _download_shards(previous, Path(temporary), release, shard_cache=shard_cache)
@@ -498,35 +592,11 @@ def publish_rows(
                 verify_only=True,
                 redirects=redirects,
                 period_relabel=period_relabel,
+                fd_seasons=fd_seasons,
             )
-            for shard, _ in prepared:
+            for shard in previous["row_shards"]:
                 scope = (shard["league"], shard["provider_season"])
                 verified_shards.setdefault(scope, []).append(shard)
-        fd_seasons, cache, groups = _fd_seasons(database), {}, {}
-        # One ordered pass through each table, writing directly into each scope's compressor.
-        with ExitStack() as stack:
-            for table in ROW_TABLES:
-                columns = STATS_COLUMNS[table]
-                for row in db.execute(f"SELECT {','.join(columns)} FROM {table} ORDER BY id"):
-                    scope = _scope(db, table, row, fd_seasons, cache)
-                    if scope not in groups:
-                        compressed = Path(temporary) / f"shard-{len(groups)}.zst"
-                        target = stack.enter_context(compressed.open("wb"))
-                        stream = stack.enter_context(
-                            zstandard.ZstdCompressor(level=3).stream_writer(target)
-                        )
-                        groups[scope] = (compressed, stream, dict.fromkeys(ROW_TABLES, 0))
-                    compressed, stream, counts = groups[scope]
-                    counts[table] += 1
-                    entry = {"table": table, "columns": list(columns), "row": list(row)}
-                    stream.write(
-                        (
-                            json.dumps(
-                                entry, ensure_ascii=False, separators=(",", ":"), allow_nan=False
-                            )
-                            + "\n"
-                        ).encode()
-                    )
         shards = []
         for (league, season), (compressed, _stream, counts) in sorted(groups.items()):
             slug = re.sub(r"[^a-zA-Z0-9-]", "", league) or "league"
@@ -552,7 +622,6 @@ def publish_rows(
                 asset.update(metadata)
             shards.append(asset)
         receipts = publish_receipts(database.parent, previous, release, tag)
-        snapshot = row_snapshot(db)
         block = {
             "version": 3,
             "columns": {k: list(v) for k, v in STATS_COLUMNS.items()},

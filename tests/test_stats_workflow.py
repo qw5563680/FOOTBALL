@@ -113,7 +113,7 @@ def test_dispatch_has_exactly_ten_inputs_and_legacy_options_mapping():
     assert re.findall(r"- cron: '(.*?)'", text) == ["40 2 * * *", "40 7 * * *", "40 9 * * *"]
 
 
-@pytest.mark.parametrize("operation", (*OPERATIONS, "repair-originals"))
+@pytest.mark.parametrize("operation", (*OPERATIONS, "repair-originals", "trial"))
 def test_all_dispatch_operation_job_conditions(operation):
     expected = {
         "schedule-gate": False,
@@ -132,6 +132,7 @@ def test_all_dispatch_operation_job_conditions(operation):
         },
         "sporttery": operation == "sync",
         "predict": operation == "predict",
+        "trial": operation == "trial",
         "scoreboard": operation in {"predict", "scoreboard"},
         "digest": operation in {"predict", "scoreboard", "digest"},
         "stats-backfill": operation == "stats-backfill",
@@ -293,7 +294,20 @@ def captured_fd_argv(tmp_path, work):
     subprocess.run(
         ["/bin/bash", "-eu", "-c", script(reuse)], env=env, check=True, capture_output=True
     )
-    return capture.read_bytes().decode().split("\0")[:-1] if capture.exists() else []
+    if not capture.exists():
+        return []
+    argv = capture.read_bytes().decode().split("\0")[:-1]
+    wrapper = [
+        "-m",
+        "zucai.run_resources",
+        "--collection",
+        "--stage",
+        "本地文件技术统计",
+        "--",
+        "python",
+    ]
+    assert argv[: len(wrapper)] == wrapper
+    return argv[len(wrapper) :]
 
 
 @pytest.mark.parametrize("has_fd_files", [False, True])
@@ -442,6 +456,13 @@ def test_daily_shell_reuses_existing_workdir_and_passes_fixed_budget(tmp_path):
         capture_output=True,
     )
     assert capture.read_bytes().decode().split("\0")[:-1] == [
+        "-m",
+        "zucai.run_resources",
+        "--collection",
+        "--stage",
+        "接口技术统计",
+        "--",
+        "python",
         "-m",
         "zucai.cloud_stats",
         "daily",

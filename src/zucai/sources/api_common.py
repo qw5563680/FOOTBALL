@@ -36,3 +36,9 @@ class ApiGame:
     full: tuple[int, int] | None
     half: tuple[int, int] | None
     regular_time_basis: Literal["regular", "derived", "missing"]
+    round_label: str | None = None
+    matchday: int | None = None
+
+
+def round_text(value):
+    return value.strip() or None if isinstance(value, str) else None

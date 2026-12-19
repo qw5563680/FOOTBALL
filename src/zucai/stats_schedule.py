@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 from itertools import groupby, zip_longest
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, select, tuple_
 
 from zucai.db import get_engine, session_scope
 from zucai.league_registry import provider_entries
@@ -498,21 +498,22 @@ class _DetailFixture:
 
 def _detail_fixtures(session, games, selection, linked_finished):
     allowed = set(selection["leagues"])
-    indexed = set()
-    for row in session.scalars(select(ApifFixtureIndex)):
-        indexed.add(row.provider_fixture_id)
-        if row.provider_league_id in allowed and row.season in _seasons(
-            selection, row.provider_league_id
-        ):
-            yield _DetailFixture(
-                row.provider_fixture_id,
-                row.provider_league_id,
-                row.season,
-                row.league,
-                games[row.match_id],
-                row.evidence.get("fixture"),
-                linked_finished=row.match_id in linked_finished,
-            )
+    index = ApifFixtureIndex
+    direct_ids = select(func.substr(Match.match_id, 6)).where(Match.source == "apif")
+    linked = select(index.provider_fixture_id).where(index.provider_fixture_id.in_(direct_ids))
+    indexed = set(session.scalars(linked.execution_options(yield_per=1024)))
+    scopes = [(code, season) for code in allowed for season in _seasons(selection, code)]
+    query = select(index).where(tuple_(index.provider_league_id, index.season).in_(scopes))
+    for row in session.scalars(query.execution_options(yield_per=512)):
+        yield _DetailFixture(
+            row.provider_fixture_id,
+            row.provider_league_id,
+            row.season,
+            row.league,
+            games[row.match_id],
+            row.evidence.get("fixture"),
+            linked_finished=row.match_id in linked_finished,
+        )
     teams = None
     ambiguous_season = 0
     for game in games.values():
@@ -553,31 +554,44 @@ def _detail_fixtures(session, games, selection, linked_finished):
         LOG.info("直连技术赛程有 %s 场未能从已存证据唯一确定供应商赛季", ambiguous_season)
 
 
+def pregame_links(games, sales, groups, indexes):
+    """Resolve only the same direct, counterpart and uniquely proven fixture links."""
+    targets = defaultdict(set)
+    for key in sales:
+        if key not in games:
+            continue
+        targets[key].add(key)
+        if peer := games[key].counterpart_id:
+            targets[peer].add(key)
+    claims = defaultdict(set)
+    for match, fixture in indexes:
+        if members := groups.get(match):
+            claims[members].add(fixture)
+    resolved = defaultdict(set)
+    for key, fixture in indexes:
+        if key not in games:
+            continue
+        resolved[fixture].update(targets.get(key, ()))
+        if games[key].counterpart_id in sales:
+            resolved[fixture].add(games[key].counterpart_id)
+        members = groups.get(key)
+        if members and claims[members] == {fixture} and matches_provider_fixture(members, fixture):
+            resolved[fixture].update(members & sales)
+    return resolved
+
+
 def _pregame_matches(session, games, fixtures, now):
     sales = set(session.scalars(select(Odds.match_id).where(Odds.pool == "had", Odds.line == 0)))
     sale_jc_ids = {match_id for match_id in sales if games[match_id].source == "jc"}
-    sale_targets = sale_jc_ids | {
-        games[key].counterpart_id for key in sale_jc_ids if games[key].counterpart_id
-    }
-    groups = verified_match_groups(session, as_of=now)
-    claims = defaultdict(set)
-    # Count all indexed claims, including other scopes, before granting a sale link.
-    for index in session.scalars(select(ApifFixtureIndex)):
-        members = groups.get(index.match_id, frozenset({index.match_id}))
-        claims[members].add(index.provider_fixture_id)
+    query = select(ApifFixtureIndex.match_id, ApifFixtureIndex.provider_fixture_id)
+    links = pregame_links(
+        games, sale_jc_ids, verified_match_groups(session, as_of=now), session.execute(query).all()
+    )
     yesterday = now.astimezone(BEIJING).date() - timedelta(days=1)
     for fixture in fixtures:
-        if fixture.direct or fixture.linked_finished:
+        if fixture.direct or fixture.linked_finished or not links.get(fixture.fixture_id):
             continue
         game = fixture.match
-        members = groups.get(game.match_id, frozenset())
-        verified = (
-            members & sale_jc_ids
-            and claims[members] == {fixture.fixture_id}
-            and matches_provider_fixture(members, fixture.fixture_id)
-        )
-        if not (game.match_id in sale_targets or game.counterpart_id in sale_jc_ids or verified):
-            continue
         minutes = (fixture.kickoff - now).total_seconds() / 60
         if 30 <= minutes <= 60 and game.status == "scheduled":
             yield fixture.observation("lineups", phase="pregame")

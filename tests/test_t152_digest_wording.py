@@ -60,7 +60,8 @@ def test_four_roster_counts_agree_with_evidence_for_each_frozen_match(tmp_path, 
         "31 场：接口和联网都取得 7 场，只有接口 16 场，"
         "只有联网 4 场，都没取得 4 场（没有冻结名单 4 场）。"
     )
-    assert "正式模型是否计入" in lines[4]
+    assert "正式模型怎么计入" in lines[4]
+    assert "现在的正式版本只数" not in "\n".join(lines)
     assert receipts == {"api": "sha", "web": "sha"}
 
 

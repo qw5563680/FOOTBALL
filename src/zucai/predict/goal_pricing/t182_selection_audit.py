@@ -68,6 +68,8 @@ def comparison_plan(parameters, trial, base_trials, *, neutral_empty):
         ("lineup_strength", "首发实力差", "lineup", trial.personnel_mode == "lineup"),
         ("player_strength", "球员实力", "weighted", trial.personnel_mode != "count"),
     ):
+        if not trial.use_absence_counts and key in {"absence_count", "lineup_strength"}:
+            continue
         if key in {"weighted_absence", "player_strength"} and enabled:
             mode = trial.personnel_mode
         use = replace(chosen, trial=replace(trial, personnel_mode=mode))
@@ -90,8 +92,11 @@ def comparison_plan(parameters, trial, base_trials, *, neutral_empty):
     neutral_control = chosen if neutral_empty else replace(chosen, use_neutral_venues=False)
     result["neutral_venue"] = Comparison("中立场", chosen, neutral_control, not neutral_empty)
     count_only = trial.personnel_mode == "count"
+    label = "人数" if count_only else "人数和按人算缺阵"
+    if not trial.use_absence_counts:
+        label = "按人算缺阵"
     result["strict_training_absence"] = Comparison(
-        "训练伤停使用赛后补采名单" + ("（人数）" if count_only else "（人数和按人算缺阵）"),
+        f"训练伤停使用赛后补采名单（{label}）",
         chosen,
         replace(chosen, captured_training_only=True),
         True,
