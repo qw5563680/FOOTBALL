@@ -138,6 +138,14 @@ def test_sync_empty_official_roster_checks_only_the_existing_root_read(
         observed = CHECKED if source == "sporttery-calculator" else ROOT_READ
         return save(self, source, name, response, extension, captured_at=observed)
 
+    # Keep the separate draw collector out of the roster's HTTP budget.
+    draw_requests = []
+
+    def draw_request(url, headers, timeout):
+        draw_requests.append(url)
+        return 403, b""
+
+    monkeypatch.setattr("zucai.sfc_draws._bounded_get", draw_request)
     monkeypatch.setattr(cloud_feeds, "datetime", Clock)
     monkeypatch.setattr(cloud_feeds, "fetch_results", lambda *args, **kwargs: None)
     monkeypatch.setattr(cloud_feeds.time, "sleep", lambda _: None)
@@ -149,6 +157,7 @@ def test_sync_empty_official_roster_checks_only_the_existing_root_read(
             http.get(URL, body=root_raw if root_raw is not None else ConnectionError("offline"))
         cloud_feeds.main()
         assert len(http.calls) == (1 if root_state == "unattempted" else 2)
+    assert draw_requests == ["https://webapi.sporttery.cn/robots.txt"]
 
     manifest = cloud_feeds.archive_info(archive)
     jc = manifest["collection"]["jc"]
