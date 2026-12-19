@@ -35,6 +35,9 @@
 - 还原办法：`git archive 71e49deb… | tar -x -C feeds`，再用主干 `9f0f80c4` 的程序断网跑
   `zucai.cloud_feeds.restore_feeds(Path("feeds"), Path("db/zucai.db"))`。
 - 跑的时候 `PYTHONPATH` 指向 `9f0f80c4` 的 `src`；对照表读的是 `9f0f80c4` 里的 `data/team_aliases/*.json`。
+  这一版和主干 `0c95e1c8`、`58f161c5` 相同：`api_football.json` `c7d9a7145ea8…`、`football_data_co_uk.json` `a8a2e114101a…`、
+  `data/api_football/identity_exclusions.json` `1505ed7eb37f…`（完整 SHA256 见任务单验收第 2 条「对照表写死」）。对照表一换，名单里的组就会变，
+  重跑和对名单都要用这一版。
 - 命令：`python rules3.py db/zucai.db feeds rules3.json`（`rules3b.py` 同样，输出写 `rules3b.json`）。第二个参数是 `feeds` 目录，
   只读里面的 `state/audit/apif_identity_matches.csv`。
 
