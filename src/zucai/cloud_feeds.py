@@ -769,6 +769,8 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             "state/alias_candidates/jc.json",
             JC_OTHER_NAME_USES,
             "state/jc_fixture_backup.json",
+            "state/audit/apif_identity_review.csv",
+            "state/audit/fd_identity_review.csv",
             "state/audit/jc_identity_merges.csv",
             "state/audit/fdorg_relink.csv",
             "state/audit/archive_originals_repairs.csv",
@@ -1711,6 +1713,10 @@ def main():
         from zucai.identity_trial import verify_merge_restore
 
         verify_merge_restore(target, meta.get("technical_data"), args.run_id)
+    if args.command in {"sync", "apis", "reconcile", "scoped-reconcile"}:
+        from zucai.identity_review import write_review
+
+        write_review(target, datetime.now(BEIJING).date())
     manifest = export_feeds(
         target,
         archive,

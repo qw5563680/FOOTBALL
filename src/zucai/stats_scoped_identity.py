@@ -195,6 +195,60 @@ class ScopedRedirects:
             raise ValueError("普通并队来源对照与当前规范球队不符")
         return entry, archived, owner[0]
 
+    @cached_property
+    def clubs(self):
+        from zucai.identity_clubs import ClubIndex
+
+        # Recheck current authority and the saved binding. Later fixtures are
+        # monitored separately and cannot undo a completed, audited merge.
+        return ClubIndex(self.db, "apif", self.aliases, requested=())
+
+    def _automatic(self, audit, evidence, provider_id, league):
+        from zucai.identity_clubs import AUTO, CLASH
+
+        origin = evidence["source_leagues"][0]
+        archived = evidence["source_entry"]
+        entry = self.aliases[origin][provider_id]
+        target = evidence["canonical_team_row_id"]
+        hours = evidence["closest_hours"]
+        # Explicit confirmation replaces the automatic marker on the next
+        # observation. Still require the same stored binding and original proof.
+        local = self.aliases.get(league, {}).get(provider_id, {})
+        confirmed = _canonical(self.aliases, league, provider_id)
+        if confirmed:
+            validate_approvals({league: {provider_id: local}}, require_metadata=True)
+            if local["status"] == "auto_verified" and not local.get("evidence"):
+                raise ValueError("本赛事自动核验条目缺少证据")
+        stored = self.clubs.owners.get(provider_id, {}).get(target)
+        if (
+            evidence["basis"] != AUTO
+            or (evidence["league"], evidence["provider"], evidence["team_id"])
+            != (league, "apif", provider_id)
+            or evidence["pointer"] != f"/{origin}/{provider_id}"
+            or origin == league
+            or entry != archived
+            or entry.get("status") not in {"approved", "auto_verified"}
+            or (entry["status"] == "auto_verified" and not entry.get("evidence"))
+            or not stored
+            or league not in stored[2]
+            or (not confirmed and self.clubs.bound.get((league, provider_id)) != target)
+            or type(evidence["checked_matches"]) is not int
+            or evidence["checked_matches"] < 0
+            or (hours is not None and not hours >= CLASH.total_seconds() / 3600)
+        ):
+            raise ValueError("自动并队缺少有效的来源对照、绑定或撞车检查")
+        validate_approvals({origin: {provider_id: entry}}, require_metadata=True)
+        # Each restored kickoff is checked against the original scope in team_for.
+        authority = self.clubs.authority(league, provider_id, [])
+        if (
+            authority.get("section") != ("previous" if confirmed else None)
+            or authority.get("canonical") != audit["canonical"]
+            or authority.get("canonical_team_row_id") != target
+            or origin not in {s["league"] for s in authority["sources"]}
+        ):
+            raise ValueError("自动并队来源与当前球队或赛事不符")
+        return entry, archived, authority["canonical"], origin
+
     def _approval(self, key):
         if key in self.targets:
             return self.targets[key]
@@ -206,7 +260,12 @@ class ScopedRedirects:
             entry = self.aliases.get(league, {}).get(provider_id)
             evidence = json.loads(audit["alias_source"])
             canonical = audit["canonical"]
-            if audit["reason"] == "ordinary_identity_merged":
+            scope_league = league
+            if audit["alias_status"] == "automatic":
+                entry, archived, canonical, scope_league = self._automatic(
+                    audit, evidence, provider_id, league
+                )
+            elif audit["reason"] == "ordinary_identity_merged":
                 entry, archived, canonical = self._ordinary(audit, evidence, provider_id, league)
             else:
                 archived = evidence["entry"]
@@ -223,7 +282,7 @@ class ScopedRedirects:
                     raise ValueError("当前批准表或审计的批准身份与规范球队不符")
                 for value in (entry, archived):
                     validate_approvals({league: {provider_id: value}}, require_metadata=True)
-        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
             raise ScopedIdentityRedirectError("球队对应缺少仍有效的赛事范围批准") from exc
         matches = self.db.execute(
             "SELECT id FROM teams WHERE name=? LIMIT 2", (canonical,)
@@ -256,7 +315,7 @@ class ScopedRedirects:
             receipt["verified_entry_sha256"] = _sha256(
                 json.dumps(archived, sort_keys=True, separators=(",", ":")).encode()
             )
-        result = (entry, archived, target, receipt)
+        result = (entry, archived, target, receipt, scope_league)
         self.targets[key] = result
         return result
 
@@ -297,9 +356,16 @@ class ScopedRedirects:
             or ("league" in row and row["league"] != league)
         ):
             raise ScopedIdentityRedirectError("技术行与待并队的供应商编号或赛事不符")
-        entry, archived, target, receipt = self._approval((league, old, str(provider_id)))
+        entry, archived, target, receipt, scope_league = self._approval(
+            (league, old, str(provider_id))
+        )
+        if scope_league != league and _canonical(self.aliases, league, str(provider_id)):
+            local = self.aliases[league][str(provider_id)]
+            if not binding_scope_allows(local, league, kickoff_utc=kickoff):
+                raise ScopedIdentityRedirectError("规范球队不在后续本赛事批准范围内")
         if target != expected or not all(
-            binding_scope_allows(value, league, kickoff_utc=kickoff) for value in (entry, archived)
+            binding_scope_allows(value, scope_league, kickoff_utc=kickoff)
+            for value in (entry, archived)
         ):
             raise ScopedIdentityRedirectError("规范球队不在本场获批范围或不等于当前主客一侧")
         self.original_teams.setdefault(table, {})[row["id"]] = old

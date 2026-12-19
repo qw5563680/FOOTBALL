@@ -71,7 +71,7 @@ def test_alias_only_local_scope_and_no_automatic_reuse(request, monkeypatch):
     assert not report["trial"]["differences"] and not report["trial"]["approved_pending_after"]
     assert original == (path.read_bytes(), db.read_bytes())
     assert reconcile(db, "not-approved")["rekeyed_matches"] == 0
-    assert _audit(db)[0]["reason"] == "本赛事没有批准条目"
+    assert _audit(db)[0]["reason"] == "杯赛等轮次"
     aliases["荷兰杯"][PID] = dict(entry, **APPROVED)
     _save(path, aliases)
     assert split_counts(db, aliases_path=path)["approved_pending"] == 1
@@ -95,7 +95,7 @@ def test_no_borrowing_an_unscoped_alias_from_another_league(request):
     aliases[TARGET] = {"7": dict(canonical="丙队", **APPROVED)}
     _save(path, aliases)
     assert reconcile(db, "no")["merged_teams"] == 0
-    assert _audit(db)[0]["reason"] == "本赛事没有批准条目"
+    assert _audit(db)[0]["reason"] == "杯赛等轮次"
     aliases[TARGET][PID] = dict(canonical="甲队", binding_scope=SCOPE, status="proposed")
     _save(path, aliases)
     original = path.read_bytes()

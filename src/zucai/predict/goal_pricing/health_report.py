@@ -105,6 +105,11 @@ LABELS = {
     "reversed": "主客对调",
     "teams": "球队",
     "split": "重号球队数",
+    "split_matches": "重号涉及的全部比赛数",
+    "automatic_pending": "程序自己认待并组数",
+    "review": "要人看",
+    "groups": "组数",
+    "identities": "编号数",
     "approved_pending": "有批准仍有未排除存量的编号数",
     "temporary": "身份临时",
     "any_detail": "有统计、事件或阵容的场数",
@@ -421,6 +426,16 @@ def render(doc):
             "",
         ]
     )
+    if "automatic_pending" in teams:
+        lines.append(
+            f"重号涉及全部比赛 {teams['split_matches']} 场。"
+            f"程序自己认、尚未并队 {teams['automatic_pending']} 组。"
+        )
+        for reason, counts in sorted(teams["review"].items()):
+            lines.append(
+                f"- 要人看（{reason}）{counts['groups']} 组，{counts['identities']} 个编号。"
+            )
+        lines.append("")
     for key, label in (("by_year", "年份"), ("by_league", "赛事")):
         lines.append(f"重号涉及的比赛按{label}分列，每项为有赛果场数 / 其中有技术场数。")
         lines.extend(

@@ -1,0 +1,112 @@
+"""The dated, manifest-bound list behind the one-line daily identity summary."""
+
+import csv
+import io
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+from zucai.sources.base import _atomic_write
+
+REVIEW_FILE = "state/audit/apif_identity_review.csv"
+FD_REVIEW_FILE = "state/audit/fd_identity_review.csv"
+_FIELDS = (
+    "provider",
+    "provider_team_id",
+    "league",
+    "canonical_team_row_id",
+    "canonical",
+    "display_name",
+    "section",
+    "reason",
+    "closest_hours",
+    "closest_matches",
+    "count",
+    "example",
+    "first_seen",
+)
+
+
+def _group(row):
+    return row["provider"], row["provider_team_id"], row["league"]
+
+
+def _club(row):
+    return row.get("canonical_team_row_id") or _group(row)[:2]
+
+
+def _read(path):
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("球队核对清单不允许符号链接")
+    with path.open(encoding="utf-8", newline="") as stream:
+        yield from csv.DictReader(stream, strict=True)
+
+
+def _write(path, decisions, today):
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("球队核对清单不允许符号链接")
+    first = {_group(r): r["first_seen"] for r in _read(path)} if path.exists() else {}
+    rows = []
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=_FIELDS, lineterminator="\n")
+    writer.writeheader()
+    for decision in sorted(decisions, key=_group):
+        row = {k: decision[k] for k in _FIELDS if k in decision}
+        row.update(
+            first_seen=first.get(_group(row), today.isoformat()),
+            count=len(decision["matches"]),
+            example=decision["matches"][0]["match_id"],
+        )
+        rows.append(row)
+        writer.writerow(dict(row, closest_matches=json.dumps(row.get("closest_matches", []))))
+    content = buf.getvalue().encode("utf-8")
+    if not path.exists() or path.read_bytes() != content:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write(path, content)
+    return rows
+
+
+def write_fd_review(database, decisions, today):
+    return _write(
+        Path(database).parent / FD_REVIEW_FILE,
+        (row for row in decisions if row["section"] != "automatic"),
+        today,
+    )
+
+
+def write_review(database, today, *, apif_aliases=None, fdorg_aliases=None, fd_aliases=None):
+    from zucai.identity_clubs import ClubIndex
+    from zucai.identity_fd import fd_decisions
+    from zucai.identity_inventory import inventory
+    from zucai.sources.fdorg_verify import DEFAULT_ALIASES
+    from zucai.sources.football_data import ALIASES_PATH, read_json
+
+    database = Path(database)
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
+        snapshot = inventory(db, apif_aliases)
+        if fdorg_aliases is None:
+            fdorg_aliases = read_json(DEFAULT_ALIASES)
+        fdorg = ClubIndex(db, "fdorg", fdorg_aliases, excluded=snapshot.excluded)
+        if fd_aliases is None:
+            fd_aliases = read_json(ALIASES_PATH)
+        fd = fd_decisions(db, fd_aliases)
+        api = [*snapshot.clubs.review_rows(), *fdorg.review_rows()]
+    rows = _write(database.parent / REVIEW_FILE, api, today)
+    rows.extend(write_fd_review(database, fd.values(), today))
+    return {"rows": rows}
+
+
+def review_lines(archive, feed, today):
+    paths = [key for key in (REVIEW_FILE, FD_REVIEW_FILE) if key in feed["files"]]
+    if not paths:
+        return []
+    earliest = {}
+    for path in paths:
+        for row in _read(Path(archive) / path):
+            key = _club(row)
+            earliest[key] = min(earliest.get(key, row["first_seen"]), row["first_seen"])
+    new = sum(day == today.isoformat() for day in earliest.values())
+    added = f"，今天新增 {new} 支" if new else ""
+    return [f"球队身份要人看 {len(earliest)} 支{added}。"]

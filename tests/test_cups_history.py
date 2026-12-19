@@ -254,7 +254,8 @@ def test_reconcile_skips_unsafe_identity(history, provider, target, temporary, l
     aliases = json.loads(paths[provider].read_bytes())
     source = "欧协联" if provider == "apif" else "英超"
     canonical = aliases[source]["9101"]["canonical"]
-    if provider == "apif" and problem != "proposed":
+    # Exercise the per-match safety checks beyond the cup hold for both providers.
+    if problem != "proposed":
         aliases[league]["9101"] = dict(aliases[source]["9101"])
     with sqlite3.connect(db) as con:
         if problem == "proposed":

@@ -75,6 +75,7 @@ def duplicate_games(history):
 
 def _identity(db, cutoff, technical, any_detail):
     state = identity_inventory.inventory(db)
+    census = state.counts()
     split = state.split
     by_year = defaultdict(Counter)
     by_league = defaultdict(Counter)
@@ -89,8 +90,11 @@ def _identity(db, cutoff, technical, any_detail):
                 counts["any_detail"] += int(match in any_detail)
     return dict(
         temporary=len(state.temporary),
-        approved_pending=len(state.approved_pending),
+        approved_pending=census["approved_pending"],
+        automatic_pending=census["automatic_pending"],
+        review=census["review"],
         split=len(split),
+        split_matches=census["matches"],
         matches=sum(c["matches"] for c in by_year.values()),
         technical=sum(c["technical"] for c in by_year.values()),
         any_detail=sum(c["any_detail"] for c in by_year.values()),

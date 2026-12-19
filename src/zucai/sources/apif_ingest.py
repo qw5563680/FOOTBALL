@@ -75,13 +75,15 @@ class _Suspected(ValueError):
 class _Side:
     name: str
     team: Team | None
-    binding: str | None  # Only active, league-scoped provider IDs can link external fixtures.
+    binding: str | None
+    automatic: bool = False
 
 
 class _Teams:
     """Look up canonical and source-qualified identities without fuzzy name matching."""
 
     def __init__(self, session, aliases):
+        self.automatic = {}
         self.owners = defaultdict(dict)
         for team in session.scalars(select(Team)):
             self.remember(team)
@@ -150,15 +152,24 @@ class _Teams:
             independent is not None or league not in classified_senior_leagues()
         ):
             raise LocalValidationError("已定名国家队的接口编号或赛事类别冲突")
+        automatic = False
         if canonical is None:
             if "t175_evidence_sha256" in entry:
                 raise LocalValidationError("体彩通知定名须有生效的接口绑定")
+            from zucai.identity_clubs import automatic_marker
+
             if previous:
-                raise ValueError(f"已有生效的球队ID关联，新别名未获核准：{binding}")
-            if retained := renamed or notice_team:
+                if automatic_marker(binding) not in previous.aliases:
+                    raise ValueError(f"已有生效的球队ID关联，新别名未获核准：{binding}")
+                canonical = previous.name
+            elif retained := renamed or notice_team:
                 # Keep the provider row outside the approval, without asserting a binding.
                 return _Side(retained.name, retained, None)
-            return _Side(provisional, independent, None)
+            elif decision := self.automatic.get((league, str(provider_id))):
+                canonical = decision["canonical"]
+            else:
+                return _Side(provisional, independent, None)
+            automatic = True
         if canonical.casefold().startswith("apif:"):
             raise ValueError(f"规范队名使用了来源ID保留前缀：{canonical}")
         team = self.one(canonical)
@@ -195,7 +206,7 @@ class _Teams:
             .limit(1)
         ):
             raise ValueError(f"{binding} 在本联赛已有独立球队身份，须先核对存量比赛")
-        return _Side(canonical, team, binding)
+        return _Side(canonical, team, binding, automatic)
 
     def sides(self, session, game, unknown, *, blocked=False, excluded=()):
         sides = []
@@ -237,6 +248,13 @@ def _materialize(session, side):
         session.add(team)
     if side.binding and side.binding not in team.aliases:
         team.aliases.append(side.binding)
+    if side.binding:
+        from zucai.identity_clubs import automatic_marker, remember_auto
+
+        if side.automatic:
+            remember_auto(team, side.binding)
+        elif (marker := automatic_marker(side.binding)) in team.aliases:
+            team.aliases.remove(marker)
     return team
 
 
@@ -645,6 +663,9 @@ def import_apif_games(
         ):
             observation_blocks[match_id] = hits
     excluded.update(observation_blocks)
+    from zucai.identity_clubs import capture_rules
+
+    index.automatic = capture_rules(session, "apif", index, rows, STORED_STATUS, excluded)
     counts = dict.fromkeys(COUNT_KEYS, 0)
     rejected, suspected, held, links, outcomes = [], [], [], [], []
     unmatched = {}

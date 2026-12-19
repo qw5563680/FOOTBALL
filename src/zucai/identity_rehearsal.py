@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from zucai.identity_inventory import inventory
+from zucai.sources.apif_move import TECHNICAL
 from zucai.sources.apif_reconcile import reconcile
 
 
@@ -111,6 +112,15 @@ def rehearse(source, aliases, entries, proposed, previous, rejected):
         scratch = Path(temp) / "trial.db"
         with closing(sqlite3.connect(scratch)) as db:
             source.backup(db)
+            # Only index the disposable copy. Moving a group looks up match IDs,
+            # then the deletion check looks for any remaining reference by team.
+            if proposed or previous:
+                for model in TECHNICAL:
+                    name = model.__table__.name
+                    for column in ("match_id", "team_id"):
+                        db.execute(
+                            f"CREATE INDEX IF NOT EXISTS trial_{name}_{column} ON {name}({column})"
+                        )
         while True:
             trial = _Trial(active_copy(aliases, entries), proposed + previous)
             reconcile(scratch, "preview", _preview=trial)

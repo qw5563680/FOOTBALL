@@ -292,12 +292,19 @@ def test_health_and_proposal_commands_count_alias_only_owner_once(
     assert teams["split"] == plan["split"] == progress["identities"] == 2
     assert teams["approved_pending"] == plan["approved_pending"] == 0
     assert progress["approved_pending"] == 0
+    for key in ("automatic_pending", "review"):
+        assert teams[key] == plan[key] == progress[key]
+    assert teams["split_matches"] == progress["matches"]
     assert teams["matches"] == plan["totals"]["all"]["matches"] == progress["matches"] == 1
     assert plan["totals"]["all"]["row_sum"] == 2
     report = (tmp_path / "mapped/health.md").read_text(encoding="utf-8")
     assert "重号 2 个" in report and "本赛事有批准仍有未排除存量的编号 0 个" in report
     assert before["database_sha256"] == after["database_sha256"]
-    assert len(changes(before, after).splitlines()) == 3
+    assert changes(before, after).splitlines()[2:] == [
+        "| 库内 / 球队 / 要人看 / 杯赛等轮次 / 组数 | 1 | 2 |",
+        "| 库内 / 球队 / 要人看 / 杯赛等轮次 / 编号数 | 1 | 2 |",
+        "| 库内 / 球队 / 重号球队数 | 1 | 2 |",
+    ]
     with capsys.disabled():
         log = logging.Logger("t186.health")
         log.addHandler(logging.StreamHandler())

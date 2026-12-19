@@ -1242,7 +1242,7 @@ def collect_batch(
             from zucai.identity_inventory import split_counts
 
             summary["split_identities"] = split_counts(staged)
-            summary.update(fd_coverage(staged))
+            summary.update(fd_coverage(staged, review_day=source.now().astimezone(BEIJING).date()))
             prior_coverage = state / "stats_coverage.json"
             if prior_coverage.exists():
                 prior = json.loads(prior_coverage.read_bytes())
