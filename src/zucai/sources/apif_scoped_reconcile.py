@@ -19,6 +19,7 @@ from zucai.models import ApifFixtureIndex, Match, Team
 from zucai.national_match_links import national_jc_candidate
 from zucai.national_team_scope import NATIONS, RENAMED_NATIONAL_PREFIX
 from zucai.nations import SENIOR_CATEGORY, senior_approval
+from zucai.predict.goal_pricing.same_level_form import competition_kind
 from zucai.sfc_notice_approvals import (
     RENAMED_PREFIX,
     approved_binding,
@@ -263,8 +264,19 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None, notice_appro
                 league = registry[code]["config"]["league"]
                 teams = _Teams(session, aliases)
                 plans = []
+                # Only the national path below may issue decisions about its
+                # own approvals, holds and conflicts during scoped reconciliation.
+                location = rules.geography.by_league("apif", league)
+                national_competition = competition_kind(league) == "national" or (
+                    location is not None and location.kind == "national"
+                )
                 for (competition, key), decision in rules.decisions.items():
-                    if league != competition or (league, key) in national_bindings:
+                    if (
+                        league != competition
+                        or national_competition
+                        or (league, key) in national_bindings
+                        or key not in rules.active
+                    ):
                         continue
                     if decision["section"] == "automatic":
                         row, plan = automatic_plan(session, decision, run_id, aliases_sha)

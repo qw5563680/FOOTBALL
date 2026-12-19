@@ -156,15 +156,15 @@ class _Teams:
         if canonical is None:
             if "t175_evidence_sha256" in entry:
                 raise LocalValidationError("体彩通知定名须有生效的接口绑定")
-            if retained := renamed or notice_team:
-                # Keep the provider row outside the approval, without asserting a binding.
-                return _Side(retained.name, retained, None)
             from zucai.identity_clubs import automatic_marker
 
             if previous:
                 if automatic_marker(binding) not in previous.aliases:
                     raise ValueError(f"已有生效的球队ID关联，新别名未获核准：{binding}")
                 canonical = previous.name
+            elif retained := renamed or notice_team:
+                # Keep the provider row outside the approval, without asserting a binding.
+                return _Side(retained.name, retained, None)
             elif decision := self.automatic.get((league, str(provider_id))):
                 canonical = decision["canonical"]
             else:

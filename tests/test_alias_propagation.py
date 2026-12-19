@@ -82,7 +82,12 @@ def test_reconcile_skips_unpropagated_daily_league(history, provider, league, te
     assert any(
         row["league"] == league
         and row["team_id"] == "9101"
-        and row["reason"] == "目标联赛正式别名未传播"
+        and row["reason"]
+        == (
+            "需人工核，洲际来源赛事无法确定俱乐部所属国家"
+            if provider == "apif"
+            else "目标赛事未唯一登记获批类别"
+        )
         for row in rows
     )
     engine = get_engine(db)
@@ -118,9 +123,10 @@ def test_reconcile_skips_fdorg_league_missing_from_formal_table(history):
             > 0
         )
     audit = db.parent / "state/audit/fdorg_identity_merges.csv"
-    if audit.exists():
-        rows = list(csv.DictReader(audit.open()))
-        assert all(row["league"] != league for row in rows)
+    rows = [row for row in csv.DictReader(audit.open()) if row["league"] == league]
+    assert [(row["team_id"], row["matches_rekeyed"], row["reason"]) for row in rows] == [
+        ("9101", "0", "需人工核，目标赛事未登记国家或足联")
+    ]
     engine = get_engine(db)
     try:
         from zucai.sources.fdorg_ingest import _Teams

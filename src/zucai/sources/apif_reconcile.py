@@ -505,10 +505,11 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                                     guard_reason,
                                     [m["match_id"] for m in automatic["matches"]],
                                 )
-                        elif league in daily_leagues[provider] and any(
+                        if league in daily_leagues[provider] and any(
                             _canonical(aliases, origin, key) for origin in aliases
                         ):
-                            row["reason"] = "目标联赛正式别名未传播"
+                            if not automatic:
+                                row["reason"] = "目标联赛正式别名未传播"
                             report["skipped_conflicts"] += 1
                             report["status"] = "partial"
                         elif league in aliases:

@@ -311,12 +311,19 @@ def test_batch_clash_seen_before_first_assignment(db):
         assert session.get(Team, first.home_team_id).name == "apif:team:551"
 
 
-def test_withdrawn_local_approval_cannot_be_replaced_by_a_borrowed_id(db):
+@pytest.mark.parametrize("notice_renamed", [False, True])
+def test_withdrawn_local_approval_cannot_be_replaced_by_a_borrowed_id(db, notice_renamed):
     mapping = _origins()
     with session_scope(db) as session:
         assert (
             ingest(session, game(), mapping={**mapping, "日职": mapping["日乙"]})["inserted"] == 1
         )
+        if notice_renamed:
+            from zucai.sfc_notice_approvals import RENAMED_PREFIX
+
+            home = session.get(Team, 1)
+            home.aliases.append(f"{RENAMED_PREFIX}551")
+            session.flush()
         result = ingest(
             session,
             game(provider_match_id=91002, kickoff_utc=WHEN - timedelta(days=7)),
