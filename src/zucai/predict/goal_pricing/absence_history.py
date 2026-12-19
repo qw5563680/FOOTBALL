@@ -11,12 +11,16 @@ import pandas as pd
 from sqlalchemy import inspect, select
 
 from zucai.features.injuries import InjuryLookup, InjuryPages
-from zucai.injuries_identity import INDEX_FIELDS, compatible_injury_bindings, direct_injury_bindings
+from zucai.injuries_identity import (
+    INDEX_FIELDS,
+    KICKOFF_TOLERANCE,
+    compatible_injury_bindings,
+    direct_injury_bindings,
+)
 from zucai.models import ApifFixtureIndex, Match, MatchInjury
 from zucai.predict.base import utc
 from zucai.stats_match_identity import matches_provider_fixture
 from zucai.t110_absence_pages import (
-    KICKOFF_TOLERANCE,
     UNKNOWN_COUNTS,
     latest_page,
     read_pages,
@@ -269,14 +273,26 @@ class AbsenceHistory:
     def _by_identity(self):
         groups = defaultdict(dict)
         for index in self.indices.values():
-            identity = (
-                index["league"],
-                index.get("match_kickoff", index["kickoff_utc"]),
-                index["home_team_id"],
-                index["away_team_id"],
-            )
-            groups[identity][index["provider_fixture_id"]] = index
+            teams = index["league"], index["home_team_id"], index["away_team_id"]
+            kickoff = index.get("match_kickoff", index["kickoff_utc"])
+            groups[teams].setdefault(kickoff, {})[index["provider_fixture_id"]] = index
         return groups
+
+    def _same_fixture(self, row, *, target):
+        teams = row["league"], row["home_id"], row["away_id"]
+        by_time = self._by_identity.get(teams, {})
+        kickoff = row["kickoff_utc"]
+        # Training must retain the original exact fixture identity.
+        if not target or kickoff in by_time:
+            return by_time.get(kickoff, {})
+        # Keep exact matches ahead of nearby games. Aliases of one provider
+        # fixture count once, and the provider clock is still checked in _index.
+        return {
+            fixture: index
+            for when, candidates in by_time.items()
+            if abs(when - kickoff) <= KICKOFF_TOLERANCE
+            for fixture, index in candidates.items()
+        }
 
     @classmethod
     def read(cls, session, *, root=None, with_players=False):
@@ -430,7 +446,7 @@ class AbsenceHistory:
             read_time=self._read_time.truncated(cutoff) if self._read_time else None,
         )
 
-    def _index(self, row):
+    def _index(self, row, *, target):
         members = row.get("member_ids", (row["match_id"],))
         indices = {
             self.indices[item]["provider_fixture_id"]: self.indices[item]
@@ -438,8 +454,7 @@ class AbsenceHistory:
             if item in self.indices
         }
         if not indices and self.full_profile:
-            key = (row["league"], row["kickoff_utc"], row["home_id"], row["away_id"])
-            indices = self._by_identity.get(key, {})
+            indices = self._same_fixture(row, target=target)
         if len(indices) != 1:
             return None, "fixture_identity_ambiguous" if indices else "fixture_identity_missing"
         (index,) = indices.values()
@@ -507,7 +522,7 @@ class AbsenceHistory:
         return None
 
     def identity_receipt(self, row, cutoff):
-        index, reason = self._index(row)
+        index, reason = self._index(row, target=True)
         if index is None:
             match = self._fallback(row, cutoff + pd.Timedelta(nanoseconds=1), reason)
             if match is None:
@@ -529,7 +544,7 @@ class AbsenceHistory:
         )
 
     def _lookup(self, row, cutoff, mode):
-        index, reason = self._index(row)
+        index, reason = self._index(row, target=mode != "training")
         if index is None:
             match = self._fallback(row, cutoff, reason) if mode == "cutoff" else None
             if match is None:
@@ -571,7 +586,7 @@ class AbsenceHistory:
 
     def training_players(self, row, cutoff, *, captured_only=False):
         """Read player IDs on the same strict availability clock as training counts."""
-        index, reason = self._index(row)
+        index, reason = self._index(row, target=False)
         if index is None:
             return UNKNOWN_COUNTS, _unknown(reason)
         latest_at = min(cutoff, row["kickoff_utc"], index["kickoff_utc"])
