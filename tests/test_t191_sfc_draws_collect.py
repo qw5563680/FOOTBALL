@@ -610,3 +610,97 @@ def test_later_pages_do_not_launder_failed_or_redirected_responses(replay):
     state = replay.run()
     assert replay.numbers == [1, 3] and state["official"]["status"] == "暂停"
     assert len(state["covered"]) == 60
+
+
+@pytest.mark.parametrize("mode", ["success", "exception", "403", "timeout", "jc-error"])
+def test_sync_isolates_draws_after_backup(tmp_path, monkeypatch, replay, caplog, mode):
+    import sys
+    from shutil import copytree
+
+    from test_cloud_feeds import seed_cloud_archive
+    from zucai import cloud_feeds, jc_fixture_backup
+    from zucai.sources import sfc
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 1, 17, tzinfo=UTC).astimezone(tz)
+
+    seed = seed_cloud_archive(tmp_path)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(cloud_feeds, "datetime", Clock)
+    monkeypatch.setattr(
+        sfc, "collect_current_sfc", lambda *a, **kw: dict(status="complete", requests=2)
+    )
+    calls = []
+    real_collect = draws.collect
+    if mode in ("403", "timeout"):
+        replay.pages[1] = 403 if mode == "403" else requests.Timeout()
+
+    def backup(*args, **kwargs):
+        calls.append("backup")
+        return dict(status="complete") if mode == "exception" else None
+
+    monkeypatch.setattr(jc_fixture_backup, "collect_backup", backup)
+
+    def execute(enabled):
+        work = tmp_path / ("enabled" if enabled else "disabled")
+        archive = copytree(seed, work / "archive")
+        database = work / "data/zucai.db"
+        monkeypatch.chdir(work)
+        monkeypatch.setenv("ZUCAI_DB", str(database))
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "feeds",
+                "sync",
+                "--archive",
+                str(archive),
+                "--through",
+                "2026-11-01",
+                "--run-id",
+                "offline",
+            ],
+        )
+        jc = dict(status="complete", errors=[])
+        if mode == "jc-error":
+            jc.update(status="partial", errors=["赛程更新失败"])
+        monkeypatch.setattr(cloud_feeds, "collect_jc", lambda *a, **kw: (jc, True))
+
+        def collect(root, result):
+            calls.append(("draws", root, result is jc))
+            if mode == "exception":
+                raise RuntimeError("模拟开奖采集失败")
+            return real_collect(root, result)
+
+        calls.clear()
+        monkeypatch.setattr(draws, "collect", collect if enabled else lambda *a, **kw: None)
+        result = cloud_feeds.main()
+        if enabled:
+            assert calls == ["backup", ("draws", archive, True)]
+        state = {
+            f.relative_to(archive): f.read_bytes()
+            for f in (archive / "state").rglob("*")
+            if f.is_file()
+        }
+        return result, cloud_feeds.archive_info(archive)["collection"], database.read_bytes(), state
+
+    baseline = execute(False)
+    assert baseline[2] and baseline[3] and not replay.events
+    assert execute(True) == baseline
+    path = tmp_path / "enabled/archive/sfc/draws-state.json"
+    if mode == "exception":
+        assert "模拟开奖采集失败" in caplog.text
+        assert not replay.events and not path.exists()
+        return
+    state = json.loads(path.read_bytes())
+    if mode == "jc-error":
+        assert not replay.events and state["last_run"]["official"] == 0
+    elif mode == "success":
+        assert replay.numbers == [1, 26, 2, 3, 4, 5]
+        assert state["last_run"]["added"] > 0
+    else:
+        assert replay.numbers == [1] and len(replay.events) == 2
+        assert state["official"]["status"] == "暂停"
+        assert state["official"]["reason"] == ("HTTP 403" if mode == "403" else "Timeout")
