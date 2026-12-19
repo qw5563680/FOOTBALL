@@ -9,7 +9,7 @@ from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
 
-from zucai.identity_clubs import _decision
+from zucai.identity_clubs import CUP, _decision
 from zucai.identity_inventory import inventory
 from zucai.identity_inventory import split_counts as split_counts
 from zucai.identity_rehearsal import active_copy, match_ids, rehearse
@@ -220,6 +220,13 @@ def owner_report(report):
         "",
         "全表共 " + _summary(report["totals"]["all"]),
         "全表只计仍分开记账的比赛。已并的另列，整行排除只计一次。杯赛须另行批准。",
+        f"程序自己认、尚未并队 {report['automatic_pending']} 组。"
+        "以下按原因清点，演练没通过的组在不提案段列出具体原因。",
+        *(
+            f"- {reason} {counts['groups']} 组，{counts['identities']} 个编号。"
+            for reason, counts in sorted(report["review"].items())
+        ),
+        "",
         f"有批准仍有未排除存量的编号，演练前 {report['approved_pending']}，"
         f"演练后 {report['trial']['approved_pending_after']}。",
     ]
@@ -250,6 +257,8 @@ def owner_report(report):
 def _owner_cells(row):
     example = row["matches"][0]["match_id"]
     detail = row["reason"]
+    if row.get("section") == "cup_wait" and detail != CUP:
+        detail = f"{CUP}，演练未通过，{detail}"
     if row.get("clash"):
         example = "、".join(row["closest_matches"])
         detail += f"，相差 {row['closest_hours']:.4f} 小时"

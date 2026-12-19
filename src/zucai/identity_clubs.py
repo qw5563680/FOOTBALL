@@ -6,9 +6,9 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import timedelta
 
+from zucai import league_registry
 from zucai.identity_binding import _category_veto
 from zucai.identity_categories import apply_team_exceptions, load_categories
-from zucai.league_registry import load_registry
 from zucai.predict.goal_pricing.same_level_form import competition_kind
 from zucai.sources.apif_aliases import binding_scope_allows
 from zucai.sources.apif_identity_guard import (
@@ -299,7 +299,7 @@ class ClubIndex:
     ):
         self.provider, self.aliases = provider, aliases
         self.include_cancelled = include_cancelled
-        registry = load_registry()
+        registry = league_registry.load_registry()
         self.geography = load_geography(registry)
         self.categories = _category_map(registry, categories_path)
         self.exceptions = (
