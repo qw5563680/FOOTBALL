@@ -38,6 +38,8 @@ from zucai.result_source_links import (
     restore_result_links,
     validate_result_links_manifest,
 )
+from zucai.round_archive import ROUND_FILE, export_rounds, restore_rounds, validate_round_manifest
+from zucai.round_backfill import backfill_rounds
 from zucai.sfc_state import export_sfc_state, restore_sfc_state
 from zucai.sources.results import ResultRowsRejected, fetch_results
 from zucai.sources.sporttery import BEIJING, fetch_schedule
@@ -434,6 +436,9 @@ def export_feeds(
         fd_links = export_fd_links(db, archive)
         if fd_links is not None:
             files.append(FD_LINK_FILE)
+        rounds = export_rounds(db, archive)
+        if rounds is not None:
+            files.append(ROUND_FILE)
         result_links = export_result_links(db, archive)
         if result_links is not None:
             files.append(RESULT_LINK_FILE)
@@ -553,6 +558,8 @@ def export_feeds(
     }
     if fd_links is not None:
         manifest["fd_stats_links"] = fd_links
+    if rounds is not None:
+        manifest["match_rounds"] = rounds
     if result_links is not None:
         manifest["result_source_links"] = result_links
     if result_identities is not None:
@@ -575,6 +582,7 @@ def archive_info(archive: Path) -> dict:
             not in STATS_FILES
             | {
                 FD_LINK_FILE,
+                ROUND_FILE,
                 RESULT_LINK_FILE,
                 RESULT_IDENTITY_FILE,
             }
@@ -608,6 +616,7 @@ def archive_info(archive: Path) -> dict:
     validate_fd_links_manifest(meta)
     if RECEIPT_FILE in meta["files"]:
         read_receipts(archive / RECEIPT_FILE)
+    validate_round_manifest(meta)
     validate_result_links_manifest(meta)
     validate_result_identities_manifest(meta)
     if "state/jc_fixture_backup.json" in meta["files"]:
@@ -726,6 +735,7 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
                 if count != meta["counts"][table]:
                     raise ValueError(f"{table} 行数校验失败")
             restore_sfc_state(db, archive, meta["files"])
+            restore_rounds(db, archive, meta)
             restore_result_links(db, archive, meta)
             restore_fd_links(db, archive, meta)
             restore_result_identities(db, archive, meta)
@@ -743,6 +753,10 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
         # Catalog evidence, technical receipts, cursor and coverage belong to this snapshot.
         # A reused destination must not retain evidence from a later run.
         for key in (
+            ROUND_FILE,
+            "state/audit/apif_round_changes.csv",
+            "state/audit/fdorg_round_changes.csv",
+            "state/audit/apif_round_sources.csv",
             RESULT_LINK_FILE,
             RESULT_IDENTITY_FILE,
             RECEIPT_FILE,
@@ -1204,6 +1218,7 @@ def main():
     day = args.through or datetime.now(BEIJING).date()
     collection = None
     summary_collection = "apif"
+    verified_files = {}  # A direct export has no previously verified manifest.
     if args.command in {
         "sync",
         "apis",
@@ -1221,6 +1236,7 @@ def main():
         if target.parent != Path("data").resolve():
             parser.error("云端同步请在隔离的工作目录运行，数据库放在该目录的 data 下")
         meta = restore_feeds(archive, target)
+        verified_files = meta["files"]
         if args.command in {"sync", "apis", "verify"}:
             from zucai.archive_originals import scan, write_summary
 
@@ -1684,6 +1700,7 @@ def main():
         previous = separate_backfill_collection(meta.get("collection", {}))
         published_collection = {**previous, **collection}
         status_collection = daily_collection(previous)
+    backfill_rounds(target, known=verified_files, processed_at=datetime.now(UTC))
     if args.command in {"reconcile", "scoped-reconcile", "canonical-apply"}:
         from zucai.identity_trial import verify_merge_restore
 

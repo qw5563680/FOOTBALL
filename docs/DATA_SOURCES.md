@@ -676,6 +676,8 @@ CLI必须显式启用 `--assume-known-after`；重复相同比分保留原可知
 
 ## 5. football-data.org v4（欧洲主流联赛全量赛程与赛果，T09）
 
+T192 将每场的 `stage` 原文和有效的整数 `matchday` 分开存入 `match_rounds`。读取时按固定对照转成赛程用的写法，例如 `REGULAR_SEASON` 加 12 得到 `Regular Season - 12`。缺轮次号的常规赛、对照表外的值保留原文，不能据此认定为常规轮。旧比赛的原件只在 Actions 附件里保留 90 天，数据分支没有存，补旧命令不为此重采。
+
 - 基地址 `https://api.football-data.org/v4/`，请求头 `X-Auth-Token`；key 仅从运行时环境变量 `FOOTBALL_DATA_ORG_TOKEN` 读取，不进命令、仓库、日志或 sidecar。
 - 本源映射九个国内联赛 `PL ELC PD SA BL1 FL1 DED PPL BSA` 和欧冠 `CL`（T20）；欧洲杯、世界杯不入库。免费档限非商业使用，README 标注来源。
 - 端点：`GET /competitions/{code}/matches?season=YYYY[&status=FINISHED]`、`GET /matches?dateFrom&dateTo&competitions=`。
@@ -739,6 +741,8 @@ APIF 从当前 UTC 日期向前取共 `days` 天。`days=0` 跳过 APIF 日期�
 定时和手动 `daily` 的范围维持现有 3 天参数。
 
 ## 6. API-Football v3 / api-sports.io（亚洲与北欧联赛，T10）
+
+T192 取 `league.round` 去掉首尾空白后的原文，存入 `match_rounds.round_label`，`matchday` 留空。两个接口的轮次字段缺失或类型错误都不会丢掉比赛。补旧只读已存的整季原件；写法冲突先留审计，缺关联不猜。
 
 北京时间 2026-11-02（实际采集 UTC 2026-11-01）在本账户完成带凭据验证。
 基地址 `https://v3.football.api-sports.io/`，只支持 api-sports.io 直连；头为

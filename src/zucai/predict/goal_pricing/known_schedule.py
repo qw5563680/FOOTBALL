@@ -1,5 +1,6 @@
 """Read only the parts of a fixture schedule that are usable in a T157 replay."""
 
+import logging
 import re
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
@@ -11,7 +12,7 @@ import pandas as pd
 from sqlalchemy import inspect, select
 
 from zucai.league_registry import load_registry
-from zucai.models import ApifFixtureIndex
+from zucai.models import ApifFixtureIndex, MatchRound
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.league_standings import league_round
 from zucai.predict.seasons import season_for
@@ -93,10 +94,52 @@ def _verified_competitions():
     return kinds, names
 
 
+_STAGES = {
+    "REGULAR_SEASON": "Regular Season",
+    "LEAGUE_STAGE": "League Stage",
+    "GROUP_STAGE": "Group Stage",
+    "PLAYOFFS": "Knockout Round Play-offs",
+    "LAST_64": "Round of 64",
+    "LAST_32": "Round of 32",
+    "LAST_16": "Round of 16",
+    "QUARTER_FINALS": "Quarter-finals",
+    "SEMI_FINALS": "Semi-finals",
+    "THIRD_PLACE": "3rd Place Final",
+    "FINAL": "Final",
+}
+
+
+def fdorg_round(stage, matchday):
+    if stage in {"REGULAR_SEASON", "LEAGUE_STAGE", "GROUP_STAGE"} and matchday is not None:
+        return f"{_STAGES[stage]} - {matchday}"
+    if stage == "REGULAR_SEASON":
+        return stage
+    return _STAGES.get(stage, stage)
+
+
 def read_schedule_rounds(session):
-    """Project only the schedule round from the archived provider fixture index."""
-    if not inspect(session.get_bind()).has_table(ApifFixtureIndex.__tablename__):
-        return {}
+    """Index evidence has priority, followed by APIF and finally FDORG."""
+    schema = inspect(session.connection())
+    rounds = _index_rounds(session) if schema.has_table(ApifFixtureIndex.__tablename__) else {}
+    if not schema.has_table(MatchRound.__tablename__):
+        return rounds
+    for key, provider, label, day in session.execute(
+        select(
+            MatchRound.match_id, MatchRound.provider, MatchRound.round_label, MatchRound.matchday
+        ).order_by(MatchRound.match_id, MatchRound.provider)
+    ):
+        if not label:
+            continue
+        if provider == "fdorg":
+            label = fdorg_round(label, day)
+        if rounds.setdefault(key, label) != label:
+            logging.getLogger(__name__).warning(
+                "轮次不一致 %s %s %s，沿用 %s", key, provider, label, rounds[key]
+            )
+    return rounds
+
+
+def _index_rounds(session):
     rounds = {}
     for match_id, document in session.execute(
         select(ApifFixtureIndex.match_id, ApifFixtureIndex.evidence)
@@ -113,7 +156,45 @@ def _cup_season(kickoff, league):
     return str(kickoff.year) if league in _CALENDAR_CUPS else season_for(kickoff, league)
 
 
+_ADDITIONAL_ROUNDS = {
+    "extra preliminary round": -7,
+    "preliminary round": -6,
+    "1st preliminary round": -6,
+    "2nd preliminary round": -5,
+    "1st round qualifying": -4,
+    "2nd round qualifying": -3,
+    "3rd round qualifying": -2,
+    "4th round qualifying": -1,
+    "1st qualifying round": 11,
+    "2nd qualifying round": 12,
+    "3rd qualifying round": 13,
+    "playoff round": 100,
+    "knockout round play-offs": 99,
+    "1/256-finals": 198,
+    "1/128-finals": 199,
+    "32nd finals": 201,
+    "32th finals": 201,
+    "16th finals": 202,
+    "8th finals": 203,
+}
+_SECTION_GROUP = re.compile(r"(?:group )?(?:north|south)(?:ern)?\s*-\s*(\d+)")
+_REPLAY = re.compile(r"\s+replays?$")
+
+
 def _round_order(label):
+    rank = _original_order(label)
+    if rank is not None or not isinstance(label, str):
+        return rank
+    normalized = label.strip().lower()
+    base = _REPLAY.sub("", normalized)
+    if base in _ADDITIONAL_ROUNDS:
+        return _ADDITIONAL_ROUNDS[base]
+    if group := _SECTION_GROUP.fullmatch(base):
+        return 50 + int(group.group(1))
+    return _original_order(base) if base != normalized else None
+
+
+def _original_order(label):
     normalized = label.strip().lower() if isinstance(label, str) else ""
     if phase := _PHASE_ROUND.fullmatch(normalized):
         return 50 + int(phase.group(1))
@@ -386,8 +467,17 @@ class CupResultHistory:
         latest_round = _round_order(last.round_name)
         if latest_round is None:
             return None
+        label = last.round_name.strip().lower()
+        league_phase = (
+            league in _UEFA
+            and label.startswith("league ")
+            and _PHASE_ROUND.fullmatch(label) is not None
+        )
         for other in self._known((league, season), at):
             stage = _round_order(other.round_name)
+            if league_phase and stage == 202:
+                # After the UEFA league phase the top eight skip this play-off.
+                stage = 99
             if (
                 last.kickoff < other.kickoff
                 and stage is not None

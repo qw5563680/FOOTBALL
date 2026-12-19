@@ -15,7 +15,7 @@ import requests
 from requests.adapters import HTTPAdapter
 
 from zucai.league_registry import provider_config
-from zucai.sources.api_common import ApiGame, CredentialError
+from zucai.sources.api_common import ApiGame, CredentialError, round_text
 from zucai.sources.base import RateLimiter, RawStore, Source, make_session
 from zucai.sources.football_data import CONFIG_ROOT
 
@@ -475,4 +475,6 @@ class FootballDataOrg(Source[ApiGame]):
             full,
             half,
             basis,
+            round_label=round_text(row.get("stage")),
+            matchday=day if type(day := row.get("matchday")) is int and 0 < day < 2**63 else None,
         )

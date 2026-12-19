@@ -151,7 +151,7 @@ def _ensure_held(state_dir):
         path.write_text(HELD_HEADER, encoding="utf-8")
 
 
-def _run_importer(database, games, seen, imported, retain_results):
+def _run_importer(database, games, seen, imported, retain_results, origin_sha256):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
 
@@ -165,6 +165,7 @@ def _run_importer(database, games, seen, imported, retain_results):
                 assume=None,
                 aliases=json.loads(FORMAL.read_bytes()),
                 retain_results=retain_results,
+                origin_sha256=origin_sha256,
                 imported_utc=imported,
             )
             session.commit()
@@ -502,7 +503,14 @@ def generate(archive, code, *, cutoff, run_id, out_root, restorable=None, held_a
         restore_feeds(restorable, restored)
         _ensure_held(restored.parent)
         before_folder = _export_state(restored, archive, file_root / "current-before", day, cutoff)
-        current_result = _run_importer(restored, games, seen, imported, retain_results=False)
+        current_result = _run_importer(
+            restored,
+            games,
+            seen,
+            imported,
+            retain_results=False,
+            origin_sha256=source_ref["sha256"],
+        )
         after_folder = _export_state(restored, archive, file_root / "current-after", day, cutoff)
         before_ref = ref(before_folder / "feed_manifest.json")
         after_ref = ref(after_folder / "feed_manifest.json")
@@ -548,7 +556,14 @@ def generate(archive, code, *, cutoff, run_id, out_root, restorable=None, held_a
         # ---- Persistence: a second, distinct replay must insert zero rows; the
         # three states are real exports (before = byte-copy of current-after,
         # after = post-second-replay export, restored = export->restore->export).
-        repeat_result = _run_importer(restored, games, seen, imported, retain_results=False)
+        repeat_result = _run_importer(
+            restored,
+            games,
+            seen,
+            imported,
+            retain_results=False,
+            origin_sha256=source_ref["sha256"],
+        )
         repeat_after = _export_state(restored, archive, file_root / "repeat-after", day, cutoff)
         repeat_before = file_root / "repeat-before"
         shutil.copytree(after_folder, repeat_before, copy_function=_link_or_copy)
@@ -682,6 +697,7 @@ def generate(archive, code, *, cutoff, run_id, out_root, restorable=None, held_a
                     _clock(chosen_meta["fetched_at_utc"]),
                     imported,
                     retain_results=False,
+                    origin_sha256=chosen_ref["sha256"],
                 )
                 for game in recent_games:
                     fixture_ids.add(f"apif:{game.provider_match_id}")
@@ -712,6 +728,7 @@ def generate(archive, code, *, cutoff, run_id, out_root, restorable=None, held_a
                             _clock(original_meta["fetched_at_utc"]),
                             imported,
                             retain_results=False,
+                            origin_sha256=original["sha256"],
                         )
                         for game in recent_games:
                             fixture_ids.add(f"apif:{game.provider_match_id}")
