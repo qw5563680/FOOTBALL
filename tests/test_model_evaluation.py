@@ -542,7 +542,7 @@ def test_draw_calibration_uses_only_eligible_results_and_no_prices(seasons_histo
 
 
 def test_draw_calibration_discloses_invalid_training_predictions(seasons_history, monkeypatch):
-    from zucai.predict.dixon_coles import DixonColesGoalModel
+    from penaltyblog.models import DixonColesGoalModel
 
     original = DixonColesGoalModel.predict
 

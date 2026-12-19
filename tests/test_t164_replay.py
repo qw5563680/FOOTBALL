@@ -89,7 +89,8 @@ def test_holdout_and_fresh_are_opened_only_after_selection_hash_is_written(tmp_p
             return {}
 
     def reject(parameters, trial):
-        assert not trial.use_absence_counts and trial.personnel_mode == "weighted"
+        mode = "expected" if profile == FULL_METRIC_PROFILE else "weighted"
+        assert not trial.use_absence_counts and trial.personnel_mode == mode
         assert observed == ["team_fit"]
         raise ValueError("力度均为零")
 
@@ -138,9 +139,16 @@ def test_rejects_selection_input_outside_approved_window(tmp_path):
     assert not (tmp_path / "selection.json").exists()
 
 
-@pytest.mark.parametrize("profile", [LEGACY_METRIC_PROFILE, FULL_METRIC_PROFILE])
+@pytest.mark.parametrize(
+    ("profile", "mode"),
+    [
+        (LEGACY_METRIC_PROFILE, "lineup"),
+        (FULL_METRIC_PROFILE, "lineup"),
+        (FULL_METRIC_PROFILE, "expected"),
+    ],
+)
 def test_real_shared_replay_compares_ablations_and_regenerates_sample(
-    training_db, tmp_path, profile
+    training_db, tmp_path, profile, mode
 ):
     corpus = load_corpus(training_db, with_absences=True)
     schedule = MotivationSchedule(corpus._fixtures, {})
@@ -154,7 +162,9 @@ def test_real_shared_replay_compares_ablations_and_regenerates_sample(
     )
     fixtures = corpus.matches("2026-10-05T00:00Z", "2026-10-15T00:00Z")
     variants = {
-        name: replay.trial_type(name, 10, False, 0, "both", "lineup", 10)
+        name: replay.trial_type(
+            name, 10, False, 0, "both", mode, 10, use_absence_counts=mode != "expected"
+        )
         for name in ("t164-a", "t164-b")
     }
     formal_hash, database_hash = _digest(BASELINE_FILE), _digest(training_db)
@@ -165,6 +175,9 @@ def test_real_shared_replay_compares_ablations_and_regenerates_sample(
     player_count = 31 if profile == FULL_METRIC_PROFILE else 14
     for line in (tmp_path / "coefficients.jsonl").read_text().splitlines():
         row = json.loads(line)
+        assert ("expected_lineup_models" in row) == (
+            mode == "expected" and row["variant"] == "t164-a"
+        )
         assert len(row["players"]["attack"]) == player_count
         assert len(row["players"]["defense"]) == player_count
         if profile == FULL_METRIC_PROFILE:

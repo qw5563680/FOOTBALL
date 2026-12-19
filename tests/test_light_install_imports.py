@@ -19,10 +19,8 @@ from zucai.predict.goal_pricing.version_parameters import (
 )
 
 # Modules the workflows start after a plain ``pip install -e ./app`` (no ``[model]``).
-# The last two are not started directly. The scoreboard loads the weekly scorecard inside
-# ``main()`` on every run and the daily digest loads it on days that carry one; every job
-# that verifies frozen forecasts loads the full-version checker once such an attachment
-# is published.
+# The scoreboard and digest load the weekly scorecard and its lineup helpers.
+# Archive checks also load the full-version checker for published attachments.
 LIGHT_INSTALL_MODULES = (
     "zucai.cli",
     "zucai.cloud_backup_source_probe",
@@ -40,7 +38,9 @@ LIGHT_INSTALL_MODULES = (
     "zucai.web_facts",
     "zucai.web_research",
     "zucai.scoreboard.weekly",
+    "zucai.predict.goal_pricing.t150_lineup_report",
     "zucai.predict.goal_pricing.t164_daily",
+    "zucai.predict.goal_pricing.t164_expected_lineup",
 )
 
 # ``None`` in ``sys.modules`` fails the import the same way as a job that did not install it.
@@ -56,6 +56,8 @@ for name in sys.argv[1:]:
         failed.append(name)
         print(f"== {name}")
         traceback.print_exc(file=sys.stdout)
+# Catch eager replay imports even if the engine itself is loaded lazily.
+assert "zucai.predict.goal_pricing.replay" not in sys.modules
 print("FAILED: " + ", ".join(failed) if failed else "OK")
 raise SystemExit(1 if failed else 0)
 """
@@ -69,6 +71,7 @@ from zucai.predict.goal_pricing.daily import validate_attachment
 document, batch, run_id = json.loads(open(sys.argv[1], encoding="utf-8").read())
 assert document["schema_version"] == 4
 validate_attachment(document, batch, run_id)
+assert "zucai.predict.goal_pricing.replay" not in sys.modules
 """
 
 

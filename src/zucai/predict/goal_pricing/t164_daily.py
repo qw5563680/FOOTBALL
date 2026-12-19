@@ -227,6 +227,8 @@ def build_attachments(
                 predictions=actual,
             ),
         )
+        if trial.personnel_mode == "expected" and context.personnel.expected is not None:
+            document["expected_lineup_models"] = context.personnel.expected.receipts()
         documents[batch["batch_id"]] = validate_attachment(document, batch, run_id)
     return documents
 
@@ -239,6 +241,17 @@ def validate_attachment(document, batch, run_id):
     if document.get("status") != "unavailable":
         validate_version_parameters(document.get("version_parameters"), version)
     legacy = {key: value for key, value in document.items() if key != "version_parameters"}
+    if (
+        document.get("status") != "unavailable"
+        and document["version_parameters"]["selected_configuration"]["personnel_mode"] == "expected"
+    ):
+        from zucai.predict.goal_pricing.t164_expected_lineup import validate_models
+
+        validate_models(
+            legacy.pop("expected_lineup_models", None),
+            document["predictions"],
+            utc(document["as_of_utc"]),
+        )
     legacy.update(schema_version=2, model_version=daily.MODEL_VERSION)
     variant = document.get("absence_variant")
     if not isinstance(variant, dict) or variant.get("model_version") != version:

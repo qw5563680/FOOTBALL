@@ -59,14 +59,14 @@ def canonical_sections(rows, end):
     return windows
 
 
-def tune_trials(trial_type, score_candidates):
+def tune_trials(trial_type, score_candidates, *, axes=AXES):
     """Return both frozen configurations, exact scores, and the rounds examined."""
     losses, rounds = {}, []
-    starts = {field: options[0] for field, options in AXES}
+    starts = {field: options[0] for field, options in axes}
     current = {
         name: trial_type(variant=name, use_absence_counts=False, **starts) for name in VARIANTS
     }
-    for coordinate, options in AXES:
+    for coordinate, options in axes:
         groups = {
             name: tuple(replace(trial, **{coordinate: value}) for value in options)
             for name, trial in current.items()
