@@ -65,6 +65,7 @@ from zucai.formal_model import (
     frozen_formal_model,
 )
 from zucai.frozen_models import load_frozen_batch
+from zucai.identity_review import review_lines
 from zucai.prediction_disclosure import prior_footnote, prior_label
 from zucai.pregame_schedule import daily_line
 from zucai.scoreboard.command import read_state
@@ -1094,6 +1095,7 @@ def generate(
         daily_line(archive, feed, official_catalog, coverage, at),
         *(missed_date_lines(archive, at) if MISSED_DATES_FILE in feed["files"] else []),
         *pending_name_lines(archive, feed, at, run_id=run_id),
+        *review_lines(archive, feed, today),
         f"采集归档 UTC：{_text(feed.get('created_utc'))}；"
         f"记分板截点 UTC：{_text((summary or {}).get('as_of_utc'))}。",
         "缺失状态不推断为成功；以下均为已归档快照，不代表实时信息。",

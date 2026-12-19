@@ -4,158 +4,20 @@ import argparse
 import hashlib
 import json
 import logging
-import re
 import sqlite3
 from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
 
-from zucai.identity_binding import _category_veto
-from zucai.identity_categories import apply_team_exceptions, load_categories
+from zucai.identity_clubs import _decision
 from zucai.identity_inventory import inventory
 from zucai.identity_inventory import split_counts as split_counts
-from zucai.identity_rehearsal import active_copy, collisions, key, match_ids, rehearse
-from zucai.league_registry import load_registry
-from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
+from zucai.identity_rehearsal import active_copy, match_ids, rehearse
+from zucai.sources.apif_aliases import validate_approvals
 from zucai.sources.apif_command import ALIASES
-from zucai.sources.apif_identity_guard import legacy_origin_leagues, load_geography
 from zucai.sources.apif_stats import instant
-from zucai.sources.fd_ingest import _canonical, normalize_team
 
 _TECHNICAL = ("match_stats", "match_half_stats", "match_events", "match_lineups")
-
-
-def _category_map(registry, path):
-    categories = load_categories(registry, path)
-    approved = {}
-    for code, item in categories.items():
-        if item["status"] == "approved":
-            approved.setdefault(item["league"], []).append((code, item))
-    return {league: rows[0] for league, rows in approved.items() if len(rows) == 1}
-
-
-def _exceptions(registry, categories, aliases):
-    # Only use a reviewed exception when both the competition and APIF team agree.
-    observations = [
-        dict(competition_id=categories[league][0], home=key, away="")
-        for league, entries in aliases.items()
-        for key in sorted(entries)
-        if league in categories
-    ]
-    apply_team_exceptions(observations, {}, registry)
-    return {
-        (row["competition_id"], row["home"]): row["home_category_exception"]
-        for row in observations
-        if "home_category_exception" in row
-    }
-
-
-def _decision(row, owners, aliases, categories, exceptions):
-    league, key = row["league"], row["provider_team_id"]
-    if len(owners) != 1:
-        return "同一接口编号绑定多支正式球队"
-    team, (name, labels, origins) = next(iter(owners.items()))
-    row.update(
-        canonical=name,
-        canonical_team_row_id=team,
-        bindings=[f"apif:{origin}:team:{key}" for origin in sorted(origins)],
-    )
-    row["display_name"] = next(
-        (label for label in [name, *labels] if ":" not in label and re.search("[一-龥]", label)),
-        name,
-    )
-    if league not in categories:
-        return "目标赛事未唯一登记获批类别"
-    code, target = categories[league]
-    row.update(
-        competition_id=code, target_category=target["category"], category_proof=target["provenance"]
-    )
-    prefix = f"apif:{league}:team:"
-    if any(label.startswith(prefix) and label != prefix + key for label in labels):
-        return "正式球队在目标赛事已绑定另一接口编号"
-    names = {normalize_team(label).casefold() for label in [name, *labels]}
-    target_entry = aliases.get(league, {}).get(key, {})
-    # An unspecific legacy placeholder can receive a new proposal. Do not replace
-    # a pending decision that already names a club or carries an explicit scope.
-    if target_entry.get("status") == "proposed" and (
-        "binding_scope" in target_entry or target_entry.get("canonical")
-    ):
-        return "目标赛事对照待批准"
-    if "binding_scope" in target_entry and not all(
-        binding_scope_allows(target_entry, league, kickoff_utc=match["kickoff_utc"])
-        for match in row["matches"]
-    ):
-        return "目标赛事现有条目范围不允许"
-    for other in aliases.get(league, {}):
-        mapped = _canonical(aliases, league, other)
-        if other != key and mapped and mapped.casefold() in names:
-            return "目标赛事正式对照已有另一接口编号"
-    usable = []
-    for origin in sorted(aliases):
-        canonical = _canonical(aliases, origin, key)
-        if not canonical:
-            continue
-        if canonical.casefold() not in names:
-            return "同一接口编号的正式对照指向别的球队"
-        if origin not in categories:
-            continue
-        entry = aliases[origin][key]
-        origin_code, category = categories[origin]
-        exception = exceptions.get((origin_code, key), {})
-        kind = exception.get("category", category["category"])
-        if entry.get("binding_scope", {}).get("category", kind) != kind:
-            return "来源对照与已批准球队类别冲突"
-        if kind != target["category"]:
-            if kind.split("/")[0] != target["category"].split("/")[0]:
-                return "国别不符，国家队与俱乐部类别不同"
-            return "球队与目标赛事类别不同"
-        for label in (name, entry.get("name") or ""):
-            marked = re.sub(r"(?<=[一-龥])(?=U[- ]?\d{2}|B队)", " ", label)
-            marked = re.sub(r"(?<=B)(?=队)", " ", marked)
-            if label not in exception.get("allowed_labels", []) and (
-                _category_veto(marked, kind) or ("青年" in label and "/senior/" in kind)
-            ):
-                return "队名标记与获批类别冲突"
-        # The original scope limits application. Its identity proof is still evidence
-        # for a *separate*, independently approved target. Preserve time limits.
-        if all(
-            binding_scope_allows(entry, origin, kickoff_utc=m["kickoff_utc"])
-            for m in row["matches"]
-        ):
-            usable.append(
-                dict(
-                    league=origin,
-                    pointer=f"/{origin}/{key}",
-                    status=entry["status"],
-                    scope=entry.get("binding_scope"),
-                    team_category=kind,
-                    category_proof=exception.get("provenance", category["provenance"]),
-                )
-            )
-    if not usable:
-        return "查不到同编号的生效来源对照及获批类别"
-    row["sources"] = usable
-    if any(m["source"] != "apif" for m in row["matches"]):
-        return "临时行有非接口比赛"
-    return None
-
-
-def _location(row, aliases, geography):
-    league, pid = key(row)
-    origins = set()
-    for source in row["sources"]:
-        origin = source["league"]
-        if source["scope"]:
-            origins.add(origin)
-        else:
-            origins.update(legacy_origin_leagues(aliases, origin, pid))
-    row["origin_leagues"] = sorted(origins)
-    reason = geography.legacy_reason("apif", league, origins)
-    if reason is None:
-        return None
-    if reason in {"目标赛事未登记国家或足联", "洲际来源赛事无法确定俱乐部所属国家"}:
-        return "需人工核，" + reason
-    return "国别不符，" + reason
 
 
 def _entry(row, sha):
@@ -229,7 +91,10 @@ def _details(row, matches):
 
 
 SECTIONS = {
-    "proposed": "提案",
+    "automatic": "程序自己认",
+    "collision": "撞车，要人看",
+    "cup_wait": "杯赛等轮次",
+    "late_clash": "认过以后出现撞车",
     "previous": "以前批准过、这次一并应用",
     "manual": "需人工核",
     "rejected": "不提案",
@@ -243,69 +108,83 @@ def _total(rows):
         teams=len({row["provider_team_id"] for row in rows}),
         matches=len(games),
         row_sum=sum(row["count"] for row in rows),
-        scored=sum(m["scored"] for m in games.values()),
-        technical=sum(m["scored"] and m["technical"] for m in games.values()),
+        scored=sum(m.get("scored", False) for m in games.values()),
+        technical=sum(m.get("scored", False) and m["technical"] for m in games.values()),
     )
 
 
 def propose(database, cutoff, *, aliases_path=ALIASES, categories_path=None, archive=None):
     """Read a consistent snapshot and only rehearse on a rollback-only scratch copy."""
-    registry = load_registry()
-    geography = load_geography(registry)
-    categories = _category_map(registry, categories_path)
     raw = Path(aliases_path).read_bytes()
     aliases = json.loads(raw)
     validate_approvals(aliases, require_metadata=True)
     sha = hashlib.sha256(raw).hexdigest()
-    exceptions = _exceptions(registry, categories, aliases)
     report = {section: [] for section in SECTIONS}
     candidates = []
     entries = {}
     with closing(sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("BEGIN")
-        snapshot = inventory(db, aliases)
+        snapshot = inventory(db, aliases, categories_path=categories_path)
+        clubs = snapshot.clubs
         groups = _games(db, snapshot.split, cutoff)
         for (pid, league), games in sorted(groups.items()):
             team = snapshot.temporary[pid]
             owners = snapshot.owners[pid]
             omitted = [m for m in games if m["match_id"] in snapshot.excluded]
             kept = [m for m in games if m["match_id"] not in snapshot.excluded]
+            decision = clubs.decisions.get((league, pid))
             row = _details(
-                dict(provider_team_id=pid, provisional_team_row_id=team, league=league),
+                decision
+                or dict(
+                    provider="apif",
+                    provider_team_id=pid,
+                    provisional_team_row_id=team,
+                    league=league,
+                ),
                 kept or games,
             )
             row["excluded_match_ids"] = [m["match_id"] for m in omitted]
-            reason = _decision(row, owners, aliases, categories, exceptions)
+            if decision is None:
+                reason = _decision(row, owners, aliases, clubs.categories, clubs.exceptions, "apif")
+                row.update(
+                    section="rejected" if reason else "previous", reason=reason or "本赛事批准条目"
+                )
             if omitted:
-                report["excluded"].append(_details(dict(row, reason="批准排除"), omitted))
+                report["excluded"].append(
+                    _details(dict(row, section="excluded", reason="批准排除"), omitted)
+                )
             if not kept:
-                report["rejected"].append(dict(row, reason="批准排除"))
-            elif reason:
-                report["rejected"].append(dict(row, reason=reason))
-            elif _canonical(aliases, league, pid):
-                report["previous"].append(row)
-            elif reason := _location(row, aliases, geography):
-                section = "manual" if reason.startswith("需人工核") else "rejected"
-                report[section].append(dict(row, reason=reason))
-            else:
+                report["rejected"].append(dict(row, section="rejected", reason="批准排除"))
+            elif row["section"] in {"automatic", "cup_wait"}:
                 candidates.append(row)
+                entries.setdefault(league, {})[pid] = _entry(row, sha)
+            else:
+                report[row["section"]].append(row)
 
-        duplicates = collisions(candidates)
+        trial = rehearse(db, aliases, entries, candidates, report["previous"], report["rejected"])
         for row in candidates:
-            if key(row) in duplicates:
-                report["manual"].append(dict(row, reason="同一赛事两个编号指向同一支球队"))
-                continue
+            report[row["section"]].append(row)
+        # Only cups still need a separate owner decision. Never export an automatic
+        # league binding as a proposed edit to the repository alias table.
+        report["proposed"] = report["cup_wait"]
+        entries = {}
+        for row in report["proposed"]:
             entries.setdefault(row["league"], {})[row["provider_team_id"]] = _entry(row, sha)
-            report["proposed"].append(row)
-
-        trial = rehearse(
-            db, aliases, entries, report["proposed"], report["previous"], report["rejected"]
-        )
+        for row in clubs.monitored():
+            report[row["section"]].append(
+                dict(row, count=len(row["matches"]), excluded_match_ids=[])
+            )
     totals = {k: _total(report[k]) for k in SECTIONS}
     # Whole-row exclusions are also explained in the rejected section. Count once.
     totals["all"] = _total(
-        [r for k in SECTIONS for r in report[k] if k != "rejected" or r["reason"] != "批准排除"]
+        [
+            r
+            for k in SECTIONS
+            for r in report[k]
+            if not r.get("applied") and (k != "rejected" or r["reason"] != "批准排除")
+        ]
     )
+    totals["proposed"] = _total(report["proposed"])
     if totals["all"]["teams"] != len(snapshot.split):
         raise ValueError("清单编号数与临时身份清点不一致")
     if archive is not None:
@@ -320,7 +199,7 @@ def propose(database, cutoff, *, aliases_path=ALIASES, categories_path=None, arc
         aliases_sha256=sha,
         temporary=len(snapshot.temporary),
         split=len(snapshot.split),
-        approved_pending=len(snapshot.approved_pending),
+        **snapshot.counts(),
         totals=totals,
         trial=trial,
         entries=entries,
@@ -340,7 +219,7 @@ def owner_report(report):
         "# 接口球队分开记账清单",
         "",
         "全表共 " + _summary(report["totals"]["all"]),
-        "整行排除在不提案段解释，场数在排除段计入全表。所有提案均须先批准。",
+        "全表只计仍分开记账的比赛。已并的另列，整行排除只计一次。杯赛须另行批准。",
         f"有批准仍有未排除存量的编号，演练前 {report['approved_pending']}，"
         f"演练后 {report['trial']['approved_pending_after']}。",
     ]
@@ -356,17 +235,27 @@ def owner_report(report):
                 "| --- | --- | --- | ---: | --- | --- |",
             ]
         )
+        by_team = defaultdict(list)
         for row in report[section]:
-            name = row.get("display_name", row.get("canonical", "多个候选"))
-            example = row["matches"][0]["match_id"]
-            detail = row.get("reason", "待批准" if section == "proposed" else "已批准")
-            if omitted := row["excluded_match_ids"]:
-                detail += "，排除 " + "、".join(omitted)
+            by_team[row["provider_team_id"]].append(row)
+        for pid, rows in by_team.items():
+            name = rows[0].get("display_name", rows[0].get("canonical", "多个候选"))
+            columns = zip(*(_owner_cells(row) for row in rows), strict=True)
             lines.append(
-                f"| {row['provider_team_id']} | {name} | {row['league']} | {row['count']} "
-                f"| {example} | {detail} |"
+                f"| {pid} | {name} | " + " | ".join("<br>".join(c) for c in columns) + " |"
             )
     return "\n".join(lines) + "\n"
+
+
+def _owner_cells(row):
+    example = row["matches"][0]["match_id"]
+    detail = row["reason"]
+    if row.get("clash"):
+        example = "、".join(row["closest_matches"])
+        detail += f"，相差 {row['closest_hours']:.4f} 小时"
+    if omitted := row["excluded_match_ids"]:
+        detail += "，排除 " + "、".join(omitted)
+    return row["league"], str(row["count"]), example, detail
 
 
 def main(argv=None):

@@ -13,6 +13,7 @@ from sqlalchemy import or_, select, text
 
 from zucai.cup_history import PROVISIONAL, coverage_lines, history_metrics
 from zucai.db import get_engine, session_scope
+from zucai.identity_clubs import AUTO, ClubIndex, remember_auto
 from zucai.league_registry import daily_codes, provider_config, provider_entries
 from zucai.models import Match, Result, SfcIssue, SfcIssueMatch, Team
 from zucai.sources import fd_counterpart, jc_counterpart
@@ -279,8 +280,103 @@ def _jc_links(session, games, existing, temporary_id, target_id):
     return links
 
 
+def declined_evidence(decision, digest):
+    """Keep the evidence stable when another league adds a binding to this club."""
+    evidence = {
+        key: decision[key]
+        for key in (
+            "provider",
+            "league",
+            "provider_team_id",
+            "section",
+            "reason",
+            "origin_leagues",
+            "sources",
+            "checked_matches",
+            "closest_matches",
+            "closest_hours",
+        )
+        if key in decision
+    }
+    return json.dumps(
+        dict(evidence, formal_aliases_sha256=digest), ensure_ascii=False, sort_keys=True
+    )
+
+
+def _automatic_evidence(decision, digest):
+    source = decision["sources"][0]
+    return dict(
+        basis=AUTO,
+        formal_aliases_sha256=digest,
+        provider=decision["provider"],
+        league=decision["league"],
+        team_id=decision["provider_team_id"],
+        pointer=source["pointer"],
+        source_entry=decision["source_entry"],
+        source_leagues=[s["league"] for s in decision["sources"]],
+        sources=decision["sources"],
+        canonical_team_row_id=decision["canonical_team_row_id"],
+        checked_matches=decision["checked_matches"],
+        closest_hours=decision["closest_hours"],
+        closest_matches=decision["closest_matches"],
+    )
+
+
+def automatic_plan(session, decision, run_id, digest):
+    """Use the identical APIF preflight and savepoint for either reconcile entrypoint."""
+    league, key = decision["league"], decision["provider_team_id"]
+    old = session.get(Team, decision["provisional_team_row_id"])
+    target = session.get(Team, decision["canonical_team_row_id"])
+    binding = f"apif:{league}:team:{key}"
+    row = dict(
+        run_id=run_id,
+        league=league,
+        team_id=key,
+        provisional_team_row_id=old.id,
+        canonical=target.name,
+        matches_rekeyed=0,
+        alias_status="automatic",
+        alias_source=json.dumps(
+            _automatic_evidence(decision, digest), ensure_ascii=False, sort_keys=True
+        ),
+        reason="",
+    )
+    if old.aliases:
+        row["reason"] = "临时身份 aliases 非空"
+        return row, None
+    ids = {m["match_id"] for m in decision["matches"]}
+    games = [m for m in _references(session, old.id, league) if m.match_id in ids]
+    if (
+        not games
+        or len(games) != len(ids)
+        or any(target.id in (m.home_team_id, m.away_team_id) for m in games)
+    ):
+        row["reason"] = "临时身份比赛组变化或主客队相同"
+        return row, None
+    return row, _apif_plan(
+        session, old, target, binding, games, row, _references(session, target.id, league)
+    )
+
+
+def _apif_plan(session, temporary, target, binding, games, row, existing):
+    conflicts = set()
+    try:
+        links = _jc_links(session, games, existing, temporary.id, target.id)
+    except ValueError:
+        conflicts = {
+            m.match_id
+            for m in games
+            if any(
+                abs(_utc(m.kickoff_utc) - _utc(other.kickoff_utc)) <= WINDOW for other in existing
+            )
+        }
+        links = []
+    return IdentityMove(temporary, target, binding, games, row, conflicts, links)
+
+
 def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
-    """Apply existing T23 checks in every league, independently for APIF and FDORG."""
+    """The legacy flag is accepted for compatibility, never as merge authority."""
+    del allow_legacy_reuse
     database = Path(database)
     if not database.is_file():
         raise ValueError("待合并数据库不存在")
@@ -329,12 +425,29 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
             ]
             pending = []
             competitions = defaultdict(set)
-            for home, away, league in session.execute(
-                select(Match.home_team_id, Match.away_team_id, Match.league)
+            for mid, home, away, league in session.execute(
+                select(Match.match_id, Match.home_team_id, Match.away_team_id, Match.league)
             ):
+                if mid in excluded:
+                    continue
                 competitions[home].add(league)
                 competitions[away].add(league)
             lookups = {provider: _Teams(session, aliases) for provider, aliases in formal.items()}
+            raw = session.connection().connection.driver_connection
+            rules = (
+                {
+                    provider: ClubIndex(raw, provider, aliases, excluded=excluded).decisions
+                    for provider, aliases in formal.items()
+                }
+                if _preview is None
+                else {}
+            )
+            audit_database_exclusions(
+                guard_rows["apif"],
+                excluded,
+                [session.get(Match, mid) for mid in excluded],
+                formal["apif"],
+            )
             for temporary in provisional:
                 provider, key = PROVISIONAL.fullmatch(temporary.name).groups()
                 aliases = formal[provider]
@@ -345,17 +458,15 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                 existing_by_target_league = {}
                 blocked = False
                 for league in leagues:
-                    local_only = provider == "apif" and not allow_legacy_reuse
-                    # T68 guard: only leagues present as keys in the formal alias
-                    # table may participate in stock merges. Other competitions'
-                    # provisional teams are skipped entirely, counted separately,
-                    # never treated as conflicts, and no match is modified.
-                    # Daily-collection leagues keep the original "unpropagated"
-                    # alert instead of a silent skip.
-                    if league not in aliases and league not in daily_leagues[provider]:
+                    automatic = rules.get(provider, {}).get((league, key))
+                    if (
+                        league not in aliases
+                        and league not in daily_leagues[provider]
+                        and not (automatic and automatic["section"] == "automatic")
+                    ):
                         report["skipped_unlisted_leagues"] += 1
                         blocked = True
-                        if not local_only:
+                        if provider == "fdorg" and not automatic:
                             continue
                     row = dict(
                         run_id=run_id,
@@ -368,14 +479,33 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                         alias_source="",
                         reason="",
                     )
-                    if local_only and _canonical(aliases, league, key) is None:
+                    direct = _canonical(aliases, league, key)
+                    if direct is None and not (automatic and automatic["section"] == "automatic"):
                         candidate = aliases.get(league, {}).get(key, {})
                         row["reason"] = (
                             "目标赛事对照待批准"
                             if candidate.get("status") == "proposed"
                             else "本赛事没有批准条目"
                         )
-                        if league in daily_leagues[provider] and any(
+                        if automatic:
+                            row.update(
+                                reason=automatic["reason"],
+                                canonical=automatic.get("canonical", ""),
+                                alias_source=declined_evidence(automatic, hashes[provider]),
+                            )
+                            guard_reason = row["reason"]
+                            if geography.by_league(provider, league) is None and row["canonical"]:
+                                guard_reason = "需人工核，目标赛事未登记国家或足联"
+                            if guard_reason.startswith(("国别", "需人工核")):
+                                record_block(
+                                    guard_rows[provider],
+                                    league,
+                                    key,
+                                    row["canonical"],
+                                    guard_reason,
+                                    [m["match_id"] for m in automatic["matches"]],
+                                )
+                        elif league in daily_leagues[provider] and any(
                             _canonical(aliases, origin, key) for origin in aliases
                         ):
                             row["reason"] = "目标联赛正式别名未传播"
@@ -384,9 +514,25 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                         elif league in aliases:
                             report["unresolved_pairs"] += 1
                         audits[provider].append(row)
+                        blocked = True
+                        continue
+                    if automatic and provider == "apif":
+                        row, plan = automatic_plan(session, automatic, run_id, hashes[provider])
+                        audits[provider].append(row)
+                        if plan is not None:
+                            pending.append(plan)
+                        else:
+                            report["skipped_conflicts"] += 1
+                            report["status"] = "partial"
                         continue
                     try:
-                        entry, origins = _formal_entry(session, aliases, league, key, lookup=lookup)
+                        if automatic:
+                            origins = [s["league"] for s in automatic["sources"]]
+                            entry = aliases[origins[0]][key]
+                        else:
+                            entry, origins = _formal_entry(
+                                session, aliases, league, key, lookup=lookup
+                            )
                         if entry is None:
                             report["unresolved_pairs"] += 1
                             blocked = True
@@ -400,6 +546,7 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                                 dict(
                                     formal_aliases_sha256=hashes[provider],
                                     kind="same_provider_id",
+                                    basis="本赛事批准条目",
                                     provider=provider,
                                     source_leagues=origins,
                                     source_entries={
@@ -413,11 +560,15 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                                 sort_keys=True,
                             ),
                         )
-                        if (
-                            league in daily_leagues[provider]
-                            and _canonical(aliases, league, key) is None
-                        ):
-                            raise ValueError("目标联赛正式别名未传播")
+                        if automatic:
+                            row.update(
+                                alias_status="automatic",
+                                alias_source=json.dumps(
+                                    _automatic_evidence(automatic, hashes[provider]),
+                                    ensure_ascii=False,
+                                    sort_keys=True,
+                                ),
+                            )
                         target_entry = aliases.get(league, {}).get(key, {})
                         if (
                             target_entry.get("status") == "proposed"
@@ -433,9 +584,13 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                             if not games:
                                 blocked = True
                                 continue
-                        if "binding_scope" not in entry and (
-                            reason := legacy_reuse_reason(
-                                geography, provider, aliases, league, key, origins
+                        if (
+                            not automatic
+                            and "binding_scope" not in entry
+                            and (
+                                reason := legacy_reuse_reason(
+                                    geography, provider, aliases, league, key, origins
+                                )
                             )
                         ):
                             record_block(
@@ -446,9 +601,8 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                                 reason,
                                 (game.match_id for game in games),
                             )
-                            if local_only:
-                                row["reason"] = reason
-                                audits[provider].append(row)
+                            row["reason"] = reason
+                            audits[provider].append(row)
                             blocked = True
                             continue
                         if canonical.casefold().startswith(("apif:", "fdorg:")):
@@ -473,7 +627,7 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                             raise ValueError("来源 ID 已绑定其他球队")
                         if any(a.startswith(prefix) and a != binding for a in target.aliases):
                             raise ValueError(f"规范球队已有不同的本联赛 {provider.upper()} ID")
-                        if any(
+                        if not automatic and any(
                             not binding_scope_allows(entry, league, kickoff_utc=m.kickoff_utc)
                             for m in games
                         ):
@@ -483,22 +637,9 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                         existing = _references(session, target.id, league)
                         existing_by_target_league[target.id, league] = existing
                         if provider == "apif":
-                            conflicts = set()
-                            try:
-                                links = _jc_links(session, games, existing, temporary.id, target.id)
-                            except ValueError:
-                                conflicts = {
-                                    m.match_id
-                                    for m in games
-                                    if any(
-                                        abs(_utc(m.kickoff_utc) - _utc(other.kickoff_utc)) <= WINDOW
-                                        for other in existing
-                                    )
-                                }
-                                links = []
                             pending.append(
-                                IdentityMove(
-                                    temporary, target, binding, games, row, conflicts, links
+                                _apif_plan(
+                                    session, temporary, target, binding, games, row, existing
                                 )
                             )
                             audits[provider].append(row)
@@ -583,6 +724,8 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                             )
                     if binding not in target.aliases:
                         target.aliases.append(binding)
+                    if row["alias_status"] == "automatic":
+                        remember_auto(target, binding)
                     session.flush()
                     merged.add(temporary.id)
                     row.update(
@@ -602,6 +745,8 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                     report["skipped_conflicts"] += 1
                     report["status"] = "partial"
                     continue
+                if plan.row["alias_status"] == "automatic":
+                    remember_auto(plan.target, plan.binding)
                 for game, counterpart in plan.links:
                     counterpart.counterpart_id = game.match_id
                     relinks.append(

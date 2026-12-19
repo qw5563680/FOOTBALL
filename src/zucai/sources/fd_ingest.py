@@ -94,7 +94,7 @@ def _lookup(session, canonical):
     return found[0] if found else None
 
 
-def _team(session, raw, canonical, league):
+def _team(session, raw, canonical, league, *, borrowed=False):
     if canonical is not None:
         team = upsert_team(session, canonical, "fd")
         other = session.scalar(select(Team).where(Team.name == normalize_team(raw)))
@@ -123,6 +123,12 @@ def _team(session, raw, canonical, league):
             raise ValueError(f"{raw}的现有全局别名指向另一球队")
         if raw != team.name and raw not in team.aliases:
             team.aliases.append(raw)
+        if borrowed:
+            from zucai.identity_fd import fd_marker
+
+            marker = fd_marker(league, raw)
+            if marker not in team.aliases:
+                team.aliases.append(marker)
         session.flush()
         return team
     # Proposed/unlisted names must not activate an unrelated global alias.
@@ -212,6 +218,10 @@ def import_fd_games(session, games, *, seen, assume, aliases, leagues):
     if not isinstance(assume, timedelta) or not timedelta(0) < assume <= timedelta(days=14):
         raise ValueError("必须显式指定--assume-known-after，正延时且不超过14天")
     games = list(games)
+    from zucai.identity_fd import capture_aliases
+
+    formal = aliases
+    aliases = capture_aliases(session, games, aliases, leagues, seen)
     incoming = _capture_identities(session, games, aliases, leagues, seen)
     counts = dict.fromkeys(COUNT_KEYS, 0)
     rejected, suspected, links, outcomes, unmatched = [], [], [], [], set()
@@ -231,6 +241,10 @@ def import_fd_games(session, games, *, seen, assume, aliases, leagues):
                 league = leagues[game.div_code]["league"]
                 key = fd_match_id(game)
                 names = [_canonical(aliases, league, raw) for raw in (game.home_raw, game.away_raw)]
+                borrowed = [
+                    name is not None and raw not in formal.get(league, {})
+                    for raw, name in zip((game.home_raw, game.away_raw), names, strict=True)
+                ]
                 known = [_lookup(session, name) for name in names]
                 official = list(
                     session.scalars(
@@ -253,8 +267,8 @@ def import_fd_games(session, games, *, seen, assume, aliases, leagues):
                     match = matches[0]
                     if session.get(Match, key) is not None:
                         raise ValueError("已有fd场次后来出现官方重复，须核对存量关联")
-                    _team(session, game.home_raw, names[0], league)
-                    _team(session, game.away_raw, names[1], league)
+                    _team(session, game.home_raw, names[0], league, borrowed=borrowed[0])
+                    _team(session, game.away_raw, names[1], league, borrowed=borrowed[1])
                     if match.counterpart_id is None:
                         match.counterpart_id = key
                     closing_groups = _closing(session, match.match_id, game.closing)
@@ -267,7 +281,7 @@ def import_fd_games(session, games, *, seen, assume, aliases, leagues):
                 reversed_pair = all(known) and any(
                     (m.home_team_id, m.away_team_id) == (known[1].id, known[0].id) for m in official
                 )
-                if official and (not all(names) or reversed_pair):
+                if official and (not all(names) or reversed_pair or any(borrowed)):
                     suspected.append(
                         dict(
                             audit,
@@ -278,8 +292,10 @@ def import_fd_games(session, games, *, seen, assume, aliases, leagues):
                     counts["suspected_duplicates"] += 1
                     continue
                 teams = [
-                    _team(session, raw, name, league)
-                    for raw, name in zip((game.home_raw, game.away_raw), names, strict=True)
+                    _team(session, raw, name, league, borrowed=automatic)
+                    for raw, name, automatic in zip(
+                        (game.home_raw, game.away_raw), names, borrowed, strict=True
+                    )
                 ]
                 existing = session.get(Match, key)
                 old_result = session.get(Result, key)

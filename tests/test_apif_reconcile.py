@@ -80,6 +80,7 @@ def test_reconcile_across_leagues_keeps_match_evidence_and_is_idempotent(seed):
     from zucai.sources.apif_reconcile import reconcile
 
     db, aliases = seed
+    approve_fixture_cups(aliases)
     before, formal = frozen(db), aliases.read_bytes()
     with responses.RequestsMock() as http:
         report = reconcile(db, "first", allow_legacy_reuse=True)
@@ -103,7 +104,7 @@ def test_reconcile_across_leagues_keeps_match_evidence_and_is_idempotent(seed):
         ]
     audit = db.parent / "state/audit/apif_identity_merges.csv"
     raw = audit.read_bytes()
-    assert len(list(csv.DictReader(audit.open()))) == 5
+    assert sum(r["reason"] == "merged" for r in csv.DictReader(audit.open())) == 5
     again = reconcile(db, "second", allow_legacy_reuse=True)
     assert again["merged_teams"] == again["rekeyed_matches"] == again["deleted_teams"] == 0
     assert audit.read_bytes() == raw and frozen(db) == before
@@ -116,7 +117,8 @@ def test_reconcile_skips_league_missing_from_formal_table(seed):
     """
     from zucai.sources.apif_reconcile import reconcile
 
-    db, _ = seed
+    db, aliases = seed
+    approve_fixture_cups(aliases)
     with sqlite3.connect(db) as con:
         con.execute(
             "INSERT INTO matches(match_id,source,league,home_team_id,away_team_id,"
@@ -137,7 +139,8 @@ def test_reconcile_skips_league_missing_from_formal_table(seed):
             "SELECT home_team_id,away_team_id FROM matches WHERE match_id='apif:90005'"
         ).fetchone() == (10, 2)
     audit = db.parent / "state/audit/apif_identity_merges.csv"
-    assert all(row["league"] != "日乙" for row in csv.DictReader(audit.open()))
+    (blocked,) = [row for row in csv.DictReader(audit.open()) if row["league"] == "日乙"]
+    assert "国别不符" in blocked["reason"] and blocked["matches_rekeyed"] == "0"
 
 
 def test_reconcile_existing_formal_keys_unchanged(seed):
@@ -145,6 +148,7 @@ def test_reconcile_existing_formal_keys_unchanged(seed):
     from zucai.sources.apif_reconcile import reconcile
 
     db, aliases = seed
+    approve_fixture_cups(aliases)
     before, formal = frozen(db), aliases.read_bytes()
     with responses.RequestsMock() as http:
         report = reconcile(db, "formal-keys", allow_legacy_reuse=True)
@@ -155,7 +159,7 @@ def test_reconcile_existing_formal_keys_unchanged(seed):
     assert report["skipped_conflicts"] == 0
     assert frozen(db) == before and aliases.read_bytes() == formal
     audit = db.parent / "state/audit/apif_identity_merges.csv"
-    assert len(list(csv.DictReader(audit.open()))) == 5
+    assert sum(r["reason"] == "merged" for r in csv.DictReader(audit.open())) == 5
 
 
 @pytest.mark.parametrize(
@@ -164,7 +168,8 @@ def test_reconcile_existing_formal_keys_unchanged(seed):
 def test_preflight_conflicts_are_skipped_per_league_and_audited(seed, problem):
     from zucai.sources.apif_reconcile import reconcile
 
-    db, _ = seed
+    db, aliases = seed
+    approve_fixture_cups(aliases)
     with sqlite3.connect(db) as con:
         if problem == "missing":
             con.execute("UPDATE teams SET name='其他' WHERE id=1")
@@ -253,7 +258,8 @@ def test_failed_commit_restores_audit_with_database(seed, monkeypatch, existing_
 def test_resolved_conflict_updates_same_audit_key_instead_of_duplicating(seed):
     from zucai.sources.apif_reconcile import reconcile
 
-    db, _ = seed
+    db, aliases = seed
+    approve_fixture_cups(aliases)
     with sqlite3.connect(db) as con:
         con.execute("UPDATE teams SET aliases='[\"apif:欧罗巴:team:9999\"]' WHERE id=1")
     reconcile(db, "blocked", allow_legacy_reuse=True)
@@ -268,7 +274,10 @@ def test_resolved_conflict_updates_same_audit_key_instead_of_duplicating(seed):
     report = reconcile(db, "resolved", allow_legacy_reuse=True)
     assert report["merged_teams"] == 1 and report["deleted_teams"] == 1
     rows = list(csv.DictReader(audit.open()))
-    assert len(rows) == count and all(r["reason"] == "merged" for r in rows)
+    assert len(rows) == count
+    assert all(
+        r["reason"] == ("目标赛事对照待批准" if r["team_id"] == "9199" else "merged") for r in rows
+    )
 
 
 def test_cloud_reconcile_preserves_archive_watermark_counts_and_frozen_files(

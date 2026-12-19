@@ -13,6 +13,7 @@ from pathlib import Path
 from sqlalchemy import select, text
 
 from zucai.db import get_engine, session_scope
+from zucai.identity_clubs import ClubIndex, remember_auto
 from zucai.league_registry import load_registry
 from zucai.models import ApifFixtureIndex, Match, Team
 from zucai.national_match_links import national_jc_candidate
@@ -40,7 +41,13 @@ from zucai.sources.apif_national_identity import (
     scoped_national_aliases,
     validate_national_binding,
 )
-from zucai.sources.apif_reconcile import _formal_entry, _references, write_audit
+from zucai.sources.apif_reconcile import (
+    _formal_entry,
+    _references,
+    automatic_plan,
+    declined_evidence,
+    write_audit,
+)
 from zucai.sources.base import _atomic_write
 from zucai.sources.teams import normalize_team
 
@@ -64,6 +71,7 @@ def _audit_row(run_id, league, key, temporary, entry, aliases_sha):
         reason="",
         alias_source=json.dumps(
             dict(
+                basis="本赛事批准条目",
                 formal_aliases_sha256=aliases_sha,
                 entry=entry,
                 verified_utc=datetime.now(UTC).isoformat(),
@@ -245,10 +253,33 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None, notice_appro
             session.execute(text("BEGIN IMMEDIATE"))
             excluded = excluded_database_matches(session, exclusions)
             national_conflicts = conflicting_national_ids(session, national_bindings)
+            rules = ClubIndex(
+                session.connection().connection.driver_connection,
+                "apif",
+                json.loads(raw),
+                excluded=excluded,
+            )
             for code in codes:
                 league = registry[code]["config"]["league"]
                 teams = _Teams(session, aliases)
                 plans = []
+                for (competition, key), decision in rules.decisions.items():
+                    if league != competition or (league, key) in national_bindings:
+                        continue
+                    if decision["section"] == "automatic":
+                        row, plan = automatic_plan(session, decision, run_id, aliases_sha)
+                        if plan is not None:
+                            plans.append(plan)
+                            continue
+                    else:
+                        temporary = session.get(Team, decision["provisional_team_row_id"])
+                        row = _audit_row(run_id, league, key, temporary, {}, aliases_sha)
+                        row.update(
+                            reason=decision["reason"],
+                            canonical=decision.get("canonical", ""),
+                            alias_source=declined_evidence(decision, aliases_sha),
+                        )
+                    audit.append(row)
                 for key in sorted(
                     national_review["held"].keys() | national_review["approved"].keys()
                 ):
@@ -406,6 +437,8 @@ def reconcile_scoped(database, codes, run_id, *, aliases_path=None, notice_appro
                                 )
                             )
                         continue
+                    if row["alias_status"] == "automatic":
+                        remember_auto(plan.target, plan.binding)
                     projected.update(game.match_id for game in plan.games)
                     completed.append(plan)
                     row.update(matches_rekeyed=len(plan.games), reason="scoped_identity_merged")
