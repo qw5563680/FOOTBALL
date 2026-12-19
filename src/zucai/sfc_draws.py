@@ -125,7 +125,7 @@ def _check_boundary(items):
         matches = item.get("matchList") or []
         missing = [] if len(matches) == 14 else [f"matchList 只有 {len(matches)} 场，要求 14 场"]
         for i, match in enumerate(matches, 1):
-            for key in ("masterTeamAllName", "guestTeamAllName", "czScore", "czHalfScore"):
+            for key in ("masterTeamAllName", "guestTeamAllName", "czScore"):
                 if _empty(match.get(key)):
                     missing.append(f"第 {i} 场 {key}")
         if missing:
@@ -186,6 +186,8 @@ class _Archive:
             }
         )
         self.rows = {}
+        # Rebuild from verified, immutable draws, including archives predating this index.
+        self.state["half_pending"] = {}
         self.changed = set()
         self.audit = []
         self.checks = []
@@ -207,7 +209,17 @@ class _Archive:
                 if _year(key) != year or key <= previous:
                     raise ValueError(f"{path.name} 期号或顺序不符")
                 previous = key
-                self.rows[key] = row
+                self._remember(key, row)
+
+    def _remember(self, key, row):
+        self.rows[key] = row
+        pending = [
+            i
+            for i, game in enumerate(row["matches"] or [], 1)
+            if game["score"] not in (None, "*") and game["half"] is None
+        ]
+        if pending:
+            self.state["half_pending"][key] = pending
 
     def pending(self, key, now):
         if key not in self.rows:
@@ -237,7 +249,7 @@ class _Archive:
             was_pending = self.state["pending"].pop(key, None)
             old = self.rows.get(key)
             if old is None:
-                self.rows[key] = row
+                self._remember(key, row)
                 self.changed.add(_year(key))
                 if first and latest and (key > latest or was_pending):
                     self.state["check"]["queue"].append(key)
@@ -540,6 +552,18 @@ def _official(archive, net, now):
             ids = ids[:shift] + covered
     covered = state["covered"] = ids
     gate = state["boundary"]
+    # Before T191-2 supplement 3, missing half-time scores alone stopped the search.
+    # Re-read that page rather than accepting it from the previous error list.
+    problems = gate.get("problems", {})
+    if (
+        gate["status"] == "缺字段"
+        and problems
+        and all(
+            errors and all(re.fullmatch(r"第 [0-9]+ 场 czHalfScore", error) for error in errors)
+            for errors in problems.values()
+        )
+    ):
+        state["boundary"] = gate = {"status": "待确认", "next": gate["page"]}
     if gate["status"] == "待确认":
         _locate(archive, net, policy)
     if gate["status"] != "字段齐":
@@ -833,6 +857,15 @@ def _gaps(state, rows):
     return dict(sorted(gaps.items()))
 
 
+def _half_summary(pending):
+    years = {}
+    for key, games in sorted(pending.items()):
+        year = years.setdefault(_year(key), {"期数": 0, "场数": 0})
+        year["期数"] += 1
+        year["场数"] += len(games)
+    return {"期数": len(pending), "场数": sum(map(len, pending.values())), "各年": years}
+
+
 def report(archive):
     data = _Archive(archive)
     state, rows = data.state, data.rows
@@ -868,6 +901,7 @@ def report(archive):
         "各年来源有空项期数": dict(
             sorted(Counter(_year(k) for k, row in rows.items() if row["missing"]).items())
         ),
+        "半场比分待补": _half_summary(state["half_pending"]),
         "尚无官方记录未比": unchecked,
         "结算不一致期数": len(settled),
         "结算差异": settled,
