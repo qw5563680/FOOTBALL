@@ -33,6 +33,15 @@ def _country(geography, league):
     return None
 
 
+def same_fd_country(geography, league, origin):
+    country = _country(geography, league)
+    return (
+        competition_kind(league) == competition_kind(origin) == "league"
+        and country is not None
+        and country == _country(geography, origin)
+    )
+
+
 def _name(value):
     return normalize_team(value).casefold()
 
@@ -65,7 +74,7 @@ def _decision(row, names, geography, history, games):
         other = origin["league"]
         if competition_kind(other) != "league" or not _country(geography, other):
             return label(row, "manual", "来源联赛国家判断不了")
-        if _country(geography, other) != country:
+        if not same_fd_country(geography, league, other):
             return label(row, "manual", "国别不符")
     old = row["provisional_team_row_id"]
     key = _name(row["provider_team_id"])

@@ -120,7 +120,7 @@ CATALOGUE_FILE = (
     rf"supplement/(?:summary\.json|(?:jc|superseded/{CATALOGUE_RUN_ID}/jc)/{MONTH}/{CATALOGUE_DATE}-p[1-9][0-9]*\.json(?:\.meta\.json)?))"
 )
 STATE_FILE = (
-    r"state/(?:(?:identity_review|api_football_quota|nations_league|fd_collection|t68_cross_day_receipts|jc_fixture_backup)\.json|"
+    r"state/(?:(?:api_football_quota|nations_league|fd_collection|t68_cross_day_receipts|jc_fixture_backup)\.json|"
     r"stats_(?:rows_manifest|people_rows_manifest|coverage|backfill_cursor)\.json|"
     rf"audit/jc_(?:catalog|skipped)/{MONTH}\.csv|"
     r"audit/(?:jc|fd|fdorg|apif|sfc|stats|injuries)_[a-z_]+\.csv|"
@@ -769,7 +769,8 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             "state/alias_candidates/jc.json",
             JC_OTHER_NAME_USES,
             "state/jc_fixture_backup.json",
-            "state/identity_review.json",
+            "state/audit/apif_identity_review.csv",
+            "state/audit/fd_identity_review.csv",
             "state/audit/jc_identity_merges.csv",
             "state/audit/fdorg_relink.csv",
             "state/audit/archive_originals_repairs.csv",

@@ -13,6 +13,7 @@ from test_apif_reconcile import seed as ordinary_seed  # noqa: F401
 from test_fd_ingest import fd_db as fd_db
 from test_fd_ingest import ingest as ingest_fd
 from test_t119_identity_guard import _pairs, _stock
+from test_t199_fd_split_identities import database as database
 from zucai.db import session_scope
 from zucai.models import Match, Team
 from zucai.sources.apif_reconcile import reconcile
@@ -146,7 +147,7 @@ def test_daily_report_first_seen_and_archive_round_trip(tmp_path, monkeypatch):
     from datetime import date
 
     from zucai.cloud_feeds import export_feeds, restore_feeds
-    from zucai.identity_review import REVIEW_FILE, review_lines, write_review
+    from zucai.identity_review import FD_REVIEW_FILE, REVIEW_FILE, review_lines, write_review
 
     db, path = _stock(tmp_path, monkeypatch, "荷甲", "荷兰杯")
     today = date(2026, 12, 19)
@@ -157,7 +158,9 @@ def test_daily_report_first_seen_and_archive_round_trip(tmp_path, monkeypatch):
     assert {row["first_seen"] for row in first["rows"]} == {today.isoformat()}
     archive = tmp_path / "archive"
     feed = export_feeds(db, archive, today, "first")
-    assert REVIEW_FILE in feed["files"]
+    assert {REVIEW_FILE, FD_REVIEW_FILE} <= feed["files"].keys()
+    assert REVIEW_FILE.startswith("state/audit/apif_") and REVIEW_FILE.endswith(".csv")
+    assert FD_REVIEW_FILE.startswith("state/audit/fd_") and FD_REVIEW_FILE.endswith(".csv")
     assert review_lines(archive, feed, today) == ["球队身份要人看 2 支，今天新增 2 支。"]
     assert review_lines(archive, feed, tomorrow) == ["球队身份要人看 2 支。"]
     restored = tmp_path / "copy" / "feeds.db"
@@ -265,6 +268,8 @@ def test_proposal_and_health_use_inventory(tmp_path, monkeypatch):
 
     db, path = _stock(tmp_path, monkeypatch, "荷甲", "荷乙")
     monkeypatch.setattr("zucai.identity_inventory.ALIASES", path)
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE matches SET status='cancelled' WHERE match_id='apif:91002'")
     stats = split_counts(db, aliases_path=path)
     with sqlite3.connect(db) as c:
         health = _identity(c, WHEN, set(), set())
@@ -272,6 +277,8 @@ def test_proposal_and_health_use_inventory(tmp_path, monkeypatch):
     assert not report["entries"] and len(report["automatic"]) == 2
     assert "程序自己认" in owner_report(report)
     assert health["split_matches"] == report["matches"] == stats["matches"] == 2
+    assert health["matches"] == 0  # One scheduled, one cancelled.
+    assert not report["trial"]["differences"] and len(report["trial"]["applied"]) == 2
     for key in ("approved_pending", "automatic_pending", "review"):
         assert health[key] == report[key] == stats[key]
 
@@ -488,3 +495,119 @@ def test_later_owner_confirmation_preserves_technical_restore(tmp_path, monkeypa
             "UPDATE teams SET aliases=? WHERE id=1", (json.dumps(["apif:荷乙:team:9101"]),)
         )
         assert ScopedRedirects(conn, db).team_for("match_stats", technical) == 1
+
+
+def test_fd_stock_uses_same_rule_and_preserves_technical_authority(database, monkeypatch, tmp_path):
+    from test_t199_fd_split_identities import _aliases
+    from zucai import stats_identity
+    from zucai.stats_rows import _identity_redirects
+
+    aliases = {"法甲": {"Pau FC": dict(canonical="波城", status="auto_verified")}}
+    _aliases(tmp_path, monkeypatch, aliases)
+    assert stats_identity.fd_coverage(database)["fd_club_identities"]["automatic_pending"] == 1
+    result = stats_identity.reconcile_fd_aliases(database, "auto")
+    assert result["merged_teams"] == result["rekeyed_stats"] == result["rekeyed_matches"] == 1
+    audit = database.parent / "state/audit/fd_identity_merges.csv"
+    before = audit.read_bytes()
+    with audit.open(encoding="utf-8") as stream:
+        (row,) = csv.DictReader(stream)
+    assert row["alias_status"] == "automatic" and row["team_id"] == "Pau FC"
+    proof = json.loads(row["alias_source"])
+    assert proof["basis"] == "程序自己认" and proof["origin_league"] == "法甲"
+    (redirect,) = result["identity_redirects"]
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT team_id FROM match_half_stats").fetchone() == (4,)
+        assert db.execute("SELECT away_team_id FROM matches").fetchone() == (4,)
+        assert db.execute("SELECT id FROM teams WHERE id=7").fetchone() is None
+        assert _identity_redirects(db, result) == {7: 4}
+        for damage in (dict(origin_league="英超"), dict(league="英冠"), dict(source_name="Other")):
+            with pytest.raises(ValueError):
+                _identity_redirects(db, {"identity_redirects": [redirect | damage]})
+    assert stats_identity.fd_coverage(database)["fd_club_identities"]["automatic_pending"] == 0
+    assert stats_identity.reconcile_fd_aliases(database, "again")["merged_teams"] == 0
+    assert audit.read_bytes() == before
+    _aliases(tmp_path, monkeypatch, {})
+    with sqlite3.connect(database) as db, pytest.raises(ValueError):
+        _identity_redirects(db, result)
+
+
+@pytest.mark.parametrize("case", ["country", "two", "collision", "reference", "proposed"])
+def test_fd_stock_rejects_unsafe_borrowing(database, monkeypatch, tmp_path, case):
+    from test_t199_fd_split_identities import _aliases
+    from zucai import stats_identity
+
+    source = "英超" if case == "country" else "法甲"
+    aliases = {source: {"Pau": dict(canonical="波城", status="auto_verified")}}
+    if case == "two":
+        aliases["英超"] = {"Pau FC": dict(canonical="红星", status="auto_verified")}
+    if case == "proposed":
+        aliases["法乙"] = {"Pau": dict(canonical="波城", status="proposed")}
+    _aliases(tmp_path, monkeypatch, aliases)
+    with sqlite3.connect(database) as db:
+        if case == "reference":
+            db.execute("CREATE TABLE held(team INTEGER REFERENCES teams(id))")
+            db.execute("INSERT INTO held VALUES (7)")
+        if case == "collision":
+            db.execute("""INSERT INTO matches(
+                match_id,source,league,home_team_id,away_team_id,kickoff_utc,status)
+            VALUES('apif:1','apif','法甲',4,1,'2026-11-20T12:00:00Z','finished')""")
+    report = stats_identity.reconcile_fd_aliases(database, "denied")
+    assert not report["merged_teams"] and not report["identity_redirects"]
+    if case == "reference":
+        assert report["skipped_conflicts"] == 1
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT away_team_id FROM matches WHERE source='fd'").fetchone() == (7,)
+        assert db.execute("SELECT team_id FROM match_half_stats").fetchone() == (7,)
+
+
+def test_fd_review_in_coverage_retains_first_seen(database, monkeypatch, tmp_path):
+    from datetime import date
+
+    from test_t199_fd_split_identities import _aliases
+    from zucai.identity_review import FD_REVIEW_FILE
+    from zucai.stats_identity import fd_coverage
+
+    _aliases(
+        tmp_path, monkeypatch, {"英超": {"Pau": dict(canonical="波城", status="auto_verified")}}
+    )
+    day = date(2026, 12, 19)
+    review = tmp_path / FD_REVIEW_FILE
+    assert not review.exists()
+    before = fd_coverage(database)
+    assert not review.exists()
+    assert before["fd_club_identities"] == dict(
+        automatic_pending=0, review={"国别不符": dict(groups=1, identities=1)}
+    )
+    for when in (day, day + timedelta(days=1)):
+        assert fd_coverage(database, review_day=when) == before
+        with review.open(encoding="utf-8") as stream:
+            (row,) = csv.DictReader(stream)
+        assert row["provider_team_id"] == "Pau" and row["first_seen"] == day.isoformat()
+    _aliases(
+        tmp_path, monkeypatch, {"法甲": {"Pau": dict(canonical="波城", status="auto_verified")}}
+    )
+    assert not fd_coverage(database, review_day=day)["fd_club_identities"]["review"]
+    with review.open(encoding="utf-8") as stream:
+        assert not list(csv.DictReader(stream))
+
+
+def test_fd_stock_uses_unique_teams_found_by_normalized_name(database, monkeypatch, tmp_path):
+    from test_t199_fd_split_identities import _aliases
+    from zucai import stats_identity
+    from zucai.stats_rows import _identity_redirects
+
+    _aliases(
+        tmp_path, monkeypatch, {"法甲": {"PAU FC": dict(canonical="波城", status="auto_verified")}}
+    )
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE teams SET name='波城队', aliases=? WHERE id=4", (json.dumps(["波城"]),))
+    assert stats_identity.fd_coverage(database)["fd_club_identities"]["automatic_pending"] == 1
+    result = stats_identity.reconcile_fd_aliases(database, "stock")
+    assert result["merged_teams"] == 1
+    with sqlite3.connect(database) as db:
+        assert _identity_redirects(db, result) == {7: 4}
+        (redirect,) = result["identity_redirects"]
+        assert redirect["source_name"] == "PAU FC"
+        for damage in [dict(old_team_id=55), dict(new_team_id=3), dict(source_name="Pau")]:
+            with pytest.raises(ValueError):
+                _identity_redirects(db, {"identity_redirects": [redirect | damage]})

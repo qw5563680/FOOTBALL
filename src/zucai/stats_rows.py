@@ -32,7 +32,7 @@ from zucai.stats_archive import (
 from zucai.stats_audit import iter_audit
 from zucai.stats_direct import direct_row_season
 from zucai.stats_failures import SCOPED_AUDIT, ScopedIdentityRedirectError
-from zucai.stats_identity import approved_fd_merges
+from zucai.stats_identity import approved_fd_merges, verify_fd_redirect
 from zucai.stats_release import (
     sha256,
     upload_checksums,
@@ -238,7 +238,7 @@ def _download_shards(block, directory, release, tag=None, *, shard_cache=None, d
 
 
 def _identity_redirects(db, previous):
-    """Validate every redirect against the formal owner-approved fd merge list."""
+    """Check each redirect against its formal fd authority and stored team identity."""
     redirects = previous.get("identity_redirects", [])
     if not isinstance(redirects, list):
         raise ValueError("球队身份 redirect 批准清单无效")
@@ -255,6 +255,10 @@ def _identity_redirects(db, previous):
             or item["old_team_id"] in result
         ):
             raise ValueError("球队身份 redirect 缺少有效的批准记录")
+        if item.get("kind") == "automatic_fd_name":
+            verify_fd_redirect(db, item)
+            result[item["old_team_id"]] = item["new_team_id"]
+            continue
         # Existing T32 snapshots stored this one approved pair without name/scope fields.
         legacy = set(item) == {"old_team_id", "new_team_id", "approval_url"}
         league = "荷甲" if legacy else item.get("league")

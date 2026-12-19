@@ -775,7 +775,7 @@ Actions 摘要显示合并球队、重定向比赛、删除空临时行和冲突
 同一来源的同编号球队换到同国联赛，通过类别、范围、国别和 48 小时撞车检查后，入库和并队可直接认。
 football-data.co.uk 用归一后的原名核对。先批准排除和名称例外，再用 `zucai.identity_splits` 核对。
 杯赛和需人工确认的身份仍由 Claude 核对、所有者批准后走正式对照数据 PR。旧工具 `aliases propagate` 继续停用。
-每天的待核清单和撞车证据见数据分支 `state/identity_review.json` 和 [数据源说明](docs/DATA_SOURCES.md)。
+每天的待核清单和撞车证据见数据分支 `state/audit/apif_identity_review.csv`、`state/audit/fd_identity_review.csv` 和 [数据源说明](docs/DATA_SOURCES.md)。
 
 Actions → **Run workflow** 选择代码分支后使用以下参数（`days` 默认 3，`slot` 默认 auto）：
 `source` 选项统一为 fd / fdorg / apif，用于 backfill；probe 固定 apif，避免页面默认 fd 造成误用。
