@@ -62,6 +62,17 @@ def example(context, trial, frozen):
             if p["status"] == "确定缺阵"
         }
         slot = actual["t164_inputs"]["personnel"][side]
+        if trial.personnel_mode == "expected":
+            if slot["absence_players_n"] != listed["missing_n"]:
+                raise ValueError("猜首发与拜仁例子冻结名单不符")
+            sides[side] = dict(
+                lineup=slot["expected_lineup"],
+                attack=slot["lineup_attack_delta"],
+                defense=slot["lineup_defense_delta"],
+                with_absences=actual[f"expected_{side}_goals"],
+                without_absences=without[f"expected_{side}_goals"],
+            )
+            continue
         players = slot["absence_players"]
         if (
             players is None
@@ -87,9 +98,8 @@ def example(context, trial, frozen):
 
 def check_strength(latest, sample):
     weights = latest["personnel"].get("league", {})
-    if not any(
-        weights.get(key, 0) > 0 for key in ("weighted_own_attack", "weighted_other_defense")
-    ):
+    mode = "expected" if "expected_own_attack" in weights else "weighted"
+    if not any(weights.get(f"{mode}_{key}", 0) > 0 for key in ("own_attack", "other_defense")):
         raise ValueError("最后月初联赛组伤停力度均为零或缺失，停止回放，交所有者决定")
     if all(side["with_absences"] == side["without_absences"] for side in sample["sides"].values()):
         raise ValueError("拜仁例子两队预期进球均未变化，停止回放，交所有者决定")

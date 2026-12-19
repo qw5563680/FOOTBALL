@@ -4,6 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import partial
+from weakref import proxy
 
 import numpy as np
 import pandas as pd
@@ -183,6 +184,8 @@ def _remember_snapshot(players, cache, first_strength_cutoff, month, history, mo
 class PersonnelAdapter:
     def __init__(self, corpus, players, technical, cache):
         self.corpus, self.players, self.technical, self.cache = corpus, players, technical, cache
+        self.expected = None
+        self._lineups = {}
         first = players.first_player_observation
         self.first_strength_cutoff = (
             (first.normalize().replace(day=1) + timedelta(days=32)).replace(day=1)
@@ -242,7 +245,55 @@ class PersonnelAdapter:
             self.cache["active_player_fit"] = fitted
         return fitted
 
-    def features(self, target, cutoff, history, *, regularization, half_life_days, **kwargs):
+    def features(
+        self,
+        target,
+        cutoff,
+        history,
+        *,
+        regularization,
+        half_life_days,
+        expected_cutoff=None,
+        **kwargs,
+    ):
+        if expected_cutoff is not None:
+            from zucai.predict.goal_pricing.t164_expected_lineup import ExpectedLineups
+
+            captured = kwargs.get("captured_training_only", False)
+            key = ("expected", captured, half_life_days)
+            if key not in self._lineups:
+                cache = self.cache.setdefault(key, {})
+                positions = self.cache.setdefault(("positions", half_life_days), {})
+
+                # The predictor lives on this adapter. Don't retain the whole fold
+                # through a callback or through the first caller's roster kwargs.
+                adapter = proxy(self)
+                shrinkage = kwargs.get("shrinkage_minutes", 450)
+
+                def at_month(month):
+                    if month not in positions:
+                        fitted = adapter.fitted(month, regularization)
+                        squads = fitted._squads(
+                            adapter._snapshot(month)[0],
+                            month,
+                            half_life_days,
+                            shrinkage,
+                            10,
+                        )
+                        positions[month] = squads.player_positions
+                    return positions[month]
+
+                self._lineups[key] = ExpectedLineups(
+                    self.players,
+                    history,
+                    expected_cutoff,
+                    at_month,
+                    cache,
+                    positions,
+                    captured_only=captured,
+                )
+            self.expected = self._lineups[key]
+            kwargs["expected"] = self.expected
         fitted = self.fitted(cutoff, regularization)
         month = utc(cutoff).normalize().replace(day=1)
         return fitted.features(

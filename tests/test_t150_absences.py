@@ -20,10 +20,11 @@ from zucai.predict.goal_pricing.version_parameters import validate_version_param
 from zucai.scoreboard.weekly_render import _absence_line
 
 
-def test_fixed_trial_and_training_audit_have_no_count_or_lineup_arm():
+@pytest.mark.parametrize("mode", ["expected", "weighted"])
+def test_fixed_trial_and_training_audit_have_no_count_or_lineup_arm(mode):
     doc = dict(selected_document(), model_version="t164-v1", metric_profile=FULL_METRIC_PROFILE)
     selected = doc["selected_configuration"]
-    selected.update(personnel_mode="weighted", use_absence_counts=False)
+    selected.update(personnel_mode=mode, use_absence_counts=False)
     trial = Trial(**validate_version_parameters(doc)["selected_configuration"])
     params, base = select_parameters(
         lambda choices: [0.0] * len(choices), coordinates=FULL_BASE_COORDINATES
@@ -31,7 +32,7 @@ def test_fixed_trial_and_training_audit_have_no_count_or_lineup_arm():
     plan = comparison_plan(params, trial, base, neutral_empty=True)
     for comparison in plan.values():
         for arm in (comparison.use, comparison.without):
-            assert arm.trial.personnel_mode == "weighted" and not arm.trial.use_absence_counts
+            assert arm.trial.personnel_mode == mode and not arm.trial.use_absence_counts
     assert not {"absence_count", "lineup_strength"} & plan.keys()
     assert "人数" not in plan["strict_training_absence"].label
     for setting in (True, 0, None):
@@ -271,7 +272,7 @@ def test_gate_refits_each_month_and_frozen_day_with_locked_configuration(monkeyp
     cutoff = utc("2026-12-17T14:54:56.767814Z")
     frozen = object()
     seen = []
-    trial = Trial("t164-b", 10, False, 0, "earned", "weighted", 10, use_absence_counts=False)
+    trial = Trial("t164-b", 10, False, 0, "earned", "expected", 10, use_absence_counts=False)
 
     def prepare(at, params):
         seen.append(at)
@@ -279,7 +280,9 @@ def test_gate_refits_each_month_and_frozen_day_with_locked_configuration(monkeyp
             cutoff=at,
             coefficients=lambda cfg: {
                 "players": dict(n_sides=23),
-                "candidate": dict(league=dict(personnel=_fit()["personnel"]["league"])),
+                "candidate": dict(
+                    league=dict(personnel=dict(expected_own_attack=0.0, expected_other_defense=0.1))
+                ),
             },
             fold=SimpleNamespace(
                 training_player_absence_counts=lambda cfg: dict(captured=2, backfilled=3)

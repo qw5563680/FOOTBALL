@@ -22,13 +22,15 @@ from zucai.predict.goal_pricing.version_parameters import (
 )
 
 
-@pytest.mark.parametrize("version", ["t164-pre", "t164-v2"])
+@pytest.mark.parametrize("version", ["t164-pre", "t164-v2", "t164-v3"])
 def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs(
     daily_database, tmp_path, version
 ):
     params = dict(selected_document(), model_version=version)
-    if version == "t164-v2":
+    if version != "t164-pre":
         params["metric_profile"] = FULL_METRIC_PROFILE
+    if version == "t164-v3":
+        params["selected_configuration"].update(personnel_mode="expected", use_absence_counts=False)
     path = tmp_path / f"goal_pricing_{version}.json"
     write_version_parameters(path, params)
     config = read_version_parameters(version, path=path)
@@ -53,10 +55,16 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
     assert batch.get("metric_profile") == params.get("metric_profile")
     row = next(row for row in batch["predictions"] if row["match_id"] == KNOWN)
     fields = {"form", "motivation", "personnel"}
-    if version == "t164-v2":
+    if version != "t164-pre":
         fields.update(("absence", "coach", "neutral_venue"))
     assert row["status"] == "predicted" and row["t164_inputs"].keys() == fields
     assert row["model_version"] == version
+    if version == "t164-v3":
+        slot = row["t164_inputs"]["personnel"]["home"]["expected_lineup"]
+        assert slot["source"] == "unavailable" and slot["reason"] == "看得清的场不足"
+        receipt = doc["expected_lineup_models"]
+        assert len(receipt["fields"]) == 20
+        assert len(receipt["months"][slot["month"]]["groups"]) == 4
     for values in next(
         row for row in doc["absence_variant"]["predictions"] if row["match_id"] == KNOWN
     )["probabilities"].values():
@@ -99,6 +107,33 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
         )[shell["batch_id"]]
     predicted = {row["match_id"]: row for row in repeat["absence_variant"]["predictions"]}
     assert rebuilt
+    if version == "t164-v3":
+        from zucai.predict.goal_pricing.history import load_corpus
+        from zucai.predict.goal_pricing.known_schedule import MotivationSchedule
+        from zucai.predict.goal_pricing.t164_model import Trial
+        from zucai.predict.goal_pricing.t164_replay import Replay
+
+        corpus = load_corpus(daily_database, with_absences=True)
+        worker = Replay(
+            corpus,
+            daily_database,
+            MotivationSchedule(corpus._fixtures, {}, full_profile=True),
+            {},
+            None,
+            metric_profile=FULL_METRIC_PROFILE,
+        )
+        context = worker._new_fold(utc(CUT), config.parameters)
+        targets = context.targets([corpus.fixture(row["match_id"]) for row, _ in rebuilt])
+        for enabled, group in ((True, repeat["absence_variant"]), (False, repeat)):
+            daily_rows = {r["match_id"]: r for r in group["predictions"]}
+            values = context.fold.predict(Trial(**config.trial), targets, use_absences=enabled)
+            for target, replayed in zip(targets, values, strict=True):
+                stored = daily_rows[target["match_id"]]
+                assert stored["t164_inputs"]["personnel"] == replayed["t164_inputs"]["personnel"]
+                np.testing.assert_allclose(
+                    stored["score_matrix"], replayed["score_matrix"], atol=1e-9, rtol=0
+                )
+        assert repeat["expected_lineup_models"] == context.personnel.expected.receipts()
     for target, forecast in rebuilt:
         np.testing.assert_allclose(
             predicted[target["match_id"]]["score_matrix"], forecast["score_matrix"], atol=1e-9

@@ -11,8 +11,6 @@ from typing import Self
 
 import numpy as np
 import pandas as pd
-from penaltyblog.models import DixonColesGoalModel, dixon_coles_weights
-from penaltyblog.models.probabilities import compute_dixon_coles_probabilities
 
 from zucai.predict.base import (
     Model,
@@ -80,6 +78,9 @@ class DixonColes(Model):
         self.engine = None
 
     def fit(self, history: pd.DataFrame, *, as_of: datetime) -> Self:
+        # Goal-pricing batches share the report code without running Dixon–Coles.
+        from penaltyblog.models import DixonColesGoalModel, dixon_coles_weights
+
         cutoff = utc(as_of)
         pooled = getattr(self, "pooled", False)
         national = history.attrs.get(NATIONAL_TRAINING)
@@ -383,6 +384,8 @@ class DixonColes(Model):
         own scoring rates from the same parameters as the forecast. A side the fit has not
         seen carries the default-strength prior and is marked.
         """
+        from penaltyblog.models.probabilities import compute_dixon_coles_probabilities
+
         params = self.engine.get_params()
         prior = getattr(self, "prior_parameters", {})
         fitted = sorted(self.teams)
@@ -437,6 +440,8 @@ class DixonColes(Model):
         by at most eight representable steps toward zero, explicitly recorded.
         Other invalid matrices still fail the caller's checks; no cell is clipped.
         """
+        from penaltyblog.models.probabilities import compute_dixon_coles_probabilities
+
         params = self.engine.get_params()
         prior = getattr(self, "prior_parameters", {})
         strengths = tuple(

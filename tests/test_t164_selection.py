@@ -63,7 +63,7 @@ def test_selected_trials_visit_every_declared_axis_and_reuse_exact_trials():
 
     chosen, losses, rounds = tune_trials(Trial, score)
     assert {trial.form_mode for trial in seen} == {"goals", "earned", "both"}
-    assert {trial.personnel_mode for trial in seen} == {"weighted"}
+    assert {trial.personnel_mode for trial in seen} == {"expected"}
     assert all(not trial.use_absence_counts for trial in seen)
     assert {trial.regularization for trial in seen} == {1, 3, 10}
     assert {trial.player_shrinkage_matches for trial in seen} == {3, 5, 10}
@@ -74,7 +74,7 @@ def test_selected_trials_visit_every_declared_axis_and_reuse_exact_trials():
     assert len(rounds) > 1 and set(chosen) == {"t164-a", "t164-b"}
     assert choose_candidate(chosen, losses) == "t164-b"
     assert all(t.motivation == 0 and not t.opponent_adjusted for t in chosen.values())
-    assert all(t.personnel_mode == "weighted" and t.regularization == 3 for t in chosen.values())
+    assert all(t.personnel_mode == "expected" and t.regularization == 3 for t in chosen.values())
     fields = [name for name, _ in AXES]
     for variant in chosen:
         selected_rounds = [row for row in rounds if row["candidate"] == variant]
