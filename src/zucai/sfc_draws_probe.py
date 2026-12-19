@@ -145,13 +145,23 @@ def _receive(adapter, row, headers, dest):
         row["result"] = "没读全"
     elif length.isdecimal() and wire < int(length):
         row.update(result="没读全", reason="收到的字节少于 Content-Length")
-    elif row["http_status"] == 200 and _html(row) and b"</html>" not in raw.lower():
+    elif (
+        row["http_status"] == 200
+        and _html(row)
+        and not _query(row)
+        and b"</html>" not in raw.lower()
+    ):
         row.update(result="没读全", reason="HTML 没有结束标记")
     elif row["http_status"] != 200:
         row["reason"] = f"HTTP {row['http_status']}"
     if row.get("result") == "没读全":
         return None
     return bytes(raw)
+
+
+def _query(row):
+    url = urlsplit(row["url"])
+    return url.hostname == "webapi.sporttery.cn" and url.path.endswith(".qry")
 
 
 def _html(row):
@@ -228,15 +238,17 @@ class _Site:
         headers = {"User-Agent": AGENT} if control else self.headers
         raw = _receive(self.adapter, page, headers, dest)
         status = page["http_status"] or 0
-        official = urlsplit(url).path.endswith(".qry")
+        official = _query(page)
+        if official or "json" in (page.get("content_type") or "").lower():
+            raw = _json(page, raw)
+        # An official .qry can serve exactly the same JSON as text/html.
+        data = isinstance(raw, dict) and raw.get("errorCode") == "0"
         page["blocked"] = (
             status in (403, 429)
             or 500 <= status < 600
             or ("transport_error" in page and (official or not page["wire_bytes"]))
-            or (official and status == 200 and _html(page))
+            or (official and status == 200 and _html(page) and not data)
         )
-        if official or "json" in (page.get("content_type") or "").lower():
-            raw = _json(page, raw)
         return page, raw
 
     def sentinel(self, when):
@@ -483,7 +495,8 @@ def _summary(report):
         if not outcomes:
             checks = "未取得"
         elif "sentinels" in site:
-            checks = f"按值找到 {outcomes.count('一致')}/{len(outcomes)} 项"
+            found = sum(value in {"一致", "四舍五入后一致"} for value in outcomes)
+            checks = f"按值找到 {found}/{len(outcomes)} 项"
         else:
             compared = len(outcomes) - outcomes.count("没有")
             checks = f"差异 {outcomes.count('不一致')}/{compared} 项" if compared else "未取得"

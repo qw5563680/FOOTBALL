@@ -1,6 +1,7 @@
 """Offline inspection of public draw pages and candidate JSON (T191-1 / T206)."""
 
 import re
+from decimal import ROUND_HALF_UP, Decimal
 from typing import NamedTuple
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
@@ -343,7 +344,7 @@ def _total_pages(data):
 def _value_checks(nodes, expected):
     checks = {}
     for field, reference in expected.items():
-        matches = []
+        matches, rounded = [], []
         for node in nodes:
             if node.key == "errorcode" or type(node.value) not in (str, int):
                 continue
@@ -351,14 +352,24 @@ def _value_checks(nodes, expected):
             if field == "赛果串":
                 text = re.sub(r"[\s,，]", "", text)
             else:
-                if not re.fullmatch(r"(?:\d+|\d{1,3}(?:[,，]\d{3})+)(?:\.0+)?", text):
+                if not re.fullmatch(r"(?:\d+|\d{1,3}(?:[,，]\d{3})+)(?:\.\d+)?", text):
                     continue
-                text = text.split(".")[0].replace(",", "").replace("，", "")
+                text = text.replace(",", "").replace("，", "")
+                whole, _, fraction = text.partition(".")
+                if fraction.strip("0"):
+                    if (
+                        field == "奖池余额"
+                        and node.key == "poolbalanceafterdraw"
+                        and type(reference) is int
+                        and Decimal(text).to_integral_value(rounding=ROUND_HALF_UP) == reference
+                    ):
+                        rounded.append(dict(path=node.path, value=node.value))
+                    continue
+                text = whole
             if text == str(reference):
                 matches.append(dict(path=node.path, value=node.value))
-        checks[field] = dict(
-            reference=reference, matches=matches, outcome="一致" if matches else "没找到"
-        )
+        outcome = "一致" if matches else "四舍五入后一致" if rounded else "没找到"
+        checks[field] = dict(reference=reference, matches=matches + rounded, outcome=outcome)
     return checks
 
 
