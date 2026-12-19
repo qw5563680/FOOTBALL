@@ -14,7 +14,7 @@ import requests
 from requests.adapters import HTTPAdapter
 
 from zucai.league_registry import provider_config, provider_entries, provider_ids
-from zucai.sources.api_common import ApiGame, LocalValidationError
+from zucai.sources.api_common import ApiGame, LocalValidationError, round_text
 from zucai.sources.apif_quota import DailyQuota, QuotaExceeded
 from zucai.sources.base import RateLimiter, RawStore, Source, _atomic_write
 from zucai.sources.football_data import CONFIG_ROOT
@@ -522,6 +522,7 @@ class ApiFootball(Source[ApiGame]):
                         full,
                         half,
                         "regular" if full else "missing",
+                        round_label=round_text(league.get("round")),
                     )
                 )
             except (ValueError, TypeError, KeyError, OverflowError, AttributeError, OSError) as exc:

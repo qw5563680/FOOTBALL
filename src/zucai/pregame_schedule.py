@@ -33,31 +33,29 @@ def _rows(archive, feed, key, columns):
 
 
 def sale_ids(rows, now, *, day=None):
-    # The digest counts games offered at any time that sales day. Live selection
-    # instead honours the most recent status, including pauses and cancellations.
-    latest = None
+    # The digest counts sales on one business date. Pregame collection spans
+    # sales days and only a game's own latest status can withdraw it.
+    latest = {}
     sales = set()
     for row in rows:
         captured = instant(row["captured_utc"])
-        if captured > now:
+        key = row.get("match_id") or ""
+        if captured > now or not key.startswith("jc:"):
             continue
         if day is None:
-            if latest is not None and captured < latest:
-                continue
-            if captured != latest:
-                latest = captured
-                sales.clear()
+            if key not in latest or captured >= latest[key][0]:
+                latest[key] = captured, row["matchStatus"]
         elif row["business_date"] != day.isoformat():
             continue
-        key = row.get("match_id") or ""
         if (
-            key.startswith("jc:")
-            and row["matchStatus"] == "Selling"
+            row["matchStatus"] == "Selling"
             and row["sellStatus"] == "1"
             and (day is not None or row["retained"] == "1")
         ):
             sales.add(key)
-    return sales
+    if day is not None:
+        return sales
+    return {key for key in sales if latest[key][1] == "Selling"}
 
 
 def _catalog(archive, feed):
