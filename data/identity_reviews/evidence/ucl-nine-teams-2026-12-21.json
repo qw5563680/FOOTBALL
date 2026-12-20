@@ -1,0 +1,3185 @@
+{
+ "subject": "football-data.org 欧冠 9 支临时身份球队、接口（API-Football）欧罗巴/欧协联 5 支临时编号球队的对照，19 条（日程第 8-5 步；所有者 2026-12-20T19:13:50Z 回「批」）",
+ "approval": {
+  "approved_by": "qw5563680",
+  "approved_utc": "2026-12-20T19:13:50Z",
+  "approval_pr": "https://github.com/qw5563680/FOOTBALL/pull/497",
+  "owner_words": "批",
+  "asked": "19 条批不批？",
+  "before_asking": [
+   "12-21 02:49（北京时间）Claude 用 8 句大白话讲了 8-5 是什么、证据、要批的 19 条、批了以后怎样；所有者回「看懂了」。",
+   "12-21 03:02（北京时间）Claude 在数据提交 b94580bf 上用同一套脚本断网重数，数一个都没变，再问「19 条批不批？」；所有者 03:13 回「批」。"
+  ]
+ },
+ "correction": {
+  "said": "02:49 第 8 句第 3 点：「接口那边的欧冠比赛有 89 场以后能登记、补技术数据」。",
+  "actual": "照这 19 条，89 场里两边都认得出、能登记的只有 16 场（布斯巴达 8、赫罗纳 8，它俩在接口表里是老条目，不带 binding_scope，哪个赛事都认）。其余 73 场挡在 7 支队：BSC Young Boys(565)、贝红星(598)、Antwerp(740)、Shakhtar Donetsk(550)、Qarabag(556)、Pafos(3403)、阿拉木图凯拉特(664)。它们在接口表里只有带 binding_scope 的欧罗巴/欧协联条目，apif_reconcile._formal_entry 只在条目所在的那一栏认带 binding_scope 的条目，到「欧冠」就不认。",
+  "fix_not_in_this_batch": "在接口表开「欧冠」一栏、这 7 队各写 1 条（共 7 条），89 场两边都认得出；要不要加由所有者另定，Claude 12-21 向所有者更正时一并讲。",
+  "check": {
+   "script": "match89.py",
+   "result": "主干对照表 16/89；加这 19 条 16/89；再加 7 条「欧冠」 89/89",
+   "blocked_by_team": {
+    "550": 20,
+    "565": 14,
+    "598": 14,
+    "556": 10,
+    "3403": 8,
+    "664": 8,
+    "740": 6
+   },
+   "note": "按队数加起来 80，其中这几队互相踢的 7 场两边各算一次，所以是 73 场。只用主干程序的认队函数逐场算，没在库的副本里试并。"
+  }
+ },
+ "method": "人工见证：football-data.org 欧冠的每一场，在接口欧冠赛程（11-04 采的 2022–2026 五个赛季）里找同一场：开球时刻相同（到分钟）、被核对的球队在同一侧；接口原件采时已踢完的比分逐场相同；对手是同一支已认出的球队，或者对手本身也是这 9 支之一（互相踢的 7 场）。接口那边 5 支临时编号球队的欧罗巴、欧协联比赛，和它们在接口欧冠赛程里是同一个接口球队编号。没有用任何赔率字段。",
+ "data_commit": "b94580bfdf94e63970febe12239dd7d06e38b04d",
+ "feed_manifest_sha256": "b7f02be25b7e5b28c61d8900b842a2262be1602fc2d6b563bcd7f101dd5f4bd8",
+ "data_files": {
+  "state/teams.jsonl": "81da42eef46d5775509df6fd8585d1531da6a83c6e25ace85c3d2389ebfd8553",
+  "state/matches.jsonl": "fd18a098aa61fa92774f5fc3ad7773b239ad1d81b874a3ee07941cdf5a48331d",
+  "state/results.jsonl": "d05187064d6e212fed63f4f800a6d163dad26036662db1f88d1f9290ed3ca462",
+  "state/apif_fixture_index.jsonl": "bd9500b407c58ea97a65d998ac7d555d9247a8d5e31dedd16c4d0c54e953cc24",
+  "note": "四个文件的 SHA256 与该数据提交 feed_manifest.json 里 files/state/* 记的一致。"
+ },
+ "interface_original": {
+  "release_asset": "stats-raw-202611/stats-raw-41839748435-1.zip",
+  "asset_id": 709683569,
+  "zip_sha256": "e37b23f07a0b907fc5b987ff0dd696d9f6dd4a78e15bb4b575f6db4465479252",
+  "note": "Release stats-raw-202611 的附件；里面 11-04 采的接口欧冠 2022–2026 五个赛季赛程。"
+ },
+ "alias_tables_before": {
+  "main_commit": "4941bb4d96f77e61982fee56f60d6cb19b668b88",
+  "data/team_aliases/api_football.json": "584902910eaf302a78f71b35808e2bea174f2ccb7f40b758941ff0a88a985b15",
+  "data/team_aliases/football_data_org.json": "08c8363b54fb9481e4f0a2eaa9a0bf5438410b6702be1e309f64983ae4d514b9"
+ },
+ "counting": {
+  "scripts": {
+   "ucl_fix.py": "0734a93d4e8508bf7aae143bffe59bee966eb6d0bae137692ae4a2b1919eaebc",
+   "witness.py": "f55716cabc2d18e164b248da33374e198ed2be4bd643afc2e9c7544e1c5a6ab5",
+   "evidence.py": "c512eed9bc95a01adb7f559b5866a5d6a1bc0a5de9065312ac9c70eb9a5f704d",
+   "count85.py": "e615dbefc28aa57fe1b905e768cd232893ffb95951b4749b15d018f303db76b0",
+   "scan85.py": "97561b9b0d8ab9b75287b23b17e7c6c6d9847b6f99609de8f67923e0160155b1",
+   "counts_el.py": "cc2bd78c6a6a1ca330d314a546394f3c77ca38bda2eecb0fc002bc80b282f830",
+   "match89.py": "e4eb48abe3127e6c84d2c373ea45020fbd0c6f44987d1c0cfcc0d7a91d36c5d0",
+   "write85.py": "91ac0ae2c9e67ee8d17bc1f20b0f7dfe55e065a50d92c4fbe2c47ded7f39c2cc",
+   "validate85.py": "52f382eaa553e22ee03560bfeb6f1c0c16417eef0c4c98b7efee44ebe6051b73"
+  },
+  "intermediate": {
+   "ucl_apif.json": "677f7479ba6e140236edde2ce04bbd2cc1b1eeae8ffcc70e87925b6c44b7c400",
+   "witness.json": "1ee457ed2e3a2370cce36b93875e6bde316a19a377dc11004bc8a294eb163410"
+  },
+  "note": "全部断网（unshare -rn）、只读；witness.json 在 12-20 下午的数据（18d7a058）和 b94580bf 上各生成一遍，逐字节相同。"
+ },
+ "recount_on_data_commit": {
+  "fdorg_provisional_teams": 9,
+  "ucl_matches": {
+   "total": 91,
+   "finished": 89,
+   "scheduled": 2,
+   "both_sides_among_the_nine": 7
+  },
+  "ucl_scheduled": [
+   "fdorg:575313 2027-01-20 莱红牛 对 fdorg:team:1887",
+   "fdorg:575281 2027-01-27 fdorg:team:1887 对 皇马"
+  ],
+  "el_ecl_matches_of_the_five": {
+   "total": 270,
+   "欧罗巴": 200,
+   "欧协联": 70,
+   "finished": 270,
+   "source": "apif"
+  },
+  "other_source_rows_for_these_361_matches": 0,
+  "same_team_two_matches_within_60h_after_merge": {
+   "count": 0,
+   "note": "并完以后同一支队 60 小时内没有两场不同的比赛；只有并队前就有的同一场比赛的 apif、jc 两行（贝红星 1、布斯巴达 2、凯拉特 1），是同一场，不是两场。"
+  }
+ },
+ "entries": [
+  {
+   "file": "data/team_aliases/football_data_org.json",
+   "section": "欧冠",
+   "key": "1871",
+   "name": "BSC Young Boys",
+   "canonical": "BSC Young Boys"
+  },
+  {
+   "file": "data/team_aliases/football_data_org.json",
+   "section": "欧冠",
+   "key": "7283",
+   "name": "FK Crvena Zvezda",
+   "canonical": "贝红星"
+  },
+  {
+   "file": "data/team_aliases/football_data_org.json",
+   "section": "欧冠",
+   "key": "1864",
+   "name": "Royal Antwerp FC",
+   "canonical": "Antwerp"
+  },
+  {
+   "file": "data/team_aliases/football_data_org.json",
+   "section": "欧冠",
+   "key": "1887",
+   "name": "FK Shakhtar Donetsk",
+   "canonical": "Shakhtar Donetsk"
+  },
+  {
+   "file": "data/team_aliases/football_data_org.json",
+   "section": "欧冠",
+   "key": "907",
+   "name": "AC Sparta Praha",
+   "canonical": "布斯巴达"
+  },
+  {
+   "file": "data/team_aliases/football_data_org.json",
+   "section": "欧冠",
+   "key": "298",
+   "name": "Girona FC",
+   "canonical": "赫罗纳"
+  },
+  {
+   "file": "data/team_aliases/football_data_org.json",
+   "section": "欧冠",
+   "key": "611",
+   "name": "Qarabağ Ağdam FK",
+   "canonical": "Qarabag"
+  },
+  {
+   "file": "data/team_aliases/football_data_org.json",
+   "section": "欧冠",
+   "key": "11034",
+   "name": "Paphos FC",
+   "canonical": "Pafos"
+  },
+  {
+   "file": "data/team_aliases/football_data_org.json",
+   "section": "欧冠",
+   "key": "10601",
+   "name": "FK Kairat",
+   "canonical": "阿拉木图凯拉特"
+  },
+  {
+   "file": "data/team_aliases/api_football.json",
+   "section": "欧罗巴",
+   "key": "565",
+   "name": "BSC Young Boys",
+   "canonical": "BSC Young Boys",
+   "binding_scope": {
+    "leagues": [
+     "欧罗巴"
+    ],
+    "category": "club/men/senior/first"
+   },
+   "matches_on_provisional_row": 55
+  },
+  {
+   "file": "data/team_aliases/api_football.json",
+   "section": "欧协联",
+   "key": "565",
+   "name": "BSC Young Boys",
+   "canonical": "BSC Young Boys",
+   "binding_scope": {
+    "leagues": [
+     "欧协联"
+    ],
+    "category": "club/men/senior/first"
+   },
+   "matches_on_provisional_row": 6
+  },
+  {
+   "file": "data/team_aliases/api_football.json",
+   "section": "欧罗巴",
+   "key": "740",
+   "name": "Antwerp",
+   "canonical": "Antwerp",
+   "binding_scope": {
+    "leagues": [
+     "欧罗巴"
+    ],
+    "category": "club/men/senior/first"
+   },
+   "matches_on_provisional_row": 20
+  },
+  {
+   "file": "data/team_aliases/api_football.json",
+   "section": "欧协联",
+   "key": "740",
+   "name": "Antwerp",
+   "canonical": "Antwerp",
+   "binding_scope": {
+    "leagues": [
+     "欧协联"
+    ],
+    "category": "club/men/senior/first"
+   },
+   "matches_on_provisional_row": 6
+  },
+  {
+   "file": "data/team_aliases/api_football.json",
+   "section": "欧罗巴",
+   "key": "550",
+   "name": "Shakhtar Donetsk",
+   "canonical": "Shakhtar Donetsk",
+   "binding_scope": {
+    "leagues": [
+     "欧罗巴"
+    ],
+    "category": "club/men/senior/first"
+   },
+   "matches_on_provisional_row": 42
+  },
+  {
+   "file": "data/team_aliases/api_football.json",
+   "section": "欧协联",
+   "key": "550",
+   "name": "Shakhtar Donetsk",
+   "canonical": "Shakhtar Donetsk",
+   "binding_scope": {
+    "leagues": [
+     "欧协联"
+    ],
+    "category": "club/men/senior/first"
+   },
+   "matches_on_provisional_row": 14
+  },
+  {
+   "file": "data/team_aliases/api_football.json",
+   "section": "欧罗巴",
+   "key": "556",
+   "name": "Qarabag",
+   "canonical": "Qarabag",
+   "binding_scope": {
+    "leagues": [
+     "欧罗巴"
+    ],
+    "category": "club/men/senior/first"
+   },
+   "matches_on_provisional_row": 79
+  },
+  {
+   "file": "data/team_aliases/api_football.json",
+   "section": "欧协联",
+   "key": "556",
+   "name": "Qarabag",
+   "canonical": "Qarabag",
+   "binding_scope": {
+    "leagues": [
+     "欧协联"
+    ],
+    "category": "club/men/senior/first"
+   },
+   "matches_on_provisional_row": 20
+  },
+  {
+   "file": "data/team_aliases/api_football.json",
+   "section": "欧罗巴",
+   "key": "3403",
+   "name": "Pafos",
+   "canonical": "Pafos",
+   "binding_scope": {
+    "leagues": [
+     "欧罗巴"
+    ],
+    "category": "club/men/senior/first"
+   },
+   "matches_on_provisional_row": 6
+  },
+  {
+   "file": "data/team_aliases/api_football.json",
+   "section": "欧协联",
+   "key": "3403",
+   "name": "Pafos",
+   "canonical": "Pafos",
+   "binding_scope": {
+    "leagues": [
+     "欧协联"
+    ],
+    "category": "club/men/senior/first"
+   },
+   "matches_on_provisional_row": 24
+  }
+ ],
+ "merge_after": {
+  "into_existing_team": [
+   {
+    "fdorg_provisional_row": 659,
+    "team_row": 7085,
+    "canonical": "贝红星"
+   },
+   {
+    "fdorg_provisional_row": 665,
+    "team_row": 1136,
+    "canonical": "布斯巴达"
+   },
+   {
+    "fdorg_provisional_row": 666,
+    "team_row": 643,
+    "canonical": "赫罗纳"
+   },
+   {
+    "fdorg_provisional_row": 672,
+    "team_row": 859,
+    "canonical": "阿拉木图凯拉特"
+   }
+  ],
+  "pair_into_one_new_team": [
+   {
+    "fdorg_provisional_row": 657,
+    "apif_provisional_row": 755,
+    "canonical": "BSC Young Boys"
+   },
+   {
+    "fdorg_provisional_row": 660,
+    "apif_provisional_row": 874,
+    "canonical": "Antwerp"
+   },
+   {
+    "fdorg_provisional_row": 661,
+    "apif_provisional_row": 719,
+    "canonical": "Shakhtar Donetsk"
+   },
+   {
+    "fdorg_provisional_row": 669,
+    "apif_provisional_row": 710,
+    "canonical": "Qarabag"
+   },
+   {
+    "fdorg_provisional_row": 671,
+    "apif_provisional_row": 760,
+    "canonical": "Pafos"
+   }
+  ],
+  "note": "并队由合并后的正式运行做；合并前核对窗口在库的副本里先试并。"
+ },
+ "names": "红星、斯巴达、赫罗纳、凯拉特用项目已有的中文名；另外 5 支项目里没有中文名，照先例（Luton、Valladolid）先写接口英文原名。以后竞彩卖到它们，日报会出「待核新队名」，到时另批中文名。",
+ "not_in_this_batch": [
+  {
+   "what": "接口表「欧冠」一栏 7 条（565、598、740、550、556、3403、664）",
+   "reason": "见 correction；所有者另定。"
+  },
+  {
+   "what": "这 5 支的中文名",
+   "reason": "竞彩没卖过它们的比赛；卖到时另批。"
+  }
+ ],
+ "teams": [
+  {
+   "fdorg_id": 1871,
+   "fdorg_name": "BSC Young Boys",
+   "fdorg_temp_team_row": 657,
+   "apif_id": 565,
+   "apif_name": "BSC Young Boys",
+   "apif_side_team_row": 755,
+   "apif_side_name": "apif:team:565",
+   "proposed_canonical": "BSC Young Boys",
+   "counts": {
+    "fixture": 14,
+    "same_minute": 14,
+    "same_side": 14,
+    "score_same": 14,
+    "opp_same": 10,
+    "opp_also_temp": 4
+   },
+   "witnesses": [
+    {
+     "fdorg_match": "fdorg:451637",
+     "kickoff_utc": "2023-09-19T16:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 109,
+     "opponent": "莱红牛",
+     "db_score": [
+      1,
+      3
+     ],
+     "apif_fixture": 1126145,
+     "apif_kickoff": "2023-09-19T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "BSC Young Boys",
+     "apif_away": "RB Leipzig",
+     "apif_score": [
+      1,
+      3
+     ],
+     "apif_opponent_id": 173,
+     "apif_opponent_canonical": [
+      "莱红牛"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451634",
+     "kickoff_utc": "2023-10-04T19:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 659,
+     "opponent": "fdorg:team:7283",
+     "db_score": [
+      2,
+      2
+     ],
+     "apif_fixture": 1126174,
+     "apif_kickoff": "2023-10-04T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "FK Crvena Zvezda",
+     "apif_away": "BSC Young Boys",
+     "apif_score": [
+      2,
+      2
+     ],
+     "apif_opponent_id": 598,
+     "apif_opponent_canonical": [
+      "贝红星"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451635",
+     "kickoff_utc": "2023-10-25T19:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 99,
+     "opponent": "曼城",
+     "db_score": [
+      1,
+      3
+     ],
+     "apif_fixture": 1126190,
+     "apif_kickoff": "2023-10-25T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "BSC Young Boys",
+     "apif_away": "Manchester City",
+     "apif_score": [
+      1,
+      3
+     ],
+     "apif_opponent_id": 50,
+     "apif_opponent_canonical": [
+      "曼城"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451636",
+     "kickoff_utc": "2023-11-07T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 99,
+     "opponent": "曼城",
+     "db_score": [
+      3,
+      0
+     ],
+     "apif_fixture": 1126197,
+     "apif_kickoff": "2023-11-07T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Manchester City",
+     "apif_away": "BSC Young Boys",
+     "apif_score": [
+      3,
+      0
+     ],
+     "apif_opponent_id": 50,
+     "apif_opponent_canonical": [
+      "曼城"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451633",
+     "kickoff_utc": "2023-11-28T20:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 659,
+     "opponent": "fdorg:team:7283",
+     "db_score": [
+      2,
+      0
+     ],
+     "apif_fixture": 1126214,
+     "apif_kickoff": "2023-11-28T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "BSC Young Boys",
+     "apif_away": "FK Crvena Zvezda",
+     "apif_score": [
+      2,
+      0
+     ],
+     "apif_opponent_id": 598,
+     "apif_opponent_canonical": [
+      "贝红星"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451638",
+     "kickoff_utc": "2023-12-13T17:45:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 109,
+     "opponent": "莱红牛",
+     "db_score": [
+      2,
+      1
+     ],
+     "apif_fixture": 1126232,
+     "apif_kickoff": "2023-12-13T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "RB Leipzig",
+     "apif_away": "BSC Young Boys",
+     "apif_score": [
+      2,
+      1
+     ],
+     "apif_opponent_id": 173,
+     "apif_opponent_canonical": [
+      "莱红牛"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:524039",
+     "kickoff_utc": "2024-09-17T16:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 182,
+     "opponent": "维拉",
+     "db_score": [
+      0,
+      3
+     ],
+     "apif_fixture": 1298985,
+     "apif_kickoff": "2024-09-17T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "BSC Young Boys",
+     "apif_away": "Aston Villa",
+     "apif_score": [
+      0,
+      3
+     ],
+     "apif_opponent_id": 66,
+     "apif_opponent_canonical": [
+      "维拉"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:523942",
+     "kickoff_utc": "2024-10-01T19:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 147,
+     "opponent": "巴萨",
+     "db_score": [
+      5,
+      0
+     ],
+     "apif_fixture": 1299004,
+     "apif_kickoff": "2024-10-01T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Barcelona",
+     "apif_away": "BSC Young Boys",
+     "apif_score": [
+      5,
+      0
+     ],
+     "apif_opponent_id": 529,
+     "apif_opponent_canonical": [
+      "巴萨"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524036",
+     "kickoff_utc": "2024-10-23T19:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 184,
+     "opponent": "国际米兰",
+     "db_score": [
+      0,
+      1
+     ],
+     "apif_fixture": 1299037,
+     "apif_kickoff": "2024-10-23T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "BSC Young Boys",
+     "apif_away": "Inter",
+     "apif_score": [
+      0,
+      1
+     ],
+     "apif_opponent_id": 505,
+     "apif_opponent_canonical": [
+      "国际米兰"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524002",
+     "kickoff_utc": "2024-11-06T17:45:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 661,
+     "opponent": "fdorg:team:1887",
+     "db_score": [
+      2,
+      1
+     ],
+     "apif_fixture": 1299048,
+     "apif_kickoff": "2024-11-06T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Shakhtar Donetsk",
+     "apif_away": "BSC Young Boys",
+     "apif_score": [
+      2,
+      1
+     ],
+     "apif_opponent_id": 550,
+     "apif_opponent_canonical": [],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524037",
+     "kickoff_utc": "2024-11-26T20:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 171,
+     "opponent": "亚特兰大",
+     "db_score": [
+      1,
+      6
+     ],
+     "apif_fixture": 1299064,
+     "apif_kickoff": "2024-11-26T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "BSC Young Boys",
+     "apif_away": "Atalanta",
+     "apif_score": [
+      1,
+      6
+     ],
+     "apif_opponent_id": 499,
+     "apif_opponent_canonical": [
+      "亚特兰大"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524074",
+     "kickoff_utc": "2024-12-11T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 130,
+     "opponent": "斯图加特",
+     "db_score": [
+      5,
+      1
+     ],
+     "apif_fixture": 1299090,
+     "apif_kickoff": "2024-12-11T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "VfB Stuttgart",
+     "apif_away": "BSC Young Boys",
+     "apif_score": [
+      5,
+      1
+     ],
+     "apif_opponent_id": 172,
+     "apif_opponent_canonical": [
+      "斯图加特"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524006",
+     "kickoff_utc": "2025-01-22T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 429,
+     "opponent": "凯尔特人",
+     "db_score": [
+      1,
+      0
+     ],
+     "apif_fixture": 1299103,
+     "apif_kickoff": "2025-01-22T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Celtic",
+     "apif_away": "BSC Young Boys",
+     "apif_score": [
+      1,
+      0
+     ],
+     "apif_opponent_id": 247,
+     "apif_opponent_canonical": [
+      "凯尔特人"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524038",
+     "kickoff_utc": "2025-01-29T20:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 659,
+     "opponent": "fdorg:team:7283",
+     "db_score": [
+      0,
+      1
+     ],
+     "apif_fixture": 1299127,
+     "apif_kickoff": "2025-01-29T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "BSC Young Boys",
+     "apif_away": "FK Crvena Zvezda",
+     "apif_score": [
+      0,
+      1
+     ],
+     "apif_opponent_id": 598,
+     "apif_opponent_canonical": [
+      "贝红星"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    }
+   ],
+   "el_ecl_matches_on_provisional_row": {
+    "欧罗巴": 55,
+    "欧协联": 6
+   }
+  },
+  {
+   "fdorg_id": 7283,
+   "fdorg_name": "FK Crvena Zvezda",
+   "fdorg_temp_team_row": 659,
+   "apif_id": 598,
+   "apif_name": "FK Crvena Zvezda",
+   "apif_side_team_row": 7085,
+   "apif_side_name": "贝红星",
+   "proposed_canonical": "贝红星",
+   "counts": {
+    "fixture": 14,
+    "same_minute": 14,
+    "same_side": 14,
+    "score_same": 14,
+    "opp_same": 11,
+    "opp_also_temp": 3
+   },
+   "witnesses": [
+    {
+     "fdorg_match": "fdorg:451640",
+     "kickoff_utc": "2023-09-19T19:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 99,
+     "opponent": "曼城",
+     "db_score": [
+      3,
+      1
+     ],
+     "apif_fixture": 1126149,
+     "apif_kickoff": "2023-09-19T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Manchester City",
+     "apif_away": "FK Crvena Zvezda",
+     "apif_score": [
+      3,
+      1
+     ],
+     "apif_opponent_id": 50,
+     "apif_opponent_canonical": [
+      "曼城"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451634",
+     "kickoff_utc": "2023-10-04T19:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 657,
+     "opponent": "fdorg:team:1871",
+     "db_score": [
+      2,
+      2
+     ],
+     "apif_fixture": 1126174,
+     "apif_kickoff": "2023-10-04T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "FK Crvena Zvezda",
+     "apif_away": "BSC Young Boys",
+     "apif_score": [
+      2,
+      2
+     ],
+     "apif_opponent_id": 565,
+     "apif_opponent_canonical": [],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451642",
+     "kickoff_utc": "2023-10-25T19:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 109,
+     "opponent": "莱红牛",
+     "db_score": [
+      3,
+      1
+     ],
+     "apif_fixture": 1126189,
+     "apif_kickoff": "2023-10-25T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "RB Leipzig",
+     "apif_away": "FK Crvena Zvezda",
+     "apif_score": [
+      3,
+      1
+     ],
+     "apif_opponent_id": 173,
+     "apif_opponent_canonical": [
+      "莱红牛"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451641",
+     "kickoff_utc": "2023-11-07T20:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 109,
+     "opponent": "莱红牛",
+     "db_score": [
+      1,
+      2
+     ],
+     "apif_fixture": 1126198,
+     "apif_kickoff": "2023-11-07T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "FK Crvena Zvezda",
+     "apif_away": "RB Leipzig",
+     "apif_score": [
+      1,
+      2
+     ],
+     "apif_opponent_id": 173,
+     "apif_opponent_canonical": [
+      "莱红牛"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451633",
+     "kickoff_utc": "2023-11-28T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 657,
+     "opponent": "fdorg:team:1871",
+     "db_score": [
+      2,
+      0
+     ],
+     "apif_fixture": 1126214,
+     "apif_kickoff": "2023-11-28T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "BSC Young Boys",
+     "apif_away": "FK Crvena Zvezda",
+     "apif_score": [
+      2,
+      0
+     ],
+     "apif_opponent_id": 565,
+     "apif_opponent_canonical": [],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451639",
+     "kickoff_utc": "2023-12-13T17:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 99,
+     "opponent": "曼城",
+     "db_score": [
+      2,
+      3
+     ],
+     "apif_fixture": 1126233,
+     "apif_kickoff": "2023-12-13T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "FK Crvena Zvezda",
+     "apif_away": "Manchester City",
+     "apif_score": [
+      2,
+      3
+     ],
+     "apif_opponent_id": 50,
+     "apif_opponent_canonical": [
+      "曼城"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:524029",
+     "kickoff_utc": "2024-09-19T16:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 177,
+     "opponent": "本菲卡",
+     "db_score": [
+      1,
+      2
+     ],
+     "apif_fixture": 1298996,
+     "apif_kickoff": "2024-09-19T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "FK Crvena Zvezda",
+     "apif_away": "Benfica",
+     "apif_score": [
+      1,
+      2
+     ],
+     "apif_opponent_id": 211,
+     "apif_opponent_canonical": [
+      "本菲卡"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:523950",
+     "kickoff_utc": "2024-10-01T19:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 184,
+     "opponent": "国际米兰",
+     "db_score": [
+      4,
+      0
+     ],
+     "apif_fixture": 1299007,
+     "apif_kickoff": "2024-10-01T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Inter",
+     "apif_away": "FK Crvena Zvezda",
+     "apif_score": [
+      4,
+      0
+     ],
+     "apif_opponent_id": 505,
+     "apif_opponent_canonical": [
+      "国际米兰"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524042",
+     "kickoff_utc": "2024-10-22T16:45:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 125,
+     "opponent": "摩纳哥",
+     "db_score": [
+      5,
+      1
+     ],
+     "apif_fixture": 1299021,
+     "apif_kickoff": "2024-10-22T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Monaco",
+     "apif_away": "FK Crvena Zvezda",
+     "apif_score": [
+      5,
+      1
+     ],
+     "apif_opponent_id": 91,
+     "apif_opponent_canonical": [
+      "摩纳哥"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524028",
+     "kickoff_utc": "2024-11-06T20:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 147,
+     "opponent": "巴萨",
+     "db_score": [
+      2,
+      5
+     ],
+     "apif_fixture": 1299049,
+     "apif_kickoff": "2024-11-06T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "FK Crvena Zvezda",
+     "apif_away": "Barcelona",
+     "apif_score": [
+      2,
+      5
+     ],
+     "apif_opponent_id": 529,
+     "apif_opponent_canonical": [
+      "巴萨"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524031",
+     "kickoff_utc": "2024-11-27T17:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 130,
+     "opponent": "斯图加特",
+     "db_score": [
+      5,
+      1
+     ],
+     "apif_fixture": 1299065,
+     "apif_kickoff": "2024-11-27T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "FK Crvena Zvezda",
+     "apif_away": "VfB Stuttgart",
+     "apif_score": [
+      5,
+      1
+     ],
+     "apif_opponent_id": 172,
+     "apif_opponent_canonical": [
+      "斯图加特"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:523970",
+     "kickoff_utc": "2024-12-11T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 188,
+     "opponent": "AC米兰",
+     "db_score": [
+      2,
+      1
+     ],
+     "apif_fixture": 1299089,
+     "apif_kickoff": "2024-12-11T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "AC Milan",
+     "apif_away": "FK Crvena Zvezda",
+     "apif_score": [
+      2,
+      1
+     ],
+     "apif_opponent_id": 489,
+     "apif_opponent_canonical": [
+      "AC米兰"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524030",
+     "kickoff_utc": "2025-01-21T20:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 173,
+     "opponent": "埃因霍温",
+     "db_score": [
+      2,
+      3
+     ],
+     "apif_fixture": 1299098,
+     "apif_kickoff": "2025-01-21T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "FK Crvena Zvezda",
+     "apif_away": "PSV Eindhoven",
+     "apif_score": [
+      2,
+      3
+     ],
+     "apif_opponent_id": 197,
+     "apif_opponent_canonical": [
+      "埃因霍温"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524038",
+     "kickoff_utc": "2025-01-29T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 657,
+     "opponent": "fdorg:team:1871",
+     "db_score": [
+      0,
+      1
+     ],
+     "apif_fixture": 1299127,
+     "apif_kickoff": "2025-01-29T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "BSC Young Boys",
+     "apif_away": "FK Crvena Zvezda",
+     "apif_score": [
+      0,
+      1
+     ],
+     "apif_opponent_id": 565,
+     "apif_opponent_canonical": [],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    }
+   ]
+  },
+  {
+   "fdorg_id": 1864,
+   "fdorg_name": "Royal Antwerp FC",
+   "fdorg_temp_team_row": 660,
+   "apif_id": 740,
+   "apif_name": "Antwerp",
+   "apif_side_team_row": 874,
+   "apif_side_name": "apif:team:740",
+   "proposed_canonical": "Antwerp",
+   "counts": {
+    "fixture": 6,
+    "same_minute": 6,
+    "same_side": 6,
+    "score_same": 6,
+    "opp_same": 4,
+    "opp_also_temp": 2
+   },
+   "witnesses": [
+    {
+     "fdorg_match": "fdorg:451647",
+     "kickoff_utc": "2023-09-19T19:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 147,
+     "opponent": "巴萨",
+     "db_score": [
+      5,
+      0
+     ],
+     "apif_fixture": 1126150,
+     "apif_kickoff": "2023-09-19T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Barcelona",
+     "apif_away": "Antwerp",
+     "apif_score": [
+      5,
+      0
+     ],
+     "apif_opponent_id": 529,
+     "apif_opponent_canonical": [
+      "巴萨"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451655",
+     "kickoff_utc": "2023-10-04T16:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 661,
+     "opponent": "fdorg:team:1887",
+     "db_score": [
+      2,
+      3
+     ],
+     "apif_fixture": 1126169,
+     "apif_kickoff": "2023-10-04T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Antwerp",
+     "apif_away": "Shakhtar Donetsk",
+     "apif_score": [
+      2,
+      3
+     ],
+     "apif_opponent_id": 550,
+     "apif_opponent_canonical": [],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451652",
+     "kickoff_utc": "2023-10-25T19:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 122,
+     "opponent": "波尔图",
+     "db_score": [
+      1,
+      4
+     ],
+     "apif_fixture": 1126191,
+     "apif_kickoff": "2023-10-25T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Antwerp",
+     "apif_away": "FC Porto",
+     "apif_score": [
+      1,
+      4
+     ],
+     "apif_opponent_id": 212,
+     "apif_opponent_canonical": [
+      "波尔图"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451651",
+     "kickoff_utc": "2023-11-07T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 122,
+     "opponent": "波尔图",
+     "db_score": [
+      2,
+      0
+     ],
+     "apif_fixture": 1126199,
+     "apif_kickoff": "2023-11-07T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "FC Porto",
+     "apif_away": "Antwerp",
+     "apif_score": [
+      2,
+      0
+     ],
+     "apif_opponent_id": 212,
+     "apif_opponent_canonical": [
+      "波尔图"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451656",
+     "kickoff_utc": "2023-11-28T17:45:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 661,
+     "opponent": "fdorg:team:1887",
+     "db_score": [
+      1,
+      0
+     ],
+     "apif_fixture": 1126209,
+     "apif_kickoff": "2023-11-28T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Shakhtar Donetsk",
+     "apif_away": "Antwerp",
+     "apif_score": [
+      1,
+      0
+     ],
+     "apif_opponent_id": 550,
+     "apif_opponent_canonical": [],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451648",
+     "kickoff_utc": "2023-12-13T20:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 147,
+     "opponent": "巴萨",
+     "db_score": [
+      3,
+      2
+     ],
+     "apif_fixture": 1126239,
+     "apif_kickoff": "2023-12-13T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Antwerp",
+     "apif_away": "Barcelona",
+     "apif_score": [
+      3,
+      2
+     ],
+     "apif_opponent_id": 529,
+     "apif_opponent_canonical": [
+      "巴萨"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    }
+   ],
+   "el_ecl_matches_on_provisional_row": {
+    "欧罗巴": 20,
+    "欧协联": 6
+   }
+  },
+  {
+   "fdorg_id": 1887,
+   "fdorg_name": "FK Shakhtar Donetsk",
+   "fdorg_temp_team_row": 661,
+   "apif_id": 550,
+   "apif_name": "Shakhtar Donetsk",
+   "apif_side_team_row": 719,
+   "apif_side_name": "apif:team:550",
+   "proposed_canonical": "Shakhtar Donetsk",
+   "counts": {
+    "fixture": 22,
+    "same_minute": 22,
+    "same_side": 22,
+    "score_same": 18,
+    "opp_same": 19,
+    "opp_also_temp": 3,
+    "score_unknown": 4
+   },
+   "witnesses": [
+    {
+     "fdorg_match": "fdorg:451654",
+     "kickoff_utc": "2023-09-19T19:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 122,
+     "opponent": "波尔图",
+     "db_score": [
+      1,
+      3
+     ],
+     "apif_fixture": 1126151,
+     "apif_kickoff": "2023-09-19T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Shakhtar Donetsk",
+     "apif_away": "FC Porto",
+     "apif_score": [
+      1,
+      3
+     ],
+     "apif_opponent_id": 212,
+     "apif_opponent_canonical": [
+      "波尔图"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451655",
+     "kickoff_utc": "2023-10-04T16:45:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 660,
+     "opponent": "fdorg:team:1864",
+     "db_score": [
+      2,
+      3
+     ],
+     "apif_fixture": 1126169,
+     "apif_kickoff": "2023-10-04T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Antwerp",
+     "apif_away": "Shakhtar Donetsk",
+     "apif_score": [
+      2,
+      3
+     ],
+     "apif_opponent_id": 740,
+     "apif_opponent_canonical": [],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451649",
+     "kickoff_utc": "2023-10-25T16:45:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 147,
+     "opponent": "巴萨",
+     "db_score": [
+      2,
+      1
+     ],
+     "apif_fixture": 1126185,
+     "apif_kickoff": "2023-10-25T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Barcelona",
+     "apif_away": "Shakhtar Donetsk",
+     "apif_score": [
+      2,
+      1
+     ],
+     "apif_opponent_id": 529,
+     "apif_opponent_canonical": [
+      "巴萨"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451650",
+     "kickoff_utc": "2023-11-07T17:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 147,
+     "opponent": "巴萨",
+     "db_score": [
+      1,
+      0
+     ],
+     "apif_fixture": 1126193,
+     "apif_kickoff": "2023-11-07T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Shakhtar Donetsk",
+     "apif_away": "Barcelona",
+     "apif_score": [
+      1,
+      0
+     ],
+     "apif_opponent_id": 529,
+     "apif_opponent_canonical": [
+      "巴萨"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451656",
+     "kickoff_utc": "2023-11-28T17:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 660,
+     "opponent": "fdorg:team:1864",
+     "db_score": [
+      1,
+      0
+     ],
+     "apif_fixture": 1126209,
+     "apif_kickoff": "2023-11-28T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Shakhtar Donetsk",
+     "apif_away": "Antwerp",
+     "apif_score": [
+      1,
+      0
+     ],
+     "apif_opponent_id": 740,
+     "apif_opponent_canonical": [],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:451653",
+     "kickoff_utc": "2023-12-13T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 122,
+     "opponent": "波尔图",
+     "db_score": [
+      5,
+      3
+     ],
+     "apif_fixture": 1126238,
+     "apif_kickoff": "2023-12-13T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "FC Porto",
+     "apif_away": "Shakhtar Donetsk",
+     "apif_score": [
+      5,
+      3
+     ],
+     "apif_opponent_id": 212,
+     "apif_opponent_canonical": [
+      "波尔图"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133750960826Z_29e3c084514c425d985da1e42702daf7.json",
+     "apif_original_sha256": "4eab2de706c1c8b500e07b7339e8de4381d6047d3ef39672a10ddcfcda43928a"
+    },
+    {
+     "fdorg_match": "fdorg:524049",
+     "kickoff_utc": "2024-09-18T16:45:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 193,
+     "opponent": "博洛尼亚",
+     "db_score": [
+      0,
+      0
+     ],
+     "apif_fixture": 1298990,
+     "apif_kickoff": "2024-09-18T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Bologna",
+     "apif_away": "Shakhtar Donetsk",
+     "apif_score": [
+      0,
+      0
+     ],
+     "apif_opponent_id": 500,
+     "apif_opponent_canonical": [
+      "博洛尼亚"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524001",
+     "kickoff_utc": "2024-10-02T16:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 171,
+     "opponent": "亚特兰大",
+     "db_score": [
+      0,
+      3
+     ],
+     "apif_fixture": 1299012,
+     "apif_kickoff": "2024-10-02T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Shakhtar Donetsk",
+     "apif_away": "Atalanta",
+     "apif_score": [
+      0,
+      3
+     ],
+     "apif_opponent_id": 499,
+     "apif_opponent_canonical": [
+      "亚特兰大"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:523993",
+     "kickoff_utc": "2024-10-22T19:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 18,
+     "opponent": "阿森纳",
+     "db_score": [
+      1,
+      0
+     ],
+     "apif_fixture": 1299027,
+     "apif_kickoff": "2024-10-22T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Arsenal",
+     "apif_away": "Shakhtar Donetsk",
+     "apif_score": [
+      1,
+      0
+     ],
+     "apif_opponent_id": 42,
+     "apif_opponent_canonical": [
+      "阿森纳"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524002",
+     "kickoff_utc": "2024-11-06T17:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 657,
+     "opponent": "fdorg:team:1871",
+     "db_score": [
+      2,
+      1
+     ],
+     "apif_fixture": 1299048,
+     "apif_kickoff": "2024-11-06T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Shakhtar Donetsk",
+     "apif_away": "BSC Young Boys",
+     "apif_score": [
+      2,
+      1
+     ],
+     "apif_opponent_id": 565,
+     "apif_opponent_canonical": [],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524021",
+     "kickoff_utc": "2024-11-27T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 173,
+     "opponent": "埃因霍温",
+     "db_score": [
+      3,
+      2
+     ],
+     "apif_fixture": 1299073,
+     "apif_kickoff": "2024-11-27T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "PSV Eindhoven",
+     "apif_away": "Shakhtar Donetsk",
+     "apif_score": [
+      3,
+      2
+     ],
+     "apif_opponent_id": 197,
+     "apif_opponent_canonical": [
+      "埃因霍温"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524000",
+     "kickoff_utc": "2024-12-10T20:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 74,
+     "opponent": "拜仁",
+     "db_score": [
+      1,
+      5
+     ],
+     "apif_fixture": 1299082,
+     "apif_kickoff": "2024-12-10T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Shakhtar Donetsk",
+     "apif_away": "Bayern München",
+     "apif_score": [
+      1,
+      5
+     ],
+     "apif_opponent_id": 157,
+     "apif_opponent_canonical": [
+      "拜仁"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524003",
+     "kickoff_utc": "2025-01-22T17:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 169,
+     "opponent": "布雷斯特",
+     "db_score": [
+      2,
+      0
+     ],
+     "apif_fixture": 1299102,
+     "apif_kickoff": "2025-01-22T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Shakhtar Donetsk",
+     "apif_away": "Stade Brestois 29",
+     "apif_score": [
+      2,
+      0
+     ],
+     "apif_opponent_id": 106,
+     "apif_opponent_canonical": [
+      "布雷斯特"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:523937",
+     "kickoff_utc": "2025-01-29T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 105,
+     "opponent": "多特蒙德",
+     "db_score": [
+      3,
+      1
+     ],
+     "apif_fixture": 1299113,
+     "apif_kickoff": "2025-01-29T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Borussia Dortmund",
+     "apif_away": "Shakhtar Donetsk",
+     "apif_score": [
+      3,
+      1
+     ],
+     "apif_opponent_id": 165,
+     "apif_opponent_canonical": [
+      "多特蒙德"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:575336",
+     "kickoff_utc": "2026-09-10T16:45:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 173,
+     "opponent": "埃因霍温",
+     "db_score": [
+      1,
+      1
+     ],
+     "apif_fixture": 1635708,
+     "apif_kickoff": "2026-09-10T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "PSV Eindhoven",
+     "apif_away": "Shakhtar Donetsk",
+     "apif_score": [
+      1,
+      1
+     ],
+     "apif_opponent_id": 197,
+     "apif_opponent_canonical": [
+      "埃因霍温"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133807294777Z_2780a23690a24c27aa0a62c869703b22.json",
+     "apif_original_sha256": "dfd1b5d94afe7e755860fd2f0bca445fd185c1ea6bff8a21deadc0021a521565"
+    },
+    {
+     "fdorg_match": "fdorg:575357",
+     "kickoff_utc": "2026-10-14T19:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 205,
+     "opponent": "雅典AEK",
+     "db_score": [
+      3,
+      1
+     ],
+     "apif_fixture": 1635725,
+     "apif_kickoff": "2026-10-14T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Shakhtar Donetsk",
+     "apif_away": "AEK Athens FC",
+     "apif_score": [
+      3,
+      1
+     ],
+     "apif_opponent_id": 575,
+     "apif_opponent_canonical": [
+      "雅典AEK"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133807294777Z_2780a23690a24c27aa0a62c869703b22.json",
+     "apif_original_sha256": "dfd1b5d94afe7e755860fd2f0bca445fd185c1ea6bff8a21deadc0021a521565"
+    },
+    {
+     "fdorg_match": "fdorg:575371",
+     "kickoff_utc": "2026-10-21T19:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 184,
+     "opponent": "国际米兰",
+     "db_score": [
+      1,
+      0
+     ],
+     "apif_fixture": 1635672,
+     "apif_kickoff": "2026-10-21T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Inter",
+     "apif_away": "Shakhtar Donetsk",
+     "apif_score": [
+      1,
+      0
+     ],
+     "apif_opponent_id": 505,
+     "apif_opponent_canonical": [
+      "国际米兰"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133807294777Z_2780a23690a24c27aa0a62c869703b22.json",
+     "apif_original_sha256": "dfd1b5d94afe7e755860fd2f0bca445fd185c1ea6bff8a21deadc0021a521565"
+    },
+    {
+     "fdorg_match": "fdorg:575377",
+     "kickoff_utc": "2026-11-03T17:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 213,
+     "opponent": "里斯本",
+     "db_score": [
+      0,
+      1
+     ],
+     "apif_fixture": 1635723,
+     "apif_kickoff": "2026-11-03T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Shakhtar Donetsk",
+     "apif_away": "Sporting CP",
+     "apif_score": [
+      0,
+      1
+     ],
+     "apif_opponent_id": 228,
+     "apif_opponent_canonical": [
+      "里斯本"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133807294777Z_2780a23690a24c27aa0a62c869703b22.json",
+     "apif_original_sha256": "dfd1b5d94afe7e755860fd2f0bca445fd185c1ea6bff8a21deadc0021a521565"
+    },
+    {
+     "fdorg_match": "fdorg:575412",
+     "kickoff_utc": "2026-11-25T20:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 224,
+     "opponent": "费内巴切",
+     "db_score": [
+      0,
+      1
+     ],
+     "apif_fixture": 1635724,
+     "apif_kickoff": "2026-11-25T20:00:00+00:00",
+     "apif_status_at_capture": "NS",
+     "apif_home": "Shakhtar Donetsk",
+     "apif_away": "Fenerbahçe",
+     "apif_score": [
+      null,
+      null
+     ],
+     "apif_opponent_id": 611,
+     "apif_opponent_canonical": [
+      "费内巴切"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133807294777Z_2780a23690a24c27aa0a62c869703b22.json",
+     "apif_original_sha256": "dfd1b5d94afe7e755860fd2f0bca445fd185c1ea6bff8a21deadc0021a521565"
+    },
+    {
+     "fdorg_match": "fdorg:575423",
+     "kickoff_utc": "2026-12-09T17:45:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 212,
+     "opponent": "布拉迪斯",
+     "db_score": [
+      0,
+      3
+     ],
+     "apif_fixture": 1635732,
+     "apif_kickoff": "2026-12-09T17:45:00+00:00",
+     "apif_status_at_capture": "NS",
+     "apif_home": "Slovan Bratislava",
+     "apif_away": "Shakhtar Donetsk",
+     "apif_score": [
+      null,
+      null
+     ],
+     "apif_opponent_id": 656,
+     "apif_opponent_canonical": [
+      "布拉迪斯"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133807294777Z_2780a23690a24c27aa0a62c869703b22.json",
+     "apif_original_sha256": "dfd1b5d94afe7e755860fd2f0bca445fd185c1ea6bff8a21deadc0021a521565"
+    },
+    {
+     "fdorg_match": "fdorg:575313",
+     "kickoff_utc": "2027-01-20T20:00:00.000000Z",
+     "status": "scheduled",
+     "side": "away",
+     "opponent_db": 109,
+     "opponent": "莱红牛",
+     "db_score": null,
+     "apif_fixture": 1635712,
+     "apif_kickoff": "2027-01-20T20:00:00+00:00",
+     "apif_status_at_capture": "NS",
+     "apif_home": "RB Leipzig",
+     "apif_away": "Shakhtar Donetsk",
+     "apif_score": [
+      null,
+      null
+     ],
+     "apif_opponent_id": 173,
+     "apif_opponent_canonical": [
+      "莱红牛"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133807294777Z_2780a23690a24c27aa0a62c869703b22.json",
+     "apif_original_sha256": "dfd1b5d94afe7e755860fd2f0bca445fd185c1ea6bff8a21deadc0021a521565"
+    },
+    {
+     "fdorg_match": "fdorg:575281",
+     "kickoff_utc": "2027-01-27T20:00:00.000000Z",
+     "status": "scheduled",
+     "side": "home",
+     "opponent_db": 127,
+     "opponent": "皇马",
+     "db_score": null,
+     "apif_fixture": 1635722,
+     "apif_kickoff": "2027-01-27T20:00:00+00:00",
+     "apif_status_at_capture": "NS",
+     "apif_home": "Shakhtar Donetsk",
+     "apif_away": "Real Madrid",
+     "apif_score": [
+      null,
+      null
+     ],
+     "apif_opponent_id": 541,
+     "apif_opponent_canonical": [
+      "皇马"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133807294777Z_2780a23690a24c27aa0a62c869703b22.json",
+     "apif_original_sha256": "dfd1b5d94afe7e755860fd2f0bca445fd185c1ea6bff8a21deadc0021a521565"
+    }
+   ],
+   "el_ecl_matches_on_provisional_row": {
+    "欧罗巴": 42,
+    "欧协联": 14
+   }
+  },
+  {
+   "fdorg_id": 907,
+   "fdorg_name": "AC Sparta Praha",
+   "fdorg_temp_team_row": 665,
+   "apif_id": 628,
+   "apif_name": "Sparta Praha",
+   "apif_side_team_row": 1136,
+   "apif_side_name": "布斯巴达",
+   "proposed_canonical": "布斯巴达",
+   "counts": {
+    "fixture": 8,
+    "same_minute": 8,
+    "same_side": 8,
+    "score_same": 8,
+    "opp_same": 8
+   },
+   "witnesses": [
+    {
+     "fdorg_match": "fdorg:524062",
+     "kickoff_utc": "2024-09-18T16:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 432,
+     "opponent": "萨尔茨堡",
+     "db_score": [
+      3,
+      0
+     ],
+     "apif_fixture": 1298991,
+     "apif_kickoff": "2024-09-18T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Sparta Praha",
+     "apif_away": "Red Bull Salzburg",
+     "apif_score": [
+      3,
+      0
+     ],
+     "apif_opponent_id": 571,
+     "apif_opponent_canonical": [
+      "萨尔茨堡"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524075",
+     "kickoff_utc": "2024-10-01T16:45:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 130,
+     "opponent": "斯图加特",
+     "db_score": [
+      1,
+      1
+     ],
+     "apif_fixture": 1299003,
+     "apif_kickoff": "2024-10-01T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "VfB Stuttgart",
+     "apif_away": "Sparta Praha",
+     "apif_score": [
+      1,
+      1
+     ],
+     "apif_opponent_id": 172,
+     "apif_opponent_canonical": [
+      "斯图加特"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:523955",
+     "kickoff_utc": "2024-10-23T19:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 99,
+     "opponent": "曼城",
+     "db_score": [
+      5,
+      0
+     ],
+     "apif_fixture": 1299035,
+     "apif_kickoff": "2024-10-23T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Manchester City",
+     "apif_away": "Sparta Praha",
+     "apif_score": [
+      5,
+      0
+     ],
+     "apif_opponent_id": 50,
+     "apif_opponent_canonical": [
+      "曼城"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524063",
+     "kickoff_utc": "2024-11-06T20:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 169,
+     "opponent": "布雷斯特",
+     "db_score": [
+      1,
+      2
+     ],
+     "apif_fixture": 1299054,
+     "apif_kickoff": "2024-11-06T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Sparta Praha",
+     "apif_away": "Stade Brestois 29",
+     "apif_score": [
+      1,
+      2
+     ],
+     "apif_opponent_id": 106,
+     "apif_opponent_canonical": [
+      "布雷斯特"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524061",
+     "kickoff_utc": "2024-11-26T17:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 94,
+     "opponent": "马竞",
+     "db_score": [
+      0,
+      6
+     ],
+     "apif_fixture": 1299057,
+     "apif_kickoff": "2024-11-26T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Sparta Praha",
+     "apif_away": "Atletico Madrid",
+     "apif_score": [
+      0,
+      6
+     ],
+     "apif_opponent_id": 530,
+     "apif_opponent_canonical": [
+      "马竞"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524015",
+     "kickoff_utc": "2024-12-11T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 217,
+     "opponent": "费耶诺德",
+     "db_score": [
+      4,
+      2
+     ],
+     "apif_fixture": 1299087,
+     "apif_kickoff": "2024-12-11T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Feyenoord",
+     "apif_away": "Sparta Praha",
+     "apif_score": [
+      4,
+      2
+     ],
+     "apif_opponent_id": 209,
+     "apif_opponent_canonical": [
+      "费耶诺德"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524060",
+     "kickoff_utc": "2025-01-22T20:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 184,
+     "opponent": "国际米兰",
+     "db_score": [
+      0,
+      1
+     ],
+     "apif_fixture": 1299107,
+     "apif_kickoff": "2025-01-22T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Sparta Praha",
+     "apif_away": "Inter",
+     "apif_score": [
+      0,
+      1
+     ],
+     "apif_opponent_id": 505,
+     "apif_opponent_canonical": [
+      "国际米兰"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:523983",
+     "kickoff_utc": "2025-01-29T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 103,
+     "opponent": "勒沃库森",
+     "db_score": [
+      2,
+      0
+     ],
+     "apif_fixture": 1299112,
+     "apif_kickoff": "2025-01-29T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Bayer Leverkusen",
+     "apif_away": "Sparta Praha",
+     "apif_score": [
+      2,
+      0
+     ],
+     "apif_opponent_id": 168,
+     "apif_opponent_canonical": [
+      "勒沃库森"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    }
+   ]
+  },
+  {
+   "fdorg_id": 298,
+   "fdorg_name": "Girona FC",
+   "fdorg_temp_team_row": 666,
+   "apif_id": 547,
+   "apif_name": "Girona",
+   "apif_side_team_row": 643,
+   "apif_side_name": "赫罗纳",
+   "proposed_canonical": "赫罗纳",
+   "counts": {
+    "fixture": 8,
+    "same_minute": 8,
+    "same_side": 8,
+    "score_same": 8,
+    "opp_same": 8
+   },
+   "witnesses": [
+    {
+     "fdorg_match": "fdorg:523959",
+     "kickoff_utc": "2024-09-18T19:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 124,
+     "opponent": "巴黎圣曼",
+     "db_score": [
+      1,
+      0
+     ],
+     "apif_fixture": 1298995,
+     "apif_kickoff": "2024-09-18T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Paris Saint Germain",
+     "apif_away": "Girona",
+     "apif_score": [
+      1,
+      0
+     ],
+     "apif_opponent_id": 85,
+     "apif_opponent_canonical": [
+      "巴黎圣曼"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524054",
+     "kickoff_utc": "2024-10-02T16:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 217,
+     "opponent": "费耶诺德",
+     "db_score": [
+      2,
+      3
+     ],
+     "apif_fixture": 1299011,
+     "apif_kickoff": "2024-10-02T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Girona",
+     "apif_away": "Feyenoord",
+     "apif_score": [
+      2,
+      3
+     ],
+     "apif_opponent_id": 209,
+     "apif_opponent_canonical": [
+      "费耶诺德"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524055",
+     "kickoff_utc": "2024-10-22T19:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 212,
+     "opponent": "布拉迪斯",
+     "db_score": [
+      2,
+      0
+     ],
+     "apif_fixture": 1299023,
+     "apif_kickoff": "2024-10-22T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Girona",
+     "apif_away": "Slovan Bratislava",
+     "apif_score": [
+      2,
+      0
+     ],
+     "apif_opponent_id": 656,
+     "apif_opponent_canonical": [
+      "布拉迪斯"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524023",
+     "kickoff_utc": "2024-11-05T17:45:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 173,
+     "opponent": "埃因霍温",
+     "db_score": [
+      4,
+      0
+     ],
+     "apif_fixture": 1299038,
+     "apif_kickoff": "2024-11-05T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "PSV Eindhoven",
+     "apif_away": "Girona",
+     "apif_score": [
+      4,
+      0
+     ],
+     "apif_opponent_id": 197,
+     "apif_opponent_canonical": [
+      "埃因霍温"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524071",
+     "kickoff_utc": "2024-11-27T17:45:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 279,
+     "opponent": "格风暴",
+     "db_score": [
+      1,
+      0
+     ],
+     "apif_fixture": 1299066,
+     "apif_kickoff": "2024-11-27T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Sturm Graz",
+     "apif_away": "Girona",
+     "apif_score": [
+      1,
+      0
+     ],
+     "apif_opponent_id": 637,
+     "apif_opponent_canonical": [
+      "格风暴"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524052",
+     "kickoff_utc": "2024-12-10T17:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 17,
+     "opponent": "利物浦",
+     "db_score": [
+      0,
+      1
+     ],
+     "apif_fixture": 1299075,
+     "apif_kickoff": "2024-12-10T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Girona",
+     "apif_away": "Liverpool",
+     "apif_score": [
+      0,
+      1
+     ],
+     "apif_opponent_id": 40,
+     "apif_opponent_canonical": [
+      "利物浦"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:523971",
+     "kickoff_utc": "2025-01-22T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 188,
+     "opponent": "AC米兰",
+     "db_score": [
+      1,
+      0
+     ],
+     "apif_fixture": 1299105,
+     "apif_kickoff": "2025-01-22T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "AC Milan",
+     "apif_away": "Girona",
+     "apif_score": [
+      1,
+      0
+     ],
+     "apif_opponent_id": 489,
+     "apif_opponent_canonical": [
+      "AC米兰"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    },
+    {
+     "fdorg_match": "fdorg:524053",
+     "kickoff_utc": "2025-01-29T20:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 18,
+     "opponent": "阿森纳",
+     "db_score": [
+      1,
+      2
+     ],
+     "apif_fixture": 1299118,
+     "apif_kickoff": "2025-01-29T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Girona",
+     "apif_away": "Arsenal",
+     "apif_score": [
+      1,
+      2
+     ],
+     "apif_opponent_id": 42,
+     "apif_opponent_canonical": [
+      "阿森纳"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133755370952Z_49b550c4da6147a49dfc01b19b6542b8.json",
+     "apif_original_sha256": "f7ea9b9378255a6112ddec37b9e5efc9a5427145241f637fa7cb7092896acc81"
+    }
+   ]
+  },
+  {
+   "fdorg_id": 611,
+   "fdorg_name": "Qarabağ Ağdam FK",
+   "fdorg_temp_team_row": 669,
+   "apif_id": 556,
+   "apif_name": "Qarabag",
+   "apif_side_team_row": 710,
+   "apif_side_name": "apif:team:556",
+   "proposed_canonical": "Qarabag",
+   "counts": {
+    "fixture": 10,
+    "same_minute": 10,
+    "same_side": 10,
+    "score_same": 10,
+    "opp_same": 10
+   },
+   "witnesses": [
+    {
+     "fdorg_match": "fdorg:551991",
+     "kickoff_utc": "2025-09-16T19:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 177,
+     "opponent": "本菲卡",
+     "db_score": [
+      2,
+      3
+     ],
+     "apif_fixture": 1451025,
+     "apif_kickoff": "2025-09-16T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Benfica",
+     "apif_away": "Qarabag",
+     "apif_score": [
+      2,
+      3
+     ],
+     "apif_opponent_id": 211,
+     "apif_opponent_canonical": [
+      "本菲卡"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:552039",
+     "kickoff_utc": "2025-10-01T16:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 428,
+     "opponent": "哥本哈根",
+     "db_score": [
+      2,
+      0
+     ],
+     "apif_fixture": 1451047,
+     "apif_kickoff": "2025-10-01T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Qarabag",
+     "apif_away": "FC Copenhagen",
+     "apif_score": [
+      2,
+      0
+     ],
+     "apif_opponent_id": 400,
+     "apif_opponent_canonical": [
+      "哥本哈根"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:552040",
+     "kickoff_utc": "2025-10-22T16:45:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 31,
+     "opponent": "毕尔巴鄂",
+     "db_score": [
+      3,
+      1
+     ],
+     "apif_fixture": 1451066,
+     "apif_kickoff": "2025-10-22T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Athletic Club",
+     "apif_away": "Qarabag",
+     "apif_score": [
+      3,
+      1
+     ],
+     "apif_opponent_id": 531,
+     "apif_opponent_canonical": [
+      "毕尔巴鄂"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:551922",
+     "kickoff_utc": "2025-11-05T17:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 144,
+     "opponent": "切尔西",
+     "db_score": [
+      2,
+      2
+     ],
+     "apif_fixture": 1451083,
+     "apif_kickoff": "2025-11-05T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Qarabag",
+     "apif_away": "Chelsea",
+     "apif_score": [
+      2,
+      2
+     ],
+     "apif_opponent_id": 49,
+     "apif_opponent_canonical": [
+      "切尔西"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:552037",
+     "kickoff_utc": "2025-11-25T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 28,
+     "opponent": "那不勒斯",
+     "db_score": [
+      2,
+      0
+     ],
+     "apif_fixture": 1451097,
+     "apif_kickoff": "2025-11-25T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Napoli",
+     "apif_away": "Qarabag",
+     "apif_score": [
+      2,
+      0
+     ],
+     "apif_opponent_id": 492,
+     "apif_opponent_canonical": [
+      "那不勒斯"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:552034",
+     "kickoff_utc": "2025-12-10T17:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 172,
+     "opponent": "阿贾克斯",
+     "db_score": [
+      2,
+      4
+     ],
+     "apif_fixture": 1451120,
+     "apif_kickoff": "2025-12-10T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Qarabag",
+     "apif_away": "Ajax",
+     "apif_score": [
+      2,
+      4
+     ],
+     "apif_opponent_id": 194,
+     "apif_opponent_canonical": [
+      "阿贾克斯"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:552001",
+     "kickoff_utc": "2026-01-21T17:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 19,
+     "opponent": "法兰克福",
+     "db_score": [
+      3,
+      2
+     ],
+     "apif_fixture": 1451138,
+     "apif_kickoff": "2026-01-21T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Qarabag",
+     "apif_away": "Eintracht Frankfurt",
+     "apif_score": [
+      3,
+      2
+     ],
+     "apif_opponent_id": 169,
+     "apif_opponent_canonical": [
+      "法兰克福"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:551950",
+     "kickoff_utc": "2026-01-28T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 17,
+     "opponent": "利物浦",
+     "db_score": [
+      6,
+      0
+     ],
+     "apif_fixture": 1451160,
+     "apif_kickoff": "2026-01-28T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Liverpool",
+     "apif_away": "Qarabag",
+     "apif_score": [
+      6,
+      0
+     ],
+     "apif_opponent_id": 40,
+     "apif_opponent_canonical": [
+      "利物浦"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:552054",
+     "kickoff_utc": "2026-02-18T17:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 113,
+     "opponent": "纽卡斯尔",
+     "db_score": [
+      1,
+      6
+     ],
+     "apif_fixture": 1515518,
+     "apif_kickoff": "2026-02-18T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Qarabag",
+     "apif_away": "Newcastle",
+     "apif_score": [
+      1,
+      6
+     ],
+     "apif_opponent_id": 34,
+     "apif_opponent_canonical": [
+      "纽卡斯尔"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:552062",
+     "kickoff_utc": "2026-02-24T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 113,
+     "opponent": "纽卡斯尔",
+     "db_score": [
+      3,
+      2
+     ],
+     "apif_fixture": 1515525,
+     "apif_kickoff": "2026-02-24T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Newcastle",
+     "apif_away": "Qarabag",
+     "apif_score": [
+      3,
+      2
+     ],
+     "apif_opponent_id": 34,
+     "apif_opponent_canonical": [
+      "纽卡斯尔"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    }
+   ],
+   "el_ecl_matches_on_provisional_row": {
+    "欧罗巴": 79,
+    "欧协联": 20
+   }
+  },
+  {
+   "fdorg_id": 11034,
+   "fdorg_name": "Paphos FC",
+   "fdorg_temp_team_row": 671,
+   "apif_id": 3403,
+   "apif_name": "Pafos",
+   "apif_side_team_row": 760,
+   "apif_side_name": "apif:team:3403",
+   "proposed_canonical": "Pafos",
+   "counts": {
+    "fixture": 8,
+    "same_minute": 8,
+    "same_side": 8,
+    "score_same": 8,
+    "opp_same": 7,
+    "opp_also_temp": 1
+   },
+   "witnesses": [
+    {
+     "fdorg_match": "fdorg:552031",
+     "kickoff_utc": "2025-09-17T16:45:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 430,
+     "opponent": "奥林匹亚",
+     "db_score": [
+      0,
+      0
+     ],
+     "apif_fixture": 1451026,
+     "apif_kickoff": "2025-09-17T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Olympiakos Piraeus",
+     "apif_away": "Pafos",
+     "apif_score": [
+      0,
+      0
+     ],
+     "apif_opponent_id": 553,
+     "apif_opponent_canonical": [
+      "奥林匹亚"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:551915",
+     "kickoff_utc": "2025-09-30T19:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 74,
+     "opponent": "拜仁",
+     "db_score": [
+      1,
+      5
+     ],
+     "apif_fixture": 1451045,
+     "apif_kickoff": "2025-09-30T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Pafos",
+     "apif_away": "Bayern München",
+     "apif_score": [
+      1,
+      5
+     ],
+     "apif_opponent_id": 157,
+     "apif_opponent_canonical": [
+      "拜仁"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:552045",
+     "kickoff_utc": "2025-10-21T16:45:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 672,
+     "opponent": "fdorg:team:10601",
+     "db_score": [
+      0,
+      0
+     ],
+     "apif_fixture": 1451056,
+     "apif_kickoff": "2025-10-21T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Kairat Almaty",
+     "apif_away": "Pafos",
+     "apif_score": [
+      0,
+      0
+     ],
+     "apif_opponent_id": 664,
+     "apif_opponent_canonical": [
+      "阿拉木图凯拉特"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:552014",
+     "kickoff_utc": "2025-11-05T17:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 166,
+     "opponent": "比利亚雷",
+     "db_score": [
+      1,
+      0
+     ],
+     "apif_fixture": 1451084,
+     "apif_kickoff": "2025-11-05T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Pafos",
+     "apif_away": "Villarreal",
+     "apif_score": [
+      1,
+      0
+     ],
+     "apif_opponent_id": 533,
+     "apif_opponent_canonical": [
+      "比利亚雷"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:552042",
+     "kickoff_utc": "2025-11-26T17:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 125,
+     "opponent": "摩纳哥",
+     "db_score": [
+      2,
+      2
+     ],
+     "apif_fixture": 1451102,
+     "apif_kickoff": "2025-11-26T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Pafos",
+     "apif_away": "Monaco",
+     "apif_score": [
+      2,
+      2
+     ],
+     "apif_opponent_id": 91,
+     "apif_opponent_canonical": [
+      "摩纳哥"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:552005",
+     "kickoff_utc": "2025-12-10T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 27,
+     "opponent": "尤文图斯",
+     "db_score": [
+      2,
+      0
+     ],
+     "apif_fixture": 1451125,
+     "apif_kickoff": "2025-12-10T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Juventus",
+     "apif_away": "Pafos",
+     "apif_score": [
+      2,
+      0
+     ],
+     "apif_opponent_id": 496,
+     "apif_opponent_canonical": [
+      "尤文图斯"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:551921",
+     "kickoff_utc": "2026-01-21T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 144,
+     "opponent": "切尔西",
+     "db_score": [
+      1,
+      0
+     ],
+     "apif_fixture": 1451142,
+     "apif_kickoff": "2026-01-21T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Chelsea",
+     "apif_away": "Pafos",
+     "apif_score": [
+      1,
+      0
+     ],
+     "apif_opponent_id": 49,
+     "apif_opponent_canonical": [
+      "切尔西"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:552051",
+     "kickoff_utc": "2026-01-28T20:00:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 223,
+     "opponent": "斯拉维亚",
+     "db_score": [
+      4,
+      1
+     ],
+     "apif_fixture": 1451151,
+     "apif_kickoff": "2026-01-28T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Pafos",
+     "apif_away": "Slavia Praha",
+     "apif_score": [
+      4,
+      1
+     ],
+     "apif_opponent_id": 560,
+     "apif_opponent_canonical": [
+      "斯拉维亚"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    }
+   ],
+   "el_ecl_matches_on_provisional_row": {
+    "欧罗巴": 6,
+    "欧协联": 24
+   }
+  },
+  {
+   "fdorg_id": 10601,
+   "fdorg_name": "FK Kairat",
+   "fdorg_temp_team_row": 672,
+   "apif_id": 664,
+   "apif_name": "Kairat Almaty",
+   "apif_side_team_row": 859,
+   "apif_side_name": "阿拉木图凯拉特",
+   "proposed_canonical": "阿拉木图凯拉特",
+   "counts": {
+    "fixture": 8,
+    "same_minute": 8,
+    "same_side": 8,
+    "score_same": 8,
+    "opp_same": 7,
+    "opp_also_temp": 1
+   },
+   "witnesses": [
+    {
+     "fdorg_match": "fdorg:552027",
+     "kickoff_utc": "2025-09-18T19:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 213,
+     "opponent": "里斯本",
+     "db_score": [
+      4,
+      1
+     ],
+     "apif_fixture": 1451035,
+     "apif_kickoff": "2025-09-18T19:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Sporting CP",
+     "apif_away": "Kairat Almaty",
+     "apif_score": [
+      4,
+      1
+     ],
+     "apif_opponent_id": 228,
+     "apif_opponent_canonical": [
+      "里斯本"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:551930",
+     "kickoff_utc": "2025-09-30T16:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 127,
+     "opponent": "皇马",
+     "db_score": [
+      0,
+      5
+     ],
+     "apif_fixture": 1451038,
+     "apif_kickoff": "2025-09-30T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Kairat Almaty",
+     "apif_away": "Real Madrid",
+     "apif_score": [
+      0,
+      5
+     ],
+     "apif_opponent_id": 541,
+     "apif_opponent_canonical": [
+      "皇马"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:552045",
+     "kickoff_utc": "2025-10-21T16:45:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 671,
+     "opponent": "fdorg:team:11034",
+     "db_score": [
+      0,
+      0
+     ],
+     "apif_fixture": 1451056,
+     "apif_kickoff": "2025-10-21T16:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Kairat Almaty",
+     "apif_away": "Pafos",
+     "apif_score": [
+      0,
+      0
+     ],
+     "apif_opponent_id": 3403,
+     "apif_opponent_canonical": [],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:551937",
+     "kickoff_utc": "2025-11-05T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 184,
+     "opponent": "国际米兰",
+     "db_score": [
+      2,
+      1
+     ],
+     "apif_fixture": 1451090,
+     "apif_kickoff": "2025-11-05T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Inter",
+     "apif_away": "Kairat Almaty",
+     "apif_score": [
+      2,
+      1
+     ],
+     "apif_opponent_id": 505,
+     "apif_opponent_canonical": [
+      "国际米兰"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:552046",
+     "kickoff_utc": "2025-11-26T17:45:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 428,
+     "opponent": "哥本哈根",
+     "db_score": [
+      3,
+      2
+     ],
+     "apif_fixture": 1451101,
+     "apif_kickoff": "2025-11-26T17:45:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "FC Copenhagen",
+     "apif_away": "Kairat Almaty",
+     "apif_score": [
+      3,
+      2
+     ],
+     "apif_opponent_id": 400,
+     "apif_opponent_canonical": [
+      "哥本哈根"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:552032",
+     "kickoff_utc": "2025-12-09T15:30:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 430,
+     "opponent": "奥林匹亚",
+     "db_score": [
+      0,
+      1
+     ],
+     "apif_fixture": 1451110,
+     "apif_kickoff": "2025-12-09T15:30:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Kairat Almaty",
+     "apif_away": "Olympiakos Piraeus",
+     "apif_score": [
+      0,
+      1
+     ],
+     "apif_opponent_id": 553,
+     "apif_opponent_canonical": [
+      "奥林匹亚"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:551996",
+     "kickoff_utc": "2026-01-20T15:30:00.000000Z",
+     "status": "finished",
+     "side": "home",
+     "opponent_db": 204,
+     "opponent": "布鲁日",
+     "db_score": [
+      1,
+      4
+     ],
+     "apif_fixture": 1451128,
+     "apif_kickoff": "2026-01-20T15:30:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Kairat Almaty",
+     "apif_away": "Club Brugge KV",
+     "apif_score": [
+      1,
+      4
+     ],
+     "apif_opponent_id": 569,
+     "apif_opponent_canonical": [
+      "布鲁日"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    },
+    {
+     "fdorg_match": "fdorg:551980",
+     "kickoff_utc": "2026-01-28T20:00:00.000000Z",
+     "status": "finished",
+     "side": "away",
+     "opponent_db": 18,
+     "opponent": "阿森纳",
+     "db_score": [
+      3,
+      2
+     ],
+     "apif_fixture": 1451159,
+     "apif_kickoff": "2026-01-28T20:00:00+00:00",
+     "apif_status_at_capture": "FT",
+     "apif_home": "Arsenal",
+     "apif_away": "Kairat Almaty",
+     "apif_score": [
+      3,
+      2
+     ],
+     "apif_opponent_id": 42,
+     "apif_opponent_canonical": [
+      "阿森纳"
+     ],
+     "apif_original": "api-football/2026-11-04/stats-fixtures_133801250800Z_1f199202543f46bdb208a76b0172ac6a.json",
+     "apif_original_sha256": "ed7895fd4861cf1c339d7c74a6e545fd374a7f536e533ea5465c4b4a331be457"
+    }
+   ]
+  }
+ ]
+}
