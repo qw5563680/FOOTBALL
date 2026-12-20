@@ -3,20 +3,69 @@ on:
   schedule:
     - cron: '3,13,23,33,43,53 * * * *'
   workflow_dispatch:
+    inputs:
+      relay:
+        description: Continue the previous watch
+        type: boolean
+        default: false
 
-concurrency:
-  group: football-pregame-lineups
-  cancel-in-progress: false
+permissions: {}
 
-# Release assets need contents:write. Neither checkout retains credentials.
-permissions:
-  contents: write
+env:
+  RELAY: ${{ inputs.relay && 'true' || 'false' }}
 
 jobs:
-  collect:
+  gate:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      start: ${{ steps.gate.outputs.start }}
+    steps:
+      - name: Keep timer runs out of the relay queue
+        id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import json
+          import os
+          import subprocess
+
+          def start():
+              if os.environ["RELAY"] == "true":
+                  return True
+              repo = os.environ["GITHUB_REPOSITORY"]
+              own = os.environ["GITHUB_RUN_ID"]
+              path = f"repos/{repo}/actions/workflows/football-pregame-lineups.yml/runs?per_page=100"
+              try:
+                  pages = json.loads(subprocess.check_output(
+                      ["gh", "api", "--paginate", "--slurp", path], timeout=90
+                  ))
+                  return not any(
+                      str(run["id"]) != own and run["status"] != "completed"
+                      for page in pages for run in page["workflow_runs"]
+                  )
+              except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+                  print("无法读取运行列表，交给看守作业的并发组排队")
+                  return True
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("start=" + str(start()).lower(), file=out)
+
+  collect:
+    needs: gate
+    if: needs.gate.outputs.start == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    concurrency:
+      group: football-pregame-lineups
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,6 +84,7 @@ jobs:
             /state/stats_backfill_cursor.json
             /state/stats_backfill_cursor/meta.json
             /state/apif_fixture_index.jsonl
+            /state/teams.jsonl
             /state/matches.jsonl
             /state/result_source_links.jsonl
             /state/audit/jc_catalog.csv
@@ -46,9 +96,164 @@ jobs:
           cache: pip
           cache-dependency-path: app/pyproject.toml
       - run: python -m pip install -e ./app
+      # Pass the runner's command file to the watcher unchanged on every tick.
+      - name: Prepare the wall-clock loop
+        run: |
+          cat > watch.py <<'PY'
+          import base64
+          import json
+          import os
+          import re
+          import shutil
+          import subprocess
+          import sys
+          import tempfile
+          import time
+          from datetime import UTC, datetime
+          from pathlib import Path
+
+          ARCHIVE = Path("cloud-data")
+          BRANCH = "refs/heads/data/football-feeds"
+          HOURS = 8
+          DURATION = 330 * 60
+          INTERVAL = 5 * 60
+          QUIET = f"之后 {HOURS} 小时没有要守的比赛，等定时再叫"
+
+
+          def summary(message):
+              print(message, flush=True)
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+                  print(message, file=out)
+
+
+          def upcoming():
+              try:
+                  kickoff = subprocess.check_output(
+                      [sys.executable, "-m", "zucai.pregame_watch",
+                       "--archive", str(ARCHIVE), "--hours", str(HOURS)],
+                      text=True, timeout=90,
+                  ).strip()
+              except (OSError, subprocess.SubprocessError):
+                  print("读取赛程失败，按有比赛处理", flush=True)
+                  return True
+              if kickoff:
+                  print("最早开球", kickoff, flush=True)
+                  return True
+              summary(QUIET)
+              return False
+
+
+          def refresh():
+              # Send the token only to GitHub, only for these Git children, never in argv.
+              auth = base64.b64encode(("x-access-token:" + os.environ["GITHUB_TOKEN"]).encode())
+              env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_CONFIG_COUNT="1",
+                         GIT_CONFIG_KEY_0="http.https://github.com/.extraheader",
+                         GIT_CONFIG_VALUE_0="AUTHORIZATION: basic " + auth.decode())
+
+              def git(root, *args):
+                  return subprocess.check_output(
+                      ["git", "-C", str(root), *args], env=env, text=True, timeout=45,
+                  ).strip()
+
+              try:
+                  rev = git(ARCHIVE, "ls-remote", "--exit-code", "origin", BRANCH).split()[0]
+                  if rev == git(ARCHIVE, "rev-parse", "HEAD"):
+                      return
+                  # Keep the sparse patterns and cached objects. A broken fetch or lazy
+                  # checkout cannot leave half of the new snapshot in the working tree.
+                  with tempfile.TemporaryDirectory(dir=".") as folder:
+                      new, old = Path(folder) / "new", Path(folder) / "old"
+                      shutil.copytree(ARCHIVE, new, symlinks=True)
+                      git(new, "fetch", "--no-tags", "--depth=1", "--filter=blob:none", "origin", rev)
+                      git(new, "checkout", "--detach", rev)
+                      ARCHIVE.rename(old)
+                      try:
+                          new.rename(ARCHIVE)
+                      except OSError:
+                          old.rename(ARCHIVE)
+                          raise
+                  print("赛程已更新", rev, flush=True)
+              except (OSError, subprocess.SubprocessError, IndexError) as exc:
+                  print("赛程更新失败，沿用已有清单", type(exc).__name__, flush=True)
+
+
+          def collect(script, number, until):
+              from zucai.pregame_schedule import schedule
+
+              now = datetime.now(UTC)
+              candidates = requests = total = "未知"
+              try:
+                  feed = json.loads((ARCHIVE / "feed_manifest.json").read_bytes())
+                  candidates = len(schedule(ARCHIVE, feed, now))
+              except Exception as exc:
+                  # Counting is diagnostic only. Let the real command decide whether to fail.
+                  print("候选场次读取失败", type(exc).__name__, flush=True)
+              try:
+                  remaining = until - time.monotonic()
+                  if remaining <= 0:
+                      return False
+                  # Bound the whole command group, including its subprocesses.
+                  result = subprocess.run(
+                      ["timeout", "--kill-after=5", str(remaining), "bash", "-e", script],
+                      stderr=subprocess.PIPE, text=True,
+                  )
+                  sys.stderr.write(result.stderr)
+                  counts = re.search(r"今日累计 (\d+) 次，本班 (\d+) 次", result.stderr)
+                  if counts:
+                      total, requests = counts.groups()
+                  success = result.returncode == 0
+              except OSError as exc:
+                  print("启动采集失败", type(exc).__name__, flush=True)
+                  success = False
+              print(f"第 {number} 轮 {now:%Y-%m-%d %H:%M:%S} UTC，候选 {candidates} 场，"
+                    f"本轮 {requests} 次，今日累计 {total} 次，{'成功' if success else '失败'}", flush=True)
+              return success
+
+
+          def watch(script):
+              if os.environ["RELAY"] != "true" and not upcoming():
+                  return 0
+              until = time.monotonic() + DURATION
+              number = failures = 0
+              while time.monotonic() < until:
+                  number += 1
+                  refresh()
+                  if time.monotonic() >= until:
+                      break
+                  failures = 0 if collect(script, number, until) else failures + 1
+                  if failures == 3:
+                      summary("采集连续 3 轮失败，停止看守，不接力")
+                      return 1
+                  # Sleep to the next UTC multiple, never five minutes from completion.
+                  delay = min(INTERVAL - time.time() % INTERVAL, until - time.monotonic())
+                  if delay > 0:
+                      time.sleep(delay)
+              refresh()
+              if upcoming():
+                  with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                      print("relay=true", file=out)
+              return 0
+
+
+          if __name__ == "__main__":
+              raise SystemExit(watch(sys.argv[1]))
+          PY
       - name: Collect official starting lineups to the dedicated Release
+        id: watch
         env:
           GITHUB_TOKEN: ${{ github.token }}
           API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
           ZUCAI_APIF_DAILY_CAP: ${{ vars.ZUCAI_APIF_DAILY_CAP }}
+        shell: python watch.py {0}
         run: zucai stats pregame-lineups --archive cloud-data
+      - name: Start the next watch on main
+        if: success() && !cancelled() && steps.watch.outputs.relay == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/football-pregame-lineups.yml/dispatches" \
+              -f ref=main -f 'inputs[relay]=true'; then
+            echo "首发接力触发失败" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "已请求主干接力" >> "$GITHUB_STEP_SUMMARY"
