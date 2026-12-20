@@ -36,7 +36,11 @@ from zucai.predict.goal_pricing.known_schedule import (
     conditional_schedule_audit,
     read_schedule_rounds,
 )
-from zucai.predict.goal_pricing.league_standings import ZONES_PATH, read_league_zones
+from zucai.predict.goal_pricing.league_standings import (
+    ADJUSTMENTS_PATH,
+    ZONES_PATH,
+    read_league_zones,
+)
 from zucai.predict.goal_pricing.model import (
     FULL_METRIC_PROFILE,
     LEGACY_METRIC_PROFILE,
@@ -865,7 +869,7 @@ def _snapshot(database, archive, t157_selection, reconstruction, *, full=False, 
         path.relative_to(SOURCE_ROOT).as_posix(): _digest(path)
         for path in sorted(source.rglob("*.py"))
     }
-    for path in (BASELINE_FILE, ZONES_PATH):
+    for path in (BASELINE_FILE, ZONES_PATH, ADJUSTMENTS_PATH):
         files[path.relative_to(SOURCE_ROOT).as_posix()] = _digest(path)
     if full:
         for path in (NEUTRAL_VENUES_PATH, REGISTRY_PATH):
