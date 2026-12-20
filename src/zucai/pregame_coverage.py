@@ -10,16 +10,17 @@ from zucai.pregame_schedule import (
     FILTERED,
     UNAPPROVED,
     UNMATCHED,
+    FixtureRoutes,
     _catalog,
     checked,
-    linked_games,
     read_games,
     sale_ids,
 )
 from zucai.sources.apif_stats import instant
 from zucai.sources.sporttery import BEIJING
 from zucai.stats_direct import direct_league_id
-from zucai.stats_match_identity import WINDOW
+from zucai.stats_match_identity import WINDOW, groups_from_links
+from zucai.stats_schedule import pregame_links
 from zucai.stats_scope import LEGACY_DETAIL_LEAGUES
 
 FULL = "开球前采到官方首发"
@@ -69,16 +70,65 @@ def _unlinked(game, apif):
     return ABSENT, "同赛事开球时间窗内没有接口比赛"
 
 
+def _review_routes(archive, feed, games, sales, at):
+    fixtures = FixtureRoutes(archive, feed, games, at)
+    # Most direct fixtures have no connection to these sales. Avoid scanning the
+    # full history for each cutoff. Keep both ends of every proof (including
+    # competing claims) and both directions of explicit counterpart pointers.
+    targets = sales | {games[k].counterpart_id for k in sales & games.keys()}
+    for left, right, _ in fixtures.proofs:
+        targets.update((left, right))
+    fixtures.direct = {
+        fixture: key
+        for fixture, key in fixtures.direct.items()
+        if key in targets or games[key].counterpart_id in sales
+    }
+    return fixtures
+
+
+def _window_choices(fixtures, sales, catalog, state, at):
+    games = fixtures.games
+    windows = defaultdict(set)
+    for key in sales & games.keys():
+        end = instant(games[key].kickoff_utc) - timedelta(minutes=END_MINUTES)
+        windows[min(at, end)].add(key)
+
+    choices = defaultdict(list)
+    for cutoff, keys in windows.items():
+        retained = sale_ids((row for row in catalog if row["match_id"] in keys), cutoff)
+        groups = groups_from_links(games, fixtures.proofs, as_of=cutoff)
+        # A later index cannot block a direct route or compete with a timely proof.
+        visible, late = {}, []
+        for fixture, row in fixtures.index.items():
+            if instant(row["captured_utc"]) <= cutoff:
+                visible[fixture] = row
+            else:
+                late.append((row["match_id"], fixture))
+        for route in fixtures.resolve(keys, groups, visible):
+            for key in route.peers:
+                category, reason = _classify(route, state, at, key in retained)
+                choices[key].append((category, reason, "直连" if route.direct else "索引"))
+
+        # Use late rows only to explain a missing route, never to establish identity.
+        missing = keys - choices.keys()
+        if missing and late:
+            for peers in pregame_links(games, missing, groups, late).values():
+                for key in peers:
+                    choices[key].append((ABSENT, "首发窗口结束后才有比赛索引", ""))
+    return choices
+
+
 def classify_sales(archive, feed, catalog, state, at, sales):
     if not sales:
         return {}
     games = read_games(archive, feed)
-    retained = sale_ids(catalog, at)
-    choices = defaultdict(list)
-    for route in linked_games(archive, feed, games, sales, at):
-        for key in route.peers:
-            category, reason = _classify(route, state, at, key in retained)
-            choices[key].append((category, reason, "直连" if route.direct else "索引"))
+    # Only the review's in-memory copy rolls finished matches back to scheduled.
+    # A cancellation still blocks the route, including on a linked counterpart.
+    for game in games.values():
+        if game.status == "finished":
+            game.status = "scheduled"
+    fixtures = _review_routes(archive, feed, games, sales, at)
+    choices = _window_choices(fixtures, sales, catalog, state, at)
     apif = defaultdict(list)
     if sales - choices.keys():
         for game in games.values():

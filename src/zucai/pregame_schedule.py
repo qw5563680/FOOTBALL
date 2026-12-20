@@ -91,7 +91,7 @@ def _current_issue(archive, feed, now):
     return set()
 
 
-def _groups(archive, feed, games, now):
+def _proofs(archive, feed, games):
     links = []
     if validate_result_links_manifest(feed):
         for row in _rows(archive, feed, RESULT_LINK_FILE, feed["result_source_links"]["columns"]):
@@ -106,7 +106,7 @@ def _groups(archive, feed, games, now):
                 for key, side in ((left, "provider"), (right, "counterpart"))
             ):
                 links.append((left, right, row["verified_utc"]))
-    return groups_from_links(games, links, as_of=now)
+    return links
 
 
 FILTERED = "被规矩筛掉"
@@ -196,42 +196,58 @@ def _candidate(route, row, members, teams, now, selection, cursor):
     route.candidate = dict(item, fixture=context)
 
 
+class FixtureRoutes:
+    """Read the checked projection once, even when reviewing several kickoff windows."""
+
+    def __init__(self, archive, feed, games, now):
+        self.archive, self.feed = archive, feed
+        self.games, self.now = games, now
+        self.proofs = _proofs(archive, feed, games)
+        self.index = {}
+        if INDEX_FILE in feed["files"]:
+            columns = feed["technical_data"]["columns"]["apif_fixture_index"]
+            self.index = {
+                r["provider_fixture_id"]: r for r in _rows(archive, feed, INDEX_FILE, columns)
+            }
+        self.direct = {
+            key[5:]: key
+            for key, game in games.items()
+            if game.source == "apif" and re.fullmatch(r"apif:[1-9][0-9]*", key)
+        }
+        self.cursor = {"unsupported": {}}
+        meta = CURSOR_PARTS_PREFIX + "meta.json"
+        if meta in feed["files"]:
+            self.cursor = json.loads(checked(archive, feed, meta).read_bytes())["metadata"]
+        elif CURSOR_FILE in feed["files"]:
+            self.cursor = json.loads(checked(archive, feed, CURSOR_FILE).read_bytes())
+        self.selection = plan(None, None, "lineups", now)
+        self.teams = None
+
+    def resolve(self, sales, groups, index):
+        """Check all visible claims together, then emit one route per provider fixture."""
+        games = self.games
+        claims = [(r["match_id"], fixture) for fixture, r in index.items()]
+        claims.extend((key, fixture) for fixture, key in self.direct.items())
+        links = pregame_links(games, sales & games.keys(), groups, claims)
+        for fixture, peers in links.items():
+            if not peers:
+                continue
+            row = index.get(fixture)
+            if row is None and self.teams is None:
+                self.teams = _teams(self.archive, self.feed)
+            key = row["match_id"] if row else self.direct[fixture]
+            route = Route(fixture, games[key], peers, row is None)
+            members = [games[k] for k in groups.get(key, {key}) | peers]
+            _candidate(route, row, members, self.teams, self.now, self.selection, self.cursor)
+            yield route
+
+
 def linked_games(archive, feed, games, sales, now):
-    """Check all claims together, then emit one route per provider fixture."""
     if not sales:
         return
-    groups = _groups(archive, feed, games, now)
-    index = {}
-    if INDEX_FILE in feed["files"]:
-        columns = feed["technical_data"]["columns"]["apif_fixture_index"]
-        index = {r["provider_fixture_id"]: r for r in _rows(archive, feed, INDEX_FILE, columns)}
-    direct = {
-        key[5:]: key
-        for key, game in games.items()
-        if game.source == "apif" and re.fullmatch(r"apif:[1-9][0-9]*", key)
-    }
-    claims = [(r["match_id"], fixture) for fixture, r in index.items()]
-    claims.extend((key, fixture) for fixture, key in direct.items())
-    links = pregame_links(games, sales & games.keys(), groups, claims)
-    cursor = {"unsupported": {}}
-    meta = CURSOR_PARTS_PREFIX + "meta.json"
-    if meta in feed["files"]:
-        cursor = json.loads(checked(archive, feed, meta).read_bytes())["metadata"]
-    elif CURSOR_FILE in feed["files"]:
-        cursor = json.loads(checked(archive, feed, CURSOR_FILE).read_bytes())
-    selection = plan(None, None, "lineups", now)
-    teams = None
-    for fixture, peers in links.items():
-        if not peers:
-            continue
-        row = index.get(fixture)
-        if row is None and teams is None:
-            teams = _teams(archive, feed)
-        key = row["match_id"] if row else direct[fixture]
-        route = Route(fixture, games[key], peers, row is None)
-        members = [games[k] for k in groups.get(key, {key}) | peers]
-        _candidate(route, row, members, teams, now, selection, cursor)
-        yield route
+    fixtures = FixtureRoutes(archive, feed, games, now)
+    groups = groups_from_links(games, fixtures.proofs, as_of=now)
+    yield from fixtures.resolve(sales, groups, fixtures.index)
 
 
 def schedule(archive, feed, now):
