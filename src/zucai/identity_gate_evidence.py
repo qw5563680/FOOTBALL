@@ -45,11 +45,17 @@ def restorable_state_file(key):
         MONTH,
         RESULT_IDENTITY_FILE,
         RESULT_LINK_FILE,
+        ROUND_FILE,
         STATE_FILE,
         STATS_FILES,
     )
 
-    return key in STATS_FILES | {FD_LINK_FILE, RESULT_LINK_FILE, RESULT_IDENTITY_FILE} or bool(
+    return key in STATS_FILES | {
+        FD_LINK_FILE,
+        RESULT_LINK_FILE,
+        RESULT_IDENTITY_FILE,
+        ROUND_FILE,
+    } or bool(
         re.fullmatch(
             rf"state/(?:teams|matches|results|closing_odds)\.jsonl|"
             rf"state/(?:unmatched_teams|rejected_results)\.csv|"
@@ -156,6 +162,7 @@ def restored_memory(state):
     from zucai.models import Base
     from zucai.result_source_identity import restore_result_identities
     from zucai.result_source_links import restore_result_links
+    from zucai.round_archive import restore_rounds
 
     db = sqlite3.connect(":memory:")
     engine = create_engine(
@@ -174,6 +181,7 @@ def restored_memory(state):
                     f"VALUES ({','.join('?' for _ in columns)})",
                     [json.dumps(v) if isinstance(v, (list, dict)) else v for v in values],
                 )
+        restore_rounds(db, state["folder"], state["manifest"])
         restore_result_links(db, state["folder"], state["manifest"])
         restore_fd_links(db, state["folder"], state["manifest"])
         restore_result_identities(db, state["folder"], state["manifest"])
@@ -430,6 +438,7 @@ def replay_importer(facts, code, section, root, report, scope, before, after):
                 assume=timedelta(seconds=delay) if delay else None,
                 aliases=json.loads(FORMAL.read_bytes()),
                 retain_results=options["retain_results"],
+                origin_sha256=sha256(raw).hexdigest(),
                 imported_utc=imported,
             )
             session.commit()
@@ -552,6 +561,7 @@ def recent_importer(facts, code, section, root, originals, reported):
                     assume=timedelta(seconds=delay) if delay else None,
                     aliases=json.loads(FORMAL.read_bytes()),
                     retain_results=options["retain_results"],
+                    origin_sha256=sha256(raw).hexdigest(),
                     imported_utc=imported,
                 )
                 session.commit()

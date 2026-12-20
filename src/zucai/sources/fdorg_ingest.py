@@ -468,7 +468,16 @@ def _persist(session, key, game, seen, assume, existing, sides, *, actual_clock=
 
 
 def import_fdorg_games(
-    session, games, *, seen, assume, aliases, actual_results=False, imported_utc=None
+    session,
+    games,
+    *,
+    seen,
+    assume,
+    aliases,
+    actual_results=False,
+    imported_utc=None,
+    origin_sha256=None,
+    round_audit_dir=None,
 ):
     """Import one capture in the caller's transaction, with a savepoint per fixture."""
     if not isinstance(seen, datetime) or seen.utcoffset() is None:
@@ -490,6 +499,7 @@ def import_fdorg_games(
     counts = dict.fromkeys(COUNT_KEYS, 0)
     rejected, suspected, links, outcomes = [], [], [], []
     unmatched = {}
+    rounds = []
     for game, invalid in rows:
         audit = dict(
             competition_code=game.competition_code,
@@ -593,9 +603,14 @@ def import_fdorg_games(
                 dict(audit, reason="已知该时仍未结算，缺可靠的更晚终场采集时刻，已隔离比分可知时间")
             )
         outcomes.append(record)
+        if game.round_label or game.matchday is not None:
+            rounds.append((game, key, match_id))
         if outcome in {"linked_existing", "linked_late_jc", "linked_fd"}:
             field = "jc_id" if target.source == "jc" else "fd_id"
             links.append({**record, field: match_id})
+    from zucai.match_rounds import store_rounds
+
+    store_rounds(session, rounds, seen, origin_sha256, round_audit_dir)
     return dict(
         counts,
         rejected=rejected,

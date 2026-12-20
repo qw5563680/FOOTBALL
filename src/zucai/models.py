@@ -68,6 +68,28 @@ class Match(Base):
     counterpart_id: Mapped[str | None]
 
 
+class MatchRound(Base):
+    """Schedule metadata, one accepted provider identity per stored match."""
+
+    __tablename__ = "match_rounds"
+    __table_args__ = (
+        CheckConstraint("provider IN ('apif','fdorg')"),
+        CheckConstraint(
+            "via IN ('own_row','import_target','counterpart','points_here','result_link')"
+        ),
+        CheckConstraint("round_label IS NOT NULL OR matchday IS NOT NULL"),
+    )
+
+    match_id: Mapped[str] = mapped_column(ForeignKey("matches.match_id"), primary_key=True)
+    provider: Mapped[str] = mapped_column(primary_key=True)
+    provider_match_id: Mapped[str]
+    round_label: Mapped[str | None]
+    matchday: Mapped[int | None]
+    via: Mapped[str]
+    captured_utc: Mapped[str] = mapped_column(UTCString)
+    origin_sha256: Mapped[str | None]
+
+
 class Odds(Base):
     __tablename__ = "odds"
     __table_args__ = (

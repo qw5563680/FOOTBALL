@@ -42,7 +42,7 @@ from zucai.stats_finished_fixtures import (
     saved_endpoint_observations,
 )
 from zucai.stats_fixture_repair import fixture_originals, retry_fixture_links
-from zucai.stats_identity import reconcile_fd_aliases
+from zucai.stats_identity import fd_coverage, reconcile_fd_aliases
 from zucai.stats_link_gaps import injury_index_units, link_gaps
 from zucai.stats_people_queue import collect_people
 from zucai.stats_people_rows import PEOPLE_MANIFEST, publish_people_rows, restore_people_rows
@@ -1242,6 +1242,7 @@ def collect_batch(
             from zucai.identity_inventory import split_counts
 
             summary["split_identities"] = split_counts(staged)
+            summary.update(fd_coverage(staged))
             prior_coverage = state / "stats_coverage.json"
             if prior_coverage.exists():
                 prior = json.loads(prior_coverage.read_bytes())

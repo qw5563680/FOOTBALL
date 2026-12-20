@@ -1,5 +1,6 @@
 """T68 第八节第 10 项：生成的开启证据必须能被真实入口（build_register）核验。"""
 
+import csv
 import hashlib
 import json
 from pathlib import Path
@@ -290,14 +291,23 @@ def test_cloud_identity_evidence_entry_persists_only_small_artifacts(  # noqa: F
     evidence_meta = json.loads((clean / "feed_manifest.json").read_bytes())
     record = evidence_meta["collection"]["identity_evidence"]
     assert record["status"] == "complete" and record["codes"] == ["98"]
-    # Nothing else in the archive changed except the evidence directory, the
-    # manifest, and export-derived artifacts (matches/*.csv).
+    # The common export also records the archived fixture and its metadata.
+    audit = "state/audit/apif_round_sources.csv"
+    with (clean / audit).open(encoding="utf-8", newline="") as stream:
+        fixture, metadata = csv.DictReader(stream)
+    assert metadata["path"] == fixture["path"] + ".meta.json"
+    for row in (fixture, metadata):
+        assert row["sha256"] == hashlib.sha256(before[row["path"]]).hexdigest()
+        assert row["inserted"] == "0" and row["stamp"] == ""
+    assert json.loads(fixture["reasons"]) == {"缺编号或轮次": 1}
+    # Nothing else changed outside the evidence directory and export artifacts.
     for p in clean.rglob("*"):
         if not p.is_file():
             continue
         rel = p.relative_to(clean).as_posix()
         if (
             rel.startswith("state/identity_gate_evidence/")
+            or rel == audit
             or rel == "feed_manifest.json"
             or rel.startswith("matches/")
             or rel == "state/apif_fixture_index.jsonl"

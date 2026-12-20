@@ -695,3 +695,41 @@ def test_successful_gzip_counts_both_sizes_and_hash_of_saved_body(offline, tmp_p
     assert page["result"] == "普通网页且字段齐" and page["wire_bytes"] == len(data)
     assert (tmp_path / page["raw"]).read_bytes() == body
     assert page["sha256"] == hashlib.sha256(body).hexdigest()
+
+
+def test_official_detail_mislabeled_as_html_does_not_stop_the_probe(offline, tmp_path):
+    routes, calls = offline
+    full_routes(routes)
+    routes[SINGLE + "26178"] = (
+        200,
+        (FIXTURES / "真实-官方单期-26178.json").read_bytes(),
+        {"Content-Type": "text/html;charset=UTF-8"},
+    )
+    probe.main(["--out", str(tmp_path)])
+    site = json.loads((tmp_path / "probe.json").read_bytes())["candidates"][0]
+    page = next(p for p in site["pages"] if p["issue"] == "26178")
+    assert page["result"] == "数据" and not page["blocked"] and page["is_json"]
+    assert SINGLE + "26162" in [url for url, _, _ in calls]
+    assert not site["incomplete_count"]
+
+
+def test_only_pool_balance_can_match_after_rounding():
+    raw = (FIXTURES / "真实-官方列表-第1页-裁剪.json").read_bytes()
+    data = json.loads(raw)
+    checks = probe.inspect_json(data, None, probe.REFERENCE, True)["checks"]["26180"]
+    pool = checks["奖池余额"]
+    assert pool["outcome"] == "四舍五入后一致"
+    assert any(
+        x["path"].endswith(".poolBalanceAfterdraw") and x["value"] == "10,456,981.76"
+        for x in pool["matches"]
+    )
+    for amount, outcome in [("99.50", "四舍五入后一致"), ("99.49", "没找到")]:
+        single = {"errorCode": "0", "value": {"poolBalanceAfterdraw": amount}}
+        check = probe.inspect_json(
+            single, "26180", {"26180": {"奖池余额": 100, "一等奖单注奖金": 100}}, True
+        )["checks"]["26180"]
+        assert check["奖池余额"]["outcome"] == outcome
+        assert check["一等奖单注奖金"]["outcome"] == "没找到"
+    unrelated = {"errorCode": "0", "value": {"totalSaleAmount": "99.50"}}
+    check = probe.inspect_json(unrelated, "26180", {"26180": {"奖池余额": 100}}, True)
+    assert check["checks"]["26180"]["奖池余额"]["outcome"] == "没找到"
