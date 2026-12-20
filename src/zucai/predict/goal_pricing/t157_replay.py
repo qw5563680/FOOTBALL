@@ -601,7 +601,11 @@ def run(
         conditional_schedule_audit,
         read_schedule_rounds,
     )
-    from zucai.predict.goal_pricing.league_standings import ZONES_PATH, read_league_zones
+    from zucai.predict.goal_pricing.league_standings import (
+        ADJUSTMENTS_PATH,
+        ZONES_PATH,
+        read_league_zones,
+    )
 
     start, choice_end, boundary, end, last_day = _clock_limits(
         selection_start, selection_end, holdout_start, as_of, fixture=fixture
@@ -616,6 +620,7 @@ def run(
     if not fixture and set(source["archive_sha256"]) != set(ARCHIVE_FILES):
         raise ValueError("T157 完整回放须使用已保存的伤停采集回执和技术分片清单")
     zones_sha = _digest(ZONES_PATH)
+    adjustments_sha = _digest(ADJUSTMENTS_PATH)
     baseline = _fixed_parameters(BASELINE_FILE)
     zones = read_league_zones()
     corpus = load_corpus(database, with_absences=True)
@@ -671,6 +676,7 @@ def run(
                 reference_model=ABSENCE_VERSION,
                 selection_sha256=selection_sha,
                 league_zones_sha256=zones_sha,
+                league_adjustments_sha256=adjustments_sha,
                 holdout_start_utc=boundary.isoformat(),
                 as_of_utc=end.isoformat(),
                 last_beijing_day=last_day.isoformat(),
@@ -691,7 +697,11 @@ def run(
             )
             if _digest(frozen) != selection_sha:
                 raise ValueError("留出评估期间 T157 选参文件发生变化")
-            if _snapshot_inputs(database) != source or _digest(ZONES_PATH) != zones_sha:
+            if (
+                _snapshot_inputs(database) != source
+                or _digest(ZONES_PATH) != zones_sha
+                or _digest(ADJUSTMENTS_PATH) != adjustments_sha
+            ):
                 raise ValueError("T157 离线回放期间的输入发生变化")
             stage.rename(out)
     finally:

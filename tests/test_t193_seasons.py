@@ -104,11 +104,14 @@ def test_round_classification(labels, expected):
 
 def test_all_configured_seasons_have_valid_rules_and_sources():
     zones = read_league_zones()
-    assert len(zones) == 15 + 127
+    assert len(zones) == 15 + 127 + 36
+    assert sum(z.format is None for z in zones.values()) == 15 + 127
     for (league, season), zone in zones.items():
         low, high = seasons.season_bounds(season, league)
         assert low < high and seasons.season_for(low, league) == season
-        assert zone.teams >= 3 and zone.rounds == 2 * (zone.teams - 1)
+        assert zone.teams >= 3
+        if zone.format is None:
+            assert zone.rounds == 2 * (zone.teams - 1)
         assert zone.evidence and all(url.startswith("https://") for url in zone.evidence)
 
 
@@ -134,8 +137,14 @@ def test_added_zones_match_the_approved_season_evidence():
         assert (zone.europe_slots, zone.europe_ceiling) == (slots, ceiling)
         assert zone.relegation_slots == relegation
         assert cells[6] in zone.evidence
-        assert zone.regular_only is False
+        assert zone.format is None
+        approved = league in {"英冠", "法乙", "日职", "挪超", "瑞超", "巴甲"} or (
+            league in {"英超", "西甲", "意甲", "德甲", "法甲", "荷甲", "葡超"}
+            and cells[0] == "2122"
+        )
+        assert zone.regular_only is approved
     assert len(seen) == 127
+    assert sum(zones[key].regular_only for key in seen) == 43
 
 
 @pytest.mark.parametrize(("home", "away"), [(1, 2), (2, 1)])

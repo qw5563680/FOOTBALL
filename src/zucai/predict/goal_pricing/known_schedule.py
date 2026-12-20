@@ -249,6 +249,26 @@ def _schedule_groups(fixtures, rounds, names):
     return sorted(canonical, key=_Fixture.key), aliases
 
 
+def _season_members(fixtures, zones):
+    """Infer entrants from the canonical schedule, including cancellations, never scores."""
+    counts = defaultdict(Counter)
+    first = {}
+    for fixture in fixtures:
+        key = fixture.league, season_for(fixture.kickoff, fixture.league)
+        zone = zones.get(key)
+        if zone and zone.regular_only:
+            for team in fixture.sides:
+                counts[key][team] += 1
+                first.setdefault((key, team), fixture.kickoff)
+    members = {}
+    for key, games in counts.items():
+        n = zones[key].teams
+        if len(games) >= n:
+            ranked = sorted(games, key=lambda t: (-games[t], first[key, t], t))
+            members[key] = frozenset(ranked[:n])
+    return members
+
+
 class MotivationSchedule:
     """Schedule identities only, intentionally ignoring results, prices and status fields."""
 
@@ -261,6 +281,7 @@ class MotivationSchedule:
         self._calendar_cups = {self.competition(name) for name in _CALENDAR_CUPS}
         self._unknown_kind = "unknown" if full_profile else "other"
         canonical, self._aliases = _schedule_groups(fixtures, rounds or {}, self._competition_names)
+        members = _season_members(canonical, zones)
         seen = defaultdict(int)
         approved = []
         for fixture in canonical:
@@ -268,7 +289,7 @@ class MotivationSchedule:
                 league = fixture.league
                 season = season_for(fixture.kickoff, league)
                 zone = zones.get((league, season))
-                round_ok = league_round(fixture.round_name, zone.rounds if zone else None)
+                round_ok = league_round(fixture.round_name, zone.round_limit if zone else None)
                 club_keys = tuple((league, season, team) for team in fixture.sides)
                 if round_ok is True:
                     fixture = replace(fixture, proof="regular_round")
@@ -276,7 +297,8 @@ class MotivationSchedule:
                     fixture.round_name is None
                     and zone
                     and zone.regular_only
-                    and all(seen[key] < zone.rounds for key in club_keys)
+                    and members.get((league, season), frozenset()).issuperset(fixture.sides)
+                    and all(seen[key] < (zone.after or zone.rounds) for key in club_keys)
                 ):
                     fixture = replace(fixture, proof="fixed_round_robin")
                 if fixture.proof is not None:

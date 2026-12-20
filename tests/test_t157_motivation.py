@@ -57,6 +57,8 @@ def test_next_regular_match_exact_eight_days_and_unknown_playoff():
 def test_league_without_round_needs_fixed_regular_structure_and_available_count():
     target = match("target", 1, "测试联赛", 1, 2)
     games = [match(f"g{i}", i + 1, "测试联赛", 1, 3) for i in range(1, 8)]
+    # Fill the fourth league place so the unlabelled schedule has a complete roster.
+    games.append(match("other", 1, "测试联赛", 2, 4))
     at = "2026-09-01T11:00Z"
     fixed = MotivationSchedule([target, *games], ZONE)
     hit = fixed.next_match(target, "home", at)
