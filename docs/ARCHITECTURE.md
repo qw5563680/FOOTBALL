@@ -986,10 +986,19 @@ feeds 清单按物理文件逐一记录哈希。打包、恢复、试恢复和�
 
 ### T143-1 赛前官方首发
 
-`.github/workflows/football-pregame-lineups.yml` 每小时第 3、13、23、33、43、53 分钟运行，也可在主干手动运行。
-两种入口共用 `football-pregame-lineups` 并发组和同一条命令。采集端只读数据分支的赛程、索引、核验关系、目录和额度等清单文件，
-按 `feed_manifest.json` 校验使用的文件，不恢复数据库。写权限用于单独的 GitHub Release 日库 `pregame-lineups-YYYYMMDD`（北京时间）。
-原件按日长期保留，已有附件不覆盖。日库与技术补采月库分开，两个检出目录都不保存推送凭据。
+主干的 `.github/workflows/football-pregame-lineups.yml` 每小时第 3、13、23、33、43、53 分钟尝试叫醒，也可手动启动。
+关口先查本流程的运行列表，排除自己。另有未结束的运行就退出，查不到列表则放行。接力带 `relay=true`，直接放行。
+只在看守作业上使用 `football-pregame-lineups` 并发组，不取消在跑的作业，让定时来的运行在排队之前就能退出。
+
+- 普通启动和守满 330 分钟后都用 `python -m zucai.pregame_watch --archive cloud-data --hours 8` 查看未来 8 小时。
+  只按跨日开售后未撤下的竞彩比赛和当期 14 场查开球时间，与能否对上接口无关。没有比赛就等下次定时，读不了按有比赛处理。
+  有比赛才守，守满后仍有比赛就用本次令牌的 `actions: write` 权限向主干发起同一流程的手动接力。接力启动不重复查这 8 小时。
+- 一开始先采一轮，以后对齐 UTC 时钟每 5 分钟一轮。每轮用 `git ls-remote` 检查数据分支，有新提交才在副本里刷新稀疏检出的清单，
+  包括赛程、球队、索引、核验关系、目录和额度。更新失败沿用上一份，使用的文件按 `feed_manifest.json` 校验，不恢复数据库。
+  原来的采集命令连续 3 轮出错就失败，不再接力。接力请求失败会写进运行小结并标记失败。
+- **停止看守**时先在 Actions 取消正在运行的看守，再停用 Football pregame lineups 流程，避免定时重新叫醒。取消和失败不会发起接力。
+- `contents: write` 只用于独立的 GitHub Release 日库 `pregame-lineups-YYYYMMDD`（北京时间）。原件按日长期保留，已有附件不覆盖。
+  日库与技术补采月库分开，两个检出目录都不保存推送凭据。
 
 - `pregame_schedule` 只看采集时刻不晚于当下的竞彩目录。按比赛编号查曾经开售并保留（`Selling/1/1`）的场次，
   以各场自己最新一条记录判断是否撤下。仍为 `Selling` 就保留，夜间停售、单场暂停（`Selling/2/0`）和跨销售日都不影响。
