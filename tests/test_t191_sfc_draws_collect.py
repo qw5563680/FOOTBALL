@@ -202,6 +202,7 @@ def test_real_values_original_bytes_and_local_integrity(tmp_path):
                 "league",
             ):
                 assert game[field] is None and f"matches[{i}].{field}" in r["missing"]
+    assert data.state["half_pending"] == {}  # Cancelled matches and empty historic scores.
     assert read_reports(tmp_path) == before
     for path in data.folder.iterdir():
         assert path.is_file()
@@ -240,12 +241,103 @@ def test_whole_23001_page_required_before_backfill(replay, case):
         assert replay.numbers == [1, 26, 2, 3, 4, 5]
         assert state["last_run"]["check"] == 2
         assert len(replay.events) == 10
-        assert len(draws.read_draws(replay.root)) == 180
+        rows = draws.read_draws(replay.root)
+        assert len(rows) == 180
+        if case["键"] == "czHalfScore":
+            row = rows[gate["newest"]]
+            assert row["matches"][0]["half"] is None and "matches[0].half" in row["missing"]
+            assert state["half_pending"] == {gate["newest"]: [1]}
         assert len(state["covered"]) == 150
         # The sample page includes 23001 but there are still many intervening pages.
         assert not draws.report(replay.root)["2023年以来"]["已连续读到23001"]
         assert len((replay.root / "summary.md").read_text().splitlines()) == 3
         assert len(list((replay.root / "raw").rglob("*.meta.json"))) == 8
+
+
+def test_resume_old_half_only_stop_and_report_by_year(replay, capsys):
+    counts = json.loads((FIXTURES / "合成-23001页半场待补.json").read_bytes())["各期场数"]
+    expected = {key: list(range(1, n + 1)) for key, n in counts.items()}
+    issues = [*range(23014, 23000, -1), *range(22152, 22136, -1)]
+    items = []
+    for issue in map(str, issues):
+        item = deepcopy(ITEMS[0])
+        item["lotteryDrawNum"] = issue
+        for seq in expected.get(issue, []):
+            item["matchList"][seq - 1]["czHalfScore"] = ""
+        items.append(item)
+    replay.pages[26] = page(26, items)
+    archive = draws._Archive(replay.root)
+    archive.state["boundary"] = {
+        "status": "缺字段",
+        "page": 26,
+        "next": 26,
+        "problems": {k: [f"第 {n} 场 czHalfScore" for n in seqs] for k, seqs in expected.items()},
+    }
+    archive.save()
+
+    state = replay.run()
+    assert replay.numbers == [1, 26, 2, 3, 4, 5]
+    assert state["boundary"]["status"] == "字段齐" and "problems" not in state["boundary"]
+    assert state["half_pending"] == expected
+    rows = draws.read_draws(replay.root)
+    assert all(str(i) in rows for i in issues)
+    assert rows["22143"]["matches"][11]["half"] is None
+    assert "matches[11].half" in rows["22143"]["missing"]
+    draws.main(["report", "--archive", str(replay.root)])
+    summary = json.loads(capsys.readouterr().out)["半场比分待补"]
+    assert summary == {
+        "期数": 17,
+        "场数": 89,
+        "各年": {"2022": {"期数": 4, "场数": 39}, "2023": {"期数": 13, "场数": 50}},
+    }
+    saved = json.loads(archive.path.read_bytes())
+    assert saved["report"]["半场比分待补"] == summary
+    assert saved["half_pending"] == expected
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_resume_rechecks_page_without_bypassing_missing_team(replay, mixed):
+    archive = draws._Archive(replay.root)
+    problems = {"23001": ["第 1 场 czHalfScore"]}
+    if mixed:
+        problems["23002"] = ["第 2 场 guestTeamAllName"]
+    archive.state["boundary"] = {"status": "缺字段", "page": 27, "next": 27, "problems": problems}
+    archive.save()
+    replay.pages[27] = synthetic(26, at=27, case={"键": "masterTeamAllName", "值": ""})
+    state = replay.run()
+    assert replay.numbers == ([1] if mixed else [1, 27])
+    assert state["boundary"]["status"] == "缺字段"
+    assert "TeamAllName" in str(state["boundary"]["problems"])
+    assert len(draws.read_draws(replay.root)) == 30
+    assert not state["half_pending"] and state["last_run"]["check"] == 0
+
+
+def test_half_pending_uses_saved_rows_for_every_page_and_daily_draw(replay):
+    # 合成。后续页的空半场、取消和没有全场比分的场次同时出现。
+    items = json.loads(synthetic(3))["value"]["list"]
+    games = items[0]["matchList"]
+    for seq in (2, 4, 7, 14):
+        games[seq - 1]["czHalfScore"] = None
+    games[3]["czScore"] = "*"
+    games[6]["czScore"] = ""
+    replay.pages[3] = page(3, items)
+    old = items[0]["lotteryDrawNum"]
+    assert replay.run()["half_pending"] == {old: [2, 14]}
+
+    # Simulate an archive created before half_pending existed.
+    path = replay.root / "sfc/draws-state.json"
+    state = json.loads(path.read_bytes())
+    del state["half_pending"]
+    path.write_text(draws._dump(state), encoding="utf-8")
+    replay.head += 1
+    replay.pages[1] = synthetic(1, head=replay.head, case={"键": "czHalfScore", "值": " "})
+    new = str(replay.head)
+    expected = {old: [2, 14], new: [1]}
+    assert replay.run()["half_pending"] == expected
+    # The next reread has a half score. Only the audit may change, not the stored draw.
+    del replay.pages[1]
+    assert replay.run()["half_pending"] == expected
+    assert draws.read_draws(replay.root)[new]["matches"][0]["half"] is None
 
 
 @pytest.mark.parametrize("mime", ["application/json", "text/plain", "text/html;charset=UTF-8"])
