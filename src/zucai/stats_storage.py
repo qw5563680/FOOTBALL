@@ -54,10 +54,12 @@ from zucai.stats_audit import read_audit as read_audit
 from zucai.stats_audit import write_audit as write_audit
 from zucai.stats_direct import (
     DIRECT_PARSER_SUFFIX,
+    PREGAME_SUFFIX,
     direct_parser_version,
     direct_row_season,
     validate_direct_context,
     validate_direct_row,
+    validate_pregame_context,
 )
 from zucai.stats_match_identity import has_current_linked_score
 from zucai.stats_schema import migrate_stats
@@ -248,7 +250,7 @@ def store_rows(session, rows, metadata, *, clocks=None, daily=False):
             if direct_row_season(row) is not None:
                 if index is not None:
                     raise ValueError("已有核验索引的场次须按索引导入技术数据")
-                validate_direct_row(session, row, match=match)
+                validate_direct_row(session, fields, match=match)
                 _validate_direct_period(
                     session, direct_periods, fixture_id, metadata["raw_sha256"], row["period_basis"]
                 )
@@ -463,28 +465,94 @@ def ingest_apif(
     )
 
 
+def ingest_direct_lineup(database, saved, receipt, location, *, expired):
+    """A pregame answer carries the provider identity used to make the request."""
+    raw, meta = load_raw(
+        saved,
+        endpoint="fixtures/lineups",
+        parameters={"fixture": receipt["fixture_id"]},
+        location=location,
+    )
+    return _ingest_payload(
+        database,
+        raw,
+        meta,
+        fixture=None,
+        endpoint="lineups",
+        daily=True,
+        pregame=receipt,
+        expired=expired,
+    )
+
+
 def ingest_apif_payload(database, raw, meta, *, fixture, endpoint, daily, verified_batch=False):
     """Store a checked single-endpoint view with the caller's verified raw provenance."""
-    half = endpoint == "statistics_half"
-    direct_context = fixture if fixture.get("direct") else None
-    identity = fixture_identity(fixture)
-    fixture_id = identity["provider_fixture_id"]
-    audit_row = dict(
-        provider_fixture_id=fixture_id, endpoint=endpoint, season=identity["season"], **meta
+    return _ingest_payload(
+        database,
+        raw,
+        meta,
+        fixture=fixture,
+        endpoint=endpoint,
+        daily=daily,
+        verified_batch=verified_batch,
     )
+
+
+def _ingest_payload(
+    database,
+    raw,
+    meta,
+    *,
+    fixture,
+    endpoint,
+    daily,
+    verified_batch=False,
+    pregame=None,
+    expired=False,
+):
+    half = endpoint == "statistics_half"
+    if pregame is None:
+        direct_context = fixture if fixture.get("direct") else None
+        identity = fixture_identity(fixture)
+        fixture_id = identity["provider_fixture_id"]
+        season = identity["season"]
+    else:
+        fixture_id = pregame["fixture_id"]
+        season = pregame["direct"].get("season", "") if isinstance(pregame["direct"], dict) else ""
+    audit_row = dict(provider_fixture_id=fixture_id, endpoint=endpoint, season=season, **meta)
+
+    def rejection(reason):
+        if pregame is None:
+            return reason
+        return "赛前首发满72小时拒收" if expired else "赛前首发留待重读"
+
     with transaction(database, "stats_ingest_audit.csv") as (session, audit):
-        if direct_context is None and _record_duplicate(audit, fixture_id, endpoint, meta):
+        if (
+            pregame is None
+            and direct_context is None
+            and _record_duplicate(audit, fixture_id, endpoint, meta)
+        ):
             return dict(inserted=0, rejected=0, duplicate=True)
         binding = session.get(ApifFixtureIndex, fixture_id)
         try:
+            if pregame is not None:
+                match, fixture = validate_pregame_context(
+                    session, fixture_id, pregame, meta["captured_utc"]
+                )
+                identity = fixture_identity(fixture)
+                if binding and binding.match_id != match.match_id:
+                    raise ValueError("直连首发与后来登记的索引比赛不符")
+                direct_context = fixture if binding is None else None
             if direct_context is not None:
                 if binding is not None:
                     raise ValueError("已有核验索引的场次须按索引导入技术数据")
-                binding = validate_direct_context(
-                    session, fixture_id, direct_context, verified_batch=verified_batch
+                binding = (
+                    match
+                    if pregame is not None
+                    else validate_direct_context(
+                        session, fixture_id, direct_context, verified_batch=verified_batch
+                    )
                 )
-                if _record_duplicate(audit, fixture_id, endpoint, meta):
-                    return dict(inserted=0, rejected=0, duplicate=True)
             elif (
                 not binding
                 or any(
@@ -499,6 +567,10 @@ def ingest_apif_payload(database, raw, meta, *, fixture, endpoint, daily, verifi
                 or abs(instant(binding.kickoff_utc) - identity["kickoff_utc"]) > timedelta(hours=3)
             ):
                 raise ValueError("缺少一致的关联索引")
+            if (direct_context is not None or pregame is not None) and _record_duplicate(
+                audit, fixture_id, endpoint, meta
+            ):
+                return dict(inserted=0, rejected=0, duplicate=True)
         except ValueError as exc:
             write_audit(
                 audit,
@@ -506,7 +578,7 @@ def ingest_apif_payload(database, raw, meta, *, fixture, endpoint, daily, verifi
                     dict(
                         audit_row,
                         outcome="rejected",
-                        reason="候选不全",
+                        reason=rejection("候选不全"),
                         detail=str(exc),
                     )
                 ],
@@ -531,7 +603,12 @@ def ingest_apif_payload(database, raw, meta, *, fixture, endpoint, daily, verifi
                 )
         except ValueError as exc:
             write_audit(
-                audit, [dict(audit_row, outcome="rejected", reason="响应无效", detail=str(exc))]
+                audit,
+                [
+                    dict(
+                        audit_row, outcome="rejected", reason=rejection("响应无效"), detail=str(exc)
+                    )
+                ],
             )
             return dict(inserted=0, rejected=1)
         for row in rows:
@@ -539,6 +616,8 @@ def ingest_apif_payload(database, raw, meta, *, fixture, endpoint, daily, verifi
                 match_id=binding.match_id, team_id=getattr(binding, row["side"] + "_team_id")
             )
             if direct_context is not None:
+                if pregame is not None:
+                    row["parser_version"] += PREGAME_SUFFIX
                 row["parser_version"] = direct_parser_version(direct_context, row["parser_version"])
         inserted = store_rows(session, rows, meta, clocks=observation_clocks(audit), daily=daily)
         receipts = [
