@@ -24,7 +24,10 @@ from zucai.sources.fd_ingest import fetch_fd
 from zucai.sources.fdorg_command import _requests, fetch_fdorg
 from zucai.sources.football_data import LEAGUES_PATH, read_json, verified_league
 from zucai.sources.football_data_org import FdorgHttpError, FootballDataOrg
+from zucai.stats_captured_fd import daily_fd_unit, weekly_fd_saved
+from zucai.stats_cursor import CURSOR_FILE, load_cursor, save_cursor
 from zucai.stats_release import ReleaseHttpError
+from zucai.stats_schedule import FD_CODES
 
 LOG = logging.getLogger(__name__)
 COMPETITION_CODES = ",".join(daily_codes("fdorg"))
@@ -54,7 +57,9 @@ def fd_due(now, slot="auto", state: Path | None = None):
         LOG.warning("FD 成功采集状态无效，本次重试采集")
         return True
     monday = now.date() - timedelta(days=now.weekday())
-    return previous.date() < monday
+    if previous.date() < monday:
+        return True
+    return not weekly_fd_saved(load_cursor(state.parent.parent / CURSOR_FILE))
 
 
 def fd_scopes(today, leagues):
@@ -229,20 +234,31 @@ def collect_apis(database: Path, now, days=3, slot="auto", *, run_id=None):
             scopes = []
             _failed(reports["fd"], "configuration", exc)
         completed = bool(scopes)
+        weekly_keys = []
         for code, scope in scopes:
             try:
-                _record(
-                    reports["fd"],
-                    fetch_fd(
-                        **scope, assume=timedelta(hours=3), leagues_path=LEAGUES_PATH, **common
-                    ),
+                result = fetch_fd(
+                    **scope, assume=timedelta(hours=3), leagues_path=LEAGUES_PATH, **common
                 )
+                _record(reports["fd"], result)
+                if code in FD_CODES:
+                    for season, file in zip(scope["seasons"], result["files"], strict=True):
+                        item = daily_fd_unit(
+                            code, season, file["raw_sha256"], config[code]["league"]
+                        )
+                        weekly_keys.append(item["key"])
             except Exception as exc:
                 completed = False
                 _failed(reports["fd"], code, exc)
         # Row warnings keep partial reporting but do not mean a league file failed.
         if completed:
             try:
+                # Record the expected files before publishing the download receipt.
+                # Only the separate technical batch can commit their "ok" records.
+                cursor_path = database.parent / CURSOR_FILE
+                cursor = load_cursor(cursor_path)
+                cursor["fd_weekly_keys"] = weekly_keys
+                save_cursor(cursor_path, cursor)
                 save_fd_success(fd_state, now)
             except Exception as exc:
                 _failed(reports["fd"], "success state", exc)

@@ -95,14 +95,34 @@ def daily_summary_lines(injuries, statistics):
             reasons = _daily_reason_text(statistics)
             line = f"本班请求 {requests} 次"
             if reasons:
-                status = "撞上限" if "REQUEST_LIMIT_REACHED" in reasons.split("、") else "不完整"
+                status = (
+                    "撞上限" if "REQUEST_LIMIT_REACHED" in statistics["reason_codes"] else "不完整"
+                )
                 line = f"{status}（{reasons}），{line}"
             lines.append(f"统计：{line}。")
     return lines
 
 
-def write_daily_summary(report):
+def archive_failure_line(label, failure, when="这一班"):
+    reason = _daily_reason_text(failure) or reason_label("COLLECTION_FAILED")
+    return f"技术统计采集：{label} {when}技术数据一行没存上（原因：{reason}），下一班重试。"
+
+
+def rejected_rows_line(label, report):
+    return (
+        f"技术统计采集：{label} 存上 {report['inserted']} 行、"
+        f"挡在库外 {report['rejected_rows']} 行。"
+    )
+
+
+def write_daily_summary(report, *, fd_only=False):
     lines = daily_summary_lines(report.get("daily_injuries"), report.get("daily_statistics"))
+    if report.get("mode") == "daily":
+        label = "FD" if fd_only else "API-Football"
+        if report.get("archive_failed"):
+            lines.append(archive_failure_line(label, report))
+        elif report.get("rejected_rows"):
+            lines.append(rejected_rows_line(label, report))
     if not lines:
         return
     for line in lines:

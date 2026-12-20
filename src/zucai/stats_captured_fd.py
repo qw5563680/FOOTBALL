@@ -10,6 +10,19 @@ from zucai.stats_schedule import record, unit
 from zucai.stats_storage import ingest_fd
 
 
+def daily_fd_unit(code, season, sha256, league):
+    """Use exactly the same key for a downloaded CSV and its committed statistics."""
+    return unit("fd", code, 2000 + int(season[:2]), sha256, league=league, phase="daily")
+
+
+def weekly_fd_saved(cursor):
+    """Old receipts have no key list. New ones require every captured file to be OK."""
+    return all(
+        cursor["records"].get(key, {}).get("outcome") == "ok"
+        for key in cursor.get("fd_weekly_keys", ())
+    )
+
+
 def ingest_captured_files(database, raw_root, selection, now, cursor, location):
     result = dict(inserted=0, rejected_rows=0, reused_files=0)
     if "fd" not in selection["endpoints"]:
@@ -33,14 +46,7 @@ def ingest_captured_files(database, raw_root, selection, now, cursor, location):
             # transport, never a CSV; retain it and use its later HTTP200 original.
             continue
         successful.add((code, season))
-        item = unit(
-            "fd",
-            code,
-            2000 + int(season[:2]),
-            meta["sha256"],
-            league=leagues[code]["league"],
-            phase="daily",
-        )
+        item = daily_fd_unit(code, season, meta["sha256"], leagues[code]["league"])
         if cursor["records"].get(item["key"], {}).get("outcome") == "ok":
             continue
         added = ingest_fd(

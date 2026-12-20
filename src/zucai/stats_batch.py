@@ -198,6 +198,47 @@ def _adopt_files(updates, backups):
         raise
 
 
+def _daily_archives(previous, report, *, fd_only):
+    """Keep failed attempts by source until a committed retry, within one Beijing day."""
+    day = instant(report["observed_utc"]).astimezone(BEIJING).date().isoformat()
+    run = report["run_id"].removesuffix("-fd") if fd_only else report["run_id"]
+    notes = {
+        source: note
+        for source, note in previous.get("daily_archives", {}).items()
+        if note["date_beijing"] == day
+        and (note["run_id"] == run or (note["failures"] and not note["recovered"]))
+    }
+    if report["mode"] != "daily":
+        return notes
+
+    source = "fd" if fd_only else "apif"
+    failures = list(notes.get(source, {}).get("failures", ()))
+    failed = report.get("archive_failed", False)
+    if failed:
+        failures.append(
+            dict(
+                run_id=run,
+                observed_utc=report["observed_utc"],
+                reason_codes=report.get("reason_codes", []),
+            )
+        )
+    rejected = 0 if failed else report["rejected_rows"]
+    if failures or rejected:
+        saved = report["inserted"] > 0
+        if fd_only:
+            saved = report.get("fd_saved", report.get("reused_files", 0) > 0)
+        notes[source] = dict(
+            date_beijing=day,
+            run_id=run,
+            observed_utc=report["observed_utc"],
+            failures=failures,
+            recovered=bool(failures and not failed and saved),
+            inserted=report["inserted"],
+            rejected_rows=rejected,
+        )
+    return notes
+
+
 def _batch_collection(original, report, *, fd_only):
     collection = original.get("collection", {})
     tail = report["mode"] == "tail"
@@ -224,9 +265,11 @@ def _batch_collection(original, report, *, fd_only):
             stats = collection.get("stats", {})
             collection = {**collection, "stats": {**stats, "release_usage": usage}}
         return {**collection, "stats_tail": record}
+    previous = collection.get("stats", {})
+    if notes := _daily_archives(previous, report, fd_only=fd_only):
+        report = {**report, "daily_archives": notes}
     if fd_only:
         # The same workflow can run an FD-only batch after the APIF batch.
-        previous = collection.get("stats", {})
         carried = {
             key: previous[key]
             for key in ("daily_injuries", "daily_statistics", "stats_progress")
@@ -327,7 +370,9 @@ def collect_batch(
             for key in ("daily_injuries", "daily_statistics"):
                 if key in report:
                     report[key]["reason_codes"] = [code]
-            write_daily_summary(report)
+            if daily and not tail:
+                _quota_only(database, archive, original, report, fd_only=fd_only)
+            write_daily_summary(report, fd_only=fd_only)
             return report
         report["release_tag"] = destination.tag
     with (
@@ -1498,11 +1543,15 @@ def collect_batch(
             stage = "collection"
             report["identity"] = reconcile_fd_aliases(staged, run_id)
             if daily and not tail:
-                from zucai.stats_captured_fd import ingest_captured_files
+                from zucai.stats_captured_fd import ingest_captured_files, weekly_fd_saved
 
                 stage = "fd_raw"
                 cached = ingest_captured_files(staged, raw_root, selection, now, cursor, location)
                 report.update(cached)
+                if fd_only and cursor.get("fd_weekly_keys"):
+                    report["fd_saved"] = not cached.get("unavailable_files") and weekly_fd_saved(
+                        cursor
+                    )
                 if cached.get("rejected_rows"):
                     add_issue(report, "fd", "fd", "INGEST_REJECTED")
                 if cached.get("unavailable_files"):
@@ -1624,7 +1673,7 @@ def collect_batch(
                 collect_injuries(injury_units(selection))
             save_archive(final=True)
             source.session.close()
-            write_daily_summary(report)
+            write_daily_summary(report, fd_only=fd_only)
             return report
         except Exception as exc:
             source.session.close()
@@ -1659,6 +1708,7 @@ def collect_batch(
             if tail:
                 report.update(tail_stop="archive_failed", observed_utc=source.now().isoformat())
             report.pop("stats_progress", None)
+            report.pop("fd_saved", None)  # The staged cursor was rolled back.
             update_daily_report(failure=code)
             if publish_checkpoint is None:
                 _quota_only(database, archive, original, report, fd_only=fd_only)
@@ -1669,5 +1719,5 @@ def collect_batch(
                     saved_requests=saved_requests,
                     saved_fixtures=saved_fixtures,
                 )
-            write_daily_summary(report)
+            write_daily_summary(report, fd_only=fd_only)
             return report

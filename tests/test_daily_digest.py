@@ -428,7 +428,10 @@ def test_unknown_collection_is_not_complete(digest_archive, tmp_path):
     manifest["collection_status"] = "complete"
     path.write_text(json.dumps(manifest))
     output = generate(digest_archive, tmp_path / "daily", now=NOW).read_text()
-    assert "jc=未记录 / fd=未记录 / fdorg=未记录 / apif=未记录" in output
+    assert (
+        "竞彩 jc=未记录 / football-data 英国站 fd=未记录 / "
+        "football-data.org fdorg=未记录 / API-Football apif=未记录" in output
+    )
     assert "配额剩余：未记录" in output
 
 
