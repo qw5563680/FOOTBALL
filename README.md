@@ -128,6 +128,8 @@ T192 从已还原的同目录存档补比赛轮次，运行 `python -m zucai.rou
 T185 离线体检用 `python -m zucai.predict.goal_pricing.health_check --database <只读库> --batch <冻结批次目录> --parameters data/model/goal_pricing_t164-pre.json --out <输出目录>`。加 `--paths` 对照每日和回放，单用 `--compare <旧输出目录> <新输出目录>` 列出变化。
 核对接口登记数时，把同一数据提交的 `state/audit/stats_link_audit.csv` 放到只读库所在目录下的相同相对路径。贴对比表时附上两份数据的提交号，同一提交多次还原得到的库文件 SHA256 可能不同。
 
+T191-2 断网核对胜负游戏往期开奖用 `python -m zucai.sfc_draws report --archive <数据分支目录>`，核验年份文件后打印结果并写入 `sfc/draws-state.json`。
+
 T142 进球定价离线回放使用 `python -m zucai.predict.goal_pricing.replay --db <静态库> --out <新目录> --as-of <UTC截点>`。
 
 T147 进球定价在后台运行时，正式预测及现有实验落盘后，使用当班已核验的只读技术库计算 `goal_pricing.json`。
@@ -164,8 +166,17 @@ T175 离线定名提案使用 `python -m zucai.identity_sfc_notice --archive <�
 从赛后下一个周一 12:00 UTC 起可知。当场官方首发和伤停按实际赛前证据判断。
 当前正式指针沿用原版本。
 
-伤停读法由所有者指定，在 `src/zucai/predict/goal_pricing/version_parameters.py` 的 `OWNER_PERSONNEL_MODE` 定为
-`weighted`（看主力）。从选参起点到每日预测都按缺阵球员的出场占比和实力算，缺阵人数两项不参加回归。
+新一轮完整版的伤停读法由所有者在 `version_parameters.py` 的 `OWNER_PERSONNEL_MODE` 指定为
+`expected`（猜首发）。有赛前官方首发直接用。否则在最近 10 场完整首发的出场球员中剔除确定缺阵者，
+按首发频率、近期分钟、伤后回归、休息时间、比赛类别和位置等 19 项算首发概率。
+按月、分四类从过去的比赛学习，挑概率最高的 1 名门将和 10 名外场，同分取编号小的。
+无法预知临时变阵，也猜不到近十场没出过场的新人。阵型只供说明。
+
+用月初球员分比较本场首发和平时首发的攻防实力，影响力度从历史比赛学，不再另扣人数或缺阵球员分量。
+近十场中知道全部首发位置的不足 3 场、同类实际首发样本不足 2,000 人次、缺门将或外场不足 10 人时猜不出。
+没有名单的一侧仍留猜测，但和猜不出的一侧一样不调整。查到名单且无人缺阵照常算。
+详情见 [T150-4 猜首发](docs/ARCHITECTURE.md#t150-4-猜首发)。当前正式版本仍是 `t148-v1`。
+
 换上新版本后，每周成绩单的「伤停起了多大作用」只比较至少一侧有赛前名单的比赛，每场取开球前最后发布的正式预测。
 四个玩法各报带伤停减关掉伤停的每场 Log Loss，负数表示带伤停的损失更低。各自满 4 个 UTC 周才列区间，
 不足 12 周的区间不可靠。这行只供核对，不触发换版。

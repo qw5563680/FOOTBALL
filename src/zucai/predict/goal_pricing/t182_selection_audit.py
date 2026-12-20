@@ -68,6 +68,8 @@ def comparison_plan(parameters, trial, base_trials, *, neutral_empty):
         ("lineup_strength", "首发实力差", "lineup", trial.personnel_mode == "lineup"),
         ("player_strength", "球员实力", "weighted", trial.personnel_mode != "count"),
     ):
+        if trial.personnel_mode == "expected" and key == "weighted_absence":
+            label = "猜首发"
         if not trial.use_absence_counts and key in {"absence_count", "lineup_strength"}:
             continue
         if key in {"weighted_absence", "player_strength"} and enabled:
@@ -94,7 +96,7 @@ def comparison_plan(parameters, trial, base_trials, *, neutral_empty):
     count_only = trial.personnel_mode == "count"
     label = "人数" if count_only else "人数和按人算缺阵"
     if not trial.use_absence_counts:
-        label = "按人算缺阵"
+        label = "猜首发" if trial.personnel_mode == "expected" else "按人算缺阵"
     result["strict_training_absence"] = Comparison(
         f"训练伤停使用赛后补采名单（{label}）",
         chosen,
@@ -163,7 +165,11 @@ def _availability(target, inputs, training, neutral_venues):
     backfilled_training = bool(teams & backfilled_absences)
     return {
         "absence_count": any(slot["known"] for slot in inputs["absence"].values()),
-        "weighted_absence": weighted,
+        "weighted_absence": weighted
+        or any(
+            slot.get("expected_lineup") and slot.get("lineup_attack_delta") is not None
+            for slot in personnel.values()
+        ),
         "lineup_strength": lineup,
         "player_strength": weighted or lineup,
         "next_match": any(slot.get("next_match") is not None for slot in motivation.values()),

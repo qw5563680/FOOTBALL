@@ -1641,6 +1641,12 @@ def main():
         }
         if backup := collect_backup(target, jc, jc_root, at=datetime.now(UTC)):
             collection["jc_backup"] = backup
+        try:
+            from zucai import sfc_draws
+
+            sfc_draws.collect(archive, jc)
+        except Exception:
+            LOG.exception("胜负游戏往期开奖采集失败，继续同步名单")
         if not windows_complete:
             day = date.fromisoformat(meta["through_beijing"])
     published_collection = collection

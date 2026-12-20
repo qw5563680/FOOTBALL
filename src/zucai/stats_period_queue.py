@@ -104,9 +104,7 @@ def period_inventory(database, cursor):
                     if individual and not bundled:
                         mixed_unknown[fixture].append(endpoint)
     mixed = sorted(
-        fixture
-        for fixture in single.keys() & batch.keys()
-        if single[fixture] - batch[fixture]
+        fixture for fixture in single.keys() & batch.keys() if single[fixture] - batch[fixture]
     )
     return dict(
         unsupported_with_rows=dict(unsupported),

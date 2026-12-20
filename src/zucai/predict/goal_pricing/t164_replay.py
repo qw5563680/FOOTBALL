@@ -179,8 +179,18 @@ def freeze_then_replay(replay, directory, end, *, publish_version=None, verify_s
     parameters, base_trials = select_parameters(
         lambda subset: replay.score_base(folds, subset), **base_options
     )
+    # Earlier replay profiles have no position evidence. Preserve their frozen design.
+    axes = (
+        AXES
+        if full
+        else tuple(
+            (key, ("weighted",) if key == "personnel_mode" else choices) for key, choices in AXES
+        )
+    )
     selected, losses, rounds = tune_trials(
-        replay.trial_type, lambda subset: replay.score_candidates(folds, parameters, subset)
+        replay.trial_type,
+        lambda subset: replay.score_candidates(folds, parameters, subset),
+        axes=axes,
     )
     primary = choose_candidate(selected, losses)
     choice = dict(
@@ -193,7 +203,7 @@ def freeze_then_replay(replay, directory, end, *, publish_version=None, verify_s
         rule="ordered_frozen_coordinates",
         historical_technical_clock=TECHNICAL_CLOCK,
         team_earned_goals=technical,
-        candidate_axes=AXES,
+        candidate_axes=axes,
         base_trials=base_trials,
         parameters=asdict(parameters),
         candidate_rounds=rounds,
@@ -718,6 +728,9 @@ class Replay:
             }
             for prediction in context.fold.predict(trial, targets, use_absences=False)
         ]
+        if trial.personnel_mode == "expected" and context.personnel.expected is not None:
+            receipt = next(entry for entry in coefficients if entry["variant"] == primary)
+            receipt["expected_lineup_models"] = context.personnel.expected.receipts()
         same_team_inputs = _same_team_ablation(self.corpus.first_team_technical_utc, cutoff, trial)
         for feature in TEAM_ABLATIONS:
             if same_team_inputs:
@@ -1165,6 +1178,12 @@ def run(
             stage / "predictions.jsonl", stage / "references.jsonl", primary=choice["primary"]
         )
         if full:
+            if absence_audit["example"]["configuration"]["personnel_mode"] == "expected":
+                from zucai.predict.goal_pricing.t150_lineup_report import replay_quality
+
+                absence_audit["quality"] = replay_quality(
+                    worker, end, stage / "predictions.jsonl", choice["primary"]
+                )
             summary["absences"].update(absence_audit)
             summary["selection_data"] = data_comparisons
             full_receipt["selection_edges"] = choice["selection_edges"]

@@ -22,7 +22,7 @@ from zucai.predict.goal_pricing.t157_model import (
 
 VARIANTS = ("t164-a", "t164-b")
 FORM_MODES = ("goals", "earned", "both")
-PERSONNEL_MODES = ("count", "weighted", "lineup")
+PERSONNEL_MODES = ("count", "weighted", "lineup", "expected")
 _REGULARIZATION = (1, 3, 10)
 PLAYER_SHRINKAGE_MATCHES = (3, 5, 10)
 PLAYER_HALF_LIFE_DAYS = (90, 180, 365)
@@ -32,6 +32,7 @@ _FORM_FIELDS = {
 }
 _PERSONNEL_FIELDS = {
     "count": ("count_own_attack", "count_other_defense"),
+    "expected": ("expected_own_attack", "expected_other_defense"),
     "weighted": ("weighted_own_attack", "weighted_other_defense"),
     "lineup": (
         "weighted_own_attack",
@@ -81,6 +82,7 @@ class Trial:
             or self.form_mode not in FORM_MODES
             or self.personnel_mode not in PERSONNEL_MODES
             or type(self.use_absence_counts) is not bool
+            or (self.use_absence_counts and self.personnel_mode == "expected")
             or (not self.use_absence_counts and self.personnel_mode == "count")
             or type(self.regularization) not in (int, float)
             or self.regularization not in _REGULARIZATION
@@ -174,6 +176,8 @@ def _personnel_columns(mode, counts, evidence, *, use_absences):
 
 def _full_personnel_fields(trial):
     mode = trial.personnel_mode
+    if mode == "expected":
+        return _FULL_KNOWN + _FULL_LINEUP_KNOWN, _PERSONNEL_FIELDS[mode]
     unknown = _FULL_KNOWN
     if mode != "count":
         unknown += _FULL_UNSEEN + _FULL_WEIGHTED_KNOWN
@@ -215,6 +219,21 @@ def _full_personnel_columns(trial, counts, evidence, *, use_absences, disabled):
     absent = trial.use_absence_counts and use_absences and "absence_count" not in disabled
     weighted = use_absences and not {"weighted_absence", "player_strength"} & disabled
     lineup = not {"lineup_strength", "player_strength"} & disabled
+    if mode == "expected":
+        # Roster presence and XI availability are reported separately. The owner
+        # requires both regression flags to be gated by the same usable-side mask.
+        rows = []
+        for i, side in enumerate(SIDES):
+            own, other = (evidence.get(team, {}) for team in (side, SIDES[1 - i]))
+            values = (own.get("lineup_attack_delta"), other.get("lineup_defense_delta"))
+            used = [
+                float(weighted and lineup and np.isfinite(count) and value is not None)
+                for count, value in zip(counts[i], values, strict=True)
+            ]
+            rows.append(
+                [*used, *used, values[0] if used[0] else 0.0, -values[1] if used[1] else 0.0]
+            )
+        return rows
     signals = _personnel_columns(mode, counts, evidence, use_absences=weighted)
     raw_counts = (
         _personnel_columns("count", counts, evidence, use_absences=absent)
@@ -368,6 +387,12 @@ class CandidateFold(FormCandidateFold):
                     for side, count in zip(SIDES, counts, strict=True)
                 }
             }
+        if trial.personnel_mode == "expected":
+            if not self.full_profile:
+                raise ValueError("猜首发需要最终版指标")
+            roster.update(
+                expected_cutoff=self.cutoff, captured_training_only=self.captured_training_only
+            )
         return self.personnel.features(
             row,
             at,
@@ -394,6 +419,7 @@ class CandidateFold(FormCandidateFold):
     def _training_evidence(self, trial, row, at):
         key = (
             "personnel",
+            trial.personnel_mode == "expected",
             trial.player_parameters,
             row["match_id"],
             row["home_id"],
@@ -463,9 +489,10 @@ class CandidateFold(FormCandidateFold):
                             source = (slot.get("absence_evidence") or {}).get("source")
                             if source in BACKFILL_SOURCES:
                                 source = "backfilled"
-                            if (
-                                source in roster_counts
-                                and slot.get("absence_attack") is not None
+                            if source in roster_counts and (
+                                slot.get("lineup_attack_delta") is not None
+                                if trial.personnel_mode == "expected"
+                                else slot.get("absence_attack") is not None
                                 and slot.get("absence_defense") is not None
                             ):
                                 roster_counts[source] += 1
@@ -577,6 +604,7 @@ class CandidateFold(FormCandidateFold):
             trial.player_parameters,
             3 if all_evidence else trial.motivation,
             all_evidence or trial.personnel_mode != "count",
+            trial.personnel_mode == "expected",
         )
         if key not in self._target_inputs:
             rows = []

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from zucai.predict.goal_pricing.model import (
+    FULL_METRIC_PROFILE,
     LEGACY_METRIC_PROFILE,
     METRIC_PROFILES,
     Parameters,
@@ -15,7 +16,7 @@ from zucai.predict.goal_pricing.model import (
 
 DIRECTORY = Path(__file__).resolve().parents[4] / "data/model"
 VERSION = re.compile(r"t164-(?:pre|v[1-9][0-9]*)")
-OWNER_PERSONNEL_MODE = "weighted"
+OWNER_PERSONNEL_MODE = "expected"
 TRIAL_FIELDS = {
     "variant",
     "shrinkage",
@@ -88,7 +89,7 @@ def validate_version_parameters(document, expected_version=None):
             "use_absence_counts" in trial
             and (
                 trial["use_absence_counts"] is not False
-                or trial["personnel_mode"] != OWNER_PERSONNEL_MODE
+                or trial["personnel_mode"] not in ("weighted", "expected")
             )
         )
         or trial["variant"] not in ("t164-a", "t164-b")
@@ -98,7 +99,14 @@ def validate_version_parameters(document, expected_version=None):
         or type(trial["motivation"]) is not int
         or trial["motivation"] not in range(4)
         or trial["form_mode"] not in ("goals", "earned", "both")
-        or trial["personnel_mode"] not in ("count", "weighted", "lineup")
+        or trial["personnel_mode"] not in ("count", "weighted", "lineup", "expected")
+        or (
+            trial["personnel_mode"] == "expected"
+            and (
+                trial.get("use_absence_counts") is not False
+                or document.get("metric_profile") != FULL_METRIC_PROFILE
+            )
+        )
         or type(trial["regularization"]) not in (int, float)
         or trial["regularization"] not in (1, 3, 10)
         or type(trial["player_shrinkage_matches"]) is not int
