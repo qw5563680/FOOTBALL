@@ -3,7 +3,7 @@
 import csv
 import json
 import sqlite3
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -229,36 +229,85 @@ def test_fd_refuses_ambiguous_or_colliding_import(fd_db, reason):
         assert "Home FC" not in s.get(Team, 1).aliases
 
 
-def test_excluded_fixture_removed_before_collision_check(tmp_path, monkeypatch):
+@pytest.fixture
+def exclude_fixture(tmp_path, monkeypatch):
     from test_t119_identity_guard import FIXTURE
 
-    db, path = _stock(tmp_path, monkeypatch, "荷甲", "荷乙")
+    path = tmp_path / "exclusions.json"
+    path.write_text(json.dumps({"version": 1, "exclusions": []}))
+    monkeypatch.setattr("zucai.sources.apif_identity_guard.EXCLUSIONS_PATH", path)
+
+    def approve(league, match_id):
+        rule = dict(
+            FIXTURE["approval"],
+            league=league,
+            team_id="9101",
+            reason="合成错场",
+            match_ids=[match_id],
+            evidence=[dict(kind="synthetic_fixture")],
+        )
+        path.write_text(json.dumps({"version": 1, "exclusions": [rule]}))
+
+    return approve
+
+
+def test_excluded_fixture_removed_before_collision_check(tmp_path, monkeypatch, exclude_fixture):
+    db, _ = _stock(tmp_path, monkeypatch, "荷甲", "荷乙")
     with sqlite3.connect(db) as c:
         c.execute(
             "UPDATE matches SET kickoff_utc='2024-08-22T19:59:00Z' WHERE match_id='apif:91002'"
         )
     assert reconcile(db, "collision")["rekeyed_matches"] == 0
-    exclusion = tmp_path / "exclude.json"
-    exclusion.write_text(
-        json.dumps(
-            dict(
-                version=1,
-                exclusions=[
-                    dict(
-                        FIXTURE["approval"],
-                        league="荷乙",
-                        team_id="9101",
-                        reason="合成错场",
-                        match_ids=["apif:91002"],
-                        evidence=[dict(kind="synthetic_fixture")],
-                    )
-                ],
-            )
-        )
-    )
-    monkeypatch.setattr("zucai.sources.apif_identity_guard.EXCLUSIONS_PATH", exclusion)
+    exclude_fixture("荷乙", "apif:91002")
     assert reconcile(db, "excluded")["rekeyed_matches"] == 1
     assert _pairs(db)[1][1:] == ("apif:team:9101", "apif:team:9102")
+
+
+@pytest.mark.parametrize(
+    "origin,league,cup,cup_offset,league_gap",
+    [
+        ("日职", "日乙", "日天皇杯", -6, 67),
+        ("荷甲", "荷乙", "荷兰杯", 25.25, 66.5),
+    ],
+)
+def test_excluded_cup_game_no_longer_blocks_league_group(
+    tmp_path, monkeypatch, exclude_fixture, origin, league, cup, cup_offset, league_gap
+):
+    from test_t119_identity_guard import FIXTURE
+    from zucai.identity_inventory import inventory
+
+    db, path = _stock(tmp_path, monkeypatch, origin, league)
+    aliases = json.loads(path.read_bytes())
+    kickoff = datetime.fromisoformat(FIXTURE["kickoff_utc"])
+    with sqlite3.connect(db) as c:
+        c.execute("INSERT INTO teams VALUES (5, '杯赛对手', '[]')")
+        c.execute(
+            """INSERT INTO matches(match_id,source,league,home_team_id,away_team_id,
+                                   kickoff_utc,status)
+               VALUES ('apif:91003','apif',?,3,5,?,'finished')""",
+            (cup, (kickoff + timedelta(hours=cup_offset)).isoformat()),
+        )
+        c.execute(
+            "UPDATE matches SET kickoff_utc=? WHERE match_id='apif:91002'",
+            ((kickoff + timedelta(hours=league_gap)).isoformat(),),
+        )
+        before = inventory(c, aliases).clubs.decisions[league, "9101"]
+        assert before["section"] == "collision"
+        assert set(before["closest_matches"]) == {"apif:91001", "apif:91003"}
+        assert before["closest_hours"] == abs(cup_offset)
+        exclude_fixture(cup, "apif:91003")
+        after = inventory(c, aliases).clubs.decisions[league, "9101"]
+        assert after["section"] == "automatic"
+        assert after["checked_matches"] == 2
+        assert after["closest_matches"] == ["apif:91001", "apif:91002"]
+        assert after["closest_hours"] == league_gap
+
+    assert reconcile(db, "excluded-cup")["rekeyed_matches"] == 2
+    assert _pairs(db) == [
+        ("apif:91001", "合成甲", "合成乙"),
+        ("apif:91002", "合成甲", "合成乙"),
+        ("apif:91003", "apif:team:9101", "杯赛对手"),
+    ]
 
 
 def test_proposal_and_health_use_inventory(tmp_path, monkeypatch):
