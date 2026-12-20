@@ -352,6 +352,7 @@ zucai fetch results --source c500 --from 2026-11-02 --to 2026-11-02  # 仅根页
 zucai fetch sfc --issue 26156 --matches-out inputs/26156.csv
 zucai fetch fd --div E0 --season 2526 --season 2627 --assume-known-after 3h
 zucai fetch fd --country JPN --from-season 2021 --to-season 2026 --assume-known-after 3h
+python -m zucai.pregame_watch --archive cloud-data --hours 8  # 只读，打印未来 8 小时内首个要守的开球时间，没比赛则无输出
 zucai stats pregame-lineups --archive cloud-data  # 仅限主干 Actions，定时和手动共用，只存赛前官方首发附件
 zucai stats migrate --db data/zucai.db  # 创建技术数据附属表与独立 fd 统计关联索引
 zucai stats restore-rows --db data/zucai.db --archive ../cloud-data --release stats-raw-202611  # 从清单恢复该月行表；省略 --release 恢复全部
