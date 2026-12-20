@@ -97,7 +97,7 @@ def test_full_exact_injury_identity_is_also_used_for_personnel_and_daily(injury_
     np.testing.assert_allclose(first["score_matrix"], second["score_matrix"], rtol=0, atol=1e-9)
 
 
-def test_fallback_requires_exact_unique_identity_and_keeps_known_members(injury_database):
+def test_fallback_requires_unique_identity_and_keeps_known_members(injury_database):
     ingest(injury_database)
     _seal(injury_database)
     corpus = history.load_corpus(injury_database, with_absences=True)
@@ -110,14 +110,19 @@ def test_fallback_requires_exact_unique_identity_and_keeps_known_members(injury_
             "home_absence"
         ]
 
+    for offset in (timedelta(seconds=1), timedelta(hours=-3), timedelta(hours=3)):
+        assert read(dict(same, kickoff_utc=utc(KICKOFF) + offset))["provider_fixture_id"] == "100"
     for changes in [
-        dict(kickoff_utc=utc(KICKOFF) + timedelta(seconds=1)),
+        dict(kickoff_utc=utc(KICKOFF) + timedelta(hours=3, seconds=1)),
         dict(home_id=9),
         dict(league="英甲"),
         dict(home_id=2, away_id=1),
     ]:
         assert read(dict(same, **changes))["reason"] == "fixture_identity_missing"
     original = corpus._absences.indices["fd:target"]
+    original["captured_utc"] = KICKOFF
+    shifted = dict(same, kickoff_utc=utc(KICKOFF) + timedelta(hours=2))
+    assert corpus._absences.full.identity_receipt(shifted, at)["after_cutoff"]
     corpus._absences.indices["fd:other"] = dict(
         original, match_id="fd:other", provider_fixture_id="199"
     )
@@ -126,6 +131,12 @@ def test_fallback_requires_exact_unique_identity_and_keeps_known_members(injury_
     corpus._absences.__dict__.pop("full", None)
     assert read(same)["reason"] == "fixture_identity_ambiguous"
     assert read(direct)["provider_fixture_id"] == "100"
+    other = corpus._absences.indices["fd:other"]
+    other["kickoff_utc"] = other["match_kickoff"] = utc(KICKOFF) + timedelta(hours=2)
+    corpus._absences.__dict__.pop("full", None)
+    assert read(same)["provider_fixture_id"] == "100"
+    between = dict(same, kickoff_utc=utc(KICKOFF) + timedelta(hours=1))
+    assert read(between)["reason"] == "fixture_identity_ambiguous"
 
 
 def test_after_kickoff_daily_roster_uses_training_clock_only(injury_database):

@@ -19,7 +19,7 @@ from sqlalchemy import event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from zucai.absences import validate_apif_document
+from zucai.absences import SIDES, validate_apif_document
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing import (
     daily,
@@ -31,7 +31,7 @@ from zucai.predict.goal_pricing import (
 )
 from zucai.predict.goal_pricing.known_schedule import MotivationSchedule, read_schedule_rounds
 from zucai.predict.goal_pricing.league_standings import LeagueTables, read_league_zones
-from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE
+from zucai.predict.goal_pricing.model import _ABSENCE_LIMIT, FULL_METRIC_PROFILE
 from zucai.predict.goal_pricing.national_targets import route_national_target
 from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
 from zucai.predict.goal_pricing.replay import _read_session
@@ -145,6 +145,14 @@ def _fixtures(batch, corpus, rows, cutoff):
     return fixtures, excluded
 
 
+_FROZEN_GAPS = {"rows_restore_failed", "read_time_team_identity_missing"}
+_COUNT_FIELDS = {
+    path
+    for side in SIDES
+    for path in (f"absence.{side}.missing_n", f"personnel.{side}.absence_evidence.missing_n")
+}
+
+
 def _different(left, right, prefix=""):
     if isinstance(left, dict) and isinstance(right, dict):
         for key in sorted(left.keys() | right.keys(), key=str):
@@ -154,7 +162,36 @@ def _different(left, right, prefix=""):
             else:
                 yield from _different(left[key], right[key], path)
     elif left != right:
+        if prefix in _COUNT_FIELDS and left is not None and right is not None:
+            if min(left, _ABSENCE_LIMIT) == min(right, _ABSENCE_LIMIT):
+                return
         yield prefix
+
+
+def _path_category(fields, daily_inputs, replay_inputs, frozen):
+    # A missing receipt alone cannot explain a probability change. Require
+    # actual roster differences and the frozen reason for each recovered side.
+    affected = {
+        side
+        for side in SIDES
+        if any(
+            path.startswith((f"absence.{side}.", f"personnel.{side}.absence_players"))
+            for path in fields
+        )
+    }
+    if not affected or any(not path.startswith(("absence.", "personnel.")) for path in fields):
+        return "other", {}
+    reasons = {}
+    for side in affected:
+        reason = frozen.get(side, {}).get("reason_code")
+        if (
+            reason not in _FROZEN_GAPS
+            or daily_inputs["absence"][side]["known"]
+            or not replay_inputs["absence"][side]["known"]
+        ):
+            return "reader_difference", {}
+        reasons[side] = reason
+    return "frozen_incomplete", reasons
 
 
 def _compare_paths(corpus, database, cutoff, config, batch, frozen, rounds, zones, trial):
@@ -199,15 +236,41 @@ def _compare_paths(corpus, database, cutoff, config, batch, frozen, rounds, zone
                 raise ValueError("两条路径的玩法或档位不同")
             differences.extend(abs(value - right[pool][k]) for k, value in values.items())
         delta = max(differences)
-        fields = (
-            list(_different(daily_row["t164_inputs"], other["t164_inputs"])) if delta > 1e-9 else []
-        )
+        key = daily_row["match_id"]
+        daily_inputs, replay_inputs = daily_row["t164_inputs"], other["t164_inputs"]
+        # The model inputs already contain effective counts. Only the daily
+        # attachment retains the raw number, even when probabilities agree.
+        capped = {}
+        for side in SIDES:
+            count = daily_row["absences"][side]
+            raw = count["missing_n"]
+            if (
+                raw is not None
+                and raw > _ABSENCE_LIMIT
+                and count["effective_missing_n"] == replay_inputs["absence"][side]["missing_n"]
+            ):
+                capped[side] = raw
+        fields, category, reasons = [], None, {}
+        if delta > 1e-9:
+            fields = list(_different(daily_inputs, replay_inputs))
+            category, reasons = _path_category(
+                fields, daily_inputs, replay_inputs, (frozen or {}).get(key, {})
+            )
         comparisons.append(
-            dict(match_id=daily_row["match_id"], max_difference=delta, different_fields=fields)
+            dict(
+                match_id=key,
+                max_difference=delta,
+                different_fields=fields,
+                category=category,
+                frozen_reasons=reasons,
+                capped_counts=capped,
+            )
         )
-    return dict(
-        matches=comparisons, over_tolerance=sum(r["max_difference"] > 1e-9 for r in comparisons)
-    )
+    categories = {name: 0 for name in ("reader_difference", "frozen_incomplete", "other")}
+    for row in comparisons:
+        if row["category"]:
+            categories[row["category"]] += 1
+    return dict(matches=comparisons, over_tolerance=sum(categories.values()), categories=categories)
 
 
 @contextmanager

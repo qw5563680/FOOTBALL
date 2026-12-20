@@ -4,6 +4,7 @@ from collections import Counter
 
 from zucai.digest_absences import REASONS as ABSENCE_REASONS
 from zucai.forecast_kickoff import REASONS as KICKOFF_REASONS
+from zucai.predict.goal_pricing.model import _ABSENCE_LIMIT
 from zucai.predict.goal_pricing.same_level_form import WINDOWS
 from zucai.predict.goal_pricing.t178_coefficients import PLAYER_LABELS, TEAM_LABELS
 
@@ -179,6 +180,11 @@ LABELS = {
     "history": "历史比赛",
     "total": "合计",
     "paths": "每日与回放对照",
+    "categories": "按原因分组",
+    "reader_difference": "读法不同",
+    "frozen_incomplete": "冻结时数据不全、后来补上",
+    "other": "其他",
+    "capped_counts": "封顶前人数",
     "max_difference": "概率最大差",
     "over_tolerance": "超出容差的场数",
 }
@@ -533,9 +539,21 @@ def render(doc):
     if doc["paths"] is None:
         lines.append("未启用 --paths。")
     else:
-        for row in doc["paths"]["matches"]:
+        paths = doc["paths"]
+        lines.append("，".join(f"{_label(key)} {n} 场" for key, n in paths["categories"].items()))
+        for row in paths["matches"]:
+            category = _label(row["category"]) if row["category"] else "一致"
+            reasons = "、".join(
+                f"{_label(side)} {reason}" for side, reason in row["frozen_reasons"].items()
+            )
             lines.append(
                 f"- {row['match_id']} 概率最大差 {row['max_difference']:.12g}，差异字段 "
                 + ("、".join(row["different_fields"]) or "无")
+                + f"，{category}"
+                + (f"（{reasons}）" if reasons else "")
             )
+            for side, raw in row["capped_counts"].items():
+                lines.append(
+                    f"  - 人数超过 {_ABSENCE_LIMIT}：{row['match_id']} {_label(side)}，原数 {raw}"
+                )
     return "\n".join(lines) + "\n"
