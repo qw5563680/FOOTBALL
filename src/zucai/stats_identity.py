@@ -1,4 +1,4 @@
-"""Merge only owner-approved fd name pairs, retaining all identity prechecks."""
+"""Reconcile direct approvals and eligible cross-league fd names with identity prechecks."""
 
 import csv
 import hashlib
@@ -12,8 +12,12 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 
 from zucai.db import read_only_engine
+from zucai.identity_clubs import AUTO, MARK
+from zucai.identity_fd import fd_decisions, fd_marker, same_fd_country
+from zucai.identity_review import write_fd_review
 from zucai.models import ApifFixtureIndex, Match, Result, Team
 from zucai.sources.apif_aliases import validate_approvals
+from zucai.sources.apif_identity_guard import load_geography
 from zucai.sources.apif_ingest import _Teams
 from zucai.sources.apif_move import TECHNICAL, delete_if_unused, note
 from zucai.sources.apif_reconcile import _references, _sfc_projection, write_audit
@@ -80,7 +84,7 @@ def _missing_counts(db, audit, fd_ids, names):
     return dict(matches=missing.total(), by_league=dict(sorted(missing.items())))
 
 
-def fd_coverage(database):
+def fd_coverage(database, *, review_day=None):
     """Report unresolved FD identities and gaps without authorizing a merge or an import."""
     engine = read_only_engine(database)
     try:
@@ -113,7 +117,24 @@ def fd_coverage(database):
                 if team in counts and name in owners
             }
             audit = Path(database).parent / "state/audit/fd_suspected_duplicates.csv"
+            decisions = fd_decisions(db.connection.driver_connection, read_json(ALIASES_PATH))
+            if review_day is not None:
+                write_fd_review(database, decisions.values(), review_day)
+            review = defaultdict(list)
+            pending = 0
+            for decision in decisions.values():
+                if decision["section"] == "automatic":
+                    pending += not decision.get("applied")
+                else:
+                    review[decision["reason"]].append(decision["provider_team_id"])
             return dict(
+                fd_club_identities=dict(
+                    automatic_pending=pending,
+                    review={
+                        reason: dict(groups=len(ids), identities=len(set(ids)))
+                        for reason, ids in review.items()
+                    },
+                ),
                 fd_split_identities=dict(
                     pairs=sum(map(len, split.values())),
                     matches=sum(counts[team] for team in split),
@@ -384,8 +405,58 @@ def _merge(session, old, target, source, plan, row, people):
         raise ValueError(f"仍有外键引用原身份：{refs}")
 
 
+def _merge_marker(old_id, league, origin, source):
+    return f"{MARK}fd-merge:{old_id}:{league}:{origin}:{source}"
+
+
+def verify_fd_redirect(db, item):
+    """An automatic redirect needs the original spelling, active origin and durable merge."""
+    league, origin, source, canonical = (
+        item.get(k) for k in ("league", "origin_league", "source_name", "canonical")
+    )
+    if not all(isinstance(value, str) and value for value in (league, origin, source, canonical)):
+        raise ValueError("跨联赛 fd 身份记录不完整")
+    old_id = item["old_team_id"]
+    target = db.execute(
+        "SELECT name,aliases FROM teams WHERE id=?", (item["new_team_id"],)
+    ).fetchone()
+    if not target:
+        raise ValueError("跨联赛 fd 身份缺少规范球队")
+    labels = json.loads(target[1])
+    if (
+        canonical.casefold()
+        not in {normalize_team(name).casefold() for name in (target[0], *labels)}
+        or db.execute("SELECT 1 FROM teams WHERE id=?", (old_id,)).fetchone()
+        or origin == league
+        or not same_fd_country(load_geography(), league, origin)
+        or _canonical(read_json(ALIASES_PATH), origin, source) != canonical
+        or not {fd_marker(league, source), _merge_marker(old_id, league, origin, source)}.issubset(
+            labels
+        )
+    ):
+        raise ValueError("跨联赛 fd 身份与球队绑定或来源对照不符")
+
+
+def _borrowed_merges(session):
+    aliases = read_json(ALIASES_PATH)
+    decisions = fd_decisions(session.connection().connection.driver_connection, aliases)
+    borrowed = {}
+    for row in decisions.values():
+        if row["section"] != "automatic" or row.get("applied"):
+            continue
+        origin = row["sources"][0]
+        borrowed[row["league"], origin["raw"]] = dict(
+            canonical=row["canonical"],
+            status="automatic",
+            origin_league=origin["league"],
+            source_entry=aliases[origin["league"]][origin["raw"]],
+            decision=row,
+        )
+    return borrowed
+
+
 def reconcile_fd_aliases(database, run_id, *, release=None, shard_cache=None):
-    """Apply the formal owner-approved fd merge list; never infer names or merge matches."""
+    """Use one preflight and savepoint for every eligible pair, including borrowed names."""
     approved = approved_fd_merges()
     aliases_sha = hashlib.sha256(Path(ALIASES_PATH).read_bytes()).hexdigest()
     report = dict(
@@ -405,17 +476,44 @@ def reconcile_fd_aliases(database, run_id, *, release=None, shard_cache=None):
     )
     people = None
     with transaction(database, AUDIT_NAME) as (session, audit):
-        for (league, source), entry in sorted(approved.items()):
+        borrowed = _borrowed_merges(session)
+        eligible = borrowed | approved
+        # One identity can serve several tiers. Record automatic evidence before a
+        # direct approval for another tier can consume the same old team row.
+        for (league, source), entry in [*sorted(borrowed.items()), *sorted(approved.items())]:
+            automatic = entry["status"] == "automatic"
             canonical = entry["canonical"]
-            stored = normalize_team(source)
-            # Exact stored names only, even on SQLite's NOCASE column. Never select by alias.
-            teams = {
-                team.name: team
-                for team in session.scalars(select(Team).where(Team.name.in_((stored, canonical))))
-            }
-            old, target = teams.get(stored), teams.get(canonical)
+            if automatic:
+                # Resolve by the same unique IDs as coverage and import. The original
+                # key remains the audit source even if the stored spelling differs.
+                decision = entry["decision"]
+                old = session.get(Team, decision["provisional_team_row_id"])
+                target = session.get(Team, decision["canonical_team_row_id"])
+            else:
+                # T199 direct approvals still require exact stored names.
+                stored = normalize_team(source)
+                teams = {
+                    team.name: team
+                    for team in session.scalars(
+                        select(Team).where(Team.name.in_((stored, canonical)))
+                    )
+                }
+                old, target = teams.get(stored), teams.get(canonical)
             if old is None or old is target:
                 continue
+            proof = dict(
+                kind="owner_approved_fd_name", source_entry=entry, formal_aliases_sha256=aliases_sha
+            )
+            if automatic:
+                proof.update(
+                    kind="automatic_fd_name",
+                    basis=AUTO,
+                    origin_league=entry["origin_league"],
+                    source_entry=entry["source_entry"],
+                    checked_matches=decision["checked_matches"],
+                    closest_matches=decision["closest_matches"],
+                    closest_hours=decision["closest_hours"],
+                )
             row = dict(
                 run_id=run_id,
                 league=league,
@@ -425,11 +523,7 @@ def reconcile_fd_aliases(database, run_id, *, release=None, shard_cache=None):
                 matches_rekeyed=0,
                 alias_status=entry["status"],
                 alias_source=json.dumps(
-                    dict(
-                        kind="owner_approved_fd_name",
-                        source_entry=entry,
-                        formal_aliases_sha256=aliases_sha,
-                    ),
+                    proof,
                     ensure_ascii=False,
                     sort_keys=True,
                 ),
@@ -437,13 +531,15 @@ def reconcile_fd_aliases(database, run_id, *, release=None, shard_cache=None):
             )
             leagues = {
                 other
-                for (other, name), approval in approved.items()
+                for (other, name), approval in eligible.items()
                 if name == source and approval["canonical"] == canonical
             }
             try:
                 # A canonical name owned by several identities is a conflict to record,
                 # not a rename: the ordinary plan below reports it for this pair only.
-                rename = target is None and _Teams(session, {}).one(canonical) is None
+                rename = (
+                    not automatic and target is None and _Teams(session, {}).one(canonical) is None
+                )
             except ValueError:
                 rename = False
             try:
@@ -461,6 +557,16 @@ def reconcile_fd_aliases(database, run_id, *, release=None, shard_cache=None):
                                 database, release, shard_cache
                             )
                         _merge(session, old, target, source, plan, row, people)
+                        if automatic:
+                            markers = [
+                                fd_marker(other, source)
+                                for other in sorted(leagues)
+                                if (other, source) in borrowed
+                            ]
+                            markers.append(
+                                _merge_marker(old.id, league, entry["origin_league"], source)
+                            )
+                            target.aliases = list(dict.fromkeys([*target.aliases, *markers]))
             except _PeopleUnavailable as exc:
                 report.update(status="partial", people_check=str(exc))
                 return report
@@ -484,7 +590,11 @@ def reconcile_fd_aliases(database, run_id, *, release=None, shard_cache=None):
                             canonical=canonical,
                             old_team_id=old.id,
                             new_team_id=target.id,
-                            approval_url=entry["approval_pr"],
+                            **(
+                                dict(kind="automatic_fd_name", origin_league=entry["origin_league"])
+                                if automatic
+                                else dict(approval_url=entry["approval_pr"])
+                            ),
                         )
                     )
                     report["merged_teams"] += 1

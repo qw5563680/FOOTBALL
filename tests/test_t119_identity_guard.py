@@ -74,9 +74,9 @@ def _pairs(db):
     ("origin", "target", "reason"),
     [
         ("葡超", "亚冠乙", "足联"),
-        ("葡超", "葡萄牙杯", None),
+        ("葡超", "葡萄牙杯", "杯赛等轮次"),
         ("荷甲", "法国杯", "国家"),
-        ("荷甲", "荷兰杯", None),
+        ("荷甲", "荷兰杯", "杯赛等轮次"),
         ("葡超", "未登记", "未登记"),
         ("欧罗巴", "葡萄牙杯", "来源"),
         ("葡超", "世界杯", "国家队"),
@@ -88,6 +88,11 @@ def test_ordinary_reconcile_checks_legacy_geography(tmp_path, monkeypatch, origi
     report = reconcile(db, "offline-test", allow_legacy_reuse=True)
     expected = ("apif:team:9101", "apif:team:9102") if reason else ("合成甲", "合成乙")
     assert [row[1:] for row in _pairs(db)] == [expected, expected]
+    if reason == "杯赛等轮次":
+        assert report["skipped_identity_guard"] == 0
+        with (db.parent / "state/audit/apif_identity_merges.csv").open() as stream:
+            assert [r["reason"] for r in csv.DictReader(stream)] == [reason, reason]
+        return
     assert report["skipped_identity_guard"] == (2 if reason else 0)
     if reason:
         with (db.parent / "state/audit/apif_identity_guard.csv").open() as stream:
@@ -149,7 +154,7 @@ def test_approved_exclusions_leave_entire_listed_matches_intact(
         finally:
             engine.dispose()
     else:
-        db, aliases = _stock(tmp_path, monkeypatch, "荷甲", league, scoped=entrypoint == "scoped")
+        db, aliases = _stock(tmp_path, monkeypatch, "荷甲", league, scoped=True)
         report = (
             reconcile_scoped(db, ["307"], "offline-test", aliases_path=aliases)
             if entrypoint == "scoped"

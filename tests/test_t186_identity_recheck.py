@@ -120,7 +120,9 @@ def test_previous_temporary_rejection_replays_only_on_change_and_queues_all_four
     assert receipt["aliases_sha256"] != initial["identity_recheck"]["aliases_sha256"]
     assert receipt["attempted"] == receipt["registered"] == receipt["new_queue_fixtures"] == 1
     assert receipt["rejected"] == 0
-    assert saved["split_identities"] == dict(identities=0, matches=0, approved_pending=0)
+    assert saved["split_identities"] == dict(
+        identities=0, matches=0, approved_pending=0, automatic_pending=0, review={}
+    )
     assert not saved["link_gaps"]["unlinked_injury_fixtures"]
     assert not link_gaps(database, NOW)["unlinked_fixtures"]
     audit = latest_fixture_audit(database, NOW)[FIXTURE]

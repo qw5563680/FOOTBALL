@@ -54,13 +54,15 @@ class _Suspected(ValueError):
 class _Side:
     name: str
     team: Team | None
-    binding: str | None  # Only active, league-scoped provider IDs can link external fixtures.
+    binding: str | None
+    automatic: bool = False
 
 
 class _Teams:
     """Look up canonical and source-qualified identities without fuzzy name matching."""
 
     def __init__(self, session, aliases):
+        self.automatic = {}
         self.owners = defaultdict(dict)
         for team in session.scalars(select(Team)):
             self.remember(team)
@@ -112,10 +114,19 @@ class _Teams:
         independent = self.one(provisional)
         if independent and independent.name != provisional:
             raise ValueError(f"来源保留队名已被用作别名：{provisional}")
+        automatic = False
         if canonical is None:
+            from zucai.identity_clubs import automatic_marker
+
             if previous:
-                raise ValueError(f"已有生效的球队ID关联，新别名未获核准：{binding}")
-            return _Side(provisional, independent, None)
+                if automatic_marker(binding) not in previous.aliases:
+                    raise ValueError(f"已有生效的球队ID关联，新别名未获核准：{binding}")
+                canonical = previous.name
+            elif decision := self.automatic.get((league, str(provider_id))):
+                canonical = decision["canonical"]
+            else:
+                return _Side(provisional, independent, None)
+            automatic = True
         if canonical.casefold().startswith("fdorg:"):
             raise ValueError(f"规范队名使用了来源ID保留前缀：{canonical}")
         team = self.one(canonical)
@@ -132,7 +143,7 @@ class _Teams:
             .limit(1)
         ):
             raise ValueError(f"{binding} 在本联赛已有独立球队身份，须先核对存量比赛")
-        return _Side(canonical, team, binding)
+        return _Side(canonical, team, binding, automatic)
 
     def sides(self, session, game, unknown):
         sides = []
@@ -157,6 +168,13 @@ def _materialize(session, side):
         session.add(team)
     if side.binding and side.binding not in team.aliases:
         team.aliases.append(side.binding)
+    if side.binding:
+        from zucai.identity_clubs import automatic_marker, remember_auto
+
+        if side.automatic:
+            remember_auto(team, side.binding)
+        elif (marker := automatic_marker(side.binding)) in team.aliases:
+            team.aliases.remove(marker)
     return team
 
 
@@ -496,6 +514,9 @@ def import_fdorg_games(
     imported = imported_utc if imported_utc is not None else datetime.now(UTC)
     index = _Teams(session, aliases)
     rows, per_team = _check_capture(games, seen)
+    from zucai.identity_clubs import capture_rules
+
+    index.automatic = capture_rules(session, "fdorg", index, rows, STORED_STATUS)
     counts = dict.fromkeys(COUNT_KEYS, 0)
     rejected, suspected, links, outcomes = [], [], [], []
     unmatched = {}

@@ -188,7 +188,11 @@ def test_t186_owner_report_to_manual_merge_moves_every_table(split, tmp_path, sc
     )
     assert original == [p.read_bytes() for p in (db, aliases)]
     assert split_counts(db, aliases_path=aliases) == dict(
-        identities=1, matches=3, approved_pending=0
+        identities=1,
+        matches=3,
+        approved_pending=0,
+        automatic_pending=0,
+        review={"杯赛等轮次": dict(groups=1, identities=1)},
     )
     report = json.loads((out / "proposals.json").read_bytes())
     (row,) = report["proposed"]
@@ -213,7 +217,7 @@ def test_t186_owner_report_to_manual_merge_moves_every_table(split, tmp_path, sc
     result = run("first")
     assert result["rekeyed_matches"] == 3, result
     assert split_counts(db, aliases_path=aliases) == dict(
-        identities=0, matches=0, approved_pending=0
+        identities=0, matches=0, approved_pending=0, automatic_pending=0, review={}
     )
     with sqlite3.connect(db) as conn:
         assert conn.execute("select id from teams where id=3").fetchone() is None
