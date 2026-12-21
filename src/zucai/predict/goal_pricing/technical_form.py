@@ -117,6 +117,13 @@ class TechnicalFormHistory(FormHistory):
     def _month(cutoff):
         return utc(cutoff).normalize().replace(day=1)
 
+    def _prefix_identity(self, game):
+        if self.metric_profile != FULL_METRIC_PROFILE:
+            return game
+        # These same links select the revision series in technical_revisions.
+        row = self._rows[game.match_id]
+        return game, row.get("member_ids", (game.match_id,)), row.get("result_equivalents", ())
+
     def earned_at(self, cutoff):
         month = self._month(cutoff)
         if month not in self.earned_models:

@@ -179,6 +179,9 @@ def build_attachments(
             else None
         )
         started = perf_counter()
+        # Batches at one cutoff share their fit but publish separate evidence.
+        if trial.personnel_mode == "expected" and context.personnel.expected is not None:
+            context.personnel.expected.used.clear()
         rows, actual = _rows(
             context,
             batch,
@@ -227,7 +230,7 @@ def build_attachments(
                 predictions=actual,
             ),
         )
-        if trial.personnel_mode == "expected" and context.personnel.expected is not None:
+        if trial.personnel_mode == "expected" and any(row["status"] == "predicted" for row in rows):
             document["expected_lineup_models"] = context.personnel.expected.receipts()
         documents[batch["batch_id"]] = validate_attachment(document, batch, run_id)
     return documents

@@ -1,8 +1,10 @@
 """Monthly starting probabilities. Neither a player's score nor the result is a predictor."""
 
+import hashlib
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from functools import cached_property
 from operator import itemgetter
 from time import perf_counter
 
@@ -273,9 +275,9 @@ class ExpectedLineups:
         if cache.get("scope") != scope or cutoff < cache["cutoff"]:
             cache.update(scope=scope, rolling={})
         cache["cutoff"] = cutoff
-        self.cache = cache["rolling"]
-        self.models = self.cache.setdefault("models", {})
-        self.samples = self.cache.setdefault("samples", {group: {} for group in GROUPS})
+        # models is the public record of this fold, including prior fits it
+        # actually used. A partial month from another batch must not appear.
+        self.models = {}
         self.teams = defaultdict(list)
         self._training = []
         self.events = None
@@ -291,6 +293,63 @@ class ExpectedLineups:
                 self._training.append(ref)
         for team in self.teams.values():
             team.sort(key=lambda item: (item[0][0], item[0][1]["match_id"]))
+
+        # Keep valid completed months and a few cheap, shallow snapshots of
+        # their samples. Later labels replace arrays, never mutate old ones.
+        # An older reader may still be in use, so give it its own state.
+        prior = cache["rolling"]
+        fits = {
+            t: item for t, item in prior.get("fits", {}).items() if item[0] == self.history_key(t)
+        }
+        snapshots = {t: data for t, data in prior.get("snapshots", {}).items() if t in fits}
+        self.cache = cache["rolling"] = dict(fits=fits, snapshots=snapshots)
+        latest = max(snapshots, default=None)
+        self.samples = {group: {} for group in GROUPS}
+        if latest is not None:
+            self.cache["through"] = latest
+            self.samples = {g: d.copy() for g, d in snapshots[latest].items()}
+
+    @cached_property
+    def _prefixes(self):
+        """Fingerprint the fold inputs visible strictly before each query.
+
+        Player observations, their clocks and links are fixed by cache_token.
+        Result rows, their clocks, equivalents and roster events can change
+        between two views of that very same archive.
+        """
+        events = []
+        for history in self.teams.values():
+            for (kickoff, row, _), side in history:
+                if side != "home":
+                    continue
+                mid = row["match_id"]
+                first = row["available_utc"].value
+                identity = (
+                    kickoff.value,
+                    row["home_id"],
+                    row["away_id"],
+                    row["league"],
+                    row.get("member_ids", ()),
+                    row.get("result_equivalents", ()),
+                )
+                events.append((first, mid, "result", identity))
+                for name in SIDES:
+                    stamp = (row.get(name + "_absence") or {}).get("available_utc")
+                    if stamp is not None and not pd.isna(stamp):
+                        when = utc(stamp).value
+                        if when > first:
+                            events.append((when, mid, name, ()))
+        digest = hashlib.sha256()
+        times, prefixes = [], [digest.digest()]
+        for event in sorted(events):
+            digest.update(repr(event).encode())
+            times.append(event[0])
+            prefixes.append(digest.digest())
+        return times, prefixes
+
+    def history_key(self, at):
+        times, prefixes = self._prefixes
+        return prefixes[bisect_left(times, at.value)]
 
     def _versions(self, ref):
         # On a warm replay week the monthly models may all be known. In that
@@ -422,6 +481,10 @@ class ExpectedLineups:
     def models_at(self, month):
         until = min(self.cutoff, month)
         if until not in self.models:
+            fits = self.cache["fits"]
+            if until in fits:
+                self.models[until] = fits[until][1]
+                return self.models[until]
             if self.events is None:
                 self.events = sorted(
                     ((t, ref) for ref in self._training for t in self._versions(ref)),
@@ -429,7 +492,7 @@ class ExpectedLineups:
                 )
             start = perf_counter()
             since = self.cache.get("through", START)
-            previous = self.models.get(since)
+            previous = fits[since][1] if since in fits else self.models.get(since)
             if until < since:
                 for sample in self.samples.values():
                     sample.clear()
@@ -451,6 +514,12 @@ class ExpectedLineups:
                 )
                 for group, data in self.samples.items()
             }
+            if until == month_of(until):
+                fits[until] = self.history_key(until), self.models[until]
+                snapshots = self.cache["snapshots"]
+                snapshots[until] = {g: d.copy() for g, d in self.samples.items()}
+                if len(snapshots) > 4:
+                    del snapshots[min(snapshots)]
             self.learning_seconds += perf_counter() - start
         return self.models[until]
 

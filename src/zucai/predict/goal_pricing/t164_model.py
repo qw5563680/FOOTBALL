@@ -275,6 +275,19 @@ def _full_personnel_columns(trial, counts, evidence, *, use_absences, disabled):
     return output
 
 
+def _roster_version(cell):
+    if not cell:
+        return None
+    return (
+        cell.get("source"),
+        cell.get("available_utc"),
+        cell.get("receipt_sha256"),
+        cell.get("raw_sha256"),
+        cell.get("provider_fixture_id"),
+        cell.get("missing_n"),
+    )
+
+
 class CandidateFold(FormCandidateFold):
     """Fit corrections from pregame rows and use the same inputs for archived forecasts."""
 
@@ -435,18 +448,34 @@ class CandidateFold(FormCandidateFold):
 
         cache = self._personnel_cache
         if cache is not None:
-            # Training history already applied strict Monday availability. The
-            # same roster is stable throughout a fold series on one frozen corpus.
-            visible = any(
-                (cell := row.get(f"{side}_absence") or {}).get("source") in BACKFILL_SOURCES
-                and utc(cell["available_utc"]) < self.cutoff
-                for side in SIDES
+            # Match identity fixes the historical team and lineup lookup.
+            # Backfill and daily rosters can replace one another independently
+            # on either side. A boolean for "some roster visible" is insufficient.
+            expected = trial.personnel_mode == "expected"
+            key += (
+                self.captured_training_only,
+                row["league"],
+                row.get("member_ids", ()),
+                row.get("result_equivalents", ()),
+                *(_roster_version(row.get(side + "_absence")) for side in SIDES),
             )
-            key += (visible, self.captured_training_only, row.get("member_ids", ()))
+            if expected:
+                reader = self.personnel.lineups(
+                    self.rows,
+                    self.cutoff,
+                    trial.regularization,
+                    trial.player_half_life_days,
+                    90 * trial.player_shrinkage_matches,
+                    self.captured_training_only,
+                )
+                key += (reader.history_key(at),)
             if key in cache:
                 cache.move_to_end(key)
                 self.personnel_cache_hits += 1
-                return cache[key]
+                evidence, month = cache[key]
+                if month is not None and month not in reader.models:
+                    reader.models_at(month)
+                return evidence
         self.personnel_cache_misses += 1
         evidence = self._personnel(row, at, trial, training=True)
         if cache is None:
@@ -459,7 +488,10 @@ class CandidateFold(FormCandidateFold):
                 "absence_players_n": slot.get("absence_players_n"),
                 "absence_evidence": {"source": (slot.get("absence_evidence") or {}).get("source")},
             }
-        cache[key] = compact
+        month = None
+        if expected and any(not x["lineup_official"] for x in evidence.values()):
+            month = at.normalize().replace(day=1)
+        cache[key] = compact, month
         if len(cache) > MAX_PERSONNEL_CACHE_ENTRIES:
             cache.popitem(last=False)
         return compact
