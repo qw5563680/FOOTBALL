@@ -951,15 +951,18 @@ class _PlayerMatch:
     per90: np.ndarray
 
 
+def _weighted_observations(batch):
+    values = np.concatenate([game.per90 for game, _ in batch])
+    minutes = np.concatenate([game.minutes * decay for game, decay in batch])[:, None]
+    observed = np.isfinite(values)
+    return minutes, np.where(observed, values, 0) * minutes, observed * minutes
+
+
 def _add_batch(batch, players, positions):
     """Multiply per-90 data in blocks, preserving the original order of additions."""
     if not batch:
         return
-    values = np.concatenate([game.per90 for game, _ in batch])
-    minutes = np.concatenate([game.minutes * decay for game, decay in batch])[:, None]
-    observed = np.isfinite(values)
-    weighted = np.where(observed, values, 0) * minutes
-    counted = observed * minutes
+    minutes, weighted, counted = _weighted_observations(batch)
     i = 0
     for game, _ in batch:
         for player, position in game.identities:
@@ -973,6 +976,45 @@ def _add_batch(batch, players, positions):
                 group.minutes += counted[i]
             i += 1
     batch.clear()
+
+
+def _add_lineup_totals(games, players, positions):
+    """Accumulate one month's full history in the same order as _add_batch."""
+    index = {}
+    for game, _ in games:
+        for player, _ in game.identities:
+            index.setdefault(player, len(index))
+    sums = np.zeros((len(index), len(FULL_PLAYER_FEATURES)))
+    counts = np.zeros_like(sums)
+    lines = defaultdict(Counter)
+    for start in range(0, len(games), 512):
+        block = games[start : start + 512]
+        minutes, weighted, counted = _weighted_observations(block)
+        ids = []
+        by_position = defaultdict(list)
+        for game, _ in block:
+            for player, position in game.identities:
+                i = len(ids)
+                ids.append(index[player])
+                if position is not None:
+                    lines[player][position] += float(minutes[i, 0])
+                    by_position[position].append(i)
+        # Unbuffered adds apply even repeated player indices in input order.
+        rows = np.asarray(ids)
+        np.add.at(sums, rows, weighted)
+        np.add.at(counts, rows, counted)
+        for position, indices in by_position.items():
+            group = positions[position]
+            rows = np.asarray(indices)
+            for total, matrix in ((group.weighted, weighted), (group.minutes, counted)):
+                # Carry the running total into the first add. A reduction per
+                # block followed by one addition would change the grouping.
+                data = matrix[rows]
+                data[0] = total + data[0]
+                np.add.accumulate(data, axis=0, out=data)
+                total[:] = data[-1]
+    for player, i in index.items():
+        players[player] = _Totals(sums[i], counts[i], lines[player])
 
 
 def _totals(feature_names=PLAYER_FEATURES):
@@ -1181,9 +1223,16 @@ class PlayerFold:
     def clear_squads(self):
         self._state = None
 
-    def _squads(self, rows, at, half_life_days, shrinkage_minutes, lineup_matches):
+    def _squads(
+        self, rows, at, half_life_days, shrinkage_minutes, lineup_matches, *, lineup_cache=None
+    ):
         key = (id(rows), at, half_life_days, shrinkage_minutes, lineup_matches)
-        if self._state is not None and self._state[0] == key:
+        if lineup_cache is not None:
+            key = (self, key)
+            if key in lineup_cache:
+                lineup_cache.move_to_end(key)
+                return lineup_cache[key][1]
+        elif self._state is not None and self._state[0] == key:
             return self._state[2]
         totals = partial(_totals, self.history.feature_names)
         players, positions, teams = defaultdict(totals), defaultdict(totals), defaultdict(list)
@@ -1202,7 +1251,7 @@ class PlayerFold:
                         teams[team].append(match)
                 if game.identities:
                     batch.append((game, decay))
-                    if len(batch) == 256:
+                    if lineup_cache is None and len(batch) == 256:
                         _add_batch(batch, players, positions)
                 continue
             appearances_by_side = self.history._match_appearances(members, kickoff, at)
@@ -1228,7 +1277,10 @@ class PlayerFold:
                             lineup.positions if lineup else (),
                         ),
                     )
-        _add_batch(batch, players, positions)
+        if lineup_cache is None:
+            _add_batch(batch, players, positions)
+        else:
+            _add_lineup_totals(batch, players, positions)
         scores = (
             _scores(players, positions, self.regression.weights, shrinkage_minutes)
             if self.regression.n_sides
@@ -1254,7 +1306,13 @@ class PlayerFold:
             rosters=rosters,
             player_positions=player_positions,
         )
-        self._state = key, rows, squads
+        if lineup_cache is None:
+            self._state = key, rows, squads
+        else:
+            # Keep the snapshot alive so its id cannot be recycled.
+            lineup_cache[key] = rows, squads
+            if len(lineup_cache) > 4:
+                lineup_cache.popitem(last=False)
         return squads
 
     def features(
@@ -1271,6 +1329,7 @@ class PlayerFold:
         training_cutoff=None,
         captured_training_only=False,
         expected=None,
+        lineup_cache=None,
     ):
         """Use fixed as-of skills while separately checking target XI and injury evidence."""
         kickoff = utc(target["kickoff_utc"])
@@ -1288,7 +1347,12 @@ class PlayerFold:
         ):
             raise ValueError("球员衰减、位置收缩或首发窗口无效")
         squads = self._squads(
-            history_rows, score_at, half_life_days, shrinkage_minutes, lineup_matches
+            history_rows,
+            score_at,
+            half_life_days,
+            shrinkage_minutes,
+            lineup_matches,
+            lineup_cache=lineup_cache,
         )
         if expected is not None:
             expected.remember_positions(score_at, squads.player_positions)
