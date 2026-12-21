@@ -16,6 +16,7 @@ from zucai.sources.apif_stats import instant
 from zucai.stats_link import provider_season
 from zucai.stats_match_identity import has_current_linked_score, has_saved_linked_score
 
+PREGAME_SUFFIX = "+t211-pregame"
 DIRECT_PARSER_SUFFIX = "+t139-direct"
 _DIRECT_FIXTURE = re.compile(r"apif:([1-9][0-9]*)")
 _DIRECT_VERSION = re.compile(r"\+t139-direct:([0-9]{4})$")
@@ -135,11 +136,23 @@ def direct_context(session, match, *, teams=None, linked_finished=None):
         )
     ):
         return None
+    return _context(match, fixture, league_id, direct_teams(session) if teams is None else teams)
+
+
+def pregame_context(match, teams):
+    """Only a retained APIF row can identify an unindexed pregame lineup."""
+    fixture = _DIRECT_FIXTURE.fullmatch(match.match_id)
+    league_id = direct_league_id(match.league)
+    if match.source != "apif" or not fixture or league_id is None:
+        return None
+    return _context(match, fixture, league_id, teams)
+
+
+def _context(match, fixture, league_id, teams):
     kickoff = instant(match.kickoff_utc)
     season = technical_season(kickoff, league_id)
     if season is None:
         return None
-    teams = direct_teams(session) if teams is None else teams
     sides = teams.sides(match.home_team_id, match.away_team_id, match.league)
     if sides is None:
         return None
@@ -198,6 +211,50 @@ def _check_row(row, fixture, match, team_ids, sides):
         raise ValueError("直连技术数据的主客身份或统计时段未核实")
 
 
+def validate_pregame_context(session, fixture_id, receipt, captured):
+    """Bind the saved request to today's match, never to a score or a name."""
+    key = f"apif:{fixture_id}"
+    match = session.get(Match, key)
+    if not match or match.source != "apif" or receipt.get("match_id") != key:
+        raise ValueError("找不到一致的接口比赛编号")
+    if match.status not in ("scheduled", "finished"):
+        raise ValueError("接口比赛状态无效")
+    scope = receipt["direct"]
+    if not isinstance(scope, dict) or any(
+        type(scope.get(k)) is not int or scope[k] < 1
+        for k in ("league_id", "season", "home_id", "away_id")
+    ):
+        raise ValueError("赛事、赛季或主客球队编号无效")
+    league = direct_league_id(match.league)
+    if not league or match.league != receipt.get("league") or scope["league_id"] != league:
+        raise ValueError("接口赛事不符")
+    kickoff = instant(match.kickoff_utc)
+    if instant(receipt["kickoff_utc"]) != kickoff or instant(captured) >= kickoff:
+        raise ValueError("开球时间不符或不是赛前采集")
+    if technical_season(kickoff, league) != scope["season"]:
+        raise ValueError("接口赛季不符")
+    teams = direct_teams(session)
+    if teams.sides(match.home_team_id, match.away_team_id, match.league) != (
+        scope["home_id"],
+        scope["away_id"],
+    ):
+        raise ValueError("主客球队编号不符")
+    return match, pregame_context(match, teams)
+
+
+def _pregame_row(row, match):
+    return (
+        row["endpoint"] == "lineups"
+        and PREGAME_SUFFIX + DIRECT_PARSER_SUFFIX in row["parser_version"]
+        and row["raw_location"].startswith("release:pregame-lineups-")
+        and row.get("captured_before_kickoff")
+        and instant(row["captured_utc"]) < instant(match.kickoff_utc)
+        and match.status == "scheduled"
+        and (league := direct_league_id(match.league)) is not None
+        and direct_row_season(row) == technical_season(instant(match.kickoff_utc), league)
+    )
+
+
 def validate_direct_row(session, row, *, match=None, teams=None):
     match = match if match is not None else session.get(Match, row["match_id"])
     if (
@@ -205,6 +262,7 @@ def validate_direct_row(session, row, *, match=None, teams=None):
         or match.source != "apif"
         or (
             match.status != "finished"
+            and not _pregame_row(row, match)
             and not (
                 match.status == "scheduled" and has_current_linked_score(session, match.match_id)
             )
@@ -274,7 +332,11 @@ class DirectArchiveIdentity:
         if (
             match is None
             or match.source != "apif"
-            or not (match.status == "finished" or self._linked_finished(match))
+            or not (
+                match.status == "finished"
+                or _pregame_row(row, match)
+                or self._linked_finished(match)
+            )
         ):
             raise ValueError("直连技术数据分片缺少接口来源的已完赛比赛")
         team_ids = match.home_team_id, match.away_team_id
