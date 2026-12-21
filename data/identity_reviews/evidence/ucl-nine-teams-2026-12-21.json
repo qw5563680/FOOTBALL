@@ -1,5 +1,5 @@
 {
- "subject": "football-data.org 欧冠 9 支临时身份球队、接口（API-Football）欧罗巴/欧协联 5 支临时编号球队的对照，19 条（日程第 8-5 步；所有者 2026-12-20T19:13:50Z 回「批」）",
+ "subject": "football-data.org 欧冠 9 支临时身份球队、接口（API-Football）欧罗巴/欧协联 5 支临时编号球队的对照，19 条（日程第 8-5 步；所有者 2026-12-20T19:13:50Z 回「批」）；第二批：接口表「欧冠」一栏 7 条，所有者 2026-12-21T08:58:17Z 回「批准欧冠 7 条」，见 second_batch",
  "approval": {
   "approved_by": "qw5563680",
   "approved_utc": "2026-12-20T19:13:50Z",
@@ -28,7 +28,8 @@
     "740": 6
    },
    "note": "按队数加起来 80，其中这几队互相踢的 7 场两边各算一次，所以是 73 场。只用主干程序的认队函数逐场算，没在库的副本里试并。"
-  }
+  },
+  "fixed_by": "second_batch（所有者 2026-12-21T08:58:17Z 批准）"
  },
  "method": "人工见证：football-data.org 欧冠的每一场，在接口欧冠赛程（11-04 采的 2022–2026 五个赛季）里找同一场：开球时刻相同（到分钟）、被核对的球队在同一侧；接口原件采时已踢完的比分逐场相同；对手是同一支已认出的球队，或者对手本身也是这 9 支之一（互相踢的 7 场）。接口那边 5 支临时编号球队的欧罗巴、欧协联比赛，和它们在接口欧冠赛程里是同一个接口球队编号。没有用任何赔率字段。",
  "data_commit": "b94580bfdf94e63970febe12239dd7d06e38b04d",
@@ -355,7 +356,8 @@
  "not_in_this_batch": [
   {
    "what": "接口表「欧冠」一栏 7 条（565、598、740、550、556、3403、664）",
-   "reason": "见 correction；所有者另定。"
+   "reason": "见 correction；所有者另定。",
+   "later": "所有者 2026-12-21T08:58:17Z 批准，见 second_batch"
   },
   {
    "what": "这 5 支的中文名",
@@ -3181,5 +3183,105 @@
     }
    ]
   }
- ]
+ ],
+ "second_batch": {
+  "what": "接口（API-Football）表开「欧冠」一栏，这 7 支队各写 1 条（565、598、740、550、556、3403、664），共 7 条",
+  "approval": {
+   "approved_by": "qw5563680",
+   "approved_utc": "2026-12-21T08:58:17Z",
+   "approval_pr": "https://github.com/qw5563680/FOOTBALL/pull/497",
+   "owner_words": "批准欧冠 7 条",
+   "asked": "欧冠那 7 支队的对照批不批？",
+   "time_note": "approved_utc 是聊天记录里所有者这句回话进到 Claude 聊天窗口的时刻（北京时间 12-21 16:58），秒以下舍去。",
+   "before_asking": [
+    "12-21 03:41（北京时间）Claude 向所有者讲了更正（89 场里照前 19 条只有 16 场能登记，73 场挡在这 7 支队）和要加的这 7 条；03:50 所有者回「看懂了」。",
+    "03:57 第一次问「这 7 条（接口对照表「欧冠」一栏的 7 支队）批不批？」。同一条列了 7 支队各自的欧冠场数（顿涅茨克矿工 20、年轻人 14、贝尔格莱德红星 14、卡拉巴赫 10、帕福斯 8、凯拉特 8、安特卫普 6），写明加起来 80 场、互相踢的 7 场算了两次、实际 73 场；批了接口那边的 89 场都能登记、补上技术数据，不批这 73 场一直补不上，新模型算这几队时少这一块。",
+    "之后每条给所有者的消息末尾都重贴这一问，到 16:56 一共问了 14 次；16:58 所有者回「批准欧冠 7 条」。"
+   ]
+  },
+  "entries": [
+   {
+    "file": "data/team_aliases/api_football.json",
+    "section": "欧冠",
+    "key": "565",
+    "name": "BSC Young Boys",
+    "canonical": "BSC Young Boys",
+    "matches_in_this_competition": 14
+   },
+   {
+    "file": "data/team_aliases/api_football.json",
+    "section": "欧冠",
+    "key": "598",
+    "name": "FK Crvena Zvezda",
+    "canonical": "贝红星",
+    "matches_in_this_competition": 14
+   },
+   {
+    "file": "data/team_aliases/api_football.json",
+    "section": "欧冠",
+    "key": "740",
+    "name": "Antwerp",
+    "canonical": "Antwerp",
+    "matches_in_this_competition": 6
+   },
+   {
+    "file": "data/team_aliases/api_football.json",
+    "section": "欧冠",
+    "key": "550",
+    "name": "Shakhtar Donetsk",
+    "canonical": "Shakhtar Donetsk",
+    "matches_in_this_competition": 20
+   },
+   {
+    "file": "data/team_aliases/api_football.json",
+    "section": "欧冠",
+    "key": "556",
+    "name": "Qarabag",
+    "canonical": "Qarabag",
+    "matches_in_this_competition": 10
+   },
+   {
+    "file": "data/team_aliases/api_football.json",
+    "section": "欧冠",
+    "key": "3403",
+    "name": "Pafos",
+    "canonical": "Pafos",
+    "matches_in_this_competition": 8
+   },
+   {
+    "file": "data/team_aliases/api_football.json",
+    "section": "欧冠",
+    "key": "664",
+    "name": "Kairat Almaty",
+    "canonical": "阿拉木图凯拉特",
+    "matches_in_this_competition": 8
+   }
+  ],
+  "how_written": "和接口表「欧罗巴」「欧协联」里这几队已有的条目同一个写法：binding_scope 只认「欧冠」、category club/men/senior/first；canonical 和这几队在别的栏里的 canonical 相同；证据写 owner_reviewed_fixture（598、664 带已有的 project_team_id，另 5 支带接口那边的临时身份行号）。新的一栏放在「欧罗巴」后面，别的栏一字不动。",
+  "counts": {
+   "by_team_sum": 80,
+   "played_each_other": 7,
+   "unique_matches": 73,
+   "note": "按队加起来 80，这几队互相踢的 7 场两边各算一次，去重后 73 场。"
+  },
+  "check_with_committed_table": {
+   "script": "check89_committed.py",
+   "result": "用提交的这份接口表：89 场踢完的欧冠比赛两边都认得出 89/89，挡住 0 场（主干 16/89；只有前 19 条时 16/89）",
+   "inputs": {
+    "ucl_apif.json": "677f7479ba6e140236edde2ce04bbd2cc1b1eeae8ffcc70e87925b6c44b7c400",
+    "witness.json": "1ee457ed2e3a2370cce36b93875e6bde316a19a377dc11004bc8a294eb163410"
+   },
+   "note": "只用主干程序的认队函数（apif_reconcile._formal_entry）逐场算；全程断网、只读；没在库的副本里试并（那是核对窗口的活）。"
+  },
+  "validation": "validate7.py：validate_approvals(require_metadata=True/False) 都过；41 栏逐栏 _active 不撞名；9 个接口编号在欧冠、欧罗巴、欧协联认出的名字和上面一致；normalize_team 不改这 7 个名字；api_football.json 原样读写逐字节相同。",
+  "scripts": {
+   "write7.py": "b6f7cbba722b09e0cc672910169f5c40c7acb946cc8e0301470ae8752e0bd1fb",
+   "validate7.py": "82247e1d69a6ad8e54c27259cfd53bdb22e4db741f3cfd4ed7c89b1bb8bea74e",
+   "check89_committed.py": "ee8498cc5d70f06aa7862a6147fac94fbf469c9aa01731fa8c59b19643146080",
+   "match89.py": "e4eb48abe3127e6c84d2c373ea45020fbd0c6f44987d1c0cfcc0d7a91d36c5d0",
+   "evidence7.py": "aa3fca38ebd58f861da301995155acb35221334929ecc4f0c746fab9dac68cb6"
+  },
+  "why_counts_still_hold": "数据提交 b94580bf 以后这 9 支队没有新的欧冠比赛踢完（下一场是 2027-01-20，见 recount_on_data_commit.ucl_scheduled），主干的两份对照表也没变（main 4941bb4d），所以 89 场、73 场这两个数不变。",
+  "after_merge": "合并后的正式运行重新登记接口欧冠赛程时，这 73 场两边都认得出、能登记，之后补技术数据；要几班补完没有量。"
+ }
 }
