@@ -33,7 +33,7 @@ from zucai.stats_client import (
 )
 from zucai.stats_context import refresh_context
 from zucai.stats_cursor import CURSOR_FILE, cursor_files, save_cursor
-from zucai.stats_failures import add_issue, reason_code
+from zucai.stats_failures import add_issue, archive_failure_code, reason_code
 from zucai.stats_finished_fixtures import (
     already_observed,
     batch_fixture_context,
@@ -219,10 +219,10 @@ def _daily_archives(previous, report, *, fd_only):
             dict(
                 run_id=run,
                 observed_utc=report["observed_utc"],
-                reason_codes=report.get("reason_codes", []),
+                reason_codes=[archive_failure_code(report)],
             )
         )
-    rejected = 0 if failed else report["rejected_rows"]
+    rejected = report["rejected_rows"]
     if failures or rejected:
         saved = report["inserted"] > 0
         if fd_only:
@@ -371,6 +371,7 @@ def collect_batch(
                 if key in report:
                     report[key]["reason_codes"] = [code]
             if daily and not tail:
+                report["archive_failure_code"] = code
                 _quota_only(database, archive, original, report, fd_only=fd_only)
             write_daily_summary(report, fd_only=fd_only)
             return report
@@ -1709,6 +1710,8 @@ def collect_batch(
                 report.update(tail_stop="archive_failed", observed_utc=source.now().isoformat())
             report.pop("stats_progress", None)
             report.pop("fd_saved", None)  # The staged cursor was rolled back.
+            if daily and not tail:
+                report["archive_failure_code"] = code
             update_daily_report(failure=code)
             if publish_checkpoint is None:
                 _quota_only(database, archive, original, report, fd_only=fd_only)

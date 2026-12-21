@@ -171,11 +171,10 @@ def test_weekly_receipt_requires_every_exact_file_even_after_beijing_midnight(en
         assert fd_due(later, state=environment / STATE) == (outcome != "ok")
 
 
-@pytest.mark.parametrize("fail", [True, False])
-def test_weekly_fd_retries_only_uncommitted_files(environment, tmp_path, monkeypatch, fail):
+@pytest.fixture
+def weekly_fd(environment, tmp_path, monkeypatch):
     forget_fd_success(environment)
     configure_fd(monkeypatch, tmp_path)
-    release = Release(tmp_path / "release")
     # Combine the match columns from T14 with the technical columns from T31.
     header, row = (FIXTURES / "fd.csv").read_bytes().splitlines()
     fields, values = (FIXTURES.parent / "t31/fd.csv").read_bytes().splitlines()
@@ -189,22 +188,66 @@ def test_weekly_fd_retries_only_uncommitted_files(environment, tmp_path, monkeyp
         + values.split(b",", 5)[5]
         + b"\n"
     )
-    csv += csv.splitlines(keepends=True)[1].replace(b"01/11/2026", b"31/11/2026")
+    invalid_row = csv.splitlines(keepends=True)[1].replace(b"01/11/2026", b"31/11/2026")
 
-    def collect(name, at, due):
+    def collect(name, at, due, rejected=1):
         monkeypatch.setattr("test_cloud_apis.CLOCK", at)
         with responses.RequestsMock() as http:
             mock_apis(http)
             if due:
-                http.get(FD_URL, body=csv)
+                http.get(FD_URL, body=csv + invalid_row * rejected)
             work = run_apis(tmp_path, monkeypatch, environment, name)
             assert sum(call.request.url == FD_URL for call in http.calls) == int(due)
         return work / "data/zucai.db"
 
+    return collect
+
+
+def test_fd_upload_failure_reports_rejected_rows_separately(weekly_fd, environment, tmp_path):
+    database = weekly_fd("lost", NOW, True, rejected=4)
+    with responses.RequestsMock() as http:
+        report = collect_batch(
+            database,
+            environment,
+            plan("E0", "2026", "fd", NOW),
+            release=Release(tmp_path / "release", fail="stats-raw"),
+            run_id="lost-fd",
+            now=NOW,
+            daily=True,
+        )
+        assert not http.calls
+    assert report["archive_failure_code"] == "ARCHIVE_UPLOAD_FAILED"
+    assert report["reason_codes"] == ["INGEST_REJECTED", "ARCHIVE_UPLOAD_FAILED"]
+    note = archive_info(environment)["collection"]["stats"]["daily_archives"]["fd"]
+    assert note["failures"][0]["reason_codes"] == ["ARCHIVE_UPLOAD_FAILED"]
+    outputs = {
+        "fd": {"status": report["status"], "reason_codes": json.dumps(report["reason_codes"])}
+    }
+    digest = generate(
+        environment, tmp_path / "daily", run_id="lost", now=NOW, stats_collection=outputs
+    )
+    expected = [
+        "技术统计采集：FD 这一班技术数据一行没存上（原因：技术数据存档上传失败），下一班重试。",
+        "技术统计采集：FD 存上 0 行、挡在库外 4 行。",
+    ]
+
+    def fd_lines(path):
+        lines = [line.removeprefix("- ") for line in path.read_text().splitlines()]
+        return [line for line in lines if line.startswith("技术统计采集：FD")]
+
+    assert fd_lines(digest) == expected
+    assert fd_lines(database.parent.parent / "summary.md") == expected
+    later = generate(environment, tmp_path / "next", run_id="later", now=NOW + timedelta(hours=1))
+    assert fd_lines(later) == [expected[0].replace("这一班", "18:00 那班")]
+
+
+@pytest.mark.parametrize("fail", [True, False])
+def test_weekly_fd_retries_only_uncommitted_files(weekly_fd, environment, tmp_path, fail):
+    release = Release(tmp_path / "release")
     at = NOW
     for index in range(1 + int(fail)):
         run = f"weekly-{index}"
-        database = collect(run, at, True)
+        database = weekly_fd(run, at, True)
         release.fail = "stats-raw" if fail and index == 0 else None
         with responses.RequestsMock() as http:
             report = collect_batch(
@@ -235,5 +278,5 @@ def test_weekly_fd_retries_only_uncommitted_files(environment, tmp_path, monkeyp
             assert saved["daily_archives"]["fd"]["recovered"] is fail
     records = load_cursor(environment / CURSOR_FILE)["records"]
     assert len(records) == 1 and next(iter(records.values()))["outcome"] == "ok"
-    collect("skip-again", at, False)
+    weekly_fd("skip-again", at, False)
     assert archive_info(environment)["collection"]["fd"]["status"] == "skipped"

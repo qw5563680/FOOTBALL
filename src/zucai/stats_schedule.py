@@ -31,7 +31,7 @@ from zucai.stats_direct import (
     technical_competitions,
 )
 from zucai.stats_direct import technical_season as _technical_season
-from zucai.stats_failures import REASON_CODES, reason_label
+from zucai.stats_failures import REASON_CODES, archive_failure_code, reason_label
 from zucai.stats_link import CALENDAR_LEAGUES, provider_season
 from zucai.stats_match_identity import (
     linked_completed_matches,
@@ -104,7 +104,7 @@ def daily_summary_lines(injuries, statistics):
 
 
 def archive_failure_line(label, failure, when="这一班"):
-    reason = _daily_reason_text(failure) or reason_label("COLLECTION_FAILED")
+    reason = reason_label(archive_failure_code(failure))
     return f"技术统计采集：{label} {when}技术数据一行没存上（原因：{reason}），下一班重试。"
 
 
@@ -121,7 +121,7 @@ def write_daily_summary(report, *, fd_only=False):
         label = "FD" if fd_only else "API-Football"
         if report.get("archive_failed"):
             lines.append(archive_failure_line(label, report))
-        elif report.get("rejected_rows"):
+        if report.get("rejected_rows"):
             lines.append(rejected_rows_line(label, report))
     if not lines:
         return

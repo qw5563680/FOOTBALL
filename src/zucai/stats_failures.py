@@ -110,6 +110,20 @@ _STAGE_CODES = {
 }
 
 
+def archive_failure_code(record):
+    """Use the exception that aborted publication, not every issue in the batch."""
+    code = record.get("archive_failure_code")
+    if isinstance(code, str) and code in REASON_CODES:
+        return code
+    # Saved notices have one code. Older notices also listed earlier row warnings.
+    codes = record.get("reason_codes")
+    if isinstance(codes, list):
+        for code in reversed(codes):
+            if isinstance(code, str) and code in REASON_CODES and code != "INGEST_REJECTED":
+                return code
+    return "COLLECTION_FAILED"
+
+
 def _message(exc):
     """Read only for matching known local error categories; never return it to a report."""
     try:
