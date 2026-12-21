@@ -160,6 +160,14 @@ def _observe(client, game, tag, reserved):
         requested=client.request_count > requests,
         raw_sha256=hashlib.sha256(raw).hexdigest() if raw is not None else None,
     )
+    if game["fixture"].get("direct"):
+        teams = game["fixture"]["teams"]
+        record["direct"] = dict(
+            league_id=game["league_id"],
+            season=game["season"],
+            home_id=teams["home"]["id"],
+            away_id=teams["away"]["id"],
+        )
     return record, raw
 
 
