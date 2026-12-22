@@ -219,7 +219,7 @@
 - 都是只读、断网（`unshare -rn`），脚本用 Python 3.13.18，体检用 Python 3.12.3。
 - 数据：
   - `data/football-feeds@0e54b37079f6b4bda11d38418ec3cdddcb983bdc`（第 542 班存档）还原的库：SHA-256 `1960db8d071bebd7c9597da4087d28038645e4a68b71a4a2bceab4fc2d05a318`，216,887,296 字节，没有技术数据行；连同它的审计文件（`state/audit/stats_link_audit.csv`，SHA-256 `1fd14e3b…`）。
-  - 伤停分片 65 份（数据分支 `state/stats_rows_manifest.json` 第 3 版列的）。
+  - 伤停分片：有伤停的 65 份（数据分支 `state/stats_rows_manifest.json` 第 3 版一共列了 316 份，伤停行都在这 65 份里；1570410 所在的西甲 2026 那一份也在里面）。
   - 两页接口原件，从附件库下载：`stats-raw-202612-5` 的 `stats-raw-48849697669-1.zip` 里 12-09 那页（SHA-256 `9bf5c592…`），`stats-raw-48812967973-1-cp-002.zip` 里 1494798 那页（`fce65dab…`）。
 - 脚本（SHA-256）：
   - `count_t2102.py`（`7259e14e…`）：现状第 2、3 条，验收第 2 条清单的数；
