@@ -125,8 +125,8 @@ def test_digest_shows_confirmed_drop_before_existing_collection_reasons(digest_a
         "接口采集已停；上次复核 16:40，结果仍是 100 次。"
     )
     assert _quota_lines(header) == [expected]
-    assert header.index(expected) < header.index("伤停：已采 0/11（QUOTA_UNAVAILABLE）")
-    assert header.index(expected) < header.index("统计：不完整（QUOTA_UNAVAILABLE）")
+    assert header.index(expected) < header.index("伤停：已采 0/11（接口额度不足或不可用）")
+    assert header.index(expected) < header.index("统计：不完整（接口额度不足或不可用）")
     assert "接口每日额度由 7,500 变为 100" not in header
     assert "额度不足（已用 611，上限 100）" not in header
     assert expected in _report_header(header)
@@ -172,7 +172,7 @@ def test_digest_shows_failed_recheck_without_raw_failure_reason(digest_archive, 
         "接口采集已停；上次复核 16:40，未能核实额度。"
     ]
     assert "STATUS_REQUEST_FAILED" not in header
-    assert "统计：不完整（QUOTA_RECHECK_FAILED）" in header
+    assert "统计：不完整（接口额度复核失败）" in header
 
 
 def test_digest_does_not_invent_previous_limit_for_legacy_drop(digest_archive, tmp_path):

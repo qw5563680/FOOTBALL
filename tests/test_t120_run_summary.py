@@ -32,7 +32,7 @@ def test_actions_summary_reports_injuries_and_statistics_separately(tmp_path, mo
     summary = output.read_text(encoding="utf-8")
     assert summary.startswith("prior step\n")
     assert "伤停：已采 11/11" in summary
-    assert "统计：撞上限（REQUEST_LIMIT_REACHED）" in summary
+    assert "统计：撞上限（本班请求次数已用完）" in summary
     assert "本班请求 289 次" in summary
     assert "unexpected detail" not in summary
 
@@ -43,7 +43,7 @@ def test_summary_reports_incomplete_injuries_without_blaming_statistics():
     assert daily_summary_lines(
         {"planned": 11, "ingested": 0, "requests": 1, "reason_codes": ["NETWORK_FAILED"]},
         {"requests": 0, "reason_codes": []},
-    ) == ["伤停：已采 0/11（NETWORK_FAILED）。", "统计：本班请求 0 次。"]
+    ) == ["伤停：已采 0/11（网络请求失败）。", "统计：本班请求 0 次。"]
 
 
 def test_daily_summary_survives_following_fd_run_and_reaches_the_digest(
@@ -61,7 +61,7 @@ def test_daily_summary_survives_following_fd_run_and_reaches_the_digest(
         assert [endpoint for endpoint, _ in _calls(http)] == ["injuries", "injuries", "statistics"]
     before_fd = step_summary.read_text(encoding="utf-8")
     assert "伤停：已采 2/2" in before_fd
-    assert "统计：撞上限（REQUEST_LIMIT_REACHED）" in before_fd
+    assert "统计：撞上限（本班请求次数已用完）" in before_fd
 
     with responses.RequestsMock() as http:
         report = _run(batch, run + "-fd", selection=plan(None, "2026", "fd", TODAY))
@@ -71,4 +71,4 @@ def test_daily_summary_survives_following_fd_run_and_reaches_the_digest(
     digest = generate(archive, tmp_path / "daily", now=TODAY + timedelta(minutes=1), run_id=run)
     header = digest.read_text(encoding="utf-8").split("## ", 1)[0]
     assert "伤停：已采 2/2" in header
-    assert "统计：撞上限（REQUEST_LIMIT_REACHED）" in header
+    assert "统计：撞上限（本班请求次数已用完）" in header

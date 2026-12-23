@@ -57,9 +57,9 @@ def test_digest_separates_current_injuries_and_statistics_after_fd_publication(
     header = _header(digest_archive, tmp_path / "daily", "REQUEST_LIMIT_REACHED")
 
     assert "伤停：已采 11/11" in header
-    assert "统计：撞上限（REQUEST_LIMIT_REACHED）" in header
+    assert "统计：撞上限（本班请求次数已用完）" in header
     assert "技术统计采集：API-Football" not in header
-    assert "技术统计采集：FD 失败（FD_RAW_UNAVAILABLE）" in header
+    assert "技术统计采集：FD 失败（没取到英国站的文件）" in header
 
 
 def test_digest_keeps_archive_failure_outside_daily_collection_scopes(digest_archive, tmp_path):
@@ -68,8 +68,8 @@ def test_digest_keeps_archive_failure_outside_daily_collection_scopes(digest_arc
         digest_archive, tmp_path / "daily", "REQUEST_LIMIT_REACHED", "ARCHIVE_UPLOAD_FAILED"
     )
 
-    assert "统计：撞上限（REQUEST_LIMIT_REACHED）" in header
-    assert "技术统计采集：API-Football 不完整（ARCHIVE_UPLOAD_FAILED）" in header
+    assert "统计：撞上限（本班请求次数已用完）" in header
+    assert "技术统计采集：API-Football 不完整（技术数据存档上传失败）" in header
 
 
 @pytest.mark.parametrize(
@@ -84,4 +84,4 @@ def test_digest_uses_legacy_status_when_stats_record_is_not_current(
 
     assert "伤停：已采" not in header
     assert "统计：撞上限" not in header
-    assert "技术统计采集：API-Football 不完整（COLLECTION_FAILED）" in header
+    assert "技术统计采集：API-Football 不完整（采集失败）" in header

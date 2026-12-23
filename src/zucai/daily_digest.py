@@ -81,7 +81,7 @@ from zucai.sources.base import _atomic_write
 from zucai.stats_failures import REASON_CODES, reason_label
 from zucai.stats_progress import progress_line
 from zucai.stats_release import RELEASE_ASSET_LIMIT, validate_tag
-from zucai.stats_schedule import daily_summary_lines
+from zucai.stats_schedule import archive_failure_line, daily_summary_lines, rejected_rows_line
 from zucai.upset_review import sfc_known_outcomes, sfc_prematch_rows
 from zucai.web_research_digest import section as web_research_section
 
@@ -589,6 +589,54 @@ def _current_collection_record(record, run_id, at):
     return record if observed <= at else {}
 
 
+def _collection_states(collection):
+    sources = {
+        "jc": "竞彩",
+        "fd": "football-data 英国站",
+        "fdorg": "football-data.org",
+        "apif": "API-Football",
+    }
+    states = {"complete": "完整", "partial": "不完整", "failure": "失败", "failed": "失败"}
+    parts = []
+    for key, label in sources.items():
+        row = collection.get(key, {})
+        status = row.get("status")
+        text = states.get(status, "未记录")
+        if status == "skipped":
+            reason = row.get("reason") or "未记录原因"
+            if reason == "本 UTC 自然周已成功采集全部已核验 FD 范围":
+                reason = "本周已采齐"
+            text = f"本班不采（{_text(reason)}）"
+        parts.append(f"{label} {key}={text}")
+    return " / ".join(parts)
+
+
+def _archive_lines(note, label, run_id, at):
+    """Only the retry's own digest announces recovery. A skipped step cannot clear it."""
+    if not note or note["date_beijing"] != _day(at).isoformat():
+        return [], False
+    current = _current_collection_record(note, run_id, at)
+    lines = []
+    failed_now = False
+    for failure in note["failures"]:
+        observed = _instant(failure["observed_utc"])
+        if observed > at or _day(observed) != _day(at):
+            continue
+        when = observed.astimezone(BEIJING).strftime("%H:%M")
+        if note["recovered"]:
+            if current:
+                saved = _instant(current["observed_utc"]).astimezone(BEIJING).strftime("%H:%M")
+                lines.append(f"技术统计采集：{label} {when} 那班没存上，{saved} 这班已补上。")
+            continue
+        this_run = failure["run_id"] == run_id
+        failed_now |= this_run
+        which = "这一班" if this_run else f"{when} 那班"
+        lines.append(archive_failure_line(label, failure, which))
+    if current and current["rejected_rows"]:
+        lines.append(rejected_rows_line(label, current))
+    return lines, failed_now
+
+
 def _stats_collection_warnings(collection, report, *, run_id, at, tail=None):
     report = report if isinstance(report, dict) else {}
     injuries = _current_collection_record(report.get("daily_injuries"), run_id, at)
@@ -605,6 +653,11 @@ def _stats_collection_warnings(collection, report, *, run_id, at, tail=None):
         for code in _stats_reasons(record.get("reason_codes"))
     }
     for provider, label in (("apif", "API-Football"), ("fd", "FD")):
+        note = report.get("daily_archives", {}).get(provider)
+        archive_lines, failed_now = _archive_lines(note, label, run_id, at)
+        lines.extend(archive_lines)
+        if failed_now:
+            continue
         row = (collection or {}).get(provider, {})
         status = {"failure": "失败", "failed": "失败", "partial": "不完整"}.get(row.get("status"))
         if status is None:
@@ -614,11 +667,14 @@ def _stats_collection_warnings(collection, report, *, run_id, at, tail=None):
         except (TypeError, ValueError):
             codes = []
         reasons = _stats_reasons(codes)
-        if provider == "apif" and status == "不完整" and reasons:
-            reasons = [code for code in reasons if code not in reported]
+        if status == "不完整" and reasons:
+            covered = reported.copy() if provider == "apif" else set()
+            if _current_collection_record(note, run_id, at).get("rejected_rows"):
+                covered.add("INGEST_REJECTED")
+            reasons = [code for code in reasons if code not in covered]
             if not reasons:
                 continue
-        reason = "、".join(map(reason_label, reasons)) or "COLLECTION_FAILED"
+        reason = "、".join(map(reason_label, reasons)) or reason_label("COLLECTION_FAILED")
         lines.append(f"技术统计采集：{label} {status}（{reason}）。")
     return lines
 
@@ -1022,10 +1078,7 @@ def generate(
     ):
         raise ValueError("技术覆盖率快照格式无效")
     collection = daily_collection(feed.get("collection", {}))
-    states = " / ".join(
-        f"{source}={_text(collection.get(source, {}).get('status'))}"
-        for source in ("jc", "fd", "fdorg", "apif")
-    )
+    states = _collection_states(collection)
     coverage_header, coverage_lines = coverage_sections(
         latest_coverage(
             archive,

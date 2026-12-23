@@ -252,7 +252,7 @@ def test_full_digest_header_and_anomalies_use_same_daily_state(
     expected = "未记录" if operation else "partial"
     states = next(line for line in text.splitlines() if line.startswith("采集状态："))
     anomaly = next(line for line in text.splitlines() if line.startswith(f"- {provider}："))
-    assert f"{provider}={expected}" in states
+    assert f"{provider}={'未记录' if operation else '不完整'}" in states
     assert f"{provider}：{expected}" in anomaly
     assert ("523" in anomaly) == (operation is None)
     assert snapshot(digest_archive) == before

@@ -97,6 +97,26 @@ def run_apis(tmp_path, monkeypatch, archive, name, slot="early"):
     return work
 
 
+def archive_fd_stats(work, archive):
+    """Complete the workflow's independent technical step before testing a weekly skip."""
+    from test_stats_batch import Release
+    from zucai.stats_batch import collect_batch
+    from zucai.stats_schedule import plan
+
+    with responses.RequestsMock() as http:
+        report = collect_batch(
+            work / "data/zucai.db",
+            archive,
+            plan("E0", "2026", "fd", CLOCK),
+            release=Release(work.parent / "release"),
+            run_id=work.name + "-fd",
+            now=CLOCK,
+            daily=True,
+        )
+        assert not http.calls and not report.get("archive_failed"), report
+        assert report["fd_saved"]
+
+
 def mock_apis(
     api,
     *,
@@ -208,6 +228,7 @@ def test_full_chain_restores_three_sources_closing_prices_and_reuses_quota(
     assert (environment / "state/alias_candidates/fdorg.json").is_file()
     for label in ("fdorg", "apif", "97", "入库", "链接", "拒绝"):
         assert label in (first / "summary.md").read_text()
+    archive_fd_stats(first, environment)
     with responses.RequestsMock() as api:
         mock_apis(api)
         second = run_apis(tmp_path, monkeypatch, environment, "second", slot="late")

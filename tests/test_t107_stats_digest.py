@@ -19,8 +19,8 @@ def test_same_run_statistics_warnings_preserve_both_sources(digest_archive, tmp_
         },
     ).read_text()
     header = rendered.split("## ", 1)[0]
-    assert "技术统计采集：API-Football 不完整（COLLECTION_FAILED）" in header
-    assert "技术统计采集：FD 失败（COLLECTION_FAILED）" in header
+    assert "技术统计采集：API-Football 不完整（采集失败）" in header
+    assert "技术统计采集：FD 失败（采集失败）" in header
     assert "signed.example" not in rendered and "fixture-secret" not in rendered
 
 
