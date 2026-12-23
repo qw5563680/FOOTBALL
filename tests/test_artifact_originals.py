@@ -51,6 +51,7 @@ class Service:
         self.runs = {"80-1"}
         self.limit = self.remaining = 5000
         self.busy_after = None
+        self.workflow_runs = []
         self.block = self.corrupt = self.quota_at = None
 
     def snapshot(self, repo):
@@ -87,9 +88,15 @@ class Service:
             assert params == {"per_page": 100}
             active = self.busy_after is not None and len(self.downloads) >= self.busy_after
             body = {
-                "workflow_runs": [{"name": "Football technical data tail", "status": "in_progress"}]
+                "workflow_runs": [
+                    dict(
+                        name="Football technical data tail",
+                        path=".github/workflows/football-stats-tail.yml",
+                        status="in_progress",
+                    )
+                ]
                 if active
-                else []
+                else self.workflow_runs
             }
         elif path.endswith("/actions/artifacts"):
             assert params["per_page"] == 100
@@ -482,23 +489,59 @@ def test_incomplete_actions_listing_never_seals_a_day():
 @pytest.mark.parametrize("status", github.ACTIVE)
 def test_cloud_feeds_takes_priority_even_on_another_ref(status):
     service = Service(artifact(1))
-    original = service.request
-
-    def busy(method, url, **kwargs):
-        response = original(method, url, **kwargs)
-        if url.endswith("actions/runs"):
-            response._content = json.dumps(
-                {
-                    "workflow_runs": [
-                        {"name": "Football cloud feeds", "head_branch": "other", "status": status}
-                    ]
-                }
-            ).encode()
-        return response
-
-    service.request = busy
+    service.workflow_runs = [
+        dict(
+            name="Football cloud feeds",
+            path=".github/workflows/football-feeds.yml",
+            head_branch="other",
+            status=status,
+        )
+    ]
     report = service.sweep()
     assert report.stop and not report.errors and not service.downloads
+
+
+@pytest.mark.parametrize(
+    ("file", "title", "status"),
+    [
+        ("football-feeds.yml", "Football feed early scheduled chain", "in_progress"),
+        (
+            "football-stats-tail.yml",
+            "Football technical data tail / source 123 / attempt 2",
+            "queued",
+        ),
+    ],
+    ids=["early-chain", "manual-tail"],
+)
+def test_busy_recognizes_workflow_path_despite_run_name(file, title, status):
+    service = Service(artifact(1))
+    service.workflow_runs = [
+        dict(name=title, display_title=title, path=f".github/workflows/{file}", status=status)
+    ]
+    report = service.sweep()
+    assert report.stop and not report.errors and not service.downloads
+    assert service.calls == ["/rate_limit", "/repos/offline/football/actions/runs"]
+
+
+def test_read_only_gate_completed_run_and_similarly_named_workflow_do_not_block():
+    service = Service(artifact(1))
+    service.workflow_runs = [
+        dict(
+            name="Football cloud feeds",
+            display_title="Football feed deadline gate",
+            path=".github/workflows/football-feeds.yml",
+            status="in_progress",
+        ),
+        dict(
+            name="Football technical data tail",
+            path=".github/workflows/football-stats-tail.yml",
+            status="completed",
+        ),
+        dict(name="Football cloud feeds", path=".github/workflows/unrelated.yml", status="queued"),
+    ]
+    report = service.sweep()
+    assert not report.errors and not report.stop and report.moved == 1
+    assert service.calls.count("/repos/offline/football/actions/runs") == 3
 
 
 def test_quota_when_upload_is_rate_limited():

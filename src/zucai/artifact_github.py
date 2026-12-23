@@ -20,10 +20,10 @@ from zucai.stats_release import (
     validate_name,
     validate_tag,
 )
-from zucai.watchdog import ACTIVE
+from zucai.stats_tail import WORKFLOWS
+from zucai.watchdog import ACTIVE, GATE_RUN_TITLE
 
 LOG = logging.getLogger(__name__)
-WORKFLOWS = {"Football cloud feeds", "Football technical data tail"}
 RUN_SUFFIX = re.compile(r"-(\d+)-(\d+)$")
 
 
@@ -182,7 +182,16 @@ class OriginalsStore(ReleaseStore):
 
     def busy(self):
         runs = self._json(f"{self.base}/actions/runs", per_page=100)["workflow_runs"]
-        return any(run["name"] in WORKFLOWS and run["status"] in ACTIVE for run in runs)
+        for run in runs:
+            if run["status"] not in ACTIVE:
+                continue
+            # A custom run-name can change between dispatches of the same file.
+            workflow = run["path"].partition("@")[0].removeprefix(".github/workflows/")
+            if workflow == "football-feeds.yml" and run.get("display_title") == GATE_RUN_TITLE:
+                continue
+            if workflow in WORKFLOWS:
+                return True
+        return False
 
     def _artifact_listing(self):
         # Include ignored CI artifacts in the completeness check. Never expose
