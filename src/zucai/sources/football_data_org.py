@@ -15,7 +15,7 @@ import requests
 from requests.adapters import HTTPAdapter
 
 from zucai.league_registry import provider_config
-from zucai.sources.api_common import ApiGame, CredentialError, round_text
+from zucai.sources.api_common import ApiGame, CredentialError, penalty_score, round_text
 from zucai.sources.base import RateLimiter, RawStore, Source, make_session
 from zucai.sources.football_data import CONFIG_ROOT
 
@@ -476,5 +476,10 @@ class FootballDataOrg(Source[ApiGame]):
             half,
             basis,
             round_label=round_text(row.get("stage")),
+            penalties=(
+                penalty_score(row["score"].get("penalties"))
+                if state == "FINISHED" and row["score"]["duration"] == "PENALTY_SHOOTOUT"
+                else None
+            ),
             matchday=day if type(day := row.get("matchday")) is int and 0 < day < 2**63 else None,
         )

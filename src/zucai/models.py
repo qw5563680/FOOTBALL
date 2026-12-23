@@ -90,6 +90,29 @@ class MatchRound(Base):
     origin_sha256: Mapped[str | None]
 
 
+class MatchShootout(Base):
+    """Penalty shootout scores, one accepted provider identity per stored match."""
+
+    __tablename__ = "match_shootouts"
+    __table_args__ = (
+        CheckConstraint("provider IN ('apif','fdorg')"),
+        CheckConstraint(
+            "via IN ('own_row','import_target','counterpart','points_here','result_link')"
+        ),
+        CheckConstraint("home_penalties >= 0 AND away_penalties >= 0"),
+        CheckConstraint("home_penalties <> away_penalties"),
+    )
+
+    match_id: Mapped[str] = mapped_column(ForeignKey("matches.match_id"), primary_key=True)
+    provider: Mapped[str] = mapped_column(primary_key=True)
+    provider_match_id: Mapped[str]
+    home_penalties: Mapped[int]
+    away_penalties: Mapped[int]
+    via: Mapped[str]
+    captured_utc: Mapped[str] = mapped_column(UTCString)
+    origin_sha256: Mapped[str | None]
+
+
 class Odds(Base):
     __tablename__ = "odds"
     __table_args__ = (

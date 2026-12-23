@@ -46,6 +46,7 @@ def restorable_state_file(key):
         RESULT_IDENTITY_FILE,
         RESULT_LINK_FILE,
         ROUND_FILE,
+        SHOOTOUT_FILE,
         STATE_FILE,
         STATS_FILES,
     )
@@ -55,6 +56,7 @@ def restorable_state_file(key):
         RESULT_LINK_FILE,
         RESULT_IDENTITY_FILE,
         ROUND_FILE,
+        SHOOTOUT_FILE,
     } or bool(
         re.fullmatch(
             rf"state/(?:teams|matches|results|closing_odds)\.jsonl|"
@@ -162,7 +164,7 @@ def restored_memory(state):
     from zucai.models import Base
     from zucai.result_source_identity import restore_result_identities
     from zucai.result_source_links import restore_result_links
-    from zucai.round_archive import restore_rounds
+    from zucai.round_archive import SHOOTOUTS, restore_rounds
 
     db = sqlite3.connect(":memory:")
     engine = create_engine(
@@ -182,6 +184,7 @@ def restored_memory(state):
                     [json.dumps(v) if isinstance(v, (list, dict)) else v for v in values],
                 )
         restore_rounds(db, state["folder"], state["manifest"])
+        restore_rounds(db, state["folder"], state["manifest"], SHOOTOUTS)
         restore_result_links(db, state["folder"], state["manifest"])
         restore_fd_links(db, state["folder"], state["manifest"])
         restore_result_identities(db, state["folder"], state["manifest"])

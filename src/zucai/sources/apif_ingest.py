@@ -670,6 +670,7 @@ def import_apif_games(
     rejected, suspected, held, links, outcomes = [], [], [], [], []
     unmatched = {}
     rounds = []
+    shootouts = []
     for game, invalid in rows:
         audit = dict(
             competition_code=game.competition_code,
@@ -803,12 +804,16 @@ def import_apif_games(
         outcomes.append(record)
         if game.round_label or game.matchday is not None:
             rounds.append((game, key, match_id))
+        if game.penalties is not None:
+            shootouts.append((key, match_id, game.penalties, seen, origin_sha256))
         if outcome in {"linked_existing", "linked_late_jc", "linked_fd", "linked_fdorg"}:
             field = "jc_id" if target.source == "jc" else outcome.removeprefix("linked_") + "_id"
             links.append({**record, field: match_id})
     from zucai.match_rounds import store_rounds
+    from zucai.match_shootouts import store_shootouts
 
     store_rounds(session, rounds, seen, origin_sha256, round_audit_dir)
+    store_shootouts(session, shootouts, audit_dir=round_audit_dir)
     return dict(
         counts,
         rejected=rejected,
