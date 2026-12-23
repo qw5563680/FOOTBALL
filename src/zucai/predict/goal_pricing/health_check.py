@@ -26,11 +26,12 @@ from zucai.predict.goal_pricing import (
     health_archive,
     health_inputs,
     history,
+    manual_lists,
     t164_context,
     t164_daily,
 )
 from zucai.predict.goal_pricing.known_schedule import MotivationSchedule, read_schedule_rounds
-from zucai.predict.goal_pricing.league_standings import LeagueTables, read_league_zones
+from zucai.predict.goal_pricing.league_standings import read_league_zones
 from zucai.predict.goal_pricing.model import _ABSENCE_LIMIT, FULL_METRIC_PROFILE
 from zucai.predict.goal_pricing.national_targets import route_national_target
 from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
@@ -341,7 +342,6 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False):
             fixtures, excluded = _fixtures(batch, corpus, rows, cutoff)
             duplicates = health_archive.duplicate_games(rows)
             schedule = MotivationSchedule(corpus._fixtures, zones, rounds, full_profile=True)
-            tables = LeagueTables(rows, zones, schedule.rounds)
             prepared = t164_context.full_targets(
                 corpus,
                 cutoff,
@@ -349,6 +349,12 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False):
                 history=rows,
                 neutral_venues=venues,
                 frozen_absences=frozen,
+            )
+        with _measure(times, "hand_lists"):
+            # One census serves both the standings reads below and section 9.
+            tables = manual_lists.TableCensus(rows, zones, schedule.rounds, cutoff=cutoff)
+            hand_lists = manual_lists.inspect_hand_lists(
+                rows, prepared, zones, schedule.rounds, venues, cutoff, census=tables
             )
         census = health_inputs.Census(cutoff)
         with _measure(times, "training"):
@@ -401,6 +407,7 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False):
         target_counts=_counts(targets),
         resources=dict(seconds=times, peak_bytes=_peak()),
         paths=comparisons,
+        hand_lists=hand_lists,
     )
 
 

@@ -4,6 +4,7 @@ from collections import Counter
 
 from zucai.digest_absences import REASONS as ABSENCE_REASONS
 from zucai.forecast_kickoff import REASONS as KICKOFF_REASONS
+from zucai.predict.goal_pricing.manual_lists import LISTED, OUTCOMES, PROBLEM
 from zucai.predict.goal_pricing.model import _ABSENCE_LIMIT
 from zucai.predict.goal_pricing.same_level_form import WINDOWS
 from zucai.predict.goal_pricing.t178_coefficients import PLAYER_LABELS, TEAM_LABELS
@@ -187,7 +188,29 @@ LABELS = {
     "capped_counts": "封顶前人数",
     "max_difference": "概率最大差",
     "over_tolerance": "超出容差的场数",
+    "hand_lists": "手写名单与积分榜",
+    "problems": "要处理条数",
+    "problem_counts": "各项要处理条数",
+    "adjustments": "官方调整",
+    "conferences": "美职分区名单",
+    "venues": "中立场表",
+    "league_tables": "积分榜",
+    "items": "逐条",
+    "seasons": "赛季数",
+    "editions": "届次规则数",
+    "fixtures": "单场规则数",
+    "stops": "停表",
+    "never_formed": "没成过表",
+    "found": "库里那场",
+    "change": "加扣分",
+    "home_id": "主队编号",
+    "away_id": "客队编号",
+    "actual_teams": "出现队数",
+    "expected_teams": "配置队数",
+    "most_played": "踢得最多的队已赛场数",
 }
+_STATUS = {"ok": "照常", LISTED: "只列", PROBLEM: "要处理"}
+_KINDS = {"result": "改判", "points": "加扣分"}
 
 
 def _label(key):
@@ -353,12 +376,145 @@ def _funnel(doc):
     return lines
 
 
+def _team(name, number):
+    return f"{name}（队号 {number}）"
+
+
+def _game(row):
+    """The stored game behind a reported row, with both names and numbers."""
+    if "home_id" not in row:
+        return ""
+    return f"{_team(row['home'], row['home_id'])}对{_team(row['away'], row['away_id'])}"
+
+
+def _outcome(row):
+    return f"{_STATUS[row['status']]}：{OUTCOMES[row['outcome']][1]}"
+
+
+def _hand_lists(lists):
+    counts = lists["problem_counts"]
+    lines = [
+        "## 9 手写名单与积分榜",
+        "",
+        f"要处理 {lists['problems']} 条：" + _counts(counts) + "。",
+        "",
+        f"### 官方调整（{len(lists['adjustments'])} 条）",
+        "",
+        "| 赛事 | 赛季 | 种类 | 比赛编号或队名 | 生效时刻 | 结果 |",
+        "|---|---|---|---|---|---|",
+    ]
+    notes = []
+    for row in lists["adjustments"]:
+        subject = row["team"] if row["kind"] == "points" else row["match"]
+        lines.append(
+            f"| {row['league']} | {row['season']} | {_KINDS[row['kind']]} | {subject} | "
+            f"{row['effective_utc']} | {_outcome(row)} |"
+        )
+        if row["status"] != PROBLEM:
+            continue
+        written = (
+            f"清单写的队名 {row['team']}"
+            if row["kind"] == "points"
+            else f"清单写的主队 {row['home']}、客队 {row['away']}"
+        )
+        if "found" in row:
+            written += f"；库里那场 {row['found']['match']} 是{_game(row['found'])}"
+        if "team_id" in row:
+            written += f"；库里是队号 {row['team_id']}"
+        for name, numbers in row.get("candidates", {}).items():
+            found = "、".join(map(str, numbers)) or "没有"
+            written += f"；本季叫 {name} 的队号 {found}"
+        notes.append(f"- {row['league']} {row['season']} {subject}：{written}。")
+    lines.extend(["", *(notes or ["要处理的：无。"])])
+
+    groups = lists["conferences"]
+    lines.extend(["", f"### 美职分区名单（查了 {groups['seasons']} 季）", ""])
+    for row in groups["items"]:
+        where = f"比赛 {row['match']}（{_game(row)}）的" if "match" in row else "名单上的"
+        lines.append(f"- {_outcome(row)}。{row['league']} {row['season']} {where} {row['name']}")
+    if not groups["items"]:
+        lines.append("要处理的和只列的：无。")
+
+    venues = lists["venues"]
+    lines.extend(
+        [
+            "",
+            f"### 中立场表（届次规则 {venues['editions']} 条，单场规则 {venues['fixtures']} 条）",
+            "",
+        ]
+    )
+    for row in venues["items"]:
+        if row["rule"] == "edition":
+            subject = (
+                f"{row['league']} {row['edition']}"
+                f"（{row['start_beijing']} 至 {row['end_beijing']}）"
+            )
+            if "name" in row:
+                subject += f" 东道主 {row['name']}"
+        else:
+            subject = f"{row['league'] or '不限赛事'} {row['date_beijing']} " + "对".join(
+                row["teams"]
+            )
+        lines.append(f"- {_outcome(row)}。{subject}")
+    if not venues["items"]:
+        lines.append("没有规则，没有要处理的。")
+
+    tables = lists["league_tables"]
+    lines.extend(
+        [
+            "",
+            f"### 积分榜（查了 {tables['seasons']} 季）",
+            "",
+            f"停表 {len(tables['stops'])} 次，没成过表 {len(tables['never_formed'])} 季，"
+            "全算要处理。停表和离线核对命令同一个数法。",
+        ]
+    )
+    if tables["stops"]:
+        lines.extend(
+            [
+                "",
+                "| 赛事 | 赛季 | 停在哪个时间点 | 哪一场 | 原因 | 恢复 |",
+                "|---|---|---|---|---|---|",
+            ]
+        )
+    for row in tables["stops"]:
+        game = f"{row['match']} {_game(row)}".strip() if row["match"] else "—"
+        lines.append(
+            f"| {row['league']} | {row['season']} | {row['at']} | {game} | {row['reason']} | "
+            f"{row['restored'] or '没恢复'} |"
+        )
+    if tables["never_formed"]:
+        lines.extend(
+            [
+                "",
+                "| 赛事 | 赛季 | 出现队数 / 配置队数 | 最后一次出错的比赛 | 原因 |",
+                "|---|---|---|---|---|",
+            ]
+        )
+    for row in tables["never_formed"]:
+        game = f"{row['match']} {_game(row)}".strip() if row["match"] else "—"
+        lines.append(
+            f"| {row['league']} | {row['season']} | {row['actual_teams']} / "
+            f"{row['expected_teams']} | {game} | {row['reason']} |"
+        )
+    return lines
+
+
 def render(doc):
     audit = doc["red_lines"]
     archive = doc["archive"]
     lines = ["# 新模型输入体检", ""]
     if audit["violations"]:
         lines.extend([f"**红线违规 {audit['violations']}，请检查第 4 项。**", ""])
+    lists = doc["hand_lists"]
+    lines.extend(
+        [
+            f"**手写名单和积分榜要处理 {lists['problems']} 条，请检查第 9 项。**"
+            if lists["problems"]
+            else "手写名单和积分榜：没有要处理的。",
+            "",
+        ]
+    )
     lines.extend(
         [
             f"批次 {doc['batch_id']}，截点 {doc['as_of_utc']}。"
@@ -556,4 +712,5 @@ def render(doc):
                 lines.append(
                     f"  - 人数超过 {_ABSENCE_LIMIT}：{row['match_id']} {_label(side)}，原数 {raw}"
                 )
+    lines.extend(["", *_hand_lists(lists)])
     return "\n".join(lines) + "\n"

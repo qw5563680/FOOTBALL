@@ -3,7 +3,6 @@
 import argparse
 import json
 import sys
-from collections import Counter, defaultdict
 from pathlib import Path
 
 from sqlalchemy import select
@@ -18,111 +17,11 @@ from zucai.predict.base import utc
 from zucai.predict.goal_pricing import health_check, history, t164_context
 from zucai.predict.goal_pricing.health_check import _digest
 from zucai.predict.goal_pricing.known_schedule import MotivationSchedule, read_schedule_rounds
-from zucai.predict.goal_pricing.league_standings import (
-    LeagueTables,
-    LeagueZone,
-    _adjust,
-    _Game,
-    _Table,
-    read_league_zones,
-)
+from zucai.predict.goal_pricing.league_standings import LeagueZone, read_league_zones
+from zucai.predict.goal_pricing.manual_lists import TableCensus
 from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
 from zucai.predict.goal_pricing.replay import _read_session
-from zucai.predict.seasons import season_bounds, season_for
-
-
-class _Census(LeagueTables):
-    """Compare every incremental snapshot to a full kickoff-ordered rebuild."""
-
-    def __init__(self, rows, zones, rounds=None, *, cutoff=None):
-        self.played = {}
-        self.details = {}
-        self.cutoff = cutoff
-        super().__init__(rows, zones, rounds)
-        for key, zone in zones.items():
-            if key not in self.details and zone.adjustments:
-                self._inspect(key, zone, [], [], [])
-
-    def _build_checkpoints(self, rows, zone):
-        stamps, states = super()._build_checkpoints(rows, zone)
-        first = rows[0][2]
-        league = first["league"]
-        key = league, season_for(first["kickoff_utc"], league)
-        self._inspect(key, zone, rows, stamps, states)
-        return stamps, states
-
-    def _inspect(self, key, zone, rows, stamps, states):
-        games, aliases = {}, {}
-        events = defaultdict(list)
-        for stamp, _, row in sorted(rows, key=lambda x: x[:2]):
-            events[stamp].append(_Game.from_row(row))
-        if set(events) != {t for t, kind in stamps if kind}:
-            raise ValueError(f"{key} 自查比分时间点与建表不一致")
-        previous = False
-        stops = []
-        split = {}
-        points_seen = valid = 0
-        announcements = []
-        table = _Table(zone)
-        for (at, kind), state in zip(stamps, states, strict=True):
-            if self.cutoff is not None and (at > self.cutoff or (kind and at == self.cutoff)):
-                break
-            if kind:
-                for game in events[at]:
-                    games.setdefault(game.identity, game)
-                    aliases[game.match_id] = game.identity
-                points_seen += 1
-                valid += int(state is not None)
-            else:
-                announcements.append(dict(at=at.isoformat(), valid=state is not None))
-            active = [a for a in zone.adjustments if a.effective_utc <= at]
-            results, points = _adjust(games, active, aliases) if active else (games, {})
-            table = _Table(zone, points)
-            if table.extend(results.values()) != state:
-                raise ValueError(f"{key} {at} 与从头重算不一致")
-            if state and table.split and not split:
-                split = {c.team: c.group for c in state}
-            if previous and not state:
-                stops.append(dict(at=at.isoformat(), failure=table.error))
-            if not previous and state and stops:
-                stops[-1]["restored"] = at.isoformat()
-            previous = bool(state)
-
-        audit = []
-        active = [
-            a for a in zone.adjustments if self.cutoff is None or a.effective_utc <= self.cutoff
-        ]
-        results, _ = _adjust(games, active, aliases, audit)
-        for item, change in zip(audit, active, strict=True):
-            item["effective_utc"] = change.effective_utc.isoformat()
-            if "team_id" in item:
-                item["in_table"] = item["team_id"] in table.clubs
-        for a in zone.adjustments[len(active) :]:
-            audit.append(
-                dict(action="未生效", effective_utc=a.effective_utc.isoformat(), note=a.note)
-            )
-        skipped = set(table.skipped)
-        self.played[key] = Counter(
-            team
-            for game in results.values()
-            if game.match_id not in skipped
-            for team in (game.home, game.away)
-        )
-        self.details[key] = dict(
-            timestamps=points_seen,
-            valid=valid,
-            stops=stops,
-            skipped=sorted(skipped),
-            split=split,
-            announcements=announcements,
-            adjustments=audit,
-            off_list=[
-                (g.match_id, name)
-                for g in games.values()
-                for name in (g.home_name, g.away_name)
-                if zone.members and name not in table.conferences
-            ],
-        )
+from zucai.predict.seasons import season_bounds
 
 
 def inspect_seasons(database, cutoff, adjustments=None):
@@ -139,7 +38,7 @@ def inspect_seasons(database, cutoff, adjustments=None):
         engine.dispose()
     rows = t164_context.full_history(corpus, cutoff, neutral_venues=NeutralVenues.read())
     schedule = MotivationSchedule(corpus._fixtures, zones, rounds, full_profile=True)
-    census = _Census(rows, zones, schedule.rounds, cutoff=cutoff)
+    census = TableCensus(rows, zones, schedule.rounds, cutoff=cutoff)
     seasons = []
     for key, zone in sorted(zones.items()):
         start, end = season_bounds(key[1], key[0])
@@ -217,7 +116,7 @@ def test_census_uses_only_rows_accepted_by_the_standings_builder():
     ]
     key = ("中超", "2025")
     rounds = {"indexed": "Round of 16", "extra": "3rd Place"}
-    assert _Census(rows, {key: zone}, rounds).played[key] == {1: 3, 2: 1, 6: 1, 7: 1}
+    assert TableCensus(rows, {key: zone}, rounds).played[key] == {1: 3, 2: 1, 6: 1, 7: 1}
 
 
 def test_read_only_census_on_t16_archive(training_db, capsys):
