@@ -1,0 +1,378 @@
+"""Manual season-page probe. Only Release holds originals, never import fixtures."""
+
+import csv
+import json
+import os
+import re
+from collections import Counter, defaultdict
+from datetime import UTC, datetime
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlencode
+from zipfile import ZipFile
+
+from zucai.cloud_apis import failure_reason
+from zucai.cloud_catalogue import parse_apif_catalogue
+from zucai.cloud_probe import require_probe_actions
+from zucai.github_api import GitHubRateLimited
+from zucai.league_registry import load_registry
+from zucai.sources.api_football import API, ApiFootball
+from zucai.sources.apif_quota import QuotaExceeded
+from zucai.sources.apif_stats import envelope, identifier, instant
+from zucai.sources.base import RawStore, _atomic_write
+from zucai.sources.fd_audit import append_unique
+from zucai.stats_release import ReleaseStore, publish_raw, write_release_summary
+from zucai.stats_release import sha256 as file_sha256
+
+FIRST_SEASON = 2025
+RESERVE = 1000
+QUOTA = "state/api_football_quota.json"
+ASSETS = "state/audit/apif_season_pages_assets.csv"
+ASSET_FIELDS = ("run_id", "tag", "name", "sha256", "size", "checksums_name", "checksums_sha256")
+LATEST = "state/catalogue/latest.json"
+
+
+def _skip(code, country, year, registered):
+    if code in registered:
+        return "已登记"
+    if country == "World":
+        return "World"
+    if year is None:
+        return "没有当季"
+    if year < FIRST_SEASON:
+        return "当季太老"
+    return None
+
+
+def season_plan(archive, files):
+    """Validate the archived original before looking at any current flags."""
+    from zucai.cloud_feeds import CATALOGUE_RUN_ID
+
+    if LATEST not in files:
+        raise ValueError("归档缺少最新赛事目录")
+    latest = json.loads((archive / LATEST).read_bytes())
+    pointer = latest["providers"]["apif"]
+    if latest.get("version") != 1 or not re.fullmatch(
+        rf"state/catalogue/{CATALOGUE_RUN_ID}/apif\.json", pointer["path"]
+    ):
+        raise ValueError("接口赛事目录路径无效")
+    key = Path(pointer["path"]).with_name("apif-raw.json").as_posix()
+    if key not in files:
+        raise ValueError("清单缺少接口目录原件")
+    raw = (archive / key).read_bytes()
+    if sha256(raw).hexdigest() != pointer["raw_sha256"]:
+        raise ValueError("接口赛事目录原件 SHA256 不符")
+    # The catalogue parser checks duplicate IDs and completeness. Only the
+    # original retains the provider's current flag, including future seasons.
+    leagues = parse_apif_catalogue(raw)["leagues"]
+    current = {}
+    for row in json.loads(raw)["response"]:
+        years = {s["year"] for s in row["seasons"] if s.get("current") is True}
+        if len(years) > 1:
+            raise ValueError("同一赛事有多个当季年份")
+        current[str(row["league"]["id"])] = next(iter(years), None)
+    registered = load_registry()["providers"]["apif"]
+    plan = []
+    for league in leagues:
+        code = league["id"]
+        year = current[code]
+        skip = _skip(code, league["country"], year, registered)
+        plan.append(
+            dict(
+                league_id=int(code),
+                name=league["name"],
+                country=league["country"],
+                type=league["type"],
+                season=year,
+                skip_reason=skip,
+                outcome="skipped" if skip else "pending",
+                reason=None,
+                http=None,
+                api_errors=None,
+                results=None,
+                raw_sha256=None,
+                fixtures=None,
+                finished=None,
+                teams=None,
+                first_date=None,
+                last_date=None,
+            )
+        )
+    return dict(catalogue=key, raw_sha256=pointer["raw_sha256"], leagues=plan)
+
+
+def _scope(row):
+    return {"league": str(row["league_id"]), "season": str(row["season"])}
+
+
+def _summarize(row, doc, teams):
+    scope = _scope(row)
+    games = envelope(doc, "fixtures", scope)
+    if set(doc["parameters"]) != set(scope):
+        raise ValueError("赛程请求范围不符")
+    seen = set()
+    counts = Counter()
+    dates = []
+    finished = 0
+    for game in games:
+        fixture = game["fixture"]
+        key = identifier(fixture["id"])
+        if key in seen or (game["league"]["id"], game["league"]["season"]) != (
+            row["league_id"],
+            row["season"],
+        ):
+            raise ValueError("赛程中有重复场号或赛事、赛季不符")
+        seen.add(key)
+        dates.append(instant(fixture["date"]).date().isoformat())
+        finished += fixture["status"]["short"] in {"FT", "AET", "PEN"}
+        sides = {identifier(game["teams"][side]["id"], nullable=True) for side in ("home", "away")}
+        counts.update(sides - {None})
+    row.update(
+        fixtures=len(games),
+        finished=finished,
+        teams=len(counts),
+        first_date=min(dates, default=None),
+        last_date=max(dates, default=None),
+    )
+    for team, count in counts.items():
+        teams[str(team)].append(
+            dict(league_id=row["league_id"], season=row["season"], matches=count)
+        )
+
+
+def _resume(archive, files, release, rows, teams):
+    """Verify each old ZIP once, and recompute the index from verified member bytes."""
+    if ASSETS not in files:
+        return
+    with (archive / ASSETS).open(encoding="utf-8", newline="") as stream:
+        reader = csv.DictReader(stream, strict=True)
+        if reader.fieldnames != list(ASSET_FIELDS):
+            raise ValueError("赛程探测回执字段不符")
+        receipts = list(reader)
+    wanted = {(r["league_id"], r["season"]): r for r in rows if not r["skip_reason"]}
+    for asset in reversed(receipts):
+        run = asset["run_id"]
+        key = f"state/catalogue/{run}/season-pages/manifest.json"
+        if key not in files:
+            raise ValueError("赛程探测附件缺少对应的原件清单")
+        pages = json.loads((archive / key).read_bytes())["pages"]
+        candidates = [p for p in pages if p["complete"] and (p["league_id"], p["season"]) in wanted]
+        if not candidates:
+            continue
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "raw.zip"
+            release.download(asset["tag"], asset["name"], path)
+            if file_sha256(path) != asset["sha256"]:
+                continue
+            with ZipFile(path) as bundle:
+                for page in candidates:
+                    pair = page["league_id"], page["season"]
+                    if pair not in wanted or page["name"] != asset["name"]:
+                        continue
+                    raw = bundle.read(page["member"])
+                    if sha256(raw).hexdigest() != page["raw_sha256"]:
+                        continue
+                    row = wanted.pop(pair)
+                    doc = json.loads(raw)
+                    _summarize(row, doc, teams)
+                    row.update(
+                        outcome="reused",
+                        source_run=run,
+                        http=200,
+                        api_errors=doc["errors"],
+                        results=doc["results"],
+                        raw_sha256=page["raw_sha256"],
+                    )
+
+
+def _request(client, row, teams, raw_root):
+    client.pages.clear()
+    url = API + "/fixtures?" + urlencode(_scope(row))
+    try:
+        client._request(url, remaining_after=RESERVE)
+    except QuotaExceeded:
+        raise
+    except (ValueError, OSError) as exc:
+        row.update(outcome="failed", reason=failure_reason(exc))
+    if not client.pages:
+        return None
+    path = client.pages[-1]
+    meta = client.store.load_metadata(path)
+    doc = json.loads(path.read_bytes())
+    row.update(http=meta["status_code"], raw_sha256=meta["sha256"])
+    if isinstance(doc, dict):
+        row.update(results=doc.get("results"), api_errors=doc.get("errors"))
+    if row["outcome"] != "failed":
+        try:
+            _summarize(row, doc, teams)
+        except (ValueError, KeyError, TypeError) as exc:
+            reason = str(exc) if isinstance(exc, ValueError) else "赛程字段缺失或格式不符"
+            row.update(outcome="failed", reason=reason)
+        else:
+            row["outcome"] = "complete"
+    return dict(
+        league_id=row["league_id"],
+        season=row["season"],
+        raw_sha256=meta["sha256"],
+        member=path.relative_to(raw_root).as_posix(),
+        complete=row["outcome"] == "complete",
+    )
+
+
+def _collect(root, run_id, report, teams, release, limit):
+    pages = []
+    pending_teams = defaultdict(list)
+    raw = root / "raw"
+    client = ApiFootball(store=RawStore(raw), quota_path=root / QUOTA)
+    selection = None
+    report.update(max_requests=limit, stopped_reason=None)
+    with client.session:
+        for row in report["leagues"]:
+            if row["outcome"] != "pending":
+                continue
+            if client.request_count >= limit:
+                report["stopped_reason"] = "max_requests"
+                break
+            if client.quota.describe()["remaining_quota"] <= RESERVE:
+                report["stopped_reason"] = "quota"
+                break
+            if selection is None:
+                selection = release.select_monthly_release(f"stats-raw-{datetime.now(UTC):%Y%m}")
+            try:
+                entry = _request(client, row, pending_teams, raw)
+            except QuotaExceeded:
+                report["stopped_reason"] = "quota"
+                break
+            if entry:
+                pages.append(entry)
+            if row["http"] in (401, 429):
+                report["stopped_reason"] = f"HTTP {row['http']}"
+                break
+    report.update(
+        requests=client.request_count, remaining_quota=client.quota.describe()["remaining_quota"]
+    )
+    if not pages:
+        return []
+    try:
+        asset = publish_raw(
+            raw, root / "stats_assets", release=release, tag=selection.tag, run_id=run_id
+        )
+    except (GitHubRateLimited, OSError, ValueError) as exc:
+        # Keep spent quota, but never credit an upload without a verified receipt.
+        report["archive_error"] = failure_reason(exc)
+        for row in report["leagues"]:
+            if row["outcome"] == "complete":
+                row.update(outcome="failed", reason="附件未核验，需重试")
+        return []
+    checksum = asset["checksum_asset"]
+    receipt = dict(
+        run_id=run_id, **asset, checksums_name=checksum["name"], checksums_sha256=checksum["sha256"]
+    )
+    append_unique(root / ASSETS, ASSET_FIELDS, [receipt], lambda r: (r["run_id"],))
+    for team, appearances in pending_teams.items():
+        teams[team].extend(appearances)
+    write_release_summary(selection.usage())
+    return [dict(page, name=asset["name"]) for page in pages]
+
+
+def _publish(archive, root, meta, before, keys):
+    from zucai.cloud_feeds import MANIFEST
+
+    if (archive / MANIFEST).read_bytes() != before:
+        raise ValueError("探测期间归档清单已变动")
+    previous = {}
+    try:
+        for key in keys:
+            if not (root / key).exists():
+                continue
+            path = archive / key
+            raw = (root / key).read_bytes()
+            previous[path] = path.read_bytes() if path.exists() else None
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write(path, raw)
+            meta["files"][key] = sha256(raw).hexdigest()
+        meta["files"] = dict(sorted(meta["files"].items()))
+        _atomic_write(
+            archive / MANIFEST, (json.dumps(meta, ensure_ascii=False, indent=2) + "\n").encode()
+        )
+    except (ValueError, OSError):
+        for path, content in previous.items():
+            if content is None:
+                path.unlink(missing_ok=True)
+            else:
+                _atomic_write(path, content)
+        raise
+
+
+def archive_season_pages_probe(archive, target, run_id, *, max_requests=300):
+    from zucai.cloud_feeds import CATALOGUE_RUN_ID, MANIFEST, archive_info
+
+    require_probe_actions()
+    if (
+        os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+        or os.environ.get("ZUCAI_OPERATION") != "probe"
+        or os.environ.get("GITHUB_REF_NAME") != "main"
+        or os.environ.get("GITHUB_REF", "refs/heads/main") != "refs/heads/main"
+    ):
+        raise ValueError("season-pages 仅允许主干 github-hosted Actions 手动 operation=probe")
+    if type(max_requests) is not int or not 1 <= max_requests <= 1000:
+        raise ValueError("season-pages max_requests 须为 1–1000")
+    if not re.fullmatch(CATALOGUE_RUN_ID, run_id):
+        raise ValueError("赛程探测的运行编号无效")
+    root = target.resolve().parent
+    prefix = f"state/catalogue/{run_id}/season-pages"
+    if (archive / prefix).exists() or (root / "raw").exists() or (root / "state").exists():
+        raise ValueError("赛程探测须使用新的运行编号和隔离目录")
+    before = (archive / MANIFEST).read_bytes()
+    meta = archive_info(archive)
+    files = meta["files"]
+    report = season_plan(archive, files)
+    for key in (QUOTA, ASSETS):
+        path = archive / key
+        if path.is_symlink() or not path.resolve().is_relative_to(archive.resolve()):
+            raise ValueError("赛程探测审计路径越界")
+        if path.exists() and key not in files:
+            raise ValueError("赛程探测遇到未登记的状态文件")
+        if key in files:
+            (root / key).parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write(root / key, path.read_bytes())
+    teams = defaultdict(list)
+    release = ReleaseStore()
+    try:
+        _resume(archive, files, release, report["leagues"], teams)
+        pages = _collect(root, run_id, report, teams, release, max_requests)
+    finally:
+        release.session.close()
+
+    for appearances in teams.values():
+        appearances.sort(key=lambda r: r["league_id"])
+    report["counts"] = Counter(r["outcome"] for r in report["leagues"])
+    artifacts = {"manifest": dict(run_id=run_id, pages=pages), "summary": report, "teams": teams}
+    (root / prefix).mkdir(parents=True)
+    keys = [QUOTA, ASSETS]
+    for name, data in artifacts.items():
+        key = f"{prefix}/{name}.json"
+        _atomic_write(
+            root / key, (json.dumps(data, ensure_ascii=False, sort_keys=True) + "\n").encode()
+        )
+        keys.append(key)
+    _publish(archive, root, meta, before, keys)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary).open("a", encoding="utf-8") as output:
+            output.write(
+                f"### 本赛季赛程探路\n\n请求 {report['requests']} 次，"
+                f"剩余额度 {report['remaining_quota']} 次。\n\n"
+            )
+            counts = report["counts"]
+            output.write(
+                f"成功 {counts['complete']} 个，复用 {counts['reused']} 个，"
+                f"失败 {counts['failed']} 个，"
+                f"待采 {counts['pending']} 个，排除 {counts['skipped']} 个。"
+                f"详见 `{prefix}/summary.json`。\n"
+            )
+            if report["stopped_reason"]:
+                output.write(f"停止原因 {report['stopped_reason']}。\n")
+            if report.get("archive_error"):
+                output.write("附件未核验，保留本次额度消耗，下次重试。\n")
+    return report

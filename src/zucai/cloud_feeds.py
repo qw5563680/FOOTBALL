@@ -110,6 +110,7 @@ CATALOGUE_DATE = rf"{MONTH}-(?:0[1-9]|[12][0-9]|3[01])"
 CATALOGUE_FILE = (
     rf"state/catalogue/(?:(?:latest|backfill-checkpoint)\.json|{CATALOGUE_RUN_ID}/(?:"
     r"(?:apif(?:-raw|-meta)?|fdorg(?:-raw|-meta)?|fd|jc(?:-leagues|-kickoff-plan|-kickoffs)?|summary|backfill)\.json|"
+    r"season-pages/(?:manifest|summary|teams)\.json|"
     r"apif-team-countries/(?:index\.json|(?:3|848)\.json(?:\.meta\.json)?)|"
     r"jc-heads/(?:[1-9][0-9]*|conflicts/[1-9][0-9]*-[0-9a-f]{64})\.json(?:\.meta\.json)?|"
     r"jc-schedules/[0-9a-f]{64}\.json(?:\.meta\.json)?|"
@@ -779,6 +780,7 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             "state/audit/stats_link_audit.csv",
             "state/audit/apif_people_probes.csv",
             "state/audit/apif_people_probe_assets.csv",
+            "state/audit/apif_season_pages_assets.csv",
             PEOPLE_MANIFEST,
             "state/stats_coverage.json",
             "state/nations_league.json",
@@ -979,6 +981,7 @@ def main():
             "jc-kickoffs",
             "jc-supplement",
             "team-countries",
+            "season-pages",
             "people",
             "fixture-batch",
         ),
@@ -993,7 +996,7 @@ def main():
     parser.add_argument(
         "--max-requests",
         type=int,
-        help="仅 catalogue backfill / jc-kickoffs / jc-supplement probe：本批请求上限",
+        help="本批请求上限（目录回填、jc-kickoffs、jc-supplement、season-pages）",
     )
     parser.add_argument(
         "--resume",
@@ -1025,15 +1028,18 @@ def main():
         (args.command == "backfill" and args.catalogue)
         or (
             args.command == "probe"
-            and args.probe_kind in {"jc-kickoffs", "jc-supplement"}
+            and args.probe_kind in {"jc-kickoffs", "jc-supplement", "season-pages"}
             and args.resume is None
         )
     ):
         parser.error(
-            "--max-requests 仅供 --catalogue backfill / jc-kickoffs / jc-supplement probe；"
+            "--max-requests 仅供目录回填、jc-kickoffs、jc-supplement、season-pages；"
             "--resume 仅供 backfill"
         )
-    if args.max_requests is not None and not 1 <= args.max_requests <= 7000:
+    if args.probe_kind == "season-pages" and args.max_requests is not None:
+        if not 1 <= args.max_requests <= 1000:
+            parser.error("season-pages --max-requests 必须在 1–1000 之间")
+    elif args.max_requests is not None and not 1 <= args.max_requests <= 7000:
         parser.error("--max-requests 必须在 1–7000 之间")
     if args.relink_fdorg or args.relink_jc:
         if args.command != "backfill" or any(
@@ -1120,6 +1126,7 @@ def main():
                 raise ValueError("API catalogue 仅允许 github-hosted Actions workflow_dispatch")
     elif args.command == "probe" and args.probe_kind in {
         "team-countries",
+        "season-pages",
         "people",
         "fixture-batch",
     }:
@@ -1136,6 +1143,8 @@ def main():
             or args.leagues is not None
             or args.seasons is not None
         ):
+            if args.probe_kind == "season-pages":
+                parser.error("season-pages 仅支持 APIF 原件目录的当季，无需指定范围")
             if args.probe_kind == "people":
                 parser.error("people probe 仅支持 APIF 的固定十二类球队，无需指定范围")
             if args.probe_kind == "fixture-batch":
@@ -1198,6 +1207,15 @@ def main():
     logging.basicConfig(level=logging.INFO)
     target = args.db.resolve()
     archive = args.archive.resolve()
+    if args.command == "probe" and args.probe_kind == "season-pages":
+        from zucai.cloud_season_pages_probe import archive_season_pages_probe
+
+        if target.exists() or target.parent != Path("data").resolve():
+            parser.error("season-pages probe 须在全新隔离目录中运行")
+        archive_season_pages_probe(
+            archive, target, args.run_id, max_requests=args.max_requests or 300
+        )
+        return
     if args.command == "probe" and args.probe_kind == "fixture-batch":
         from zucai.cloud_fixture_batch_probe import archive_fixture_batch_probe
 

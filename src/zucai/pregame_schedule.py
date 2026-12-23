@@ -3,6 +3,7 @@
 import csv
 import json
 import re
+from dataclasses import dataclass
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -11,7 +12,8 @@ from zucai.result_source_links import RESULT_LINK_FILE, validate_result_links_ma
 from zucai.sources.apif_stats import fixture_identity, instant
 from zucai.stats_archive import INDEX_FILE
 from zucai.stats_cursor import CURSOR_FILE, CURSOR_PARTS_PREFIX
-from zucai.stats_match_identity import groups_from_links
+from zucai.stats_direct import direct_league_id, pregame_context, stored_teams, technical_season
+from zucai.stats_match_identity import WINDOW, groups_from_links
 from zucai.stats_release import sha256
 from zucai.stats_schedule import _seasons, plan, pregame_links, unit, unsupported
 
@@ -72,6 +74,7 @@ def _catalog(archive, feed):
                     "sellStatus",
                     "retained",
                 )
+                fields += tuple(k for k in ("jc_num", "league", "kickoff_utc") if k in columns)
                 positions = [columns.index(name) for name in fields]
                 for row in rows:
                     yield {key: row[pos] for key, pos in zip(fields, positions, strict=True)}
@@ -88,7 +91,7 @@ def _current_issue(archive, feed, now):
     return set()
 
 
-def _groups(archive, feed, games, now):
+def _proofs(archive, feed, games):
     links = []
     if validate_result_links_manifest(feed):
         for row in _rows(archive, feed, RESULT_LINK_FILE, feed["result_source_links"]["columns"]):
@@ -103,61 +106,63 @@ def _groups(archive, feed, games, now):
                 for key, side in ((left, "provider"), (right, "counterpart"))
             ):
                 links.append((left, right, row["verified_utc"]))
-    return groups_from_links(games, links, as_of=now)
+    return links
 
 
-def linked_games(archive, feed, sales, now):
-    """Keep all index claims for ambiguity checks, even outside the time window."""
-    if not sales or INDEX_FILE not in feed["files"]:
-        return
-    games = {
+FILTERED = "被规矩筛掉"
+UNAPPROVED = "接口这一路没批准"
+UNMATCHED = "身份没对上"
+
+
+@dataclass
+class Route:
+    fixture: str
+    game: SimpleNamespace
+    peers: set
+    direct: bool
+    candidate: dict | None = None
+    category: str = ""
+    reason: str = ""
+
+    def reject(self, category, reason):
+        self.category, self.reason = category, reason
+
+
+def read_games(archive, feed):
+    return {
         row["match_id"]: SimpleNamespace(**row)
         for row in _rows(archive, feed, "state/matches.jsonl", feed["columns"]["matches"])
     }
-    groups = _groups(archive, feed, games, now)
-    columns = feed["technical_data"]["columns"]["apif_fixture_index"]
-    index = list(_rows(archive, feed, INDEX_FILE, columns))
-    pairs = [(row["match_id"], row["provider_fixture_id"]) for row in index]
-    links = pregame_links(games, sales & games.keys(), groups, pairs)
-    for row in index:
-        key = row["match_id"]
-        if peers := links.get(row["provider_fixture_id"]):
-            members = groups.get(key, {key}) | peers
-            yield row, peers, games[key], all(games[k].status == "scheduled" for k in members)
 
 
-def schedule(archive, feed, now):
-    sales = sale_ids(_catalog(archive, feed), now)
-    sales.update(_current_issue(archive, feed, now))
-    cursor = {"unsupported": {}}
-    meta = CURSOR_PARTS_PREFIX + "meta.json"
-    if meta in feed["files"]:
-        cursor = json.loads(checked(archive, feed, meta).read_bytes())["metadata"]
-    elif CURSOR_FILE in feed["files"]:
-        cursor = json.loads(checked(archive, feed, CURSOR_FILE).read_bytes())
-    previous = {}
-    if COVERAGE in feed["files"]:
-        previous = json.loads(checked(archive, feed, COVERAGE).read_bytes()).get(
-            "pregame_lineups", {}
-        )
-    selection = plan(None, None, "lineups", now)
-    candidates = []
-    for row, _, game, scheduled in linked_games(archive, feed, sales, now):
-        fixture = row["provider_fixture_id"]
-        league = row["provider_league_id"]
-        kickoff = instant(game.kickoff_utc)
-        if (
-            not scheduled
-            or kickoff <= now
-            or instant(row["captured_utc"]) > now
-            or league not in selection["leagues"]
-            or row["season"] not in _seasons(selection, league)
-            or fixture in previous.get("complete", {})
-        ):
-            continue
+def _teams(archive, feed):
+    # The previous workflow checked out the index without the team table.
+    key = "state/teams.jsonl"
+    if key not in feed["files"] or not _path(archive, key).exists():
+        return stored_teams(())
+    rows = _rows(archive, feed, key, feed["columns"]["teams"])
+    return stored_teams((r["id"], r["name"], r["aliases"]) for r in rows)
+
+
+def _candidate(route, row, members, teams, now, selection, cursor):
+    game = route.game
+    kickoff = instant(game.kickoff_utc)
+    league = direct_league_id(game.league) if route.direct else row["provider_league_id"]
+    if league not in selection["leagues"]:
+        return route.reject(UNAPPROVED, "赛事未在技术采集范围")
+    season = technical_season(kickoff, league) if route.direct else row["season"]
+    if season not in _seasons(selection, league):
+        return route.reject(FILTERED, "赛季不在范围")
+    if route.direct:
+        context = pregame_context(game, teams)
+        if not context:
+            return route.reject(UNMATCHED, "主客接口队号缺失、有歧义或相同")
+    else:
+        if instant(row["captured_utc"]) > now:
+            return route.reject(FILTERED, "索引尚不可知")
         context = json.loads(row["evidence"]).get("fixture")
         if not context:
-            continue
+            return route.reject(UNMATCHED, "索引没有比赛原件")
         identity = fixture_identity(context)
         if any(
             identity[k] != row[k]
@@ -168,21 +173,100 @@ def schedule(archive, feed, now):
                 "home_provider_id",
                 "away_provider_id",
             )
-        ) or abs(identity["kickoff_utc"] - kickoff) > timedelta(hours=3):
-            continue
-        item = unit(
-            "lineups",
-            league,
-            row["season"],
-            fixture,
-            league=game.league,
-            phase="pregame",
-            match_id=game.match_id,
-            kickoff_utc=game.kickoff_utc,
+        ):
+            return route.reject(UNMATCHED, "索引与原件身份不同")
+        if abs(identity["kickoff_utc"] - kickoff) > WINDOW:
+            return route.reject(FILTERED, "索引与比赛开球相差超过 3 小时")
+    if any(abs(instant(m.kickoff_utc) - kickoff) > WINDOW for m in members):
+        return route.reject(FILTERED, "关联比赛开球相差超过 3 小时")
+    if any(m.status != "scheduled" for m in members):
+        return route.reject(FILTERED, "清单中的比赛状态不是未赛")
+    item = unit(
+        "lineups",
+        league,
+        season,
+        route.fixture,
+        league=game.league,
+        phase="pregame",
+        match_id=game.match_id,
+        kickoff_utc=game.kickoff_utc,
+    )
+    if reason := unsupported(item, cursor, context):
+        return route.reject(FILTERED, str(reason))
+    route.candidate = dict(item, fixture=context)
+
+
+class FixtureRoutes:
+    """Read the checked projection once, even when reviewing several kickoff windows."""
+
+    def __init__(self, archive, feed, games, now):
+        self.archive, self.feed = archive, feed
+        self.games, self.now = games, now
+        self.proofs = _proofs(archive, feed, games)
+        self.index = {}
+        if INDEX_FILE in feed["files"]:
+            columns = feed["technical_data"]["columns"]["apif_fixture_index"]
+            self.index = {
+                r["provider_fixture_id"]: r for r in _rows(archive, feed, INDEX_FILE, columns)
+            }
+        self.direct = {
+            key[5:]: key
+            for key, game in games.items()
+            if game.source == "apif" and re.fullmatch(r"apif:[1-9][0-9]*", key)
+        }
+        self.cursor = {"unsupported": {}}
+        meta = CURSOR_PARTS_PREFIX + "meta.json"
+        if meta in feed["files"]:
+            self.cursor = json.loads(checked(archive, feed, meta).read_bytes())["metadata"]
+        elif CURSOR_FILE in feed["files"]:
+            self.cursor = json.loads(checked(archive, feed, CURSOR_FILE).read_bytes())
+        self.selection = plan(None, None, "lineups", now)
+        self.teams = None
+
+    def resolve(self, sales, groups, index):
+        """Check all visible claims together, then emit one route per provider fixture."""
+        games = self.games
+        claims = [(r["match_id"], fixture) for fixture, r in index.items()]
+        claims.extend((key, fixture) for fixture, key in self.direct.items())
+        links = pregame_links(games, sales & games.keys(), groups, claims)
+        for fixture, peers in links.items():
+            if not peers:
+                continue
+            row = index.get(fixture)
+            if row is None and self.teams is None:
+                self.teams = _teams(self.archive, self.feed)
+            key = row["match_id"] if row else self.direct[fixture]
+            route = Route(fixture, games[key], peers, row is None)
+            members = [games[k] for k in groups.get(key, {key}) | peers]
+            _candidate(route, row, members, self.teams, self.now, self.selection, self.cursor)
+            yield route
+
+
+def linked_games(archive, feed, games, sales, now):
+    if not sales:
+        return
+    fixtures = FixtureRoutes(archive, feed, games, now)
+    groups = groups_from_links(games, fixtures.proofs, as_of=now)
+    yield from fixtures.resolve(sales, groups, fixtures.index)
+
+
+def schedule(archive, feed, now):
+    sales = sale_ids(_catalog(archive, feed), now)
+    sales.update(_current_issue(archive, feed, now))
+    if not sales:
+        return []
+    previous = {}
+    if COVERAGE in feed["files"]:
+        previous = json.loads(checked(archive, feed, COVERAGE).read_bytes()).get(
+            "pregame_lineups", {}
         )
-        if not unsupported(item, cursor, context):
-            candidates.append(dict(item, fixture=context))
-    return candidates
+    return [
+        r.candidate
+        for r in linked_games(archive, feed, read_games(archive, feed), sales, now)
+        if r.candidate
+        and instant(r.game.kickoff_utc) > now
+        and r.fixture not in previous.get("complete", {})
+    ]
 
 
 def daily_line(archive, feed, catalog, coverage, at):
@@ -193,20 +277,7 @@ def daily_line(archive, feed, catalog, coverage, at):
     if state is None or instant(state["observed_utc"]) > at or not catalog:
         return "昨天开售的竞彩比赛，赛前官方首发覆盖情况暂无可核对的记录。"
     sales = sale_ids(catalog, at, day=yesterday)
-    linked = set()
-    asked = set()
-    complete = set()
-    for row, keys, game, _ in linked_games(archive, feed, sales, at):
-        fixture = row["provider_fixture_id"]
-        linked.update(keys)
-        kickoff = instant(game.kickoff_utc)
-        if (stamp := state["asked"].get(fixture)) and instant(stamp) < min(at, kickoff):
-            asked.update(keys)
-        if (stamp := state["complete"].get(fixture)) and instant(stamp) < min(at, kickoff):
-            complete.update(keys)
-    return (
-        f"昨天开售的竞彩比赛共 {len(sales)} 场，开球前采到官方首发 {len(complete)} 场，"
-        f"没采到 {len(sales - complete)} 场（接口没给 {len(asked - complete)} 场，"
-        f"流程没跑到 {len(linked - asked - complete)} 场，"
-        f"没对上接口比赛 {len(sales - linked)} 场）。"
-    )
+    from zucai.pregame_coverage import classify_sales, describe
+
+    rows = classify_sales(archive, feed, catalog, state, at, sales)
+    return describe(rows, legacy="teams" not in feed["columns"])

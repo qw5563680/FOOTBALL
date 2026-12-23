@@ -15,7 +15,32 @@ from zucai.stats_release import ReleaseHttpError, ReleaseRejectedError
 LOG = logging.getLogger(__name__)
 SCOPED_AUDIT = "state/audit/apif_scoped_identity_merges.csv"
 SCOPED_IDENTITY_REDIRECT_REQUIRED = "SCOPED_IDENTITY_REDIRECT_REQUIRED"
-_REASON_LABELS = {SCOPED_IDENTITY_REDIRECT_REQUIRED: "并队后技术数据存档未跟上"}
+_REASON_LABELS = {
+    "RESTORE_ROWS_FAILED": "上次存的技术数据没能还原",
+    SCOPED_IDENTITY_REDIRECT_REQUIRED: "并队后技术数据存档未跟上",
+    "FD_RAW_INVALID": "英国站的原始文件格式有误",
+    "FD_RAW_MISSING_COLUMNS": "英国站的文件缺少技术统计列",
+    "FD_RAW_UNAVAILABLE": "没取到英国站的文件",
+    "CONTEXT_REFRESH_FAILED": "比赛信息更新失败",
+    "ARCHIVE_UPLOAD_FAILED": "技术数据存档上传失败",
+    "ARCHIVE_VALIDATION_FAILED": "技术数据存档校验失败",
+    "RELEASE_REJECTED": "存档平台拒收文件",
+    "COLLECTION_FAILED": "采集失败",
+    "REQUEST_LIMIT_REACHED": "本班请求次数已用完",
+    "QUOTA_UNAVAILABLE": "接口额度不足或不可用",
+    "QUOTA_RECHECK_FAILED": "接口额度复核失败",
+    "RATE_LIMITED": "请求过于频繁，接口已限流",
+    "AUTHORIZATION_DENIED": "没有接口访问权限",
+    "NETWORK_FAILED": "网络请求失败",
+    "FIXTURE_CONTEXT_MISSING": "缺少比赛信息",
+    "FIXTURE_NOT_FINISHED": "比赛尚未结束",
+    "RESPONSE_EMPTY": "接口没有返回数据",
+    "XG_MISSING": "缺少预期进球数",
+    "RESPONSE_INVALID": "接口返回的数据不符合要求",
+    "INGEST_REJECTED": "部分数据未通过入库检查",
+    "UNSUPPORTED_SCOPE": "数据源不支持这项采集",
+    "MATCH_UNLINKED": "没能对应到库里的比赛",
+}
 
 
 class ScopedIdentityRedirectError(ValueError):
@@ -83,6 +108,20 @@ _STAGE_CODES = {
     "archive_upload": "ARCHIVE_UPLOAD_FAILED",
     "archive_validation": "ARCHIVE_VALIDATION_FAILED",
 }
+
+
+def archive_failure_code(record):
+    """Use the exception that aborted publication, not every issue in the batch."""
+    code = record.get("archive_failure_code")
+    if isinstance(code, str) and code in REASON_CODES:
+        return code
+    # Saved notices have one code. Older notices also listed earlier row warnings.
+    codes = record.get("reason_codes")
+    if isinstance(codes, list):
+        for code in reversed(codes):
+            if isinstance(code, str) and code in REASON_CODES and code != "INGEST_REJECTED":
+                return code
+    return "COLLECTION_FAILED"
 
 
 def _message(exc):

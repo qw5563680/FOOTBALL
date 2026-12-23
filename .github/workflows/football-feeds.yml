@@ -26,7 +26,7 @@ on:
         type: string
         default: ''
       options:
-        description: 'JSON 选项：trial 用 {"version":"t164-pre"} 指定版本；from_season、to_season、probe_kind（seasons/leagues/stats/catalogue/jc-catalogue/jc-kickoffs/jc-supplement/okooo-sfc/backup-sources/sfc-draws/team-countries/people/fixture-batch；默认 seasons）、catalogue（backfill 按目录赛季，默认 false）、max_requests（jc-kickoffs 默认5，先导后可扩量）、per_scope（默认 1）、slot（默认 auto；daily 固定 auto）、canonical_approvals（reconcile 且 leagues 为空时应用批准创建）、identity_evidence（reconcile 且 leagues 为赛事编号时离线生成开启证据并跑开启检查）；candidate-review 仅接受 {"plan":"data/jc_candidate_reviews/<file>.json"}；web-research 的 T70 单场试跑使用 web_research_max_cost，T109 用 mode: facts、max_matches（至多 10）和 facts_max_cost。scoreboard 可指定 weekly_end（周五日期）及 weekly_reissue（默认 false）'
+        description: 'JSON 选项：trial 用 {"version":"t164-pre"} 指定版本；from_season、to_season、probe_kind（seasons/leagues/stats/catalogue/jc-catalogue/jc-kickoffs/jc-supplement/okooo-sfc/backup-sources/sfc-draws/team-countries/people/fixture-batch/season-pages；默认 seasons）、catalogue（backfill 按目录赛季，默认 false）、max_requests（jc-kickoffs 默认5，先导后可扩量；season-pages 为 1–1000，默认 300）、per_scope（默认 1）、slot（默认 auto；daily 固定 auto）、canonical_approvals（reconcile 且 leagues 为空时应用批准创建）、identity_evidence（reconcile 且 leagues 为赛事编号时离线生成开启证据并跑开启检查）；candidate-review 仅接受 {"plan":"data/jc_candidate_reviews/<file>.json"}；web-research 的 T70 单场试跑使用 web_research_max_cost，T109 用 mode: facts、max_matches（至多 10）和 facts_max_cost。scoreboard 可指定 weekly_end（周五日期）及 weekly_reissue（默认 false）'
         type: string
         default: '{}'
       endpoints:
@@ -189,7 +189,7 @@ jobs:
           path: cloud-data
           fetch-depth: 0
       - name: Validate dispatch options before collection
-        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.operation != 'daily' || fromJSON(inputs.options || '{}').probe_kind == 'people' || fromJSON(inputs.options || '{}').probe_kind == 'fixture-batch') }}
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.operation != 'daily' || fromJSON(inputs.options || '{}').probe_kind == 'people' || fromJSON(inputs.options || '{}').probe_kind == 'fixture-batch' || fromJSON(inputs.options || '{}').probe_kind == 'season-pages') }}
         env:
           DISPATCH_OPTIONS: ${{ inputs.options }}
           LEAGUES: ${{ inputs.leagues }}
@@ -202,7 +202,7 @@ jobs:
           allowed = {"from_season", "to_season", "probe_kind", "per_scope", "slot", "catalogue", "max_requests", "canonical_approvals", "identity_evidence"}
           if not isinstance(options, dict) or set(options) - allowed:
               raise SystemExit("options must be an object containing only from_season, to_season, probe_kind, per_scope, slot, catalogue, max_requests, canonical_approvals, identity_evidence")
-          if options.get("probe_kind", "seasons") not in {"seasons", "leagues", "stats", "catalogue", "jc-catalogue", "jc-kickoffs", "jc-supplement", "team-countries", "people", "fixture-batch"}:
+          if options.get("probe_kind", "seasons") not in {"seasons", "leagues", "stats", "catalogue", "jc-catalogue", "jc-kickoffs", "jc-supplement", "team-countries", "people", "fixture-batch", "season-pages"}:
               raise SystemExit("invalid probe_kind")
           if options.get("probe_kind") == "team-countries" and set(options) != {"probe_kind"}:
               raise SystemExit("team-countries only accepts probe_kind")
@@ -219,11 +219,23 @@ jobs:
               or os.environ.get("LEAGUES") or os.environ.get("SEASONS")
           ):
               raise SystemExit("fixture-batch only accepts probe_kind on main in operation=probe, without leagues or seasons")
-          budget = options.get("max_requests", 5)
-          if type(budget) is not int or not 1 <= budget <= 7000:
-              raise SystemExit("max_requests must be an integer in 1..7000")
-          if "max_requests" in options and options.get("probe_kind") not in {"jc-kickoffs", "jc-supplement"}:
-              raise SystemExit("max_requests option is only valid for jc-kickoffs and jc-supplement")
+          if options.get("probe_kind") == "season-pages":
+              if (
+                  os.environ.get("ZUCAI_OPERATION") != "probe"
+                  or os.environ.get("GITHUB_REF_NAME") != "main"
+                  or set(options) - {"probe_kind", "max_requests"}
+                  or os.environ.get("LEAGUES") or os.environ.get("SEASONS")
+              ):
+                  raise SystemExit("season-pages only accepts probe_kind and max_requests on main in operation=probe")
+              budget = options.get("max_requests", 300)
+              if type(budget) is not int or not 1 <= budget <= 1000:
+                  raise SystemExit("season-pages max_requests must be an integer in 1..1000")
+          else:
+              budget = options.get("max_requests", 5)
+              if type(budget) is not int or not 1 <= budget <= 7000:
+                  raise SystemExit("max_requests must be an integer in 1..7000")
+              if "max_requests" in options and options.get("probe_kind") not in {"jc-kickoffs", "jc-supplement"}:
+                  raise SystemExit("max_requests option is only valid for jc-kickoffs and jc-supplement")
           if type(options.get("catalogue", False)) is not bool:
               raise SystemExit("catalogue must be a boolean")
           if options.get("catalogue") and os.environ.get("ZUCAI_OPERATION") != "backfill":
@@ -305,7 +317,8 @@ jobs:
         if: ${{ env.FEED_MODE == 'probe' && fromJSON(inputs.options || '{}').probe_kind != 'catalogue' }}
         env:
           API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
-          GITHUB_TOKEN: ${{ fromJSON(inputs.options || '{}').probe_kind == 'people' && secrets.GITHUB_TOKEN || '' }}
+          GITHUB_TOKEN: ${{ (fromJSON(inputs.options || '{}').probe_kind == 'people' || fromJSON(inputs.options || '{}').probe_kind == 'season-pages') && secrets.GITHUB_TOKEN || '' }}
+          SEASON_PAGES_MAX_REQUESTS: ${{ fromJSON(inputs.options || '{}').max_requests || 300 }}
           PROBE_LEAGUES: ${{ inputs.leagues }}
           PROBE_SEASONS: ${{ inputs.seasons }}
           PROBE_KIND: ${{ fromJSON(inputs.options || '{}').probe_kind || 'seasons' }}
@@ -320,6 +333,8 @@ jobs:
             if [[ -n "$PROBE_LEAGUES" ]]; then args+=(--leagues "$PROBE_LEAGUES"); fi
             if [[ -n "$PROBE_SEASONS" ]]; then args+=(--seasons "$PROBE_SEASONS"); fi
             if [[ -n "${PROBE_PER_SCOPE:-}" ]]; then args+=(--per-scope "$PROBE_PER_SCOPE"); fi
+          elif [[ "$PROBE_KIND" == season-pages ]]; then
+            args=(--probe-kind season-pages --max-requests "${SEASON_PAGES_MAX_REQUESTS:-300}")
           elif [[ "$PROBE_KIND" == people ]]; then
             if [[ -n "$PROBE_LEAGUES" || -n "$PROBE_SEASONS" || "${ZUCAI_OPERATION:-}" != probe ]]; then
               echo "people uses a fixed team sample and operation=probe"

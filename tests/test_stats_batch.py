@@ -306,7 +306,26 @@ def test_release_http_failure_is_persisted_with_status_and_safe_response(batch):
     assert cases["token"] not in (archive / "feed_manifest.json").read_text()
 
 
-def test_release_preflight_failure_does_not_collect_or_change_archive(batch, monkeypatch):
+def assert_preflight_notice(archive, before, source):
+    """Only the daily failure report and overall status may change before collection."""
+    expected = json.loads(before)
+    saved = archive_info(archive)
+    stats = saved["collection"]["stats"]
+    assert stats["archive_failed"] and stats["inserted"] == stats["requests"] == 0
+    note = stats["daily_archives"][source]
+    assert note["failures"] == [
+        dict(
+            run_id=note["run_id"],
+            observed_utc=stats["observed_utc"],
+            reason_codes=["ARCHIVE_UPLOAD_FAILED"],
+        )
+    ]
+    expected["collection_status"] = "partial"
+    expected["collection"]["stats"] = stats
+    assert saved == expected
+
+
+def test_release_preflight_failure_only_records_daily_notice(batch, monkeypatch):
     database, archive, release, _ = batch
     before = database.read_bytes()
     manifest = (archive / "feed_manifest.json").read_bytes()
@@ -327,7 +346,7 @@ def test_release_preflight_failure_does_not_collect_or_change_archive(batch, mon
     assert result["daily_statistics"]["reason_codes"] == result["reason_codes"]
     assert "release_usage" not in result
     assert database.read_bytes() == before and quota.read_bytes() == before_quota
-    assert (archive / "feed_manifest.json").read_bytes() == manifest
+    assert_preflight_notice(archive, manifest, "apif")
     assert release.uploads == []
 
 

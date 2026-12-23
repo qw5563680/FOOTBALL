@@ -11,18 +11,18 @@ from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
 from zucai.github_api import GitHubRateLimited
-from zucai.pregame_lineups import ANSWER, _safe_fields, _stamp, day_tag
+from zucai.pregame_lineups import ANSWER, ASK, DAILY_LIMIT, _safe_fields, _stamp, day_tag
 from zucai.sources.api_football import API
 from zucai.sources.apif_stats import instant
 from zucai.sources.base import RawStore
 from zucai.stats_audit import AUDIT_FILE, iter_audit
 from zucai.stats_release import sha256
-from zucai.stats_storage import ingest_apif
+from zucai.stats_storage import ingest_apif, ingest_direct_lineup
 
 LOG = logging.getLogger(__name__)
 
 
-def _replay(database, release, tag, name, answer):
+def _replay(database, release, tag, name, answer, now):
     fixture, start, end, _, digest = answer.groups()
     with TemporaryDirectory() as temp:
         path = Path(temp) / "answer.zip"
@@ -57,13 +57,16 @@ def _replay(database, release, tag, name, answer):
             url=f"{API}/fixtures/lineups?fixture={fixture}",
             status_code=200,
         )
-        result = ingest_apif(
-            database,
-            saved,
-            endpoint="lineups",
-            daily=True,
-            raw_location=f"release:{tag}/{name}#lineups.json",
-        )
+        location = f"release:{tag}/{name}#lineups.json"
+        if "direct" in row:
+            expired = now >= instant(row["kickoff_utc"]) + timedelta(hours=72)
+            result = ingest_direct_lineup(database, saved, row, location, expired=expired)
+            if result["rejected"] and not expired:
+                return row, None
+        else:
+            result = ingest_apif(
+                database, saved, endpoint="lineups", daily=True, raw_location=location
+            )
         if result["rejected"]:
             LOG.warning("首发回答未通过入库校验，场次 %s，见技术审计", fixture)
         return row, result["inserted"]
@@ -89,6 +92,23 @@ def import_pending(database, release, state, now):
             continue
         saved = set(done.get(tag, []))
         pending = False
+        if "limit.json" in assets and "limit.json" not in saved:
+            try:
+                with TemporaryDirectory() as tmp:
+                    path = Path(tmp) / "limit.json"
+                    release.download(tag, "limit.json", path)
+                    limit = json.loads(path.read_bytes())
+                if limit["daily_requests"] < DAILY_LIMIT:
+                    raise ValueError("首发上限记录与当天计数不符")
+                state.setdefault("limited", {})[limit["stopped_at"]] = tag
+                reservations = [_stamp(m[2]) for name in assets if (m := ASK.fullmatch(name))]
+                if len(reservations) >= DAILY_LIMIT:
+                    state.setdefault("cap_reached", {})[tag] = max(reservations).isoformat()
+                saved.add("limit.json")
+            except (ValueError, KeyError, TypeError, OSError, GitHubRateLimited) as exc:
+                LOG.warning("首发上限记录 %s 留待重读：%s", tag, type(exc).__name__)
+                pending = True
+                errors += 1
         for name in sorted(assets):
             match = ANSWER.fullmatch(name)
             if not match or name in saved:
@@ -96,7 +116,7 @@ def import_pending(database, release, state, now):
             try:
                 if f"ask-{match[1]}-{match[2]}.json" not in assets:
                     raise ValueError("首发回答缺少请求登记")
-                row, count = _replay(database, release, tag, name, match)
+                row, count = _replay(database, release, tag, name, match, now)
             except (ValueError, KeyError, TypeError, OSError, BadZipFile, GitHubRateLimited) as exc:
                 LOG.warning("首发附件 %s 留待重读：%s", name, type(exc).__name__)
                 pending = True
@@ -104,6 +124,10 @@ def import_pending(database, release, state, now):
                 continue
             if row["requested"]:
                 asked[row["fixture_id"]] = row["asked_utc"]
+            if count is None:
+                pending = True
+                errors += 1
+                continue
             saved.add(name)
             processed += 1
             inserted += count
@@ -170,4 +194,11 @@ def update_coverage(database, state, cursor, now):
         if item["phase"] == "pregame" and record.get("last_attempt_utc"):
             asked[item["fixture_id"]] = record["last_attempt_utc"]
     state["asked"] = {k: v for k, v in asked.items() if instant(v) >= recent}
+    for field in ("cap_reached", "limited"):
+        if field in state:
+            state[field] = {
+                key: value
+                for key, value in state[field].items()
+                if (key if field == "cap_reached" else value) >= day_tag(recent)
+            }
     state["observed_utc"] = now.isoformat()

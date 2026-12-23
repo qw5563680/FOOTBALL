@@ -11,6 +11,7 @@ import responses
 from test_cloud_apis import (
     FIXTURES,
     ROOT,
+    archive_fd_stats,
     configure_fd,
     forget_fd_success,
     mock_apis,
@@ -18,6 +19,7 @@ from test_cloud_apis import (
 )
 from test_cloud_apis import environment as environment
 from test_stats_batch import NOW as STATS_NOW
+from test_stats_batch import assert_preflight_notice
 from test_stats_batch import batch as batch
 from test_stats_workflow import captured_fd_argv
 from zucai.cloud_apis import collect_apis, fd_due
@@ -127,6 +129,7 @@ def test_missing_early_collects_late_and_success_roundtrips(environment, tmp_pat
     expected = {"version": 1, STARTED: "2026-11-02T10:19:00+00:00"}
     assert json.loads((environment / STATE).read_bytes()) == expected
     assert meta["files"][STATE] == digest(first / "data" / STATE)
+    archive_fd_stats(first, environment)
     for slot in ("early", "late", "auto"):
         with responses.RequestsMock() as api:
             mock_apis(api)
@@ -217,6 +220,7 @@ def test_row_warnings_keep_partial_report_but_complete_the_weekly_batch(
     assert json.loads((environment / STATE).read_bytes()) == expected
     assert meta["files"][STATE] == digest(first / "data" / STATE)
     assert list((first / "data/raw/football-data-co-uk").rglob("*.csv"))
+    archive_fd_stats(first, environment)
     with responses.RequestsMock() as api:
         mock_apis(api)
         later = run_apis(tmp_path, monkeypatch, environment, "skip-warnings", slot="late")
@@ -250,6 +254,7 @@ def test_saturday_success_skips_sunday_but_collects_again_next_monday(
         assert archive_info(environment)["collection"]["fdorg"]["status"] == "complete"
         assert report["downloaded_files"] == (1 if expected == "complete" else 0)
         if expected == "complete":
+            archive_fd_stats(work, environment)
             assert json.loads((environment / STATE).read_bytes())[STARTED] == instant.replace(
                 "Z", "+00:00"
             )
@@ -495,7 +500,7 @@ def test_daily_apif_and_captured_fd_publish_independent_batches(
         assert apif["archive_failed"] and apif["reason_codes"] == [code]
         assert apif["inserted"] == 0 and database.read_bytes() == initial_database
         if failure == "apif-select":
-            assert (archive / "feed_manifest.json").read_bytes() == initial_manifest
+            assert_preflight_notice(archive, initial_manifest, "apif")
             assert quota.read_bytes() == quota_before
     else:
         assert apif["status"] == "complete" and apif["inserted"] == 40
@@ -570,7 +575,7 @@ def test_daily_apif_and_captured_fd_publish_independent_batches(
         assert saved["technical_data"] == apif_archive["technical_data"]
         assert saved["files"] == apif_archive["files"]
         if failure == "fd-select":
-            assert (archive / "feed_manifest.json").read_bytes() == apif_manifest
+            assert_preflight_notice(archive, apif_manifest, "fd")
         else:
             assert (fd_tag, f"SHA256SUMS-raw-{fd_run}") in upload_calls
         assert saved["collection"]["stats"]["daily_injuries"] == apif["daily_injuries"]

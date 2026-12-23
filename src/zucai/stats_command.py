@@ -2,6 +2,7 @@
 
 import logging
 import os
+from datetime import date
 from pathlib import Path
 
 LOG = logging.getLogger(__name__)
@@ -12,6 +13,10 @@ def add_stats_parser(sub):
     commands = parser.add_subparsers(dest="stats_command", required=True)
     pregame = commands.add_parser("pregame-lineups", help="只采赛前首发到独立附件库")
     pregame.add_argument("--archive", type=Path, required=True)
+    coverage = commands.add_parser("pregame-coverage", help="按北京日和赛事清点赛前首发")
+    coverage.add_argument("--archive", type=Path, required=True)
+    coverage.add_argument("--from", dest="start", type=date.fromisoformat, required=True)
+    coverage.add_argument("--to", dest="end", type=date.fromisoformat, required=True)
     restore = commands.add_parser("restore-rows", help="从 Release 分片恢复全部技术数据历史行")
     restore.add_argument(
         "--db", type=Path, default=Path(os.environ.get("ZUCAI_DB", "data/zucai.db"))
@@ -107,6 +112,11 @@ def run_stats(args):
     from zucai.stats_schema import migrate_stats
     from zucai.stats_storage import ingest_apif, ingest_fd, link_archive
 
+    if args.stats_command == "pregame-coverage":
+        from zucai.pregame_coverage import report
+
+        print(report(args.archive, args.start, args.end))
+        return
     if args.stats_command == "pregame-lineups":
         from zucai.pregame_lineups import run
 

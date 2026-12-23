@@ -985,6 +985,24 @@ T20 已随 main `171f41a` 合入本分支；`backfill --source apif` 复用其�
 本次开发也未重新访问 robots；沿用第 6 节与 T14 的既有访问记录，真实复核留给审查者的 Actions 验证。
 正式凭据只保存在 Actions Secrets，任何开发环境不得用正式 key 发请求。
 
+### 未登记赛事的本赛季赛程探路（T197-1）
+
+所有者同意跑探路后，审查者先更新接口目录，再在主干 GitHub 托管运行器手动选择
+`workflow_dispatch`、`operation=probe`、`options={"probe_kind":"season-pages","max_requests":300}`。
+只接受这两个选项，单次上限取自选项里的 `max_requests`，默认 300，范围 1–1,000。
+每次发送前按共用额度文件预占，发完会少于 1,000 次就停。沿用 6.1 秒间隔，失败的请求也计数。
+
+读取 `state/catalogue/latest.json` 指向的同目录 `apif-raw.json`，先核对 `providers.apif.raw_sha256`。
+按已登记（含候选）、World、无当季、当季早于 2025 的顺序排除。其余按原件的 `current` 年份各请求一次
+`/fixtures?league=<赛事编号>&season=<年份>`，不按名称筛青年或女子赛事。只取整季一页，不建球队、不写库，不改每天采集范围。
+
+每班把安全原件及元数据合成一个 ZIP，附校验文件，存入按月选择的 `stats-raw-YYYYMM` Release，
+回执追加到 `state/audit/apif_season_pages_assets.csv`。数据分支的 `state/catalogue/<运行号>/season-pages/` 仅保留
+原件清单 `manifest.json`、逐赛事摘要 `summary.json` 和按接口球队编号列赛事、赛季与场数的 `teams.json`。
+开球日期按 UTC，完赛只计 FT、AET、PEN。下次按赛事编号和年份核对旧附件和包内原件的 SHA256，
+已核验成功的直接复用，摘要标明来源运行，球队索引含复用项。失败、未采和哈希不符的赛季留给后续手动运行。
+开发只用离线样本和已归档目录，沿用本节的 robots.txt 访问记录（HTTP 403），未访问真实接口或复核权限、计费。
+
 ### 批量逐场技术数据探测（T164-1，运行 397）
 
 `fixtures?ids=<id1>-<id2>-…` 每次最多 20 个编号。审查者从 main 以 `operation=probe` 和

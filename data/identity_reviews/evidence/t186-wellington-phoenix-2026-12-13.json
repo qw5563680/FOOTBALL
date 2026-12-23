@@ -1,0 +1,103 @@
+{
+ "version": 1,
+ "subject": {
+  "league": "澳超",
+  "provider": "api-football",
+  "provider_team_id": "942",
+  "provider_name": "Wellington Phoenix",
+  "project_team_id": "7083",
+  "canonical": "惠灵顿",
+  "placeholder_team_id": "468"
+ },
+ "inputs": {
+  "data_branch_commit": "bb531f5a60942ad4f3373e8629a0d4defe076ed0",
+  "feed_manifest_sha256": "9838dfbe83585b23d11aecbc0fbdc757f32a5167541e8fa89aa05f180f0b4785",
+  "raw_source": {
+   "kind": "actions_artifact",
+   "run": "49289624869-1",
+   "artifact": "apis-source-49289624869-1",
+   "artifact_id": 16758885709,
+   "path": "data/raw/api-football/2026-12-14/fixtures_131516450003Z_b01008162cdf49b8b9ab85c772904f31.json",
+   "sha256": "b42d1c0dd1355187dcbfc8df69fd1a0f04eef9eecb9c4ffc249e4071932354f1",
+   "request": "fixtures?date=2026-12-13",
+   "fetched_at_utc": "2026-12-14T13:15:16.450003Z",
+   "note": "每天的正式运行采到的原件，存在这一班的运行附件里；附件有保存期限，所以下面把用到的字段原样抄出。"
+  },
+  "requests": 0,
+  "production_writes": 0
+ },
+ "provider_fixture": {
+  "match_id": "apif:1593719",
+  "competition": "188 A-League 2026",
+  "round": "Regular Season - 8",
+  "kickoff_utc": "2026-12-13T08:00:00Z",
+  "venue": "CommBank Stadium / Parramatta",
+  "status": "FT",
+  "home": "939 Western Sydney Wanderers",
+  "away": "942 Wellington Phoenix",
+  "full_time": [
+   1,
+   6
+  ],
+  "half_time": [
+   1,
+   2
+  ]
+ },
+ "jc_fixture": {
+  "match_id": "jc:2043426",
+  "jc_num": "周日004",
+  "league": "澳超",
+  "home": "427 西悉尼",
+  "away": "7083 惠灵顿",
+  "kickoff_utc": "2026-12-13T08:00:00Z",
+  "status": "finished",
+  "full_time": [
+   1,
+   6
+  ],
+  "half_time": [
+   1,
+   2
+  ],
+  "source_files": [
+   "state/matches.jsonl",
+   "state/results.jsonl"
+  ]
+ },
+ "checks": {
+  "same_kickoff": true,
+  "same_side": "away",
+  "opposite_side": 0,
+  "same_full_time_score": true,
+  "same_half_time_score": true,
+  "opponent_named_by_approved_alias": {
+   "provider_team_id": "939",
+   "project_team_id": "427",
+   "canonical": "西悉尼",
+   "alias": "apif:澳超:team:939"
+  },
+  "daily_audit": {
+   "file": "state/audit/apif_suspected_duplicates.csv",
+   "sha256": "af76e3462cf4bb5123a49681ab2ae8d88bd534cd2923a0d897f00cd2deac4ece",
+   "rows_for_fixture": 5,
+   "statuses_seen": [
+    "NS",
+    "NS",
+    "1H",
+    "FT",
+    "FT"
+   ],
+   "kickoff_in_every_row": "2026-12-13T08:00:00+00:00",
+   "candidates_in_every_row": [
+    "jc:2043426"
+   ],
+   "reason": "jc 候选身份不全、主客冲突或存在重复比赛"
+  }
+ },
+ "notes": [
+  "库里旧的接口那一行（apif:1593719，11-14 采到）开球时间写的是 06:00Z，是开赛前改过时间的旧版本；之后每天采到的都是 08:00Z，和竞彩一致。",
+  "每天入库没有更新那一行，是因为惠灵顿在澳超还没有生效的对照（竞彩身份 7083 和接口临时身份 468 对不上），所以记进了「疑似重复」审计。",
+  "认球队只凭接口编号：942 在客队一边，对手 939 已经批准为西悉尼；两边开球时间、主客、全场和半场比分都相同。"
+ ]
+}
