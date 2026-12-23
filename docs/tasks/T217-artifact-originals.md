@@ -160,11 +160,11 @@
    7. 哪些日子搬完了：看长期库里有没有那一天的 `stats-raw-originals-<年月日>.zip`（读它的 `index.json`）。不另写记录文件，不写数据分支。
 2. **「已在长期库里」怎么认**：长期库所有 `stats-raw-*.zip`（含本单的 `stats-raw-originals-*.zip`）的成员 SHA256。每次运行用公开下载地址把它们取一遍（现在 573 个、约 0.27 GB，不占接口次数），列附件名单用接口（现在 8 个库约 70 页）。
 3. **新工作流** `.github/workflows/football-originals.yml`：
-   - `workflow_dispatch` 和每天一次定时，定时放在每天那条链和技术补采都不跑的时候（建议 UTC 16:20，北京时间 00:20）。
+   - `workflow_dispatch` 和每天一次定时，定时放在每天那条链和技术补采都不跑的时候（建议 UTC 16:20，北京时间 00:20）。（12-24 改了，见文末「补正一」第 1 条。）
    - 自己的并发组（例如 `football-originals`，`cancel-in-progress: false`），**不用 `write-football-feed-data`**。
    - 权限 `contents: write`（传长期附件）、`actions: read`（列、下 Actions 附件）；不给别的。
-   - 开工前、每搬完一个附件，看一眼 `Football cloud feeds`、`Football technical data tail` 有没有在跑或排队；有就把手上这批传完、收尾，下次接着搬。
-   - 用 `GitHubApi`，`ZUCAI_GITHUB_RESERVE` 留得比每天那条链多（建议 300），次数不够就收尾，下次接着搬，不算失败。
+   - 开工前、每搬完一个附件，看一眼 `Football cloud feeds`、`Football technical data tail` 有没有在跑或排队；有就把手上这批传完、收尾，下次接着搬。（12-24 更正，见文末「补正一」第 6、8 条。）
+   - 用 `GitHubApi`，`ZUCAI_GITHUB_RESERVE` 留得比每天那条链多（建议 300），次数不够就收尾，下次接着搬，不算失败。（12-24 改了，见文末「补正一」第 2、3 条。）
    - 限时（建议 180 分钟），到点收尾。
 4. **报警（运行变红）**：
    - 有附件 10 天内过期还没搬完；
@@ -194,7 +194,7 @@
    3. 每个 `stats-raw-originals-*.zip` 的 SHA256 和 `SHA256SUMS-raw-originals-*` 对得上；
    4. 第一遍跑的时候每天那条链照常跑完，新模型没有因为接口次数不够算不出来（看那几天的 `goal_pricing.json`）；
    5. 体检各数一个不变（T217-1 不碰库）。
-4. 之后连着三天的定时运行都绿，两天以前建的附件都搬完。
+4. 之后连着三天的定时运行都绿，两天以前建的附件都搬完。（12-24：没有定时了，见文末「补正一」第 1 条。）
 
 ### 以后要补（埋点）
 
@@ -254,3 +254,21 @@
 | `pen/new_rows.json`（16 行） | `9dca286bd16e1778245d2712a17e1cf0054321f8744dd851075e67d65baf2c0c` |
 
 点球那一遍的命令：`timeout 900 unshare -rn <python3.12> -I scripts/pen_analyze.py <t217 目录> <主干 src> <还原的库> <T215 期望表> <数据分支工作树>`（库 `feeds.db` SHA256 `1960db8d071bebd7c9597da4087d28038645e4a68b71a4a2bceab4fc2d05a318`，数据分支 `0e54b37079f6b4bda11d38418ec3cdddcb983bdc`）。
+
+## 补正一（2026-12-24）：T217-1 所有者改的三处、交审前追加的五处
+
+T217-1 的实现在 #509。下面八处，单子原文没有或者没写准，以这里为准，别的照旧。出处是任务表 #228 的 12-24 01:40、03:13、03:55 三行；所有者的话由审查窗口转达。
+
+所有者改的三处（12-23 22:53、12-24 01:39）：
+
+1. 开跑不定死 UTC 16:20：接在补采跑完后自动起（`workflow_run`），手动派照留。接不接得上，合并后才看得出；合并后头几次补采跑完、搬家没自动起来的，报所有者定。验收第 4 条里的「定时运行」，相应读成「接在补采后面自动起来的运行」。
+2. 留给每天那条链的 GitHub 次数不写死 300：按当天 `state/stats_rows_manifest.json` 现算两次技术还原要用的次数（12-23 约 2,030 次），留够还有多才搬；不够就收尾，下次接着搬，不算失败。
+3. 每小时总数不用先查：开工前问一次 `rate_limit` 接口（不占次数），每次把总数和剩余写进作业日志。只有总数本来就不够留、一次也搬不成时，才停下来问所有者。
+
+交审前追加的五处（12-24 03:12、03:48）：
+
+4. 列附件清单的时候，有人新传了附件，或者有附件到期，不马上报错：重列两三遍还对不上再报。
+5. GitHub 偶尔出错（HTTP 5 开头）：读的请求隔几秒再试两三次，只加在 `OriginalsStore` 里。T227 以后并进基类。
+6. 「每天那条链在不在跑」一次问清；不用搬的附件不问。
+7. `README.md` 里校验文件的名字补上 `originals`。
+8. 「有没有在跑」按工作流文件认（`football-feeds.yml`、`football-stats-tail.yml`，和 `stats_tail.queue_waiting` 一样），不按运行的名字认；只读的时间门照旧略过；问的次数不能又多回去；提前班、手动派的补采各有一个测试。原文（范围第 3 条）只写了 `Football cloud feeds`、`Football technical data tail` 两个名字，没写按什么认，是单子没写准：提前班叫 `Football feed early scheduled chain`，手动派的补采叫 `Football technical data tail / source … / attempt …`，按名字认不出来、不会让路。
