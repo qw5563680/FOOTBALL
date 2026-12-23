@@ -91,6 +91,23 @@ def _next_monday(kickoff):
     return kickoff.normalize() + pd.Timedelta(days=7 - kickoff.weekday(), hours=12)
 
 
+def _page_kickoffs(fixtures, injuries, index):
+    """Every row must be pregame to count, or postgame to backfill."""
+    fallback = index["kickoff_utc"]
+    snapshot = (fixtures or {}).get(index["provider_fixture_id"])
+    clocks = set()
+    for entry in snapshot["entries"] if snapshot else ():
+        key = entry.get("row_id") if isinstance(entry, dict) else None
+        row = injuries.get(key) if type(key) is int else None
+        if not row or not row.get("fixture_kickoff_utc"):
+            return fallback, fallback
+        clocks.add(row["fixture_kickoff_utc"])
+    if not clocks:
+        return fallback, fallback
+    times = [utc(clock) for clock in clocks]
+    return min(times), max(times)
+
+
 def _evidence(page):
     return _Evidence(
         captured=utc(page.stamp),
@@ -350,12 +367,13 @@ class AbsenceHistory:
             if page is not None:
                 evidence = _evidence(page)
                 for fixture, index in fixtures.items():
+                    _, latest = _page_kickoffs(page.fixtures, injuries, index)
                     backfills[fixture] = _observation(
                         page,
                         evidence,
                         injuries,
                         index,
-                        _next_monday(index["kickoff_utc"]),
+                        _next_monday(latest),
                         with_players=with_players,
                     )
             daily = _historical_daily(pages.get((*scope, True), ()))
@@ -366,14 +384,15 @@ class AbsenceHistory:
                 historical = _VerifiedPage(daily.stamp, daily.fixtures, dict(daily=False))
                 for fixture in daily.fixtures.keys() & fixtures.keys():
                     index = fixtures[fixture]
-                    if evidence.captured <= index["kickoff_utc"] or fixture in backfills:
+                    _, latest = _page_kickoffs(daily.fixtures, injuries, index)
+                    if evidence.captured <= latest or fixture in backfills:
                         continue
                     daily_backfills[fixture] = _observation(
                         historical,
                         evidence,
                         injuries,
                         index,
-                        _next_monday(index["kickoff_utc"]),
+                        _next_monday(latest),
                         with_players=with_players,
                     )
         # A league can have a daily page before it has its own fixture index.
@@ -411,7 +430,7 @@ class AbsenceHistory:
                     page, evidence, injuries, fixtures[key], captured, with_players=with_players
                 )
                 for key in snapshots.keys() & fixtures.keys()
-                if captured < fixtures[key]["kickoff_utc"]
+                if captured < _page_kickoffs(snapshots, injuries, fixtures[key])[0]
             }
             captures.append(_Capture(evidence, counts))
             # Only the decoded counts are needed once this receipt has been verified.
@@ -553,7 +572,7 @@ class AbsenceHistory:
             source = "captured"
         else:
             fixture = index["provider_fixture_id"]
-            latest_at = min(row["kickoff_utc"], index["kickoff_utc"])
+            latest_at = row["kickoff_utc"]
             if mode in ("training", "cutoff"):
                 latest_at = min(latest_at, cutoff)
             obs, source, reason = self._picked(index, latest_at, cutoff, mode)
@@ -589,7 +608,7 @@ class AbsenceHistory:
         index, reason = self._index(row, target=False)
         if index is None:
             return UNKNOWN_COUNTS, _unknown(reason)
-        latest_at = min(cutoff, row["kickoff_utc"], index["kickoff_utc"])
+        latest_at = min(cutoff, row["kickoff_utc"])
         mode = "cutoff" if captured_only else "training"
         obs, _, _ = self._picked(index, latest_at, cutoff, mode)
         return (obs.player_ids if obs is not None else UNKNOWN_COUNTS), self.cells(
