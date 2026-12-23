@@ -634,3 +634,46 @@ def test_retry_honors_reserve(monkeypatch):
     report = service.sweep()
     assert report.stop and not report.errors and service.remaining == 8
     assert service.downloads == [1] and not service.uploads
+
+
+def test_persistent_duplicate_never_seals_a_day():
+    service = Service(artifact(1), artifact(1))
+    report = service.sweep()
+    assert service.calls.count("/repos/offline/football/actions/artifacts") == 3
+    assert report.errors and not service.downloads and not service.uploads
+
+
+def test_no_originals_after_filtering_keeps_index_without_extra_queue_check():
+    service = Service(artifact(4))
+    service.sources[4] = (FIXTURES / "output.zip").read_bytes()
+    report = service.sweep()
+    assert not report.errors and not report.stop and report.moved == 1
+    assert service.downloads == [4] and service.index()["artifacts"][0]["selected"] == 0
+    assert service.calls.count("/repos/offline/football/actions/runs") == 2
+
+
+def test_bad_archive_still_yields_to_a_waiting_run():
+    service = Service(artifact(7), artifact(8))
+    service.sources[7] = (FIXTURES / "unsafe.zip").read_bytes()
+    service.busy_after = 1
+    report = service.sweep()
+    assert report.errors and report.stop
+    assert service.downloads == [7] and not service.uploads
+
+
+def test_fully_deduplicated_day_keeps_index_without_extra_queue_check():
+    service = Service(artifact(1), artifact(2, day=20, expires="2027-02-02"))
+    report = service.sweep()
+    assert not report.errors and report.moved == 2
+    item = service.index("stats-raw-originals-20261220.zip")["artifacts"][0]
+    assert item["selected"] == item["skipped"] == 3
+    assert service.calls.count("/repos/offline/football/actions/runs") == 4
+
+
+def test_readme_checksum_template_retrieves_the_published_checksum():
+    service = example()
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    quick_start = readme.split("## 快速开始", 1)[1].split("## ", 1)[0]
+    template = next(s for s in quick_start.split("`") if s.startswith("SHA256SUMS-raw-"))
+    checksum = service.assets[template.replace("YYYYMMDD", "20261221")]
+    assert checksum == f"{digest(service.assets[MONDAY])}  {MONDAY}\n".encode()

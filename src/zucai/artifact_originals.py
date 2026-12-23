@@ -230,7 +230,7 @@ def _day(store, manifest, runs, known, prior, day, group, report, check_time):
             try:
                 record = _one(store, row, root, known, runs, previous.get(row["id"]), busy=busy)
                 records.append(record)
-                if record["output_in_data"]:
+                if record["selected"] == record["skipped"]:
                     continue
             except GitHubRateLimited:
                 raise
