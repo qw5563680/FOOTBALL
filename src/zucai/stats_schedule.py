@@ -49,6 +49,8 @@ FD_CODES = ("E0", "E1", "SP1", "I1", "D1", "F1", "F2", "N1", "P1")
 ORDER = ("index", "fd", *DETAILS, "injuries")
 RECENT_WINDOW = timedelta(days=3)
 EMPTY_CIRCUIT_REASON = "实测为空"
+_OBSERVED_DENIAL = "T30 实测 unsupported；待人工复核"
+_BATCH_EXCLUSIONS = {_OBSERVED_DENIAL, EMPTY_CIRCUIT_REASON, "目录标注不提供"}
 _ERROR_REVIEW_LIMIT = 3
 _ERROR_REVIEW_INTERVAL = timedelta(days=7)
 _ERROR_REVIEW_MIGRATED = "fixture_error_review_migrated"
@@ -317,16 +319,28 @@ def is_error_review(row, cursor):
     )
 
 
-def due(row, cursor, now, *, daily=False, review_errors=False):
+def empty_reply(entry):
+    """A period-only decision is not an empty endpoint observation."""
+    return (
+        entry.get("batch_empty", False)
+        and entry.get("outcome") == "empty"
+        and bool(entry.get("last_empty_utc"))
+        and not entry.get("unit", {}).get("period_recheck")
+    )
+
+
+def due(row, cursor, now, *, daily=False, review_errors=False, retry_batch_empty=False):
     old = cursor["records"].get(row["key"], {})
     if row["phase"] == "pregame" and old.get("attempts", 0) > 0:
         return False
-    if old.get("batch_empty") or old.get("outcome") in {"ok", "unsupported", "missed"}:
+    if old.get("batch_empty") and not (retry_batch_empty and empty_reply(old)):
+        return False
+    if old.get("outcome") in {"ok", "unsupported", "missed"}:
         return False
     if review_errors and _error_review_unit(row) and _awaiting_error_review(old, cursor):
         return now >= instant(old["last_attempt_utc"]) + _ERROR_REVIEW_INTERVAL
     if old.get("empty_attempts", 0):
-        if daily and row["phase"] == "history":
+        if daily and row["phase"] == "history" and not old.get("batch_empty"):
             return now > instant(old["last_empty_utc"])
         if old["empty_attempts"] >= 3:
             return False
@@ -406,6 +420,8 @@ def record(
         entry["last_attempt_utc"] = now.isoformat()
         if batched:
             entry["batch_attempts"] = old.get("batch_attempts", 0) + 1
+    if batched and outcome == "error" and old.get("batch_empty"):
+        entry["batch_empty"] = False
     if outcome == "empty":
         entry.update(
             empty_attempts=old.get("empty_attempts", 0) + 1, last_empty_utc=now.isoformat()
@@ -435,19 +451,39 @@ def record(
     return entry
 
 
-def unsupported(row, cursor, context=None):
+def requeue_batch_exclusions(cursor):
+    """Reverse only the old single-request shortcuts, preserving all evidence."""
+    changed = 0
+    denials = cursor["unsupported"]
+    for entry in cursor["records"].values():
+        if entry["outcome"] != "unsupported" or entry.get("reason") not in _BATCH_EXCLUSIONS:
+            continue
+        row = entry["unit"]
+        if row["endpoint"] not in DETAILS:
+            continue
+        if denials and unsupported(row, cursor, permission_only=True):
+            continue
+        entry["outcome"] = "pending"
+        entry["reason"] = ""
+        changed += 1
+    return changed
+
+
+def unsupported(row, cursor, context=None, *, permission_only=False):
     if scope_key(row) in cursor["unsupported"]:
         return cursor["unsupported"][scope_key(row)]
     wildcard = f"{row['league_id']}:{row['season']}:*"
     if wildcard in cursor["unsupported"]:
         return cursor["unsupported"][wildcard]
+    if permission_only and row["endpoint"] in DETAILS:
+        return None
     reason = unsupported_reason(
         row["league_id"],
         row["season"],
         row["endpoint"],
         round_name=(context or {}).get("league", {}).get("round"),
     )
-    if reason == "T30 实测 unsupported；待人工复核":
+    if reason == _OBSERVED_DENIAL:
         return reason
     if cursor.get("empty_circuits", {}).get(scope_key(row), {}).get("tripped_utc"):
         return EMPTY_CIRCUIT_REASON

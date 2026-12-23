@@ -114,6 +114,7 @@ def _observe(client, game, tag, reserved):
             league_id=game["league_id"],
             season=game["season"],
             fixture_id=game["fixture_id"],
+            pregame=True,
         )
     except (ValueError, OSError) as exc:
         reason = type(exc).__name__

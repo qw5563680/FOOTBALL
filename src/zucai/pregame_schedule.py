@@ -191,7 +191,7 @@ def _candidate(route, row, members, teams, now, selection, cursor):
         match_id=game.match_id,
         kickoff_utc=game.kickoff_utc,
     )
-    if reason := unsupported(item, cursor, context):
+    if reason := unsupported(item, cursor, context, permission_only=True):
         return route.reject(FILTERED, str(reason))
     route.candidate = dict(item, fixture=context)
 

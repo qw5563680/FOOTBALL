@@ -313,7 +313,7 @@ def test_roster_structure_failure_refuses_both_sides(lineup_database, tmp_path, 
     elif bad == "player_repeat":
         rest[0]["substitutes"].append(deepcopy(rest[0]["startXI"][0]))
     elif bad == "missing_roster":
-        del rest[0]["substitutes"]
+        del rest[0]["startXI"]
     else:
         orphan = home["players"][-1]
         orphan["statistics"].append(deepcopy(orphan["statistics"][0]))

@@ -214,7 +214,15 @@ class StatsClient(ApiFootball):
             self.limiter.preflight = preflight
 
     def fetch(
-        self, endpoint, *, league_id, season, fixture_id=None, kickoff_utc=None, injury_index=False
+        self,
+        endpoint,
+        *,
+        league_id,
+        season,
+        fixture_id=None,
+        kickoff_utc=None,
+        injury_index=False,
+        pregame=False,
     ):
         if (
             type(league_id) is not int
@@ -223,6 +231,9 @@ class StatsClient(ApiFootball):
             or not 2022 <= season <= self.now().year + 1
         ):
             raise ValueError("技术请求联赛季超出允许范围")
+        pregame = pregame or kickoff_utc is not None
+        if pregame and endpoint != "lineups":
+            raise ValueError("赛前窗口仅用于 lineups")
         if injury_index:
             if (
                 endpoint != "fixtures"
@@ -247,8 +258,10 @@ class StatsClient(ApiFootball):
             and int(fixture_id) > 0
         ):
             # The scheduler already applies established T30 exclusions to the old detail routes.
-            if league_id not in ALLOWED_LEAGUES and (
-                reason := unsupported_reason(league_id, season, endpoint)
+            if (
+                not pregame
+                and league_id not in ALLOWED_LEAGUES
+                and (reason := unsupported_reason(league_id, season, endpoint))
             ):
                 raise ValueError(reason)
             params, resource = {"fixture": str(fixture_id)}, "fixtures/" + endpoint
@@ -261,8 +274,6 @@ class StatsClient(ApiFootball):
         self.last_http = None
         inherited_preflight = self.limiter.preflight
         batch_preflight = self.batch_preflight if endpoint in DETAILS or injury_index else None
-        if kickoff_utc is not None and endpoint != "lineups":
-            raise ValueError("赛前窗口仅用于 lineups")
         kickoff = instant(kickoff_utc) if kickoff_utc is not None else None
 
         def preflight(now):

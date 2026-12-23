@@ -36,7 +36,6 @@ from zucai.stats_cursor import CURSOR_FILE, cursor_files, save_cursor
 from zucai.stats_failures import add_issue, archive_failure_code, reason_code
 from zucai.stats_finished_fixtures import (
     already_observed,
-    batch_fixture_context,
     endpoint_view,
     read_batch,
     saved_endpoint_observations,
@@ -51,9 +50,9 @@ from zucai.stats_probe import parse_response
 from zucai.stats_release import ReleaseHttpError, publish_raw
 from zucai.stats_rows import publish_rows, restore_rows
 from zucai.stats_schedule import (
-    EMPTY_CIRCUIT_REASON,
     coverage,
     due,
+    empty_reply,
     fd_units,
     fixture_season_region,
     index_units,
@@ -63,6 +62,7 @@ from zucai.stats_schedule import (
     match_units,
     migrate_review_errors,
     record,
+    requeue_batch_exclusions,
     resume_units,
     unsupported,
     write_daily_summary,
@@ -392,6 +392,9 @@ def collect_batch(
         cursor_path = staged.parent / CURSOR_FILE
         audit_path = staged.parent / AUDIT_FILE
         cursor = load_cursor(cursor_path)
+        batch_mode = fixture_batch_charge is not None
+        if batch_mode:
+            requeue_batch_exclusions(cursor)
         source = client_factory(
             store=RawStore(raw_root),
             quota_path=quota_path,
@@ -511,25 +514,21 @@ def collect_batch(
                 and not old.get("unit", {}).get("period_recheck")
             ):
                 record(cursor, item, "pending", now, reason="原单项回答缺少结束方式")
-            # A scope with ten empty blocks says nothing about fixture.status.
-            # Reopen only a verified, standalone history pair with no batch receipt.
-            was_empty = (
-                old.get("outcome") == "unsupported" and old.get("reason") == EMPTY_CIRCUIT_REASON
-            )
-            if (
-                item.get("period_recheck")
-                and (was_empty or unsupported(item, cursor, context) == EMPTY_CIRCUIT_REASON)
-                and not unsupported(item, dict(cursor, empty_circuits={}), context)
-            ):
-                item["period_only"] = True
-                if was_empty:
-                    record(cursor, item, "pending", now, reason="单项原件待核结束方式")
             if item["key"] not in cursor["records"]:
                 record(cursor, item, "pending", now)
-            if not due(item, cursor, now, daily=daily, review_errors=tail):
+            if not due(
+                item,
+                cursor,
+                now,
+                daily=daily,
+                review_errors=tail,
+                retry_batch_empty=batch_mode and tail,
+            ):
                 return False
-            reason = unsupported(item, cursor, context)
-            if reason and not item.get("period_only"):
+            reason = unsupported(
+                item, cursor, context, permission_only=batch_mode or item["phase"] == "pregame"
+            )
+            if reason:
                 record(cursor, item, "unsupported", now, reason=reason, review_errors=tail)
                 if (
                     f"{item['league_id']}:{item['season']}:*" in cursor["unsupported"]
@@ -574,7 +573,7 @@ def collect_batch(
                 return False
             return True
 
-        def handle(item, context=None, *, bundled=None, attempted_keys=None):
+        def handle(item, context=None, *, bundled=None, attempted_keys=None, incidental=False):
             nonlocal injury_relink_dirty, stopped
             if bundled is None and not prepare(item, context):
                 return
@@ -647,6 +646,10 @@ def collect_batch(
                     )
                     resource = name if endpoint in {"index", "injuries"} else "fixtures/" + name
                     parsed = parse_response(raw, resource, parameters)
+                    if incidental and parsed["outcome"] == "empty":
+                        # This endpoint did not trigger a request. Keep its last receipt
+                        # and retry clock intact, including metadata-only lineups.
+                        return
                     if bundled is not None and block == "missing":
                         parsed["reason"] = "批量原件缺少该端点区块"
                     doc = json.loads(raw)
@@ -668,6 +671,27 @@ def collect_batch(
                             parsed["outcome"] = "unsupported"
                         report["status"] = "partial"
                         result = {}
+                        if endpoint == "lineups" and not doc.get("errors"):
+                            # A malformed roster fails the probe before the storage
+                            # parser can write its usual rejection receipt.
+                            write_audit(
+                                audit_path,
+                                [
+                                    dict(
+                                        endpoint=endpoint,
+                                        provider_fixture_id=item["fixture_id"],
+                                        league=item["league"],
+                                        season=item["season"],
+                                        outcome="rejected",
+                                        reason="响应无效",
+                                        detail=parsed["reason"],
+                                        captured_utc=metadata["fetched_at_utc"],
+                                        raw_sha256=metadata["sha256"],
+                                        raw_location=raw_location,
+                                    )
+                                ],
+                            )
+                            result["rejected"] = 1
                     elif (
                         bundled is not None
                         and item.get("period_recheck")
@@ -925,10 +949,16 @@ def collect_batch(
             code = "AUTHORIZATION_DENIED" if source.last_http in {401, 403} else "RESPONSE_INVALID"
             add_issue(report, "apif", item["endpoint"], code)
 
-        def fetch_fixture_batch(groups, *, attempted_keys=None):
+        def fetch_fixture_batch(groups, incidental, *, attempted_keys=None):
             nonlocal stopped
             ids = [fixture for fixture, _ in groups]
             items = [pair for _, pairs in groups for pair in pairs]
+            # Only first-time work reduces the outstanding fixture count used for ETA.
+            queued = {
+                item["fixture_id"]
+                for item, _ in items
+                if not cursor["records"][item["key"]].get("batch_empty")
+            }
             started, pages = source.request_count, len(source.pages)
             drop_count = source.drop_status_requests
             path = provenance = None
@@ -988,6 +1018,8 @@ def collect_batch(
             for item, context in items:
                 fixture_id, endpoint = item["fixture_id"], item["endpoint"]
                 if fixture_id in problems:
+                    if item["key"] in incidental:
+                        continue
                     failed_member(
                         item,
                         problems[fixture_id],
@@ -997,30 +1029,6 @@ def collect_batch(
                     )
                     continue
                 try:
-                    if item.get("period_only"):
-                        verified = batch_fixture_context(
-                            members[fixture_id],
-                            fixture_id,
-                            context,
-                            linked_finished=item.get("linked_finished", False),
-                        )
-                        status = verified["fixture"]["status"]["short"]
-                        entry = record(
-                            cursor,
-                            item,
-                            "ok",
-                            instant(provenance["captured_utc"]),
-                            requested=True,
-                            received=True,
-                            batched=True,
-                            reason="已取得批量原件，结束方式待核",
-                            raw_sha256=provenance["raw_sha256"],
-                            raw_location=(
-                                f"{provenance['raw_location']}?fixture={fixture_id}/{endpoint}"
-                            ),
-                        )
-                        period_receipts[fixture_id, endpoint] = status, entry
-                        continue
                     bundled = endpoint_view(
                         members[fixture_id],
                         fixture_id,
@@ -1032,7 +1040,7 @@ def collect_batch(
                 except (ValueError, TypeError, KeyError) as exc:
                     failed_member(item, failure_reason(exc), provenance, response_error=True)
                     continue
-                handle(item, context, bundled=bundled)
+                handle(item, context, bundled=bundled, incidental=item["key"] in incidental)
                 entry = cursor["records"][item["key"]]
                 if item.get("period_recheck") and entry.get("batch_empty"):
                     status = bundled[3]["fixture"]["status"]["short"]
@@ -1044,25 +1052,38 @@ def collect_batch(
                         or cursor["records"][item["key"]].get("batch_empty")
                         for item, _ in pairs
                     )
-                    for _, pairs in groups
+                    for fixture_id, pairs in groups
+                    if fixture_id in queued
                 )
 
         def collect_finished(pairs, *, attempted_keys=None):
-            groups = []
+            groups, incidental = [], set()
             for fixture_id, same_fixture in groupby(pairs, key=lambda pair: pair[0]["fixture_id"]):
-                available = [
-                    (row, context) for row, context in same_fixture if prepare(row, context)
-                ]
-                if available:
-                    groups.append((fixture_id, available))
+                available, extras = [], []
+                for item, context in same_fixture:
+                    if prepare(item, context):
+                        available.append((item, context))
+                    elif (
+                        context
+                        and empty_reply(cursor["records"].get(item["key"], {}))
+                        and not unsupported(item, cursor, context, permission_only=True)
+                        and not previously_collected(item)
+                    ):
+                        extras.append((item, context))
+                if not available:
+                    continue
+                # Reuse this fixture's answer without adding a fixture to the request.
+                incidental.update(item["key"] for item, _ in extras)
+                groups.append((fixture_id, available + extras))
                 if len(groups) == MAX_FIXTURES:
-                    fetch_fixture_batch(groups, attempted_keys=attempted_keys)
+                    fetch_fixture_batch(groups, incidental, attempted_keys=attempted_keys)
                     save_completed()
                     if stopped:
                         return
                     groups.clear()
+                    incidental.clear()
             if groups:
-                fetch_fixture_batch(groups, attempted_keys=attempted_keys)
+                fetch_fixture_batch(groups, incidental, attempted_keys=attempted_keys)
                 save_completed()
 
         def fixture_work_left(item, context):
@@ -1070,7 +1091,7 @@ def collect_batch(
                 not context
                 or item.get("missed")
                 or is_error_review(item, cursor)
-                or unsupported(item, cursor, context)
+                or unsupported(item, cursor, context, permission_only=batch_mode)
             ):
                 return False
             if item["phase"] != "pregame" and (
@@ -1660,7 +1681,9 @@ def collect_batch(
                         )
                         and not item.get("missed")
                         and due(item, cursor, now, daily=True)
-                        and not unsupported(item, cursor, context)
+                        and not unsupported(
+                            item, cursor, context, permission_only=item["phase"] == "pregame"
+                        )
                     ):
                         add_issue(report, item["provider"], item["endpoint"], injury_stop)
                         break
