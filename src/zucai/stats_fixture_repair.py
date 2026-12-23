@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 from zucai.github_api import GitHubRateLimited
+from zucai.sale_first_fixtures import add_sale_first_fixtures
 from zucai.sources.apif_stats import envelope, instant
 from zucai.stats_archive import validate_asset
 from zucai.stats_context import _scope, refresh_context
@@ -188,6 +189,7 @@ def retry_fixture_links(database, raw_root, *, read_original=None, observed_utc,
         if key in pending or (row["outcome"] == "rejected" and row["reason"] in RETRY_REASONS):
             grouped[row["raw_location"]].append(row)
     with transaction(database, "stats_link_audit.csv") as (session, _):
+        add_sale_first_fixtures(session)
         report = reconcile_technical_match_links(session, observed_utc)
     names, filters, unavailable = {}, {}, Counter()
     # A retained apif: match can already be queued without a fixture index.
