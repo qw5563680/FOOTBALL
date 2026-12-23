@@ -647,6 +647,529 @@
       "approved_by": "qw5563680",
       "approved_utc": "2026-12-14T15:29:00Z",
       "approval_pr": "https://github.com/qw5563680/FOOTBALL/pull/438"
+    },
+    {
+      "league": "美职",
+      "team_id": "18310",
+      "match_ids": [
+        "apif:1654479"
+      ],
+      "reason": "接口这一场（2026-12-12 新英格兰－夏洛特，apif:1654479）和竞彩 jc:2043422 是同一场：同一时刻、同样两队、同样 2-0（半场 2-0）；竞彩这一行已经和英国站记录配成同一场，接口这一行加不进同一场（试并时的理由是「同场比赛已有其他来源占用」）。这一场留在临时身份名下、不并进夏洛特，免得美职同组 9 支（夏洛特、华盛顿、蒙特利尔、堪萨斯城、圣迭戈、奥斯汀、亚特联、休斯敦、明尼苏达）整组并不了。",
+      "evidence": [
+        {
+          "kind": "archive_snapshot",
+          "data_branch_commit": "76d5a40889299141fb9bcb5ffc75b04e0e4424b3",
+          "feed_manifest_sha256": "7a5b60f1f6532ad3b393584fe4a4ce5ef483c31789e6ce98301c92e9bd71d8f8",
+          "note": "证据全部出自数据分支这一版（第 538 班 apis 之后，2026-12-21 11:27Z；核对窗口试并用的也是这一版）里的接口原件和 state/teams.jsonl、state/matches.jsonl、state/results.jsonl、state/audit/apif_suspected_duplicates.csv（断网读取，零请求）；下面引的比赛行、赛果行和搁置记录到数据提交 33a09a61（2026-12-21 12:34Z）一字不差。比赛编号、原件路径和哈希可逐条复查。"
+        },
+        {
+          "kind": "provider_row_in_db",
+          "match_id": "apif:1654479",
+          "source_file": "state/matches.jsonl",
+          "row": {
+            "match_id": "apif:1654479",
+            "source": "apif",
+            "league": "美职",
+            "home_team_id": 35,
+            "away_team_id": 469,
+            "kickoff_utc": "2026-12-12T23:30:00.000000Z",
+            "jc_num": null,
+            "status": "finished",
+            "result_checked_utc": "2026-12-13T03:54:07.764073Z",
+            "result_provider": "apif",
+            "counterpart_id": null
+          },
+          "teams": {
+            "35": "新英格兰",
+            "469": "apif:team:18310（临时身份）"
+          },
+          "result": {
+            "source_file": "state/results.jsonl",
+            "row": {
+              "match_id": "apif:1654479",
+              "home_goals": 2,
+              "away_goals": 0,
+              "ht_home_goals": 2,
+              "ht_away_goals": 0,
+              "available_utc": "2026-12-13T03:54:07.982224Z",
+              "available_source": "captured"
+            }
+          },
+          "note": "库里接口这一行已完场 2-0（半场 2-0），12-13 03:54 采到；客队 469（apif:team:18310）是接口编号 18310 的临时身份。接口原件那一天的每日采集没有存进数据分支，这里引的是入库后的行和下面的搁置记录。"
+        },
+        {
+          "kind": "provider_duplicate_held",
+          "match_id": "apif:1654479",
+          "source_file": "state/audit/apif_suspected_duplicates.csv",
+          "home": "1609 New England Revolution",
+          "away": "18310 Charlotte",
+          "kickoff_utc": "2026-12-12T23:30:00+00:00",
+          "reason": [
+            "jc 多来源赛果关系有身份冲突或多候选"
+          ],
+          "candidates": [
+            "jc:2043422"
+          ],
+          "sightings": [
+            {
+              "raw_sha256": "297188123b94e7d7d7b86fac650a61863ae76fca485da55173b5dac2617344ff",
+              "status": "FT"
+            },
+            {
+              "raw_sha256": "b0a9fb90f4cd617f5c5d3881fdb1343074ef0e5953361b219503fea47a0c6429",
+              "status": "FT"
+            },
+            {
+              "raw_sha256": "ade0723681d39b7c1ec01026612f22813109a770a011d95272a3c42ef6af46bd",
+              "status": "FT"
+            },
+            {
+              "raw_sha256": "939d6bf8d7e465d201adc77f299fd1803b08f27b3ae16b98d518c5e7d1f50d7a",
+              "status": "FT"
+            },
+            {
+              "raw_sha256": "76dd0ec0a822f92de2e8272f959ab1b25c6436d860d376ed03744b53d3e23b81",
+              "status": "FT"
+            },
+            {
+              "raw_sha256": "f9be785996600d6eeeb382b40551458ad7f64af066ba62eb75a0c6fa1d04a2a2",
+              "status": "FT"
+            }
+          ],
+          "note": "接口之后又 6 次报这一场（New England Revolution 对 Charlotte，都是已完场），每次都因为和竞彩 jc:2043422 是同一场、身份对不齐而被搁置，没有改库里的行。"
+        },
+        {
+          "kind": "same_match_in_db",
+          "match_id": "jc:2043422",
+          "source_file": "state/matches.jsonl",
+          "row": {
+            "match_id": "jc:2043422",
+            "source": "jc",
+            "league": "美职",
+            "home_team_id": 35,
+            "away_team_id": 506,
+            "kickoff_utc": "2026-12-12T23:30:00.000000Z",
+            "jc_num": "周六020",
+            "status": "finished",
+            "result_checked_utc": "2026-12-15T07:43:35.814693Z",
+            "result_provider": "jc",
+            "counterpart_id": "fd:USA:20261212:new-england-revolution:charlotte"
+          },
+          "teams": {
+            "35": "新英格兰",
+            "506": "夏洛特"
+          },
+          "result": {
+            "source_file": "state/results.jsonl",
+            "row": {
+              "match_id": "jc:2043422",
+              "home_goals": 2,
+              "away_goals": 0,
+              "ht_home_goals": 2,
+              "ht_away_goals": 0,
+              "available_utc": "2026-12-13T04:32:27.956947Z",
+              "available_source": "captured"
+            }
+          },
+          "note": "同一时刻、同样两队（新英格兰 35 主、夏洛特 506 客），竞彩这一行已完场 2-0（半场 2-0），并和英国站记录 fd:USA:20261212:new-england-revolution:charlotte 配成同一场；照 T181「同一场两个来源」的规矩，接口这一行加不进同一场。"
+        },
+        {
+          "kind": "trial_reconcile",
+          "report": "https://github.com/qw5563680/FOOTBALL/pull/492#issuecomment-7911550702",
+          "data_branch_commit": "76d5a40889299141fb9bcb5ffc75b04e0e4424b3",
+          "code": "PR #492 头提交 1c7ee49b6ae9eed424fd67a5e6d5fa0d049887c4 合进主干 5e81e33d（本地合并，树 b478696d，未提交）",
+          "blocked_reason": "同场比赛已有其他来源占用",
+          "blocked_teams": [
+            "夏洛特",
+            "华盛顿",
+            "蒙特利尔",
+            "堪萨斯城",
+            "圣迭戈",
+            "奥斯汀",
+            "亚特联",
+            "休斯敦",
+            "明尼苏达"
+          ],
+          "after_exclusion": "美职 9／9 并上，共并过来 1,554 场",
+          "note": "核对窗口断网（unshare -rn）照正式命令 cloud_feeds reconcile 全量并队两轮：第一轮不加排除，这一场挡住整组；第二轮本地只排除美职 apif:1654479、挪超 apif:1494820、日乙 apif:1606766 这 3 场，三组全部并上，「同场比赛已有其他来源占用」「同联赛三小时内规范身份已有比赛」两种都是 0 行，其余 48 行并队一场不差。本地加的排除没有提交，也不算批准。"
+        },
+        {
+          "kind": "known_gap_and_follow_up",
+          "decided_by": "qw5563680",
+          "decided_utc": "2026-12-23T11:55:00Z",
+          "note": "所有者 2026-12-23 19:55（北京时间）选「甲」：现在排掉这一场，让同组的队先并上。已知留下的问题：排掉以后，这一场的技术数据连不到竞彩那一行（src/zucai/stats_link.py 遇到「批准排除的接口比赛」不建接口比赛清单行；12-14 排的 apif:1556143、apif:1494343 现在就是这样）。以后怎么补：另出任务单，让并队那一步也能认「竞彩行、fd 行、接口行是同一场」，并上以后把这一条排除拿掉。上线前做完，记在任务表 #228「为赶进度先放下的（埋点）」一节。"
+        }
+      ],
+      "status": "approved",
+      "approved_by": "qw5563680",
+      "approved_utc": "2026-12-23T11:55:00Z",
+      "approval_pr": "https://github.com/qw5563680/FOOTBALL/pull/492"
+    },
+    {
+      "league": "挪超",
+      "team_id": "757",
+      "match_ids": [
+        "apif:1494820"
+      ],
+      "reason": "接口这一场（2026-12-05 奥勒松－博德闪耀，apif:1494820）在库里是开球以前（12-05 10:52）采到后再没更新的旧记录，一直写着未开赛；同一场库里已有竞彩 jc:2043263（已完场 1-4），并已和英国站记录配成同一场，接口这一行加不进同一场（试并时的理由是「同场比赛已有其他来源占用」）。这一场留在临时身份名下、不并进奥勒松，免得挪超同组 7 支（奥勒松、斯达、Stabaek、Odd、斯特罗姆、海于格松、Mjondalen）整组并不了。",
+      "evidence": [
+        {
+          "kind": "archive_snapshot",
+          "data_branch_commit": "76d5a40889299141fb9bcb5ffc75b04e0e4424b3",
+          "feed_manifest_sha256": "7a5b60f1f6532ad3b393584fe4a4ce5ef483c31789e6ce98301c92e9bd71d8f8",
+          "note": "证据全部出自数据分支这一版（第 538 班 apis 之后，2026-12-21 11:27Z；核对窗口试并用的也是这一版）里的接口原件和 state/teams.jsonl、state/matches.jsonl、state/results.jsonl、state/audit/apif_suspected_duplicates.csv（断网读取，零请求）；下面引的比赛行、赛果行和搁置记录到数据提交 33a09a61（2026-12-21 12:34Z）一字不差。比赛编号、原件路径和哈希可逐条复查。"
+        },
+        {
+          "kind": "archived_fixture",
+          "match_id": "apif:1494820",
+          "raw_path": "state/catalogue/43572899357-1/backfill/api-football/2026-11-14/fixtures_075653162680Z_ba03e019ad3e4a9d974617e2711488d2.json",
+          "raw_sha256": "6bb10036e69bc2c3d11ec58475c30191fd4374c0234f119b246cc80617bd53e1",
+          "request": {
+            "league": "103",
+            "season": "2026"
+          },
+          "kickoff_utc": "2026-12-05T15:00:00Z",
+          "competition": "103 Eliteserien 2026",
+          "round": "Regular Season - 29",
+          "status": "NS",
+          "home": "757 Aalesund",
+          "away": "327 Bodo/Glimt",
+          "goals": [
+            null,
+            null
+          ],
+          "venue": "Color Line Stadion",
+          "note": "11-14 采到时是未开赛（NS），比分空。"
+        },
+        {
+          "kind": "stale_provider_row",
+          "match_id": "apif:1494820",
+          "source_file": "state/matches.jsonl",
+          "row": {
+            "match_id": "apif:1494820",
+            "source": "apif",
+            "league": "挪超",
+            "home_team_id": 1078,
+            "away_team_id": 138,
+            "kickoff_utc": "2026-12-05T15:00:00.000000Z",
+            "jc_num": null,
+            "status": "scheduled",
+            "result_checked_utc": "2026-12-05T10:52:44.170983Z",
+            "result_provider": "apif",
+            "counterpart_id": null
+          },
+          "teams": {
+            "1078": "apif:team:757（临时身份）",
+            "138": "博德闪耀"
+          },
+          "note": "库里接口这一行到数据提交 33a09a61 仍写着未赛（scheduled），最后核对时间是 12-05 10:52，在开球（15:00）以前；主队 1078（apif:team:757）是接口编号 757 的临时身份。"
+        },
+        {
+          "kind": "provider_duplicate_held",
+          "match_id": "apif:1494820",
+          "source_file": "state/audit/apif_suspected_duplicates.csv",
+          "home": "757 Aalesund",
+          "away": "327 Bodo/Glimt",
+          "kickoff_utc": "2026-12-05T15:00:00+00:00",
+          "reason": [
+            "jc 多来源赛果关系有身份冲突或多候选"
+          ],
+          "candidates": [
+            "jc:2043263"
+          ],
+          "sightings": [
+            {
+              "raw_sha256": "2013e958437b6c30a40a209b5a87c3e64da7c0e9c90631abf018a421ec969c3a",
+              "status": "NS"
+            },
+            {
+              "raw_sha256": "3cb4dda846573e61400d27b68d132d5cd16761f549c8d0751b8d983a9afa958f",
+              "status": "NS"
+            },
+            {
+              "raw_sha256": "7843d7ed2f350b66bf7a2d0b19e3a0d24829b09d35b78fdf011981d68c38e810",
+              "status": "2H"
+            },
+            {
+              "raw_sha256": "6736a37ea9adb89caf4b997e2a3cd6c0b79447cb17bad335f88343c6fc26dd1e",
+              "status": "FT"
+            },
+            {
+              "raw_sha256": "d85270926f4a46790e03fa938cd92df88f2ee832d5505c740e8ce177e386a462",
+              "status": "FT"
+            },
+            {
+              "raw_sha256": "9cc3aa7bcc803207af38afb15002f50bc6e8011942466911bcc221073a4c1721",
+              "status": "FT"
+            },
+            {
+              "raw_sha256": "c0981fbadcb7eb991c83986e0f0ffde92983c488b0dea789584cd0c889337923",
+              "status": "FT"
+            },
+            {
+              "raw_sha256": "d51079982e2357b835b813e448ffe79d683d0716fb98a22d6daab7f10b0d2319",
+              "status": "FT"
+            },
+            {
+              "raw_sha256": "6c82876ed5ea6bcbb6f4b52a798c4b88cf0f136b919abde10f4d157a9ef1dbe0",
+              "status": "FT"
+            },
+            {
+              "raw_sha256": "9584cc99a59f89f559273e2510fa603e793f0059940b526eb3bc5197d631e075",
+              "status": "FT"
+            },
+            {
+              "raw_sha256": "fb941b84a8a84542bccfe8ad305177799f71d531e380ea5c3ebfab10562116e0",
+              "status": "FT"
+            },
+            {
+              "raw_sha256": "40ed1591db82af7ef4ac017ad31ba64c93b3eb1474edda4a6923d5d5d5073fa1",
+              "status": "FT"
+            },
+            {
+              "raw_sha256": "a4b367bbfa26d36a94efeb1c8a82f07c1b1e73bbd294faa1521a7352fd8fb58b",
+              "status": "FT"
+            },
+            {
+              "raw_sha256": "6bb10036e69bc2c3d11ec58475c30191fd4374c0234f119b246cc80617bd53e1",
+              "status": "NS"
+            }
+          ],
+          "note": "接口之后又报过这一场（未开赛、下半场、已完场），每次都因为和竞彩 jc:2043263 是同一场、身份对不齐而被搁置，没有改库里的行，所以库里一直停在开球以前的样子。"
+        },
+        {
+          "kind": "same_match_in_db",
+          "match_id": "jc:2043263",
+          "source_file": "state/matches.jsonl",
+          "row": {
+            "match_id": "jc:2043263",
+            "source": "jc",
+            "league": "挪超",
+            "home_team_id": 501,
+            "away_team_id": 138,
+            "kickoff_utc": "2026-12-05T15:00:00.000000Z",
+            "jc_num": "周六016",
+            "status": "finished",
+            "result_checked_utc": "2026-12-07T12:19:27.081460Z",
+            "result_provider": "jc",
+            "counterpart_id": "fd:NOR:20261205:aalesund:bodo-glimt"
+          },
+          "teams": {
+            "501": "奥勒松",
+            "138": "博德闪耀"
+          },
+          "result": {
+            "source_file": "state/results.jsonl",
+            "row": {
+              "match_id": "jc:2043263",
+              "home_goals": 1,
+              "away_goals": 4,
+              "ht_home_goals": 1,
+              "ht_away_goals": 1,
+              "available_utc": "2026-12-06T04:06:04.603361Z",
+              "available_source": "captured"
+            }
+          },
+          "note": "同一时刻、同样两队（奥勒松 501 主、博德闪耀 138 客），竞彩这一行已完场 1-4（半场 1-1），并和英国站记录 fd:NOR:20261205:aalesund:bodo-glimt 配成同一场；照 T181「同一场两个来源」的规矩，接口这一行加不进同一场。"
+        },
+        {
+          "kind": "trial_reconcile",
+          "report": "https://github.com/qw5563680/FOOTBALL/pull/492#issuecomment-7911550702",
+          "data_branch_commit": "76d5a40889299141fb9bcb5ffc75b04e0e4424b3",
+          "code": "PR #492 头提交 1c7ee49b6ae9eed424fd67a5e6d5fa0d049887c4 合进主干 5e81e33d（本地合并，树 b478696d，未提交）",
+          "blocked_reason": "同场比赛已有其他来源占用",
+          "blocked_teams": [
+            "奥勒松",
+            "斯达",
+            "Stabaek",
+            "Odd",
+            "斯特罗姆",
+            "海于格松",
+            "Mjondalen"
+          ],
+          "after_exclusion": "挪超 7／7 并上，共并过来 985 场",
+          "note": "核对窗口断网（unshare -rn）照正式命令 cloud_feeds reconcile 全量并队两轮：第一轮不加排除，这一场挡住整组；第二轮本地只排除美职 apif:1654479、挪超 apif:1494820、日乙 apif:1606766 这 3 场，三组全部并上，「同场比赛已有其他来源占用」「同联赛三小时内规范身份已有比赛」两种都是 0 行，其余 48 行并队一场不差。本地加的排除没有提交，也不算批准。"
+        },
+        {
+          "kind": "known_gap_and_follow_up",
+          "decided_by": "qw5563680",
+          "decided_utc": "2026-12-23T11:55:00Z",
+          "note": "所有者 2026-12-23 19:55（北京时间）选「甲」：现在排掉这一场，让同组的队先并上。已知留下的问题：排掉以后，这一场的技术数据连不到竞彩那一行（src/zucai/stats_link.py 遇到「批准排除的接口比赛」不建接口比赛清单行；12-14 排的 apif:1556143、apif:1494343 现在就是这样）。以后怎么补：另出任务单，让并队那一步也能认「竞彩行、fd 行、接口行是同一场」，并上以后把这一条排除拿掉。上线前做完，记在任务表 #228「为赶进度先放下的（埋点）」一节。"
+        }
+      ],
+      "status": "approved",
+      "approved_by": "qw5563680",
+      "approved_utc": "2026-12-23T11:55:00Z",
+      "approval_pr": "https://github.com/qw5563680/FOOTBALL/pull/492"
+    },
+    {
+      "league": "日乙",
+      "team_id": "280",
+      "match_ids": [
+        "apif:1606766"
+      ],
+      "reason": "接口这一场（2026-11-21 磐田喜悦－大宫松鼠，apif:1606766）在库里是 11-14 采到后再没更新的旧记录，一直写着未开赛，两边都还是临时身份；同一场库里已有竞彩 jc:2042903（已完场 2-0），接口 12-14 整季刷新时也报了同样的 2-0（半场 1-0），但因为和竞彩是同一场被搁置，接口这一行加不进同一场（试并时的理由是「同联赛三小时内规范身份已有比赛」）。这一场留在临时身份名下、不并进磐田喜悦，免得日乙同组 5 支（大分三神、横滨、磐田喜悦、仙台七夕、鸟栖沙岩）整组并不了。",
+      "evidence": [
+        {
+          "kind": "archive_snapshot",
+          "data_branch_commit": "76d5a40889299141fb9bcb5ffc75b04e0e4424b3",
+          "feed_manifest_sha256": "7a5b60f1f6532ad3b393584fe4a4ce5ef483c31789e6ce98301c92e9bd71d8f8",
+          "note": "证据全部出自数据分支这一版（第 538 班 apis 之后，2026-12-21 11:27Z；核对窗口试并用的也是这一版）里的接口原件和 state/teams.jsonl、state/matches.jsonl、state/results.jsonl、state/audit/apif_suspected_duplicates.csv（断网读取，零请求）；下面引的比赛行、赛果行和搁置记录到数据提交 33a09a61（2026-12-21 12:34Z）一字不差。比赛编号、原件路径和哈希可逐条复查。"
+        },
+        {
+          "kind": "archived_fixture",
+          "match_id": "apif:1606766",
+          "raw_path": "state/catalogue/43583697515-1/backfill/api-football/2026-11-14/fixtures_101415280651Z_8601f63480834a3e8ae15baf62e923b0.json",
+          "raw_sha256": "df797f4972435623087386c277da7c3e84f759c505864aedfc0e089f7e51c9e9",
+          "request": {
+            "league": "99",
+            "season": "2026"
+          },
+          "kickoff_utc": "2026-11-21T05:00:00Z",
+          "competition": "99 J2 League 2026",
+          "round": "Regular Season - 18",
+          "status": "NS",
+          "home": "280 Jubilo Iwata",
+          "away": "313 Omiya Ardija",
+          "goals": [
+            null,
+            null
+          ],
+          "venue": "Yamaha Stadium / Iwata",
+          "note": "11-14 采到时是未开赛（NS），比分空；库里这一行的最后核对时间 11-14 10:14:15 就是这一份原件。"
+        },
+        {
+          "kind": "archived_fixture",
+          "match_id": "apif:1606766",
+          "raw_path": "state/catalogue/49320907278-1/backfill/api-football/2026-12-14/fixtures_153029081645Z_1acbf067ac654e939a8642e95a2d91a2.json",
+          "raw_sha256": "ec357c3b322af347fda488994585f60dcc3d82c2a736c9f4deafa02f9d78fae6",
+          "request": {
+            "league": "99",
+            "season": "2026"
+          },
+          "kickoff_utc": "2026-11-21T05:00:00Z",
+          "competition": "99 J2 League 2026",
+          "round": "Regular Season - 18",
+          "status": "FT",
+          "home": "280 Jubilo Iwata",
+          "away": "313 Omiya Ardija",
+          "goals": [
+            2,
+            0
+          ],
+          "halftime": [
+            1,
+            0
+          ],
+          "venue": "Yamaha Stadium / Iwata",
+          "note": "12-14 整季刷新（T194）采到时已完场 2-0（半场 1-0），和竞彩 jc:2042903 一样；12-20 再刷新是同一份（state/audit/apif_season_refresh.csv 99/2026 一行写 unchanged）。"
+        },
+        {
+          "kind": "stale_provider_row",
+          "match_id": "apif:1606766",
+          "source_file": "state/matches.jsonl",
+          "row": {
+            "match_id": "apif:1606766",
+            "source": "apif",
+            "league": "日乙",
+            "home_team_id": 1288,
+            "away_team_id": 1290,
+            "kickoff_utc": "2026-11-21T05:00:00.000000Z",
+            "jc_num": null,
+            "status": "scheduled",
+            "result_checked_utc": "2026-11-14T10:14:15.280651Z",
+            "result_provider": "apif",
+            "counterpart_id": null
+          },
+          "teams": {
+            "1288": "apif:team:280（临时身份）",
+            "1290": "apif:team:313（临时身份）"
+          },
+          "note": "库里接口这一行到数据提交 33a09a61 仍写着未赛（scheduled），最后核对时间还是 11-14 那次采集；主队 1288（apif:team:280）、客队 1290（apif:team:313）都是临时身份。"
+        },
+        {
+          "kind": "provider_duplicate_held",
+          "match_id": "apif:1606766",
+          "source_file": "state/audit/apif_suspected_duplicates.csv",
+          "home": "280 Jubilo Iwata",
+          "away": "313 Omiya Ardija",
+          "kickoff_utc": "2026-11-21T05:00:00+00:00",
+          "reason": [
+            "jc 候选身份不全、主客冲突或存在重复比赛"
+          ],
+          "candidates": [
+            "jc:2042903"
+          ],
+          "sightings": [
+            {
+              "raw_sha256": "ec357c3b322af347fda488994585f60dcc3d82c2a736c9f4deafa02f9d78fae6",
+              "status": "FT"
+            }
+          ],
+          "note": "12-14 刷新那一份原件里这一场已完场，因为和竞彩 jc:2042903 是同一场、身份对不齐而被搁置，没有改库里的行。"
+        },
+        {
+          "kind": "same_match_in_db",
+          "match_id": "jc:2042903",
+          "source_file": "state/matches.jsonl",
+          "row": {
+            "match_id": "jc:2042903",
+            "source": "jc",
+            "league": "日乙",
+            "home_team_id": 435,
+            "away_team_id": 291,
+            "kickoff_utc": "2026-11-21T05:00:00.000000Z",
+            "jc_num": "周六002",
+            "status": "finished",
+            "result_checked_utc": "2026-11-23T12:07:57.551648Z",
+            "result_provider": "jc",
+            "counterpart_id": null
+          },
+          "teams": {
+            "435": "磐田喜悦",
+            "291": "大宫松鼠"
+          },
+          "result": {
+            "source_file": "state/results.jsonl",
+            "row": {
+              "match_id": "jc:2042903",
+              "home_goals": 2,
+              "away_goals": 0,
+              "ht_home_goals": 1,
+              "ht_away_goals": 0,
+              "available_utc": "2026-11-21T10:34:37.595870Z",
+              "available_source": "captured"
+            }
+          },
+          "note": "同一时刻、同样两队（磐田喜悦 435 主、大宫松鼠 291 客），竞彩这一行已完场 2-0（半场 1-0）；英国站不收日乙，这一行没有配英国站记录。接口这一行是同一场的另一份。"
+        },
+        {
+          "kind": "trial_reconcile",
+          "report": "https://github.com/qw5563680/FOOTBALL/pull/492#issuecomment-7911550702",
+          "data_branch_commit": "76d5a40889299141fb9bcb5ffc75b04e0e4424b3",
+          "code": "PR #492 头提交 1c7ee49b6ae9eed424fd67a5e6d5fa0d049887c4 合进主干 5e81e33d（本地合并，树 b478696d，未提交）",
+          "blocked_reason": "同联赛三小时内规范身份已有比赛",
+          "blocked_teams": [
+            "大分三神",
+            "横滨",
+            "磐田喜悦",
+            "仙台七夕",
+            "鸟栖沙岩"
+          ],
+          "after_exclusion": "日乙 5／5 并上，共并过来 1,414 场",
+          "note": "核对窗口断网（unshare -rn）照正式命令 cloud_feeds reconcile 全量并队两轮：第一轮不加排除，这一场挡住整组；第二轮本地只排除美职 apif:1654479、挪超 apif:1494820、日乙 apif:1606766 这 3 场，三组全部并上，「同场比赛已有其他来源占用」「同联赛三小时内规范身份已有比赛」两种都是 0 行，其余 48 行并队一场不差。本地加的排除没有提交，也不算批准。"
+        },
+        {
+          "kind": "known_gap_and_follow_up",
+          "decided_by": "qw5563680",
+          "decided_utc": "2026-12-23T11:55:00Z",
+          "note": "所有者 2026-12-23 19:55（北京时间）选「甲」：现在排掉这一场，让同组的队先并上。已知留下的问题：排掉以后，这一场的技术数据连不到竞彩那一行（src/zucai/stats_link.py 遇到「批准排除的接口比赛」不建接口比赛清单行；12-14 排的 apif:1556143、apif:1494343 现在就是这样）。以后怎么补：另出任务单，让并队那一步也能认「竞彩行、fd 行、接口行是同一场」，并上以后把这一条排除拿掉。上线前做完，记在任务表 #228「为赶进度先放下的（埋点）」一节。"
+        }
+      ],
+      "status": "approved",
+      "approved_by": "qw5563680",
+      "approved_utc": "2026-12-23T11:55:00Z",
+      "approval_pr": "https://github.com/qw5563680/FOOTBALL/pull/492"
     }
   ]
 }
