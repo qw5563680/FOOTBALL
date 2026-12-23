@@ -99,7 +99,7 @@ T146 随新竞彩批次冻结 `web_facts.json`，保存截点前可见的联网�
 T217 原件搬家由 `Football artifact originals` 在技术补采跑完后执行，也可在主干手动派。作业内使用
 `python -m zucai.artifact_originals sweep`。它把临时附件中缺的原件长期保存在当月的 `stats-raw-YYYYMM`
 或其序号库中。按附件创建日（UTC）找 `stats-raw-originals-YYYYMMDD.zip` 和同名日期的
-`SHA256SUMS-raw-YYYYMMDD`，先核 SHA256，再按包内 `index.json` 查原路径、大小、哈希和分包号。
+`SHA256SUMS-raw-originals-YYYYMMDD`，先核 SHA256，再按包内 `index.json` 查原路径、大小、哈希和分包号。
 [取回和续搬规则](docs/ARCHITECTURE.md#原件搬家t217)。
 
 T188 在 Linux 上断网量技术统计还原和存档，用同一份只含索引的静态底库和清单，按顺序取第 1、11、21……个附件。

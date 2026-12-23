@@ -146,7 +146,7 @@ def _scan(store, releases, directory, check_time):
     return known, days
 
 
-def _one(store, row, root, known, runs, previous):
+def _one(store, row, root, known, runs, previous, *, busy):
     artifact = store.metadata(row)
     key = f"{artifact['run_id']}-{artifact['run_attempt']}"
     omit = artifact["kind"] in OUTPUTS and key in runs
@@ -157,6 +157,8 @@ def _one(store, row, root, known, runs, previous):
         known = {item["sha256"] for item in previous["files"] if item["part"] is None}
     files = []
     if not omit:
+        if busy:
+            raise Pause("每天的采集或补采正在运行或排队，未上传半天的原件")
         with TemporaryDirectory(dir=root.parent) as temporary:
             path = Path(temporary) / "action.zip"
             store.action(row, path)
@@ -223,19 +225,19 @@ def _day(store, manifest, runs, known, prior, day, group, report, check_time):
     with TemporaryDirectory() as directory:
         root = Path(directory) / "originals"
         root.mkdir()
-        for pos, row in enumerate(group, 1):
+        for row in group:
             check_time()
             try:
-                record = _one(store, row, root, known, runs, previous.get(row["id"]))
+                record = _one(store, row, root, known, runs, previous.get(row["id"]), busy=busy)
                 records.append(record)
+                if record["output_in_data"]:
+                    continue
             except GitHubRateLimited:
                 raise
             except BAD_ARCHIVE as exc:
                 report.errors.append(f"附件 {row['id']} 下载或解包失败（{type(exc).__name__}）")
                 errors = True
             busy = store.busy()
-            if busy and pos < len(group):
-                raise Pause("每天的采集或补采正在运行或排队，未上传半天的原件")
         if not errors:
             try:
                 _publish(store, manifest, day, records, root, prior, known, check_time)
@@ -274,7 +276,7 @@ def sweep(store, *, snapshot=None, now=None):
         store.protect(manifest)
         if store.busy():
             raise Pause("每天的采集或补采正在运行或排队")
-        artifacts = list(store.artifacts())
+        artifacts = store.artifacts()
         releases = store.inventory(manifest)
         with TemporaryDirectory() as directory:
             known, days = _scan(store, releases, Path(directory), check_time)

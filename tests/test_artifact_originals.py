@@ -84,9 +84,13 @@ class Service:
         if path == "/rate_limit":
             body = dict(resources=dict(core=dict(limit=self.limit, remaining=self.remaining)))
         elif path.endswith("/actions/runs"):
-            assert params["status"] in github.ACTIVE
+            assert params == {"per_page": 100}
             active = self.busy_after is not None and len(self.downloads) >= self.busy_after
-            body = {"workflow_runs": [{"name": "Football technical data tail"}] if active else []}
+            body = {
+                "workflow_runs": [{"name": "Football technical data tail", "status": "in_progress"}]
+                if active
+                else []
+            }
         elif path.endswith("/actions/artifacts"):
             assert params["per_page"] == 100
             start = (params["page"] - 1) * 100
@@ -417,7 +421,7 @@ def test_no_false_owner_alarm_before_listing_or_partial_upload():
     def shorten(method, url, **kwargs):
         response = original(method, url, **kwargs)
         if url.endswith("/zip"):
-            service.remaining = 8 + len(github.ACTIVE) + 1 + 1
+            service.remaining = 8 + 1 + 1 + 1
             response.headers["x-ratelimit-remaining"] = str(service.remaining)
         return response
 
@@ -472,6 +476,7 @@ def test_incomplete_actions_listing_never_seals_a_day():
     service.request = truncated
     report = service.sweep()
     assert report.errors and not service.downloads and not service.uploads
+    assert service.calls.count("/repos/offline/football/actions/artifacts") == 3
 
 
 @pytest.mark.parametrize("status", github.ACTIVE)
@@ -481,9 +486,13 @@ def test_cloud_feeds_takes_priority_even_on_another_ref(status):
 
     def busy(method, url, **kwargs):
         response = original(method, url, **kwargs)
-        if url.endswith("actions/runs") and kwargs["params"]["status"] == status:
+        if url.endswith("actions/runs"):
             response._content = json.dumps(
-                {"workflow_runs": [{"name": "Football cloud feeds", "head_branch": "other"}]}
+                {
+                    "workflow_runs": [
+                        {"name": "Football cloud feeds", "head_branch": "other", "status": status}
+                    ]
+                }
             ).encode()
         return response
 
@@ -523,3 +532,105 @@ def test_realistic_manifest_scales_without_a_fixed_reserve():
     assert github.restore_reserve(manifest, counts) == 2 * (320 + 620 + 8 + 67) == 2030
     manifest["injury_receipts"].append({"tag": TAG})
     assert github.restore_reserve(manifest, counts) == 2032
+
+
+@pytest.mark.parametrize("issue", ["duplicate", "added", "expired"])
+def test_restart_unstable_listing_without_publishing_partial_days(issue):
+    service = Service(*(artifact(i, "ci-test-shard-1") for i in range(100)), artifact(101))
+    original = service.request
+    pages = []
+
+    def listing(method, url, **kwargs):
+        response = original(method, url, **kwargs)
+        if url.endswith("/actions/artifacts"):
+            pages.append(kwargs["params"]["page"])
+            if len(pages) in (2, 4):
+                assert not service.downloads and not service.uploads
+                doc = response.json()
+                if issue == "duplicate":
+                    doc["artifacts"][0]["id"] = 1
+                else:
+                    doc["total_count"] += 1 if issue == "added" else -1
+                response._content = json.dumps(doc).encode()
+        return response
+
+    service.request = listing
+    assert service.sweep().moved == 1
+    assert pages == [1, 2] * 3
+    assert service.downloads == [101] and service.uploads == [MONDAY, SUMS]
+
+
+@pytest.mark.parametrize("path", ["/actions/artifacts", "/zip", "/" + LEGACY])
+def test_retry_transient_reads_only(path, monkeypatch):
+    service = Service(artifact(1))
+    original = service.request
+    waits = []
+    monkeypatch.setattr(github.time, "sleep", waits.append)
+
+    def unstable(method, url, **kwargs):
+        response = original(method, url, **kwargs)
+        if url.endswith(path) and len(waits) < 2:
+            response.status_code = 503
+        return response
+
+    service.request = unstable
+    assert service.sweep().moved == 1
+    assert waits == [2, 5]
+    assert service.remaining == service.store.remaining
+
+
+@pytest.mark.parametrize(
+    "status,method,attempts", [(502, "GET", 4), (403, "GET", 1), (502, "POST", 1)]
+)
+def test_bounded_retry_does_not_resend_uploads(status, method, attempts, monkeypatch):
+    service = Service(artifact(1))
+    original = service.request
+    waits = []
+    monkeypatch.setattr(github.time, "sleep", waits.append)
+    service.block = MONDAY
+
+    def failed(verb, url, **kwargs):
+        response = original(verb, url, **kwargs)
+        if method == "GET" and url.endswith("/zip"):
+            response.status_code = status
+        return response
+
+    service.request = failed
+    assert service.sweep().errors
+    assert waits == [2, 5, 10][: attempts - 1]
+    assert (
+        sum(p.endswith("/zip" if method == "GET" else "/example") for p in service.calls)
+        == attempts
+    )
+    assert not service.uploads
+
+
+def test_one_queue_read_per_transfer_and_none_for_published_outputs():
+    service = Service(
+        artifact(1, "daily"), artifact(2), artifact(3, "scoreboard"), artifact(4, "forecasts")
+    )
+    service.busy_after = 1
+    report = service.sweep()
+    assert report.stop and not report.errors and report.moved == 4
+    assert (
+        service.calls.count("/repos/offline/football/actions/runs") == 3
+    )  # start, day, one download
+    assert service.downloads == [2] and service.uploads == [MONDAY, SUMS]
+
+
+def test_retry_honors_reserve(monkeypatch):
+    service = Service(artifact(1))
+    original = service.request
+    service.quota_at = 1
+    monkeypatch.setattr(github.time, "sleep", lambda seconds: None)
+
+    def limited(method, url, **kwargs):
+        response = original(method, url, **kwargs)
+        if url.endswith("/zip"):
+            response.status_code = 503
+        return response
+
+    service.request = limited
+    report = service.sweep()
+    assert report.stop and not report.errors and service.remaining == 8
+    assert service.downloads == [1] and not service.uploads

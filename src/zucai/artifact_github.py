@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import subprocess
+import time
 from datetime import UTC, datetime
 from tempfile import TemporaryDirectory
 
@@ -12,6 +13,7 @@ from zucai.github_api import GitHubApi
 from zucai.stats_release import (
     MIN_RELEASE_HEADROOM,
     RELEASE_ASSET_LIMIT,
+    RETRY_WAITS,
     TAG,
     ReleaseStore,
     sha256,
@@ -102,6 +104,18 @@ class OriginalsStore(ReleaseStore):
         self.counts = {}
         self._selected = None
 
+    def _request(self, method, url, **kwargs):
+        # Retry status failures even on streaming reads. The base class handles
+        # interrupted transfers separately and checks our reserve on every call.
+        waits = RETRY_WAITS if method == "GET" else ()
+        for wait in (*waits, None):
+            response = super()._request(method, url, **kwargs)
+            if wait is None or not 500 <= response.status_code < 600:
+                return response
+            response.close()
+            LOG.warning("GitHub 读取遇到 HTTP %d，%d 秒后重试", response.status_code, wait)
+            time.sleep(wait)
+
     def _json(self, url, **params):
         with self._request("GET", url, params=params) as response:
             self._raise_for_status(response)
@@ -155,40 +169,52 @@ class OriginalsStore(ReleaseStore):
         if self.remaining < self._api.reserve + calls:
             raise Pause(f"GitHub 剩余 {self.remaining} 次，预留 {self._api.reserve} 次后不足")
 
-    def _pages(self, endpoint, key=None, **params):
+    def _pages(self, endpoint):
         page = 1
-        expected = None
         while True:
-            doc = self._json(f"{self.base}/{endpoint}", per_page=100, page=page, **params)
-            rows = doc[key] if key else doc
+            rows = self._json(f"{self.base}/{endpoint}", per_page=100, page=page)
             if not isinstance(rows, list):
                 raise ValueError("GitHub 列表格式无效")
-            if page == 1 and key == "artifacts":
-                expected = doc.get("total_count")
             yield from rows
             if len(rows) < 100:
-                if expected is not None and (page - 1) * 100 + len(rows) < expected:
-                    raise ValueError("Actions 附件列表不完整，不能封存日期")
-                break
+                return
             page += 1
 
     def busy(self):
-        # Status filters also see older runs retried on other branches.
-        return any(
-            run["name"] in WORKFLOWS
-            for status in ACTIVE
-            for run in self._pages("actions/runs", "workflow_runs", status=status)
-        )
+        runs = self._json(f"{self.base}/actions/runs", per_page=100)["workflow_runs"]
+        return any(run["name"] in WORKFLOWS and run["status"] in ACTIVE for run in runs)
+
+    def _artifact_listing(self):
+        # Include ignored CI artifacts in the completeness check. Never expose
+        # a partial page set to the day packer, even if the first page was good.
+        rows = {}
+        expected = None
+        page = 1
+        while True:
+            doc = self._json(f"{self.base}/actions/artifacts", per_page=100, page=page)
+            batch = doc["artifacts"]
+            if page == 1:
+                expected = doc["total_count"]
+            if not isinstance(batch, list) or type(expected) is not int or expected < 0:
+                raise ValueError("GitHub 附件列表格式无效")
+            if doc["total_count"] != expected:
+                return None
+            for row in batch:
+                key = int(row["id"])
+                if key in rows:
+                    return None
+                rows[key] = row
+            if len(batch) < 100 or len(rows) >= expected:
+                return rows.values() if len(rows) == expected else None
+            page += 1
 
     def artifacts(self):
-        seen = set()
-        for artifact in self._pages("actions/artifacts", "artifacts"):
-            key = int(artifact["id"])
-            if key in seen:
-                raise ValueError("Actions 附件分页有重复，不能封存日期")
-            seen.add(key)
-            if not artifact["name"].startswith("ci-test-shard-"):
-                yield artifact
+        for attempt in range(3):
+            rows = self._artifact_listing()
+            if rows is not None:
+                return [r for r in rows if not r["name"].startswith("ci-test-shard-")]
+            LOG.warning("第 %d 次清点 Actions 附件时分页不一致", attempt + 1)
+        raise ValueError("Actions 附件列表连续三次不一致，不能封存日期")
 
     def metadata(self, row):
         run = row["workflow_run"]
