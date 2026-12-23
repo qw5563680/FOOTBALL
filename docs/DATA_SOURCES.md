@@ -91,7 +91,7 @@ Fetch 接口获取原网页 Markdown。原页必须同时核对已核准的目�
 ## T191 胜负游戏开奖记录
 
 T191-1 第一轮由采集电脑于 2026-12-17 06:11 UTC 开始执行，[第 486 班，运行 49989292360](https://github.com/qw5563680/FOOTBALL/actions/runs/49989292360)。
-附件 `sfc-draws-49989292360-1` 留存 90 天。以下是这次运行的结果，共读 28 页，另读各主机的 robots.txt。
+附件 `sfc-draws-49989292360-1` 留存 90 天。T217 另将整包存入长期附件库。以下是这次运行的结果，共读 28 页，另读各主机的 robots.txt。
 
 | 候选 | robots.txt | 页数 | 第一轮结果 |
 | --- | --- | ---: | --- |
@@ -108,7 +108,7 @@ T206 第二轮于北京时间 2026-12-18 00:16–00:20 完成，[运行 50095561
 - 合计最多 15 次，两个主机各先读一次 robots.txt，另计。404、410 视为无规则，无法核实则跳过该主机。禁止路径不读，遵守 UTC 访问时段和更长的间隔。同主机间隔至少 3 秒，每次至多 3 MiB，不重试，不跟随跳转，不执行脚本。
 - 只在当天最后一班（北京时间 17:40）的 `sporttery` 步骤结束后、距次日 10:40 至少 6 小时且无其他运行或排队时触发，约 18:30 至次日 04:40。触发者盯到结束，失败或哨兵异常立即通知所有者。名单路径禁止或 robots 读不到，当天通知所有者。次日首班还需核实竞彩名单条数及 `trade.500.com` 的 `/jczq/`、`/sfc/`，再作验收。
 
-第二轮核实的结果如下，探测原件与逐页判定保留在 Actions 附件中 90 天。
+第二轮核实的结果如下，探测原件与逐页判定保留在 Actions 附件中 90 天，T217 另将整包存入长期附件库。
 
 - `webapi.sporttery.cn/robots.txt` 返回 404，按无规则处理。竞彩名单路径允许，探测前后两次哨兵均为 HTTP 200、`errorCode="0"`。正式采集只换以下列表地址的页码，单期地址只多出 PDF 链接，不用它采集。
   `https://webapi.sporttery.cn/gateway/lottery/getHistoryPageListV1.qry?gameNo=90&provinceId=0&pageSize=30&isVerify=1&pageNo=<页码>`
@@ -399,7 +399,7 @@ T39（2026-11-05）：只用离线 fixtures，未重新请求站点或 robots；
 按营业日 / 编号 / 捕获时刻去重；保留标记只表示解析通过，
 不冒充最终入库成功。旧归档没有完整清单不能凭连续编号判断缺号，缺跳过记录不能臆断未开售。
 `collection.jc` 分存 `schedule_updated_utc` / `results_updated_utc`，仅对应阶段完整成功时前进，
-失败阶段保留上次成功时刻，并记录当前状态、run与原因。sporttery 原件随 `sporttery-source-<run>` artifact 保留90天。
+失败阶段保留上次成功时刻，并记录当前状态、run与原因。sporttery 原件随 `sporttery-source-<run>` artifact 保留90天，T217 另把原件和采集元数据存进长期附件库。
 
 ### 2026-11-06 晚间旧赔率核对（run 42242081711）
 
@@ -639,6 +639,7 @@ F 去重验收固定数据分支 `baac74d6975d01fa1a49fb9a1981d32102e20497`
 沿用既有限速器，每个 HTTP 跳转均限速；回填发送入口另以 2.1 秒间隔留出准备开销余量，
 记录真实请求开始时间和最短间隔，周一当季采集逻辑不变。CSV/robots 请求数分列，失败请求和重定向也计数；
 原件、URL/HTTP/读取时间/SHA256、请求明细与拒绝/疑似重复审计供 Actions artifact 保留 90 天。
+T217 在技术补采后将原件及随附采集元数据另存长期附件库。
 
 ### T08 实际核验（北京时间 2026-11-02）
 
@@ -1286,7 +1287,10 @@ T32 后续修正：成功解析并完成拒绝审计的 index 页 / fd 文件记
 manifest 记录 tag/文件名/哈希/大小/分片行数；分支仅保存索引、游标、覆盖率、审计和哈希清单。
 先验证 Release 再提交数据库；归档失败批次回滚但请求扣费不回滚。手动 collector 失败后仍发布
 quota-only 状态和错误记录，使下一次 runner 延续实际已扣额度；无变更启动失败不产生提交，取消/未执行不发布。
-artifact 副本保留 90 天。
+artifact 副本保留 90 天。T217 另把缺的原件长期存入当月的 `stats-raw-YYYYMM` 或其序号库。
+从 Release 公开下载 `stats-raw-originals-YYYYMMDD.zip` 和校验文件，按包内 `index.json` 的
+附件编号、原路径、大小、SHA256 和分包号核对原件。已去重的文件按内容哈希查找，
+详见[原件搬家](ARCHITECTURE.md#原件搬家t217)。
 `zucai stats restore-rows --db data/zucai.db --archive ../cloud-data --release stats-raw-202611`
 按清单校验下载，也接受 `--release stats-raw-202612-2`；省略 release 装回清单中的全部月份及序号库。
 行表只在装回后逐行校验，日常预测无需下载。
