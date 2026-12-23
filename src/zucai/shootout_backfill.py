@@ -9,10 +9,12 @@ from pathlib import Path
 from zucai.db import get_engine, session_scope
 from zucai.match_shootouts import store_shootouts
 from zucai.models import MatchShootout
+from zucai.round_backfill import FIELDS as ROUND_FIELDS
 from zucai.round_backfill import _sources, capture, retained, source_history, write_reports
 from zucai.sources.api_common import penalty_score
 
 SOURCES = "state/audit/apif_shootout_sources.csv"
+FIELDS = (*ROUND_FIELDS, "fetched_at_utc")
 
 
 def _read(report, raw):
@@ -63,9 +65,9 @@ def _agreed(values):
         return None, "点球数空"
     if len(scores) != 1:
         return None, "点球数冲突"
-    if any(not row["capture"] for row in valid):
+    if any(not row["fetched_at_utc"] for row in valid):
         return None, "采集时刻或原件哈希无效"
-    first = min(valid, key=lambda row: (row["capture"], row["path"]))
+    first = min(valid, key=lambda row: (row["fetched_at_utc"], row["path"]))
     return (scores.pop(), first), None
 
 
@@ -73,17 +75,18 @@ def backfill_shootouts(database, *, known=None, processed_at=None):
     database = Path(database).resolve(strict=True)
     root = database.parent
     path = root / SOURCES
-    prior, now = source_history(path, processed_at)
+    prior, now = source_history(path, processed_at, FIELDS)
     reports = []
     for report, raw in _sources(root, prior, known, now):
         _read(report, raw)
+        at, sha = capture(root, report)
+        report["fetched_at_utc"] = at if not sha or sha == report["sha256"] else None
         reports.append(report)
     fixtures = defaultdict(list)
     for report in [*retained(prior), *reports]:
-        at, sha = capture(root, report)
-        report["capture"] = at if not sha or sha == report["sha256"] else None
         for fid, state, pair in report["observations"]:
-            if state == "PEN" or (pair is not None and pair != [None, None]):
+            has_number = isinstance(pair, list) and any(type(n) in (int, float) for n in pair)
+            if state == "PEN" or has_number:
                 fixtures[f"apif:{fid}"].append((state, pair, report))
             else:
                 report["reasons"]["无点球字段"] += 1
@@ -100,7 +103,7 @@ def backfill_shootouts(database, *, known=None, processed_at=None):
         score, first = agreed
         sources[key] = first
         observations.append(
-            (key, None, score, datetime.fromisoformat(first["capture"]), first["sha256"])
+            (key, None, score, datetime.fromisoformat(first["fetched_at_utc"]), first["sha256"])
         )
         for _, _, row in values:
             if row is not first:
@@ -120,9 +123,7 @@ def backfill_shootouts(database, *, known=None, processed_at=None):
         skipped.update(counts[key])
         if not inserted:
             report["reasons"][next(iter(counts[key]), "已有点球数")] += 1
-    for report in reports:
-        del report["capture"]
-    write_reports(path, prior, reports)
+    write_reports(path, prior, reports, FIELDS)
     return dict(
         files=len(reports),
         fixtures=len(fixtures),

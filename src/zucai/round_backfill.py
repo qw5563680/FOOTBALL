@@ -202,12 +202,12 @@ def _insert(db, labels, metadata):
     return changes, len(additions)
 
 
-def source_history(path, processed_at):
+def source_history(path, processed_at, fields=FIELDS):
     prior = []
     if path.is_file():
         with path.open(encoding="utf-8", newline="") as stream:
             reader = csv.DictReader(stream)
-            if reader.fieldnames != list(FIELDS):
+            if reader.fieldnames != list(fields):
                 raise ValueError("比赛原件审计字段不符")
             prior = list(reader)
     now = (
@@ -219,7 +219,7 @@ def source_history(path, processed_at):
     return prior, now
 
 
-def write_reports(path, prior, reports):
+def write_reports(path, prior, reports, fields=FIELDS):
     if not reports:
         return
     for row in reports:
@@ -228,7 +228,7 @@ def write_reports(path, prior, reports):
         )
         row["skipped"] = sum(v for k, v in row["reasons"].items() if k != "读不开")
         row["reasons"] = json.dumps(row["reasons"], ensure_ascii=False, sort_keys=True)
-    write_csv(path, FIELDS, prior + reports)
+    write_csv(path, fields, prior + reports)
 
 
 def backfill_rounds(database, *, known=None, processed_at=None):

@@ -208,6 +208,21 @@ def test_replay_existing_links_both_directions_and_late_bindings(db, tmp_path, m
             assert s.get(model, ("jc:late", "apif")).via == "points_here"
 
 
+def test_retained_shootout_remembers_time_when_legacy_catalogue_is_absent(db, tmp_path):
+    path = Path(db.url.database)
+    sha = raw(tmp_path, "gone", (91001, "PEN", (4, 2)))
+    assert backfill_shootouts(path)["inserted"] == 0
+    [entry] = audit(tmp_path / SOURCES)
+    assert datetime.fromisoformat(entry["fetched_at_utc"]) == apif.SEEN
+    (tmp_path / "state/catalogue").rename(tmp_path / "retired")
+    with session_scope(db) as s:
+        apif.seed(s, apif.KEY)
+    assert backfill_shootouts(path)["inserted"] == 1
+    with session_scope(db) as s:
+        item = s.get(MatchShootout, (apif.KEY, "apif"))
+        assert datetime.fromisoformat(item.captured_utc) == apif.SEEN and item.origin_sha256 == sha
+
+
 def test_require_consensus_dont_guess_and_move_first_capture_earlier(db, tmp_path):
     path = Path(db.url.database)
     with session_scope(db) as s:

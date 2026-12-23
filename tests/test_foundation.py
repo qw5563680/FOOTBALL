@@ -25,6 +25,7 @@ def test_cli_initializes_all_tables_without_losing_existing_rows(tmp_path, monke
         assert tables == {
             "match_stats",
             "match_rounds",
+            "match_shootouts",
             "match_half_stats",
             "match_events",
             "match_lineups",

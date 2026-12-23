@@ -596,7 +596,7 @@ T160 允许在同一批准条目内加可选的 `other_jc_names` 字符串数组
 
 两个来源入库和补旧共用轮次的 `RoundTargets`。主客参照依次取来源自己的比赛、入库时关联的比赛、唯一反向指向来源的比赛。另一个目标的主客球队编号都相同才写。参照不明、主客不符或同一来源编号冲突时跳过并记录原因。重复采到同一值保留首见时间，后续更正另记新旧值。变更写入 `state/audit/apif_shootout_changes.csv` 和 `state/audit/fdorg_shootout_changes.csv`。
 
-`python -m zucai.shootout_backfill --database data/zucai.db` 从还原库旁的 `state/catalogue/` 离线补旧。每天在 `cloud_feeds.main` 导出前紧跟轮次补旧运行。正文的路径、哈希、逐场状态和点球数、处理时刻、写入与跳过的数量和原因记入 `state/audit/apif_shootout_sources.csv`。重跑用记下的全部观察重新找关联。状态或点球数冲突时不补，值相同且找到更早有效原件时只修正首见时间和出处，记「较早观察」。
+`python -m zucai.shootout_backfill --database data/zucai.db` 从还原库旁的 `state/catalogue/` 离线补旧。每天在 `cloud_feeds.main` 导出前紧跟轮次补旧运行。正文的路径、哈希、逐场状态和点球数、采集和处理时刻、写入与跳过的数量和原因记入 `state/audit/apif_shootout_sources.csv`。重跑用记下的全部观察重新找关联。状态或点球数冲突时不补，值相同且找到更早有效原件时只修正首见时间和出处，记「较早观察」。
 
 非空表单独导出到 `state/match_shootouts.jsonl`，还原和身份核对都检查列、行数、SHA256 和外键。没有这块的旧存档还原为空表。**如需回退，只将 `cloud_feeds.EXPORT_SHOOTOUTS` 改为 `False`，保留读取逻辑，不能整单回退。** 等一整班成功导出不含这个文件和清单块的存档后，旧程序才能接手。
 
