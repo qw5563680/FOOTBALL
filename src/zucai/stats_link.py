@@ -3,11 +3,10 @@
 import hashlib
 import json
 from collections import Counter, defaultdict
-from datetime import timedelta
 
 from sqlalchemy import select
 
-from zucai.models import ApifFixtureIndex, Match, Result
+from zucai.models import ApifFixtureIndex, Match, MatchEvent, MatchLineup, MatchStat, Result
 from zucai.sources.api_football import APIF_INDEX_LEAGUE_IDS, LEAGUES
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
 from zucai.sources.apif_identity_guard import load_exclusions, matching_exclusions
@@ -113,6 +112,43 @@ def reconcile_technical_match_links(session, observed_utc):
     return report
 
 
+def _can_repoint(session, old, match, identity, captured):
+    if (
+        old.match_id == match.match_id
+        or old.match_id == f"apif:{old.provider_fixture_id}"
+        or match.status == "cancelled"
+        or (old.league, old.home_team_id, old.away_team_id)
+        != (match.league, match.home_team_id, match.away_team_id)
+        or any(
+            getattr(old, field) != identity[field]
+            for field in ("provider_league_id", "season", "home_provider_id", "away_provider_id")
+        )
+        or instant(captured) < instant(old.evidence.get("fixture_captured_utc", old.captured_utc))
+    ):
+        return False
+    original = session.get(Match, old.match_id)
+    if (
+        not original
+        or original.status != "cancelled"
+        or (original.league, original.home_team_id, original.away_team_id)
+        != (old.league, old.home_team_id, old.away_team_id)
+    ):
+        return False
+    return not any(
+        session.scalar(
+            select(model.id)
+            .where(
+                model.provider == "apif",
+                model.provider_fixture_id == old.provider_fixture_id,
+                model.match_id == old.match_id,
+            )
+            .limit(1)
+        )
+        is not None
+        for model in (MatchStat, MatchEvent, MatchLineup)
+    )
+
+
 def link_fixtures(
     session,
     raw,
@@ -125,6 +161,8 @@ def link_fixtures(
     observed_utc=None,
     only_fixtures=None,
 ):
+    from zucai.injuries_identity import KICKOFF_TOLERANCE
+
     config = read_json(LEAGUES) if config is None else config
     if str(league_id) not in config:
         raise ValueError("索引联赛未配置")
@@ -206,9 +244,10 @@ def link_fixtures(
         incoming = []
         for other in prepared:
             other_pair = (other["home_provider_id"], other["away_provider_id"])
-            if other["provider_fixture_id"] == fixture_id or abs(
-                other["kickoff_utc"] - identity["kickoff_utc"]
-            ) > timedelta(hours=3):
+            if (
+                other["provider_fixture_id"] == fixture_id
+                or abs(other["kickoff_utc"] - identity["kickoff_utc"]) > KICKOFF_TOLERANCE
+            ):
                 continue
             if set(pair) & set(other_pair):
                 incoming.append(
@@ -263,7 +302,7 @@ def link_fixtures(
         window = [
             m
             for m in matches
-            if abs(instant(m.kickoff_utc) - kickoff) <= timedelta(hours=3)
+            if abs(instant(m.kickoff_utc) - kickoff) <= KICKOFF_TOLERANCE
             and provider_season(instant(m.kickoff_utc), league_id) == season
         ]
         direct = [
@@ -342,6 +381,15 @@ def link_fixtures(
             else None
         )
         if reason:
+            if reason == "候选不全" and old:
+                target = session.get(Match, old.match_id)
+                if (
+                    target
+                    and (target.home_team_id, target.away_team_id) == (sides["home"], sides["away"])
+                    and abs(instant(target.kickoff_utc) - kickoff) > KICKOFF_TOLERANCE
+                ):
+                    record_audit(fixture_id, "同窗冲突", "fixture 开球偏离比赛超过三小时")
+                    continue
             record_audit(
                 fixture_id, reason, candidates=[m.match_id for m in direct + reverse + conflict]
             )
@@ -369,10 +417,12 @@ def link_fixtures(
             season,
             league_id,
         ):
-            record_audit(
-                fixture_id, "同窗冲突", "既有索引禁止重指向", [old.match_id, match.match_id]
-            )
-            continue
+            index_row = session.get(ApifFixtureIndex, fixture_id)
+            if not _can_repoint(session, index_row, match, identity, metadata["captured_utc"]):
+                record_audit(
+                    fixture_id, "同窗冲突", "既有索引禁止重指向", [old.match_id, match.match_id]
+                )
+                continue
         if set().union(*(claimed[group(member)] for member in members)) - {fixture_id}:
             record_audit(
                 fixture_id, "多对一", "同场组件已被其他 fixture 占用", group(match.match_id)
@@ -407,6 +457,39 @@ def link_fixtures(
             except ValueError as exc:
                 record_audit(identity["provider_fixture_id"], "同窗冲突", str(exc), members)
                 continue
+        if old and old.match_id != match.match_id:
+            fixture_id = identity["provider_fixture_id"]
+            index_row = session.get(ApifFixtureIndex, fixture_id)
+            move = dict(
+                from_match_id=old.match_id,
+                to_match_id=match.match_id,
+                captured_utc=metadata["captured_utc"],
+                raw_sha256=metadata["raw_sha256"],
+            )
+            index_row.match_id = match.match_id
+            index_row.league = match.league
+            index_row.home_team_id = match.home_team_id
+            index_row.away_team_id = match.away_team_id
+            index_row.kickoff_utc = identity["kickoff_utc"]
+            index_row.evidence = {
+                **index_row.evidence,
+                **evidence,
+                "aliases_sha256": aliases_sha,
+                "fixture": contexts[fixture_id],
+                "fixture_captured_utc": metadata["captured_utc"],
+                "fixture_raw_sha256": metadata["raw_sha256"],
+                "fixture_raw_location": metadata["raw_location"],
+                "repoints": [*index_row.evidence.get("repoints", []), move],
+            }
+            record_audit(
+                fixture_id,
+                "repointed_cancelled_target",
+                f"原比赛已取消，改指向同场 {match.match_id}",
+                [match.match_id],
+                outcome="linked",
+            )
+            linked += 1
+            continue
         if old:
             unchanged += 1
         else:

@@ -7,6 +7,7 @@ import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import aliased
 
+from zucai.injuries_identity import KICKOFF_TOLERANCE
 from zucai.models import ApifFixtureIndex, Match, Result, Team
 from zucai.national_team_scope import (
     NATIONS,
@@ -17,6 +18,7 @@ from zucai.national_team_scope import (
     senior_competitions,
 )
 from zucai.predict.base import normalize_sources
+from zucai.sources.apif_stats import instant
 
 LOG = logging.getLogger(__name__)
 NATIONAL_TRAINING = "national_team_training"
@@ -54,6 +56,7 @@ def _match_identities(session, leagues):
             home.aliases.label("home_aliases"),
             away.aliases.label("away_aliases"),
             index.provider_fixture_id,
+            index.kickoff_utc.label("index_kickoff"),
             index.provider_league_id,
             index.home_provider_id,
             index.away_provider_id,
@@ -66,7 +69,6 @@ def _match_identities(session, leagues):
             index,
             (index.match_id == Match.match_id)
             & (index.league == Match.league)
-            & (index.kickoff_utc == Match.kickoff_utc)
             & (index.home_team_id == Match.home_team_id)
             & (index.away_team_id == Match.away_team_id),
         )
@@ -76,8 +78,10 @@ def _match_identities(session, leagues):
     senior = classified_senior_leagues()
     official_leagues = set(official_competitions().values())
     for row in session.execute(query):
-        direct_index = row.match_id == f"apif:{row.provider_fixture_id}" and (
-            row.league not in leagues or row.provider_league_id == leagues[row.league]
+        direct_index = (
+            row.match_id == f"apif:{row.provider_fixture_id}"
+            and (row.league not in leagues or row.provider_league_id == leagues[row.league])
+            and abs(instant(row.index_kickoff) - instant(row.kickoff_utc)) <= KICKOFF_TOLERANCE
         )
         numbers = (
             _provider_number(

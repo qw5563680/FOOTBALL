@@ -20,6 +20,7 @@ from zucai.fd_stats_links import (
     fd_link_authorizes,
     resolve_fd_match,
 )
+from zucai.injuries_identity import KICKOFF_TOLERANCE
 from zucai.models import (
     ApifFixtureIndex,
     FdStatsLink,
@@ -564,7 +565,9 @@ def _ingest_payload(
                         "away_provider_id",
                     )
                 )
-                or abs(instant(binding.kickoff_utc) - identity["kickoff_utc"]) > timedelta(hours=3)
+                or abs(instant(binding.kickoff_utc) - identity["kickoff_utc"]) > KICKOFF_TOLERANCE
+                or (target := session.get(Match, binding.match_id)) is None
+                or abs(instant(target.kickoff_utc) - identity["kickoff_utc"]) > KICKOFF_TOLERANCE
             ):
                 raise ValueError("缺少一致的关联索引")
             if (direct_context is not None or pregame is not None) and _record_duplicate(

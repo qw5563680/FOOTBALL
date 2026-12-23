@@ -11,6 +11,7 @@ from sqlalchemy import inspect, or_, select
 
 from zucai.identity_canonical import LINK_ACTION, RECEIPTS, _approval, _json, _read_receipts
 from zucai.identity_fd_witness import WINDOW
+from zucai.injuries_identity import KICKOFF_TOLERANCE
 from zucai.models import ApifFixtureIndex, Match, Team
 from zucai.sources import apif_identity_guard
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
@@ -242,7 +243,7 @@ class PeopleIdentity:
             if (
                 indexed
                 and all(_positive(pid) for pid in indexed[1:])
-                and (instant(indexed[0]) == instant(kickoff))
+                and abs(instant(indexed[0]) - instant(kickoff)) <= KICKOFF_TOLERANCE
             ):
                 ids = indexed[1:]
             elif source == "apif":

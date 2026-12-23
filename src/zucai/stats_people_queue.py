@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from zucai.db import get_engine
+from zucai.injuries_identity import KICKOFF_TOLERANCE
 from zucai.league_registry import provider_entries
 from zucai.models import ApifFixtureIndex, Match
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
@@ -96,7 +97,7 @@ def people_teams(session, now, *, aliases=None):
             index.league == game.league
             and index.home_team_id == game.home_team_id
             and index.away_team_id == game.away_team_id
-            and instant(index.kickoff_utc) == kickoff
+            and abs(instant(index.kickoff_utc) - kickoff) <= KICKOFF_TOLERANCE
         ):
             ids = (index.home_provider_id, index.away_provider_id)
             league_id, season = index.provider_league_id, index.season
