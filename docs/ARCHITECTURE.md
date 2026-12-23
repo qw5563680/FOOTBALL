@@ -728,6 +728,18 @@ feeds 将可选 `state/fd_stats_links.jsonl` 列入文件哈希及独立版本�
 全部身份/别名/原件观察，再验证和恢复技术行；writer 与 archive 共用同一关联验证。
 没有额外索引的旧归档继续走既有 fd/counterpart 校验。额外关联缺失或篡改不能授权技术行。
 
+清单中的 `fd_stats_links` 单独计版本，`columns` 沿用数据库的 15 列，`count` 只数关联行。
+
+- 第 1 版只有 `version: 1`、`columns`、`count`。每场一行 JSON 数组，`evidence` 内含完整队名表。
+- 第 2 版写 `version: 2`，增加队名表份数 `alias_tables`。文件开头按 `aliases_sha256` 升序
+  对每份被引用的表写一行 JSON 对象，含 `aliases_sha256` 和 `aliases`（表的原 JSON 字符串）。
+  随后按原顺序写关联数组，`evidence` 省去 `aliases`，用本行的 `aliases_sha256` 查表。
+  导出时试拼，证据文字有任何差异就保留该行完整证据。全部保留时表数为 0。
+  恢复时核对哈希、表数、引用及行数，拼回后沿用原身份校验。库内证据始终含完整队名表。
+
+**回退只将 `fd_stats_archive.WRITE_VERSION` 改为 1，保留两版读取能力。不能整体撤回本次改动，
+否则已经发布的第 2 版归档会读不进来。**
+
 `stats replay-fd` 使用显式的原件路径、div、season、CSV SHA256、sidecar SHA256、真实
 captured_utc 和长期 raw_location。先检查全部清单，再逐原件事务重放；不依赖调度游标，
 不请求网络、不改来源时钟；历史回放仍为 backfilled/null available。重放前必须在隔离副本
