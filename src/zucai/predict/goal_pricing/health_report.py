@@ -210,7 +210,7 @@ LABELS = {
     "most_played": "踢得最多的队已赛场数",
 }
 _STATUS = {"ok": "照常", LISTED: "只列", PROBLEM: "要处理"}
-_KINDS = {"result": "改判", "points": "加扣分"}
+_KINDS = {"result": "改判", "points": "加扣分", "playoff": "附加赛不进表"}
 
 
 def _label(key):
@@ -408,7 +408,7 @@ def _hand_lists(lists):
         subject = row["team"] if row["kind"] == "points" else row["match"]
         lines.append(
             f"| {row['league']} | {row['season']} | {_KINDS[row['kind']]} | {subject} | "
-            f"{row['effective_utc']} | {_outcome(row)} |"
+            f"{row.get('effective_utc', '不适用')} | {_outcome(row)} |"
         )
         if row["status"] != PROBLEM:
             continue
