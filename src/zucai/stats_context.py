@@ -3,11 +3,14 @@
 import hashlib
 import json
 from collections import Counter, defaultdict
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from sqlalchemy import select
+
 from zucai.fixture_batch import batch_parameters
+from zucai.injuries_identity import KICKOFF_TOLERANCE
 from zucai.models import ApifFixtureIndex, Match
 from zucai.sources.api_football import LEAGUES
 from zucai.sources.apif_stats import envelope, fixture_identity, instant
@@ -62,6 +65,42 @@ def _scope(doc, meta):
     return scope
 
 
+def _follow_kickoff(index, kickoff, captured, sha):
+    if instant(index.kickoff_utc) == kickoff:
+        return False
+    change = dict(previous_kickoff_utc=index.kickoff_utc, captured_utc=captured, raw_sha256=sha)
+    index.evidence = {
+        **index.evidence,
+        "kickoff_history": [*index.evidence.get("kickoff_history", []), change],
+    }
+    index.kickoff_utc = kickoff
+    return True
+
+
+def _repair_kickoffs(database):
+    """Apply the latest retained observation even on runs with no new fixture page."""
+    index = ApifFixtureIndex
+    latest = index.evidence["fixture"]["fixture"]["date"].as_string()
+    query = (
+        select(index.provider_fixture_id, index.kickoff_utc, latest, Match.kickoff_utc)
+        .join(Match, Match.match_id == index.match_id)
+        .where(latest.is_not(None), index.evidence["fixture_captured_utc"].as_string().is_not(None))
+    )
+    count = 0
+    with transaction(database, "stats_link_audit.csv") as (session, _):
+        for key, old, value, target in session.execute(query):
+            kickoff = instant(value)
+            if kickoff == instant(old) or abs(kickoff - instant(target)) > KICKOFF_TOLERANCE:
+                continue
+            item = session.get(index, key)
+            proof = item.evidence
+            if proof.get("fixture_raw_sha256"):
+                count += _follow_kickoff(
+                    item, kickoff, proof["fixture_captured_utc"], proof["fixture_raw_sha256"]
+                )
+    return count
+
+
 def refresh_context(
     database,
     raw_root,
@@ -73,7 +112,6 @@ def refresh_context(
     previous_receipts=None,
 ) -> tuple[int, int]:
     """Return context updates and skipped technical batch pages, in that order."""
-    count = 0
     batch_pages_skipped = 0
     aliases = read_json(CONFIG_ROOT / "team_aliases/api_football.json")
     config = read_json(LEAGUES)
@@ -101,6 +139,7 @@ def refresh_context(
             continue
         envelope(doc, "fixtures", scope)
         pages.append((instant(meta["fetched_at_utc"]), path, doc, meta, scope))
+    count = _repair_kickoffs(database)
     for captured, path, doc, meta, scope in sorted(pages, key=lambda entry: entry[0]):
         only_fixtures = fixture_filters.get(path, set()) if fixture_filters is not None else None
         groups = defaultdict(list)
@@ -198,6 +237,11 @@ def refresh_context(
                     for key in ("proofs", "same_match_groups", "double_scored_groups"):
                         proof_report[key] += result.get(key, 0)
                 rejected.extend(dict(item, endpoint="fixtures") for item in result["audit"])
+                repointed = {
+                    item["provider_fixture_id"]
+                    for item in result["audit"]
+                    if item["reason"] == "repointed_cancelled_target"
+                }
                 blocked = {
                     item["provider_fixture_id"]
                     for item in result["audit"]
@@ -229,13 +273,14 @@ def refresh_context(
                     ):
                         reject(fixture_id, "同窗冲突", "既有索引主客身份与比赛不符", identity)
                         continue
-                    if abs(instant(index.kickoff_utc) - identity["kickoff_utc"]) > timedelta(
-                        hours=3
+                    if (
+                        abs(instant(match.kickoff_utc) - identity["kickoff_utc"])
+                        > KICKOFF_TOLERANCE
                     ):
-                        reject(
-                            fixture_id, "同窗冲突", "fixture 开球偏离既有索引超过三小时", identity
-                        )
+                        reject(fixture_id, "同窗冲突", "fixture 开球偏离比赛超过三小时", identity)
                         continue
+                    if fixture_id in repointed:
+                        continue  # link_fixtures already installed this page and its receipt.
                     if only_fixtures is not None:
                         rejected.append(
                             dict(
@@ -267,6 +312,9 @@ def refresh_context(
                                 identity,
                             )
                             continue
+                    _follow_kickoff(
+                        index, identity["kickoff_utc"], captured.isoformat(), meta["sha256"]
+                    )
                     index.evidence = {
                         **index.evidence,
                         "fixture": context,
@@ -300,6 +348,12 @@ def refresh_context(
 def _same_receipt(previous, receipt):
     if previous is None:
         return False
+    if (
+        previous.get("reason") == "repointed_cancelled_target"
+        and receipt["reason"] == "replayed_fixture_link"
+        and previous["raw_sha256"] == receipt["raw_sha256"]
+    ):
+        return True
     for key in ("outcome", "reason", "raw_location", "raw_sha256", "detail", "candidates"):
         expected = receipt.get(key, "")
         if isinstance(expected, (list, dict)):

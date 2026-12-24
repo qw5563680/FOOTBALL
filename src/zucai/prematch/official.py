@@ -6,6 +6,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+from zucai.injuries_identity import KICKOFF_TOLERANCE
 from zucai.models import ApifFixtureIndex
 from zucai.prematch.schema import SIDES, league_scope, numeric, physical
 from zucai.sources.api_football import API
@@ -56,7 +57,7 @@ def _fixture(history, game, at):
             identity.pop("status") != "FT"
             or not captured <= available <= at
             or not instant(match["kickoff_utc"]) < witness <= at
-            or instant(row.kickoff_utc) != instant(match["kickoff_utc"])
+            or abs(instant(row.kickoff_utc) - instant(match["kickoff_utc"])) > KICKOFF_TOLERANCE
             or any(
                 value != (instant(row.kickoff_utc) if key == "kickoff_utc" else getattr(row, key))
                 for key, value in identity.items()

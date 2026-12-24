@@ -14,6 +14,7 @@ from sqlalchemy import select, text
 
 from zucai.db import get_engine, session_scope
 from zucai.identity_clubs import ClubIndex, remember_auto
+from zucai.injuries_identity import KICKOFF_TOLERANCE
 from zucai.league_registry import load_registry
 from zucai.models import ApifFixtureIndex, Match, Team
 from zucai.national_match_links import national_jc_candidate
@@ -49,6 +50,7 @@ from zucai.sources.apif_reconcile import (
     declined_evidence,
     write_audit,
 )
+from zucai.sources.apif_stats import instant
 from zucai.sources.base import _atomic_write
 from zucai.sources.teams import normalize_team
 
@@ -129,7 +131,7 @@ def _scoped_fixture_indexes(session, games, league, code, temporary, key):
             or index.provider != "apif"
             or index.league != league
             or index.provider_league_id != int(code)
-            or index.kickoff_utc != game.kickoff_utc
+            or abs(instant(index.kickoff_utc) - instant(game.kickoff_utc)) > KICKOFF_TOLERANCE
             or index.home_team_id != game.home_team_id
             or index.away_team_id != game.away_team_id
             or getattr(index, f"{side}_provider_id") != int(key)

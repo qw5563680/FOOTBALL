@@ -259,23 +259,72 @@ def test_rejected_identity_observation_never_refreshes_existing_context(database
     assert audit and all(row["outcome"] == "rejected" for row in audit)
 
 
-@pytest.mark.parametrize("hours,allowed", [(-3, True), (3, True), (4, False)])
-def test_refresh_respects_index_three_hour_window(database, tmp_path, hours, allowed):
+@pytest.mark.parametrize(
+    "hours,move_match,allowed",
+    [(-3, False, True), (3, False, True), (1, False, True), (4, False, False), (4, True, True)],
+)
+def test_refresh_uses_match_three_hour_window(database, tmp_path, hours, move_match, allowed):
     from datetime import timedelta
 
     doc = page()
-    kickoff = instant(doc["response"][0]["fixture"]["date"]) + timedelta(hours=hours)
+    old = instant(doc["response"][0]["fixture"]["date"])
+    kickoff = old + timedelta(hours=hours)
     doc["response"][0]["fixture"]["date"] = kickoff.isoformat()
     engine = get_engine(database)
-    with session_scope(engine) as session:
-        # Keep the Match candidate valid to independently exercise the incumbent index guard.
-        session.get(Match, "jc:1").kickoff_utc = kickoff.isoformat()
-    engine.dispose()
-    save(tmp_path, doc)
+    if move_match:
+        with session_scope(engine) as session:
+            session.get(Match, "jc:1").kickoff_utc = kickoff.isoformat()
+    path = save(tmp_path, doc)
     before = evidence(database)
     assert refresh(database, tmp_path) == int(allowed)
-    if not allowed:
-        assert evidence(database) == before
+    with session_scope(engine) as session:
+        item = session.get(ApifFixtureIndex, "102")
+        assert instant(item.kickoff_utc) == (kickoff if allowed else old)
+        if allowed:
+            [change] = item.evidence["kickoff_history"]
+            assert instant(change["previous_kickoff_utc"]) == old
+            assert instant(change["captured_utc"]) == instant("2024-10-02T20:00:00Z")
+            assert (
+                change["raw_sha256"]
+                == json.loads(path.with_suffix(".json.meta.json").read_bytes())["sha256"]
+            )
+        else:
+            assert item.evidence == before
+            [receipt] = read_audit(tmp_path / "state/audit/stats_link_audit.csv")
+            assert receipt["reason"] == "同窗冲突"
+            assert receipt["detail"] == "fixture 开球偏离比赛超过三小时"
+    engine.dispose()
+    if allowed:
+        state = database.read_bytes()
+        save(tmp_path, captured="2024-10-02T19:00:00Z")
+        assert refresh(database, tmp_path) == 0
+        assert database.read_bytes() == state
+
+
+def test_repair_latest_retained_kickoff_once_without_raw(database, tmp_path):
+    engine = get_engine(database)
+    with session_scope(engine) as session:
+        item = session.get(ApifFixtureIndex, "102")
+        doc = page()["response"][0]
+        doc["fixture"]["date"] = "2024-10-02T20:00:00Z"
+        item.evidence = dict(
+            item.evidence,
+            fixture=doc,
+            fixture_captured_utc="2024-10-03T03:00:00Z",
+            fixture_raw_sha256="b" * 64,
+        )
+    assert refresh(database, tmp_path) == 1
+    with session_scope(engine) as session:
+        item = session.get(ApifFixtureIndex, "102")
+        assert instant(item.kickoff_utc) == instant(doc["fixture"]["date"])
+        [change] = item.evidence["kickoff_history"]
+        assert instant(change["previous_kickoff_utc"]) == instant("2024-10-02T19:00:00Z")
+        assert change["captured_utc"] == item.evidence["fixture_captured_utc"]
+        assert change["raw_sha256"] == "b" * 64
+    engine.dispose()
+    before = database.read_bytes()
+    assert refresh(database, tmp_path) == 0
+    assert database.read_bytes() == before
 
 
 @pytest.mark.parametrize("captured", ["2024-10-02T16:00:00Z", "2024-10-02T17:00:00Z"])

@@ -337,6 +337,22 @@ def check_injuries(db, *, diagnostics=None):
     failures.raise_if_failed()
 
 
+def _former_injury_binding(match, index, evidence):
+    # Published injuries stay on the cancelled match. Once this archive is written
+    # the old reader cannot restore it, so fix forward instead of reverting T210-2.
+    if not index or index["match_id"] == match["match_id"]:
+        return None
+    proof = json.loads(evidence)
+    moves = proof.get("repoints") if isinstance(proof, dict) else None
+    if not isinstance(moves, list) or not any(
+        isinstance(move, dict) and move.get("from_match_id") == match["match_id"] for move in moves
+    ):
+        return None
+    if any(index[k] != match[k] for k in ("home_team_id", "away_team_id", "league")):
+        raise ValueError("改指向以前的伤停赛事或主客不符")
+    return dict(index, match_id=match["match_id"], kickoff_utc=match["kickoff_utc"])
+
+
 def _check_direct_injuries(db, failures):
     matches = ",".join(f"m.{key}" for key in MATCH_FIELDS)
     direct = db.execute(f"""
@@ -358,24 +374,25 @@ def _check_direct_injuries(db, failures):
         row_id, fixture, season, kickoff, team, side, raw = values[len(MATCH_FIELDS) :]
         match_id = match["match_id"]
         try:
-            if match_id not in checked:
-                if teams is None:
-                    teams = DirectArchiveIdentity(db).teams
-                binding = direct_injury_binding(match, teams)
-                index = db.execute(
-                    f"SELECT {','.join(INDEX_FIELDS)} FROM apif_fixture_index "
+            key = match_id, fixture
+            if key not in checked:
+                row = db.execute(
+                    f"SELECT {','.join(INDEX_FIELDS)},evidence FROM apif_fixture_index "
                     "WHERE provider_fixture_id=?",
                     (fixture,),
                 ).fetchone()
-                if binding is None or (
-                    index is not None
-                    and not compatible_injury_bindings(
-                        binding, dict(zip(INDEX_FIELDS, index, strict=True))
-                    )
-                ):
-                    raise ValueError("直连伤停与比赛身份或索引校验失败")
-                checked[match_id] = binding
-            binding = checked[match_id]
+                index = dict(zip(INDEX_FIELDS, row[:-1], strict=True)) if row else None
+                binding = _former_injury_binding(match, index, row[-1]) if row else None
+                if binding is None:
+                    if teams is None:
+                        teams = DirectArchiveIdentity(db).teams
+                    binding = direct_injury_binding(match, teams)
+                    if binding is None or (
+                        index is not None and not compatible_injury_bindings(binding, index)
+                    ):
+                        raise ValueError("直连伤停与比赛身份或索引校验失败")
+                checked[key] = binding
+            binding = checked[key]
             league_id = retained_injury_league_id(json.loads(raw), fixture, season, kickoff, team)
             expected, _ = binding_side(
                 binding,
