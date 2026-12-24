@@ -182,8 +182,18 @@ def read_history(
             frame = legacy_linked_representatives(frame, retain_links=bool(proofs))
             frame.attrs["training_leagues"] = sorted(training_leagues)
         if proofs:
-            # Only new, dated relations need per-cutoff resolution. The old pool
-            # keeps its original identity, assumed-clock and priority policy.
+            # Only dated relations need per-cutoff resolution. Identity times
+            # inform overlap screening only, never the legacy availability clock.
+            from zucai.result_source_identity import load_result_identities
+
+            identities = (
+                load_result_identities(session)
+                if archive_evidence is None
+                else archive_evidence["identities"]
+            )
+            frame["identity_verified_utc"] = pd.to_datetime(
+                frame.match_id.map(identities), utc=True, format="ISO8601"
+            )
             frame.attrs.update(
                 linked_source_selection=True,
                 legacy_source_policy=True,

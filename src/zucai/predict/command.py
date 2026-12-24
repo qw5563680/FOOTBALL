@@ -30,7 +30,10 @@ from zucai.predict.parameters import (
     resolve_parameters,
     training_profile,
 )
-from zucai.predict.placeholder_overlaps import PLACEHOLDER_OVERLAP_EXCLUSIONS
+from zucai.predict.placeholder_overlaps import (
+    IDENTITY_PENDING_OVERLAP_ROWS,
+    PLACEHOLDER_OVERLAP_EXCLUSIONS,
+)
 from zucai.predict.pooled import (
     POOL,
     SOURCES,
@@ -265,6 +268,7 @@ def train(
         else []
     )
     placeholder_exclusions = fit_rows.attrs.get(PLACEHOLDER_OVERLAP_EXCLUSIONS, [])
+    identity_pending = fit_rows.attrs.get(IDENTITY_PENDING_OVERLAP_ROWS)
     from zucai.predict.hafu_share import share_from_rows
 
     half_share_training = share_from_rows(fit_rows.to_dict("records"))
@@ -302,6 +306,7 @@ def train(
             if placeholder_exclusions
             else {}
         ),
+        **({IDENTITY_PENDING_OVERLAP_ROWS: identity_pending} if identity_pending else {}),
         "availability_basis": model.availability_basis,
         "assumed_training_share": model.assumed_training_share,
         "replayed_training_share": model.replayed_training_share,
