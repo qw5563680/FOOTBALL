@@ -34,17 +34,25 @@ def write_csv(path, fields, entries):
     _atomic_write(path, buf.getvalue().encode())
 
 
-def append_changes(path, changes):
+def append_changes(path, changes, fields=CHANGE_FIELDS, *, deduplicate=False):
     if not changes:
         return
     previous = []
     if path.exists():
         with path.open(encoding="utf-8", newline="") as stream:
             reader = csv.DictReader(stream)
-            if reader.fieldnames != list(CHANGE_FIELDS):
-                raise ValueError("轮次变更审计字段不符")
+            if reader.fieldnames != list(fields):
+                raise ValueError(f"{path.name} 变更审计字段不符")
             previous = list(reader)
-    write_csv(path, CHANGE_FIELDS, previous + changes)
+    if deduplicate:
+        seen = {tuple(row[k] for k in fields) for row in previous}
+        changes = [
+            row
+            for row in changes
+            if tuple("" if row.get(k) is None else str(row[k]) for k in fields) not in seen
+        ]
+    if changes:
+        write_csv(path, fields, previous + changes)
 
 
 class RoundTargets:
@@ -163,25 +171,28 @@ def store_rounds(session, observations, seen, sha, audit_dir):
                 old.captured_utc, old.origin_sha256 = seen, sha
     session.flush()
     if changes:
-        folder = (
-            Path(audit_dir)
-            if audit_dir
-            else Path(session.get_bind().url.database or ".").parent / "state/audit"
-        )
-        path = folder / f"{provider}_round_changes.csv"
-        pending = session.info.setdefault("round_audits", defaultdict(list))
-        pending[path].extend(changes)
-        if not event.contains(session, "after_commit", _commit):
-            event.listen(session, "after_commit", _commit)
-            event.listen(session, "after_rollback", _rollback)
+        queue_audit(session, audit_dir, f"{provider}_round_changes.csv", CHANGE_FIELDS, changes)
+
+
+def queue_audit(session, audit_dir, filename, fields, changes, *, deduplicate=False):
+    folder = (
+        Path(audit_dir)
+        if audit_dir
+        else Path(session.get_bind().url.database or ".").parent / "state/audit"
+    )
+    pending = session.info.setdefault("provider_audits", defaultdict(list))
+    pending[folder / filename, fields, deduplicate].extend(changes)
+    if not event.contains(session, "after_commit", _commit):
+        event.listen(session, "after_commit", _commit)
+        event.listen(session, "after_rollback", _rollback)
 
 
 def _commit(session):
     if not session.in_nested_transaction():
-        for path, changes in session.info.pop("round_audits", {}).items():
-            append_changes(path, changes)
+        for (path, fields, deduplicate), changes in session.info.pop("provider_audits", {}).items():
+            append_changes(path, changes, fields, deduplicate=deduplicate)
 
 
 def _rollback(session):
     if not session.in_nested_transaction():
-        session.info.pop("round_audits", None)
+        session.info.pop("provider_audits", None)

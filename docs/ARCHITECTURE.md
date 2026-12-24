@@ -587,11 +587,21 @@ T160 允许在同一批准条目内加可选的 `other_jc_names` 字符串数组
 接口和 football-data.org 共用一套关联规则。按顺序写入自己的行或入库时选定的行、自己指向的行、指向自己的行、赛果连线的另一端。只走一层，只有库里已有的行才写，不按队名和开球时间配对。
 同一来源换了编号保留旧记录。同编号的值未变保留首见时间，较晚采到新值才更新。编号冲突、值的变化分别留在 `state/audit/apif_round_changes.csv` 和 `state/audit/fdorg_round_changes.csv` 中，按来源分文件。
 
-从还原库旁的 `state/catalogue/` 补旧用 `python -m zucai.round_backfill --database data/zucai.db`。只填空缺，先检查同一个接口编号有无不同写法。每份原件和元数据文件的路径、哈希、行数、跳过原因和观察记录保存在 `state/audit/apif_round_sources.csv`。没有元数据的旧样本用本次首次读到的时间。每天在 `cloud_feeds.main` 最后一次检查和导出前自动补读，沿用还原时校验的清单。技术补采直接导出，新增文件等下次每天采集才补读。
+从还原库旁的 `state/catalogue/` 补旧用 `python -m zucai.round_backfill --database data/zucai.db`。只填空缺，先检查同一个接口编号有无不同写法。每份原件的路径、哈希、行数、跳过原因和观察记录保存在 `state/audit/apif_round_sources.csv`。每次都用全部已记观察重查关联，补上后来才对得上的行。只读新原件的正文，采集时刻从同名 `.meta.json` 取。旧审计里的 814 条元数据记录保留，今后只把正文当作原件。没有元数据的旧样本用本次首次读到的时间。每天在 `cloud_feeds.main` 最后一次检查和导出前自动补读，沿用还原时校验的清单。技术补采直接导出，新增文件等下次每天采集才补读。
 
 非空表单独导出为 `state/match_rounds.jsonl`，清单校验列、行数和 SHA256。还原旧存档时表为空。赛程先用技术索引原件里的轮次，再用接口、football-data.org 的记录。有分歧就记录警告，保留排在前面的值。比分的可知时间照原有规则处理。
 
 仅在判断欧战出局时，若本队同赛事同季最后一场已知比赛是 `League Stage - N` 或 `League Phase - N`，其他球队随后踢的三十二强（排序 202）按附加赛（99）比较，不能据此认定本队出局，十六强及以后、老赛制小组赛和国内杯沿用原判法。
+
+### 点球胜负（T215-1）
+
+`match_shootouts` 以 `(match_id, provider)` 为主键。`provider_match_id` 记录来源比赛编号，`home_penalties` 与 `away_penalties` 单独存双方点球数，`via` 记录关联途径，`captured_utc` 和 `origin_sha256` 记录首次看到该值的时刻和原件。90 分钟比分、杯赛进程和模型读数规则保持原样。
+
+两个来源入库和补旧共用轮次的 `RoundTargets`。主客参照依次取来源自己的比赛、入库时关联的比赛、唯一反向指向来源的比赛。另一个目标的主客球队编号都相同才写。参照不明、主客不符或同一来源编号冲突时跳过并记录原因。重复采到同一值保留首见时间，后续更正另记新旧值。变更写入 `state/audit/apif_shootout_changes.csv` 和 `state/audit/fdorg_shootout_changes.csv`。
+
+`python -m zucai.shootout_backfill --database data/zucai.db` 从还原库旁的 `state/catalogue/` 离线补旧。每天在 `cloud_feeds.main` 导出前紧跟轮次补旧运行。正文的路径、哈希、逐场状态和点球数、采集和处理时刻、写入与跳过的数量和原因记入 `state/audit/apif_shootout_sources.csv`。重跑用记下的全部观察重新找关联。状态或点球数冲突时不补，值相同且找到更早有效原件时只修正首见时间和出处，记「较早观察」。
+
+非空表单独导出到 `state/match_shootouts.jsonl`，还原和身份核对都检查列、行数、SHA256 和外键。没有这块的旧存档还原为空表。**如需回退，只将 `cloud_feeds.EXPORT_SHOOTOUTS` 改为 `False`，保留读取逻辑，不能整单回退。** 等一整班成功导出不含这个文件和清单块的存档后，旧程序才能接手。
 
 ### T186、T209 球队身份与技术数据
 

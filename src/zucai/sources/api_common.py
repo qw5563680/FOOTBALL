@@ -38,6 +38,16 @@ class ApiGame:
     regular_time_basis: Literal["regular", "derived", "missing"]
     round_label: str | None = None
     matchday: int | None = None
+    penalties: tuple[int, int] | None = None
+
+
+def penalty_score(pair):
+    """Optional shootout evidence must not invalidate an otherwise usable result."""
+    if isinstance(pair, dict):
+        home, away = pair.get("home"), pair.get("away")
+        if home != away and all(type(n) is int and 0 <= n < 2**63 for n in (home, away)):
+            return home, away
+    return None
 
 
 def round_text(value):

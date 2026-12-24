@@ -171,7 +171,7 @@ T191-3 半场比分官方没给的，从比赛库补，标明出自哪个来源�
 排除决定保存在 `data/api_football/identity_exclusions.json`，按赛事、接口队号及可选比赛号记载原因、证据和批准回执。
 
 离线体检读取存档的 API-Football `fixtures` JSON 与同名 `.meta.json`。赛程、赛事/赛季、轮次、场地、90 分钟比分、
-加时和点球字段仅用于列出待核线索。读取失败、失配和记录缺口随报告留痕，复用原件完成检查，无供应商请求。
+加时和点球字段在这份体检里用于列出待核线索。T215-1 另将核实的点球胜负存入 `match_shootouts`。读取失败、失配和记录缺口随报告留痕，复用原件完成检查，无供应商请求。
 [成员协会清单及出处](../data/football_confederations.json) · [T119 任务单](tasks/T119-same-provider-id-guard.md)
 
 ## T68 关联数口径更正与新赛事存量重放（2026-11-15）
@@ -732,6 +732,8 @@ CLI必须显式启用 `--assume-known-after`；重复相同比分保留原可知
 
 ## 5. football-data.org v4（欧洲主流联赛全量赛程与赛果，T09）
 
+T215-1 只在状态为 `FINISHED` 且 `score.duration` 为 `PENALTY_SHOOTOUT` 时取 `score.penalties.home` 和 `away`。双方须为不同的非负整数。点球胜负单独存，90 分钟比分仍取 `regularTime`。过往欧冠 6 场的原件仅在 11 月 2 日第 22 班的 Actions 附件中，数据分支没有这些原件。本次补旧不读附件，留给 T217 补齐。
+
 T192 将每场的 `stage` 原文和有效的整数 `matchday` 分开存入 `match_rounds`。读取时按固定对照转成赛程用的写法，例如 `REGULAR_SEASON` 加 12 得到 `Regular Season - 12`。缺轮次号的常规赛、对照表外的值保留原文，不能据此认定为常规轮。旧比赛的原件只在 Actions 附件里保留 90 天，数据分支没有存，补旧命令不为此重采。
 
 - 基地址 `https://api.football-data.org/v4/`，请求头 `X-Auth-Token`；key 仅从运行时环境变量 `FOOTBALL_DATA_ORG_TOKEN` 读取，不进命令、仓库、日志或 sidecar。
@@ -797,6 +799,10 @@ APIF 从当前 UTC 日期向前取共 `days` 天。`days=0` 跳过 APIF 日期�
 定时和手动 `daily` 的范围维持现有 3 天参数。
 
 ## 6. API-Football v3 / api-sports.io（亚洲与北欧联赛，T10）
+
+T215-1 只在 `fixture.status.short` 为 `PEN` 时取 `score.penalty.home` 和 `away`，双方须为不同的非负整数。独立记录点球数，90 分钟比分仍取 `score.fulltime`。缺失、相等、负数或类型不符时保留比赛，点球栏为空。
+
+补旧汇总同一编号的全部原件。只看状态为 `PEN` 或点球栏有数的观察，要求这些观察都写 `PEN` 且给出的有效点球数一致。空栏不挡其他有效观察。第 542 班存档中 42 场有数但状态不符，其中 40 场是 0 比 0 占位，另两场为 2008 年欧洲杯的 208473、208475，状态写成 `FT`。另有 71 场只写 `PEN` 而没有点球数，含法国杯 44 场、国际友谊赛 13 场、葡萄牙杯 9 场、英足总杯 4 场和荷兰杯 1 场。两类都不补。
 
 T192 取 `league.round` 去掉首尾空白后的原文，存入 `match_rounds.round_label`，`matchday` 留空。两个接口的轮次字段缺失或类型错误都不会丢掉比赛。补旧只读已存的整季原件；写法冲突先留审计，缺关联不猜。
 

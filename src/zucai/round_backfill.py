@@ -35,11 +35,16 @@ def _sources(root, prior, known, now):
     # also skip hashing a path whose inode, size and change times are unchanged.
     seen = {(row["path"], row["sha256"]) for row in prior}
     stamps = {(row["path"], row["stamp"]) for row in prior}
+    published = {row["path"] for row in prior if not row["stamp"] and row["sha256"]}
     for file in sorted(root.glob(PATTERN)):
+        if file.name.endswith(".meta.json"):
+            continue
         key = file.relative_to(root).as_posix()
         if file.is_symlink() or not file.resolve().is_relative_to(root.resolve()):
             raise ValueError("轮次原件路径不安全")
         if known is not None and (key, known.get(key)) in seen:
+            continue
+        if (not known or key not in known) and key in published:
             continue
         stamp = ""
         sha = ""
@@ -76,23 +81,12 @@ def _sources(root, prior, known, now):
 def _read(root, prior, known, now):
     reports = []
     labels = defaultdict(list)
-    metadata = {}
     for report, raw in _sources(root, prior, known, now):
         reports.append(report)
-        path = report["path"]
         try:
             if raw is None:
                 raise ValueError
             doc = json.loads(raw)
-            if path.endswith(".meta.json"):
-                time = datetime.fromisoformat(doc["fetched_at_utc"])
-                if time.tzinfo is None:
-                    raise ValueError
-                metadata[path.removesuffix(".meta.json")] = (
-                    time.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z"),
-                    doc.get("sha256"),
-                )
-                continue
             games = doc["response"]
             if not isinstance(games, list):
                 raise ValueError
@@ -110,22 +104,39 @@ def _read(root, prior, known, now):
                 report["observations"].append((fid, label))
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
             report["reasons"]["读不开"] += 1
-    return reports, labels, metadata
+    # Prior audit entries are immutable. Retry their recorded observations using
+    # fresh counters without reading the historical response bodies again.
+    for record in retained(prior):
+        for fid, label in record["observations"]:
+            labels[f"apif:{fid}"].append((label, record))
+    return reports, labels
 
 
-def _conflicts(labels, prior):
-    # Keep the evidence even for an unmatched fixture. A new page must not
-    # silently override an older disagreement on a later, incremental run.
-    seen = {key: {label for label, _ in values} for key, values in labels.items()}
-    for record in prior:
-        for fid, label in json.loads(record["observations"]):
-            key = f"apif:{fid}"
-            if key in seen:
-                seen[key].add(label)
-    return {key for key, values in seen.items() if len(values) > 1}
+def retained(prior):
+    for row in prior:
+        if not row["path"].endswith(".meta.json"):
+            yield dict(
+                row, inserted=0, reasons=Counter(), observations=json.loads(row["observations"])
+            )
 
 
-def _insert(db, labels, metadata, now, conflicts):
+def capture(root, row):
+    path = root / (row["path"] + ".meta.json")
+    if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError("采集记录路径不安全")
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        time = datetime.fromisoformat(doc["fetched_at_utc"])
+        if time.tzinfo is not None:
+            return time.astimezone(UTC).isoformat(timespec="microseconds").replace(
+                "+00:00", "Z"
+            ), doc.get("sha256")
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        pass
+    return None, None
+
+
+def _insert(db, labels, metadata):
     index = RoundTargets(db)
     existing = {
         key: (fid, label, day)
@@ -137,21 +148,21 @@ def _insert(db, labels, metadata, now, conflicts):
     changes = []
     additions = []
     for fid, values in labels.items():
-        if fid in conflicts:
+        if len({label for label, _ in values}) > 1:
             for _, r in values:
                 r["reasons"][f"原件写法冲突 {fid}"] += 1
             continue
 
         def captured(item):
             r = item[1]
-            return metadata.get(r["path"], (now, None))[0]
+            return metadata[r["path"]][0] or r["processed_utc"]
 
         values.sort(key=captured)
         label, report = values[0]
         for _, duplicate in values[1:]:
             duplicate["reasons"]["重复原件"] += 1
         sha = report["sha256"]
-        at, expected = metadata.get(report["path"], (now, None))
+        at, expected = captured(values[0]), metadata[report["path"]][1]
         if expected and expected != sha:
             report["reasons"]["原件哈希不符"] += 1
             continue
@@ -188,19 +199,16 @@ def _insert(db, labels, metadata, now, conflicts):
          VALUES (?,'apif',?,?,?,?,?)""",
         additions,
     )
-    return changes
+    return changes, len(additions)
 
 
-def backfill_rounds(database, *, known=None, processed_at=None):
-    database = Path(database).resolve(strict=True)
-    root = database.parent
-    path = root / SOURCES
+def source_history(path, processed_at, fields=FIELDS):
     prior = []
     if path.is_file():
         with path.open(encoding="utf-8", newline="") as stream:
             reader = csv.DictReader(stream)
-            if reader.fieldnames != list(FIELDS):
-                raise ValueError("轮次原件审计字段不符")
+            if reader.fieldnames != list(fields):
+                raise ValueError("比赛原件审计字段不符")
             prior = list(reader)
     now = (
         (processed_at or datetime.now(UTC))
@@ -208,9 +216,34 @@ def backfill_rounds(database, *, known=None, processed_at=None):
         .isoformat(timespec="microseconds")
         .replace("+00:00", "Z")
     )
-    reports, labels, metadata = _read(root, prior, known, now)
+    return prior, now
+
+
+def write_reports(path, prior, reports, fields=FIELDS):
     if not reports:
+        return
+    for row in reports:
+        row["observations"] = json.dumps(
+            row["observations"], ensure_ascii=False, separators=(",", ":")
+        )
+        row["skipped"] = sum(v for k, v in row["reasons"].items() if k != "读不开")
+        row["reasons"] = json.dumps(row["reasons"], ensure_ascii=False, sort_keys=True)
+    write_csv(path, fields, prior + reports)
+
+
+def backfill_rounds(database, *, known=None, processed_at=None):
+    database = Path(database).resolve(strict=True)
+    root = database.parent
+    path = root / SOURCES
+    prior, now = source_history(path, processed_at)
+    reports, labels = _read(root, prior, known, now)
+    if not reports and not labels:
         return dict(files=0, inserted=0)
+    metadata = {
+        row["path"]: capture(root, row)
+        for row in prior + reports
+        if not row["path"].endswith(".meta.json")
+    }
     engine = get_engine(database)
     try:
         MatchRound.__table__.create(engine, checkfirst=True)
@@ -218,19 +251,15 @@ def backfill_rounds(database, *, known=None, processed_at=None):
         engine.dispose()
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("PRAGMA foreign_keys=ON")
-        changes = _insert(db, labels, metadata, now, _conflicts(labels, prior))
-    append_changes(root / "state/audit/apif_round_changes.csv", changes)
-    for row in reports:
-        row["observations"] = json.dumps(
-            row["observations"], ensure_ascii=False, separators=(",", ":")
-        )
-        row["skipped"] = sum(v for k, v in row["reasons"].items() if k != "读不开")
-        row["reasons"] = json.dumps(row["reasons"], ensure_ascii=False, sort_keys=True)
-    write_csv(path, FIELDS, prior + reports)
+        changes, inserted = _insert(db, labels, metadata)
+    append_changes(root / "state/audit/apif_round_changes.csv", changes, deduplicate=True)
+    if not reports and not inserted:
+        return dict(files=0, inserted=0)
+    write_reports(path, prior, reports)
     return dict(
         files=len(reports),
         fixtures=len(labels),
-        inserted=sum(r["inserted"] for r in reports),
+        inserted=inserted,
         conflicts=len(changes),
         unreadable=sum("读不开" in r["reasons"] for r in reports),
     )
