@@ -735,6 +735,20 @@ def _model_notice(report):
     return "**P2 未验证模型，BET 禁用；不构成购买建议。**"
 
 
+def bridge_decisions(collected, at):
+    if not collected.get("bridge_error"):
+        return {}
+    if collected.get("observed_utc") and _timestamp(collected["observed_utc"]) > at:
+        return {}
+    return collected.get("bridge_fallback", {})
+
+
+def bridge_notice(decision):
+    if decision == "kept":
+        return "比赛编号对照页这一班没读到。照名单认出的场数没有增加，保留原记录。"
+    return "比赛编号对照页这一班没读到，本期照名单认，只关联库内已有的比赛。"
+
+
 def _carried_note(rows):
     observations = carried_sources(rows)
     if not observations:
@@ -773,6 +787,7 @@ def _markdown(report):
         f"模式：{_md(report['mode'])}；historical_replay 为事后重建，不能当作未见验证。",
         "",
         f"期次来源：{_md(source['url'])}（第三方）；读取：{_beijing(source['observed_utc'])}。",
+        *([bridge_notice(source["bridge_fallback"])] if "bridge_fallback" in source else []),
         *_carried_note(rows),
         f"{deadline_label}：{deadline}；"
         f"状态：{_md(report['sale_state'])}。官方资格、网点出票窗口均未核实。",
@@ -866,6 +881,7 @@ def _unconfirmed_markdown(report):
         f"停售时间：{deadline}（北京时间）。",
         f"发布提交：{report['publication_commit'] or '未知'}；状态：{report['sale_state']}。",
         f"期次来源：{_md(source['url'])}（第三方）；读取：{_beijing(source['observed_utc'])}。",
+        *([bridge_notice(source["bridge_fallback"])] if "bridge_fallback" in source else []),
         *_carried_note(rows),
         "",
         "|序号|赛事/对阵|北京时间|状态|",

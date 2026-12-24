@@ -2601,10 +2601,15 @@ job 与原流程共用 `write-football-feed-data` 写锁，发布仍调用 `publ
 
 `sources.sfc.collect_current_sfc` 仅在 sync 自建 runner 路径运行：复用 C500Sfc 的静态页面解析，
 取无参数 `/sfc/` 与 `/jczq/` 根页，必要时另取按期名单。T233 对这三页禁用底层自动重试、拒绝重定向，共用至少 1 秒的站内间隔。
-连接失败、超时或 HTTP 500、502、503、504 才等至少 5 秒再试，每页每班最多发 3 次。解析和期号核验在重试之外。
+连接失败、超时、正文接收中断、解码失败或 HTTP 500、502、503、504 才等至少 5 秒再试，每页每班最多发 3 次。解析和期号核验在重试之外。
 `collection.sfc.requests` 计本步实际发出的 500 网请求。`primary_attempts`、`bridge_attempts` 分别计根名单页和对照页，
 另取按期名单时记 `due_attempts`。各页重试前的失败原因记在对应的 `*_retry_reasons`，每条最多 200 字。
-根名单页失败记 `primary_error`。对照页失败且已有澳客备用名单时记 `bridge_error` 并用备用名单，否则该步失败。
+根名单页失败记 `primary_error`。对照页失败记 `bridge_error`，已有澳客备用名单时只用备用名单。
+仅有 500 网名单时，`ingest_issue` 关闭自建，沿用本期已核实且无冲突的编号，先算完整快照，再比较有 `match_id` 的行数。
+新期或场数增加时才写期次、关联和审计，照常核对官方公告。否则连同原核对一起保留。
+报告和日报读取本班 `collection.sfc.bridge_fallback`，换上写 `complete`，保留旧记录写 `partial`。
+本路径也逐行传递 `primary_snapshot`。对照页缺失或仅漏列某场时，该场既有的 `bridge` 与
+`previous_bridge` 作为冲突证据保存，禁止认回旧比赛。
 `C500FixtureBridge` 解析出的 bridges 连同原URL/读取UTC/原件哈希传入 `ingest_issue(mapped_only=True)`；
 校验 fixture_id、体彩 ID、来源主客球队 ID，沿用已有 counterpart、归档桥接及精确身份匹配。
 T35：云端已由 ID 桥接/counterpart 确认的场次采用库内开球时间，不因500页面时间不同拒绝已确定的关联；

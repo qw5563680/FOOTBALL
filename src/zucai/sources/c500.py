@@ -170,6 +170,14 @@ class _PageRequests:
             self.attempts[page] += 1
             try:
                 response = session.get(url, allow_redirects=False, **kwargs)
+            except (
+                requests.exceptions.ChunkedEncodingError,
+                requests.exceptions.ContentDecodingError,
+            ) as exc:
+                # Even a response with headers can have an incomplete body.
+                if attempt == 3:
+                    raise
+                reason = f"{type(exc).__name__}: {exc}"
             except (requests.ConnectionError, requests.Timeout) as exc:
                 if attempt == 3 or exc.response is not None:
                     raise
@@ -322,6 +330,8 @@ class C500FixtureBridge(Source[dict]):
         response.raise_for_status()
         if 300 <= response.status_code < 400:
             raise ValueError("比赛ID对照根页发生重定向，拒绝跟随未核实的路径")
+        if response.status_code != 200:
+            raise ValueError(f"比赛编号对照页响应状态异常 HTTP {response.status_code}")
         return path
 
     def parse(self, raw: bytes) -> list[dict]:

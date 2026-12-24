@@ -10,6 +10,8 @@ from zucai.report.render import BEIJING, _beijing, _md, _percent, _timestamp
 from zucai.report.sfc import (
     OPTIONS,
     _unmapped_reason,
+    bridge_decisions,
+    bridge_notice,
     disclosed_rows,
     fixture_lineup,
     hit_line,
@@ -59,17 +61,16 @@ def section(
     settled, _ = read_settled(archive, summary)
     states = archived_sfc_issues(archive, feed, now)
     collected = feed.get("collection", {}).get("sfc") or {}
+    decisions = bridge_decisions(collected, now)
     pending_short_names = _pending_short_name_lines(collected, now, run_id)
-    if (
-        collected
-        and collected.get("status") == "partial"
-        and collected.get("official_checked_at")
-        and _timestamp(collected["official_checked_at"]) <= now
-    ):
-        # A new announcement can arrive even when 500's root or bridge fails.
-        # Keep its sale window, but never pass a stale comparison off as today's.
+    if collected.get("official_checked_at") and _timestamp(collected["official_checked_at"]) <= now:
+        # The run status describes the due period. The root can be a different
+        # period, with its own decision about whether to use the archived check.
+        partial = collected.get("status") == "partial"
         states = [
             (name, {**issue, "official_verification": _incomplete_check(issue, collected, now)})
+            if decisions.get(issue["issue_no"], "kept" if partial else None) == "kept"
+            else (name, issue)
             for name, issue in states
         ]
     by_number = {issue["issue_no"]: (name, issue) for name, issue in states}
@@ -87,6 +88,8 @@ def section(
             + "；".join(_md(e) for e in collected.get("errors", [])),
             "",
         ]
+    for number, decision in decisions.items():
+        lines += [f"第{_md(number)}期，{bridge_notice(decision)}", ""]
     skipped_match_nums = collected.get("bridge_skipped_match_nums") or []
     observed_at = collected.get("observed_utc")
     if skipped_match_nums and (not observed_at or _timestamp(observed_at) <= now):

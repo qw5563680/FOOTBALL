@@ -1,7 +1,9 @@
 """T233 离线回放。页面取自现有样本，异常、球队库、ID 对照和场序变动均为合成。"""
 
+from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 import requests
@@ -9,6 +11,7 @@ import responses
 from responses import matchers
 from sqlalchemy import select
 
+from test_sfc_daily import freeze
 from test_sfc_official_pipeline import (
     BEIJING_DAY,
     FIXTURES,
@@ -18,7 +21,10 @@ from test_sfc_official_pipeline import (
     _notice,
     _setup_replay,
 )
+from test_sfc_report import NOW as REPORT_TIME
+from test_sfc_report import complete_issue as complete_issue
 from test_t89_okooo_fallback import BOT_RULES, OKOOO
+from zucai import sfc_digest
 from zucai.cloud_feeds import export_feeds, restore_feeds
 from zucai.cloud_predict import open_national_fixtures
 from zucai.daily_digest import generate
@@ -26,6 +32,7 @@ from zucai.db import get_engine, init_db, session_scope
 from zucai.models import Match, SfcIssue, SfcIssueMatch, Team
 from zucai.okooo_probe import inspect_page
 from zucai.report.sfc import _markdown, build_sfc_report
+from zucai.sfc_reports import publish_reports
 from zucai.sources import c500, okooo_sfc, sfc
 from zucai.sources.c500 import URL, C500JcRoot, C500Sfc, SfcFixture, SfcSnapshot
 
@@ -120,7 +127,8 @@ def test_o_bridge_shares_success_or_failure(offline, recover):
         assert result["status"] == "complete" and root.snapshot()[0] == BRIDGE
         assert "timeout" in result["bridge_retry_reasons"][0]
     else:
-        assert result["status"] == "partial" and "timeout" in result["errors"][0]
+        assert result["status"] == "complete" and "timeout" in result["bridge_error"]
+        assert not result["errors"] and result["bridge_fallback"] == {"26169": "created"}
         with pytest.raises(requests.Timeout):
             root.snapshot()
     n = 2 if recover else 3
@@ -561,3 +569,242 @@ def test_o_cached_root_does_not_count_twice(offline):
     result = sfc.collect_current_sfc(path, jc_root=root)
     assert result["status"] == "complete" and result["requests"] == 1
     assert result["bridge_attempts"] == 0 and _urls(http) == [URL, URL, ROOT] and waits == [5]
+
+
+# 补正一。取页用已有离线样本，断流、库内球队、场次和编号对照全为合成。
+CUT = requests.exceptions.ChunkedEncodingError
+DECODE = requests.exceptions.ContentDecodingError
+
+
+def _page_matches(path, previous=None):
+    engine = get_engine(path)
+    init_db(engine)
+    page = C500Sfc().parse(PAGE)[0]
+    with session_scope(engine) as session:
+        for f in page.fixtures:
+            teams = [
+                Team(name=name if f.seq in DIRECT else name + "全名", aliases=[name])
+                for name in (f.home, f.away)
+            ]
+            session.add_all(teams)
+            session.flush()
+            session.add(
+                Match(
+                    match_id=f"fdorg:{f.seq}",
+                    source="fdorg",
+                    home_team_id=teams[0].id,
+                    away_team_id=teams[1].id,
+                    league=sfc._league_key(f.league),
+                    kickoff_utc=f.kickoff_utc,
+                    status="scheduled",
+                )
+            )
+        if previous:
+            record = _store(session, page, primary=previous != "backup", at=ORIGINAL)
+            assert len(_ids(record.snapshot)) == (4 if previous == "backup" else 14)
+            if previous == "fewer":
+                session.get(Match, "fdorg:10").kickoff_utc = NOW
+            return deepcopy(record.snapshot)
+
+
+@pytest.mark.parametrize("kind", [CUT, DECODE])
+@pytest.mark.parametrize("page", ["primary", "bridge", "due", "jc"])
+def test_t_u_partial_body_then_success(offline, kind, page):
+    path, http, waits = offline
+    broken = kind("IncompleteRead", response=requests.Response())
+    if page == "jc":
+        http.get(URL, body=broken)
+        http.get(URL, body=BRIDGE)
+        root = C500JcRoot()
+        assert root.snapshot()[0] == root.snapshot()[0] == BRIDGE
+        assert waits == [5] and _urls(http) == [URL, URL]
+        return
+    _page_matches(path)
+    if page == "due":
+        http.get(
+            ROOT,
+            body=(SAMPLES / "c500_26171.html").read_bytes(),
+            match=[matchers.query_param_matcher({})],
+        )
+    lineup = ROOT + "?expect=26169" if page == "due" else ROOT
+    if page != "bridge":
+        http.get(lineup, body=broken)
+    http.get(lineup, body=PAGE)
+    if page == "bridge":
+        http.get(URL, body=broken)
+    http.get(URL, body=b'<table id="betTbThead"></table>')
+    result = sfc.collect_current_sfc(path, jc_root=C500JcRoot())
+    assert result["status"] == "complete" and result["mapped"] == 14, result
+    assert result["okooo"]["requests"] == 0 and "bridge_error" not in result
+    assert result[page + "_attempts"] == 2 and waits == [5]
+    assert result["requests"] == len(http.calls) == (4 if page == "due" else 3)
+    assert kind.__name__ in result[page + "_retry_reasons"][0]
+
+
+@pytest.mark.parametrize("previous", ["backup", None, "equal", "fewer"])
+def test_v_no_bridge_compare_before_writing(offline, previous):
+    path, http, waits = offline
+    original = _page_matches(path, previous)
+    http.get(ROOT, body=PAGE)
+    http.get(URL, body=CUT("IncompleteRead" + "!" * 240))
+    root = C500JcRoot()
+    result = sfc.collect_current_sfc(path, jc_root=root)
+    with pytest.raises(CUT):
+        root.snapshot()
+    assert _urls(http) == [ROOT] + [URL] * 3 and waits == [5, 5]
+    assert result["requests"] == 4 and result["bridge_attempts"] == 3
+    assert len(result["bridge_error"]) == 200 and not result["errors"]
+    decision = {None: "created", "backup": "updated"}.get(previous, "kept")
+    assert result["bridge_fallback"] == {"26169": decision}
+    assert result["status"] == ("partial" if decision == "kept" else "complete")
+    assert result["mapped"] == 14
+    engine = get_engine(path)
+    with session_scope(engine) as session:
+        record = session.get(SfcIssue, "26169")
+        expected = [f"fdorg:{n}" for n in range(1, 15)]
+        assert _ids(record.snapshot) == expected
+        assert (
+            list(session.scalars(select(SfcIssueMatch.match_id).order_by(SfcIssueMatch.seq)))
+            == expected
+        )
+        assert session.scalar(select(Match).where(Match.match_id.like("c500:%"))) is None
+        if decision == "kept":
+            assert record.snapshot == original and record.raw_sha256 == "a" * 64
+            assert datetime.fromisoformat(record.observed_utc) == ORIGINAL
+            assert not (path.parent / "state/audit/sfc_unmatched.csv").exists()
+            assert "pending_short_names" not in result
+        else:
+            assert _ids(sfc.refresh_snapshot(session, record)) == expected
+            assert record.source_url == ROOT and record.official_verification
+    engine.dispose()
+
+
+def test_v_missing_page_keeps_a_verified_id_when_lineup_time_differs(session):
+    # 26160 第 4 场的名单时间比库内早 90 分钟，原来的比赛编号已核实。
+    backup = _lineup()
+    primary, _ = _seed(session, backup, bridged=True)
+    for index in (10, 11, 12):
+        row = backup.fixtures[index]
+        backup.fixtures[index] = replace(row, kickoff_utc=row.kickoff_utc + timedelta(days=1))
+    old = _store(session, backup)
+    assert len(_ids(old.snapshot)) == 11
+    fourth = primary.fixtures[3]
+    primary.fixtures[3] = replace(fourth, kickoff_utc=fourth.kickoff_utc - timedelta(minutes=90))
+    decisions = {}
+    record = sfc.ingest_issue(
+        session,
+        primary,
+        observed=NOW + timedelta(minutes=1),
+        raw_sha256="c" * 64,
+        url=ROOT,
+        bridges=(),
+        lineup_decisions=decisions,
+    )
+    assert decisions == {"26169": "updated"}
+    for rows in (record.snapshot, sfc.refresh_snapshot(session, record)):
+        assert _ids(rows) == [f"jc:{i}" for i in range(1, 15)]
+        assert rows[3]["mapping_evidence"]["reused_from_issue_snapshot"]
+
+
+def test_v_missing_page_then_missing_id_keeps_both_sides_of_conflict(session):
+    backup = _lineup()
+    primary, bridges = _seed(session, backup, bridged=True)
+    changed = dict(bridges[2], jc_id="jc:999")
+    old = _store(
+        session, primary, primary=True, bridges=[changed], at=ORIGINAL + timedelta(minutes=1)
+    )
+    blocked = deepcopy(old.snapshot[2]["mapping_evidence"])
+    backup.fixtures[6] = replace(backup.fixtures[6], home="甲", away="乙")
+    assert len(_ids(_store(session, backup).snapshot)) == 12
+    decisions = {}
+    for minute, supplied in enumerate([None, bridges[:2], [changed]], 1):
+        record = sfc.ingest_issue(
+            session,
+            primary,
+            observed=NOW + timedelta(minutes=minute),
+            raw_sha256="a" * 64,
+            url=ROOT,
+            mapped_only=True,
+            bridges=supplied or (),
+            lineup_decisions=decisions if supplied is None else None,
+        )
+        if supplied is None:
+            assert decisions == {"26169": "updated"}
+            assert all(
+                r["mapping_evidence"]["primary_snapshot"]["fixture_id"] == r["fixture_id"]
+                for r in record.snapshot
+            )
+        for rows in (record.snapshot, sfc.refresh_snapshot(session, record)):
+            assert len(_ids(rows)) == 13 and rows[2]["match_id"] is None
+            for key in ("bridge", "previous_bridge"):
+                assert rows[2]["mapping_evidence"][key] == blocked[key]
+    assert (
+        len(
+            _ids(
+                _store(
+                    session, primary, primary=True, bridges=bridges, at=NOW + timedelta(minutes=4)
+                ).snapshot
+            )
+        )
+        == 14
+    )
+
+
+def test_v_unreadable_bridge_keeps_new_official_conflict_visible(offline, tmp_path, monkeypatch):
+    path, http, waits = offline
+    raw = (SAMPLES / "wenzhou_20261118.html").read_bytes()
+    left, right = (s.encode("gb18030") for s in ("阿森纳", "多特蒙德"))
+    revised = raw.replace(left, b"$SIDE$").replace(right, left).replace(b"$SIDE$", right)
+    monkeypatch.setattr(sfc, "fetch_official_notices", lambda: _notice(revised))
+    http.get(ROOT, body=PAGE)
+    http.get(URL, body=b"<html>unreadable</html>")
+    result = sfc.collect_current_sfc(path)
+    assert result["status"] == "complete" and result["bridge_error"] and not waits
+    assert _urls(http) == [ROOT, URL]
+    archive = tmp_path / "archive"
+    export_feeds(path, archive, BEIJING_DAY, "t233", collection={"sfc": result})
+    digest = generate(archive, tmp_path / "digest", now=NOW, run_id="t233").read_text()
+    assert "冲突" in digest and "使用已归档快照" not in digest
+    assert "比赛编号对照页这一班没读到" in digest and "照名单认" in digest
+
+
+@pytest.mark.parametrize(
+    ("decision", "other"),
+    [
+        ("kept", None),
+        ("updated", None),
+        ("created", None),
+        ("kept", "updated"),
+        ("updated", "kept"),
+    ],
+)
+def test_v_report_and_digest_explain_this_runs_missing_bridge(
+    complete_issue, tmp_path, decision, other
+):
+    engine, issue, batch = complete_issue
+    archive = tmp_path / "archive"
+    # A root and a due period can have different decisions in a single collection.
+    decisions = {issue.issue_no: decision}
+    if other:
+        decisions[str(int(issue.issue_no) + 1)] = other
+    collected = dict(
+        status="partial" if (other or decision) == "kept" else "complete",
+        official_checked_at=REPORT_TIME.isoformat(),
+        bridge_error="IncompleteRead",
+        bridge_fallback=decisions,
+    )
+    feed = export_feeds(
+        Path(engine.url.database),
+        archive,
+        REPORT_TIME.date(),
+        "offline",
+        collection={"sfc": collected},
+    )
+    freeze(archive, tmp_path / "stage", batch, "early", REPORT_TIME)
+    publish_reports(archive, now=REPORT_TIME)
+    text = (archive / "sfc" / issue.issue_no / "report.md").read_text()
+    lines = sfc_digest.section(archive, feed, {}, REPORT_TIME, str, reports=[])
+    assert ("使用已归档快照" in "\n".join(lines)) == (decision == "kept")
+    for output in (text, "\n".join(lines)):
+        assert "比赛编号对照页这一班没读到" in output
+        assert ("保留原记录" if decision == "kept" else "照名单认") in output

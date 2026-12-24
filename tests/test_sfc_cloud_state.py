@@ -184,7 +184,7 @@ def test_bridge_maps_all_fourteen_without_changing_identities(
 
 @pytest.mark.parametrize("status", [302, 503])
 @responses.activate
-def test_bridge_failure_never_redirects_or_publishes_issue(tmp_path, monkeypatch, status):
+def test_bridge_failure_never_redirects_and_uses_only_known_matches(tmp_path, monkeypatch, status):
     path, engine = database(tmp_path)
     engine.dispose()
     monkeypatch.chdir(tmp_path)
@@ -193,10 +193,12 @@ def test_bridge_failure_never_redirects_or_publishes_issue(tmp_path, monkeypatch
     responses.add(responses.GET, URL, status=status, headers={"Location": URL + "?date=2026-11-01"})
     result = collect_current_sfc(path)
     attempts = 3 if status == 503 else 1
-    assert result["status"] == "partial" and result["requests"] == 1 + attempts
+    assert result["status"] == "complete" and result["requests"] == 1 + attempts
+    assert result["bridge_error"] and result["bridge_attempts"] == attempts
     assert [c.request.url for c in responses.calls] == [C500Sfc.url] + [URL] * attempts
     with sqlite3.connect(path) as db:
-        assert db.execute("SELECT count(*) FROM sfc_issues").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM sfc_issues").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM matches").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize("counterpart", [True, False])
