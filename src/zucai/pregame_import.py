@@ -43,7 +43,7 @@ def _replay(database, release, tag, name, answer, now):
             ):
                 raise ValueError("首发附件场次或时间不符")
             if not row["requested"] or row["status"] != 200 or not row["raw_sha256"]:
-                return row, 0
+                return row, 0, False
             raw = bundle.read("lineups.json")
             if hashlib.sha256(raw).hexdigest() != row["raw_sha256"]:
                 raise ValueError("首发原件哈希不符")
@@ -62,14 +62,14 @@ def _replay(database, release, tag, name, answer, now):
             expired = now >= instant(row["kickoff_utc"]) + timedelta(hours=72)
             result = ingest_direct_lineup(database, saved, row, location, expired=expired)
             if result["rejected"] and not expired:
-                return row, None
+                return row, None, False
         else:
             result = ingest_apif(
                 database, saved, endpoint="lineups", daily=True, raw_location=location
             )
         if result["rejected"]:
             LOG.warning("首发回答未通过入库校验，场次 %s，见技术审计", fixture)
-        return row, result["inserted"]
+        return row, result["inserted"], bool(result["rejected"])
 
 
 def import_pending(database, release, state, now):
@@ -78,18 +78,32 @@ def import_pending(database, release, state, now):
     done = state.setdefault("done", {})
     asked = state.setdefault("asked", {})
     closed = set(state.get("closed", []))
+    unread = state.setdefault("unread", {})
+    refused = state.setdefault("refused", {})
+    unanswered = state.setdefault("unanswered", {})
+    # Freeze the old fallback before update_coverage advances observed_utc.
+    # An explicit null means this archive has never had a successful listing.
+    state.setdefault("listed_utc", state.get("observed_utc"))
+    state.setdefault("unlisted", [])
     try:
         tags = release.lineup_days()
     except (OSError, ValueError, KeyError, TypeError, GitHubRateLimited) as exc:
         LOG.warning("首发附件目录暂不可读，留下一班：%s", type(exc).__name__)
         return dict(inserted=0, processed=0, errors=1)
+    state["listed_utc"] = now.isoformat()
+    state["unlisted"] = []
     for tag in sorted(set(tags) - closed):
         try:
             assets = release.lineup_assets(tag)
         except (OSError, ValueError, KeyError, TypeError, GitHubRateLimited) as exc:
             LOG.warning("首发日库 %s 暂不可读：%s", tag, type(exc).__name__)
+            state["unlisted"].append(tag)
             errors += 1
             continue
+        # Only a successful listing can replace a day's unresolved receipts.
+        unread.pop(tag, None)
+        unanswered.pop(tag, None)
+        reservations = {m.groups() for name in assets if (m := ASK.fullmatch(name))}
         saved = set(done.get(tag, []))
         pending = False
         if "limit.json" in assets and "limit.json" not in saved:
@@ -101,36 +115,44 @@ def import_pending(database, release, state, now):
                 if limit["daily_requests"] < DAILY_LIMIT:
                     raise ValueError("首发上限记录与当天计数不符")
                 state.setdefault("limited", {})[limit["stopped_at"]] = tag
-                reservations = [_stamp(m[2]) for name in assets if (m := ASK.fullmatch(name))]
-                if len(reservations) >= DAILY_LIMIT:
-                    state.setdefault("cap_reached", {})[tag] = max(reservations).isoformat()
+                stamps = [_stamp(start) for _, start in reservations]
+                if len(stamps) >= DAILY_LIMIT:
+                    state.setdefault("cap_reached", {})[tag] = max(stamps).isoformat()
                 saved.add("limit.json")
             except (ValueError, KeyError, TypeError, OSError, GitHubRateLimited) as exc:
                 LOG.warning("首发上限记录 %s 留待重读：%s", tag, type(exc).__name__)
+                state["unlisted"].append(tag)
                 pending = True
                 errors += 1
         for name in sorted(assets):
             match = ANSWER.fullmatch(name)
-            if not match or name in saved:
+            if not match:
+                continue
+            reservations.discard(match.group(1, 2))
+            if name in saved:
                 continue
             try:
                 if f"ask-{match[1]}-{match[2]}.json" not in assets:
                     raise ValueError("首发回答缺少请求登记")
-                row, count = _replay(database, release, tag, name, match, now)
+                row, count, rejected = _replay(database, release, tag, name, match, now)
             except (ValueError, KeyError, TypeError, OSError, BadZipFile, GitHubRateLimited) as exc:
                 LOG.warning("首发附件 %s 留待重读：%s", name, type(exc).__name__)
-                pending = True
-                errors += 1
-                continue
-            if row["requested"]:
-                asked[row["fixture_id"]] = row["asked_utc"]
+                count = None
+            else:
+                if row["requested"]:
+                    asked[row["fixture_id"]] = row["asked_utc"]
+                if rejected and match[4] == "full":
+                    refused[match[1]] = name
             if count is None:
+                unread.setdefault(tag, {}).setdefault(match[1], []).append(name)
                 pending = True
                 errors += 1
                 continue
             saved.add(name)
             processed += 1
             inserted += count
+        if reservations:
+            unanswered[tag] = sorted({fixture for fixture, _ in reservations})
         # No new polls can write a two-day-old tag. Retain its receipt compactly.
         if not pending and tag < day_tag(now - timedelta(days=1)):
             closed.add(tag)
@@ -194,11 +216,14 @@ def update_coverage(database, state, cursor, now):
         if item["phase"] == "pregame" and record.get("last_attempt_utc"):
             asked[item["fixture_id"]] = record["last_attempt_utc"]
     state["asked"] = {k: v for k, v in asked.items() if instant(v) >= recent}
-    for field in ("cap_reached", "limited"):
+    state["refused"] = {
+        k: name for k, name in state.get("refused", {}).items() if k in state["asked"]
+    }
+    for field in ("cap_reached", "limited", "unanswered"):
         if field in state:
             state[field] = {
                 key: value
                 for key, value in state[field].items()
-                if (key if field == "cap_reached" else value) >= day_tag(recent)
+                if (value if field == "limited" else key) >= day_tag(recent)
             }
     state["observed_utc"] = now.isoformat()
