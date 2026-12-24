@@ -884,7 +884,7 @@ fetch-first / non-fast-forward 下一轮先 fetch/rebase 再推；权限错误�
 sporttery 发布步骤指定 `PUBLISH_RECOVERY_DIR`，本地提交后、首次网络操作前，以远端跟踪提交为 base 创建
 `unpublished.bundle`（`HEAD ^base`）、`recovery.txt`（run/base/head/feed SHA）、`SHA256SUMS`。
 包只含本次待发布 Git 对象，不含 `.git/config`、认证头、key 或数据库；包含本次导出的比赛、赔率、结果、审计及清单原字节。
-`always()` 上传独立90天恢复 artifact，runner 工作目录另留本地副本；持续网络故障时附件上传不能保证成功。
+`always()` 上传独立90天恢复 artifact，T217 另存到长期附件库。runner 工作目录另留本地副本；持续网络故障时附件上传不能保证成功。
 恢复以 base 为前提校验 bundle；远端已前进时重放增量提交，冲突停下，不能用旧快照覆盖后续账本。
 恢复和重复发布不运行评分/记账，只发布相同字节；已有冻结预测与账本不倒写。
 
@@ -940,9 +940,53 @@ manifest 记录 release tag、文件名、SHA256、大小和行数，数据分�
 上传经名称、大小和 SHA256 校验后，把确认的附件加入缓存。上传连接中断且结果不明时，重新核对该 Release 的清单，
 依靠原有的同名、大小与哈希检查判断是否已成功，避免重复发送或覆盖已有文件。
 普通 Release HTTP 失败保留状态码与脱敏后的响应摘录，限流按 T91 报告恢复时间。
-Actions 保留 raw/state/stats_assets 90 天，整个工作流共用 `write-football-feed-data` 写锁；
+Actions 保留 raw/state/stats_assets 90 天。T217 另存其中的原件。采集工作流共用 `write-football-feed-data` 写锁；
 独立手动 stats-backfill job 超时 300 分钟，不触发其他 job。API key 和 Release token 仅注入技术采集步骤，
 沿用 contents:write；没有新增 cron 或权限。
+
+### 原件搬家（T217）
+
+`Football artifact originals` 接在主干 `Football technical data tail` 的 `workflow_run completed`
+事件之后，保留 `workflow_dispatch`。只运行主干代码，不使用上游附件里的程序、脚本或配置。
+并发组 `football-originals` 独立运行，权限只有 `contents: write` 与 `actions: read`。只向 Release
+追加文件，不写数据分支、不打开比赛库、不把搬家包登记到技术清单的 `raw_archives`。
+合并后头几次补采结束要核对是否自动触发。若未触发，报告所有者决定，不自行切换触发办法。
+
+**预留技术还原次数**。先问一次 `GET /rate_limit`，日志记录 `resources.core` 的总数和剩余次数。
+只读抓取 `data/football-feeds` 最新一版的文件名及 `state/stats_rows_manifest.json`。
+一次冷还原要下载每个 `row_shards` 分片和每个 `injury_receipts` 回执，按两张清单涉及的不同
+`tag` 各查一次库、各列完附件。每库有 n 个附件时需 `n // 100 + 1` 页，正好整百也要查最后一页。
+按两次冷还原预留 `ZUCAI_GITHUB_RESERVE`。列完库前先按每库最多 1,000 个附件保护余量，
+随后按实际页数计算，上传前计入本批新增的附件。每小时总数本身不够时提示所有者决定。
+本轮剩余次数不足就正常收尾。开工前、每个日包开始前，以及处理完有新增文件的附件或遇到坏包后，
+分别查 `football-feeds.yml` 和 `football-stats-tail.yml` 各自最近 100 次运行，
+每个文件请求一次 `GET /actions/workflows/<文件>/runs?per_page=100`。任一运行处于 `ACTIVE` 中的状态就收尾，
+包括提前班和手动补采。只略过采集流程的只读时间门（`display_title` 为 `Football feed deadline gate`）。
+已发布的产出、未选出原件或所选内容全部已在库里的附件仍记入索引，不逐件查队列。
+附件分页总数变化、缺项或编号重复时从第一页重列，最多列三遍。搬家命令的 GET 遇到 5xx 依次等 2、5、10 秒再试。
+作业上限 180 分钟，第 165 分钟起不再开新批，为在途上传、回读和摘要留时间。
+
+**选取和恢复**。列出 Actions 全部附件，每页 100 个。按创建日（UTC）分组，最晚处理前天，
+优先搬最早过期的组。采集附件只认原件、随附的 `.meta.json` 及 `publication-recovery/`。
+原件路径不含 `catalogue` 这一段，且在前三段有 `raw`、以 `tail-raw/` 开头，或第二段是日期且
+第一段不是 `state` 或 `data`。恢复包、试采包、核对证据和未知种类整包选取。产出附件仅在
+`<运行号>-<尝试次数>` 未作为完整路径段出现时整包选取。排除 `ci-test-shard-*`。
+所有原件按长期库内容去重。数据分支里有同样的原件也照搬。
+
+1. 在所有 `stats-raw-YYYYMM` 及序号库找 `stats-raw-originals-YYYYMMDD.zip`。建包月份按搬家时刻，
+   包名日期按附件创建日。超过 1.5 GB 时续包加 `-p2`、`-p3` 等后缀。每包配
+   `SHA256SUMS-raw-originals-YYYYMMDD`（续包加相同后缀）。从
+   `https://github.com/<仓库>/releases/download/<库>/<文件>` 公开取回，先对校验文件运行 `sha256sum -c`。
+2. 每包根目录 `index.json` 列 `date`、`parts`、`artifacts`。同一天各分包索引相同。每个附件记
+   `id`、`name`、`kind`、`run_id`、`run_attempt`、`branch`、`created_at`、`expires_at`、
+   `output_in_data`、`selected`、`skipped` 和 `files`。没有要搬的文件也留一项。
+   每份文件按 `part` 从相应分包的 `<id>-<name>/<path>` 取回，再核 `size` 和 `sha256`。
+   `part` 为空表示内容已存在，按哈希在各库的 `stats-raw-*.zip` 中查找。
+3. 每次从公开下载地址扫描长期原件包，核对整包、索引和成员哈希。整天材料齐备才开始传，
+   分包先传续包。所有分包和校验文件都核过才算搬完。中断后从未完成的日期重建，
+   相同文件沿用，同名不同内容拒绝覆盖。没有额外的进度文件。
+4. 作业摘要给出已搬附件数、文件数、字节数、剩余数、最早过期时刻及新种类。
+   坏包按编号报告并继续处理其他附件。下载、解包或回读校验失败，或仍有十天内过期的附件未搬完，作业报错。
 
 ### T166 Release 附件库自动换库
 
@@ -2065,7 +2109,7 @@ CSV/robots 次数分列，少于两次 CSV 请求时最短间隔为 null。
 结束后恢复新归档并校验 feed 与已有 forecast manifest，旧模型/预测冻结目录保持原样。
 
 `workflow_dispatch operation=backfill` 只运行 apis hosted job，180 分钟上限；共用既有写回锁、发布脚本和
-90 天原件/审计 artifact，sporttery/predict 跳过。定时事件及周一当季采集逻辑不变。完成回填后另行手动
+90 天原件/审计 artifact。T217 另存其中的原件。sporttery/predict 跳过。定时事件及周一当季采集逻辑不变。完成回填后另行手动
 `operation=predict`，以实际训练场数核验历史覆盖，不改 params/P2 标签与门槛。
 
 ## T19 前瞻记分板与虚拟账户

@@ -96,6 +96,12 @@ T146 随新竞彩批次冻结 `web_facts.json`，保存截点前可见的联网�
 
 ## 快速开始
 
+T217 原件搬家由 `Football artifact originals` 在技术补采跑完后执行，也可在主干手动派。作业内使用
+`python -m zucai.artifact_originals sweep`。它把临时附件中缺的原件长期保存在当月的 `stats-raw-YYYYMM`
+或其序号库中。按附件创建日（UTC）找 `stats-raw-originals-YYYYMMDD.zip` 和同名日期的
+`SHA256SUMS-raw-originals-YYYYMMDD`，先核 SHA256，再按包内 `index.json` 查原路径、大小、哈希和分包号。
+[取回和续搬规则](docs/ARCHITECTURE.md#原件搬家t217)。
+
 T188 在 Linux 上断网量技术统计还原和存档，用同一份只含索引的静态底库和清单，按顺序取第 1、11、21……个附件。
 
 ```bash
@@ -553,7 +559,7 @@ Actions 摘要分别记录正式与实验阶段耗时，以及实验启动的 UT
 补跑为 `workflow_dispatch` / `daily`，旧清单仍可恢复。同一天补跑时日报的更新次数沿用原有计数。
 普通操作写回前先 fetch 再 rebase；发布最多尝试 3 轮，fetch / push 遇远端 5xx 或临时网络错误均间隔 30 秒重试。
 权限错误和 rebase 冲突立即失败，不强推、不重新采集；远端有新提交仍先 rebase。摘要记录失败阶段、次数和错误。
-竞彩在首次联网前另保存本次提交的增量 Git 恢复包，上传 `sporttery-recovery-<run>-<attempt>` artifact（90天）；
+竞彩在首次联网前另保存本次提交的增量 Git 恢复包，上传 `sporttery-recovery-<run>-<attempt>` artifact（90天）。T217 另将恢复包整包长期保存。
 原始响应仍在 `sporttery-source-<run>-<attempt>`。附件上传也可能失败，须核对上传步骤；自建 runner 的
 `work-sporttery-<run>-<attempt>/publication-recovery/` 仍保留本地副本，不含 Git 配置或凭据。
 
@@ -593,7 +599,7 @@ T138 在每日响应头报出更低的上限、且本地已用次数已达到该
 API 单源、单窗口或单日期失败时继续其他采集并标记 `partial`；摘要列入库、链接、拒绝、请求数（fd 列为成功下载文件数）、
 剩余配额、`plan`、`limit_day` 和失败原因。`errors.plan` / `errors.access` 在通过安全归档检查后保留原文，仍标记 partial；其他上游错误不直接输出正文。单行拒绝/疑似重复也标记 partial。
 数据库、归档校验和写回冲突仍使对应 job 失败。安全检查通过的原始响应和审计状态作为 Actions artifact 保留 90 天，
-可见性继承仓库权限；工作流不会将原始响应提交到 main。
+可见性继承仓库权限。T217 在补采后把原件和采集元数据另存长期附件库，工作流不会将原始响应提交到 main。
 
 审查者仍可通过手动 `operation=stats-backfill` 回填技术数据。
 默认 `endpoints=index,fd,statistics,events,lineups,players,injuries`，`max_requests=7000`、`resume=true`；
@@ -653,7 +659,7 @@ index 页和 fd 文件成功解析后记 ok，拒绝行写审计并单列 `rejec
 feed manifest 记录 tag、文件名、SHA256、大小及分片行数。先验证外部原件和行分片再提交本批数据库/游标；
 失败不入库，但已发生请求仍扣配额；手动回填的采集步骤失败后仍发布仅含配额和错误记录的归档更新，
 防止下一次 runner 丢失已扣额度。取消或未执行采集时不发布；启动即失败且归档未变时发布脚本不产生提交。
-Actions artifact 同时保留 raw/state/stats_assets 90 天。
+Actions artifact 同时保留 raw/state/stats_assets 90 天。T217 将尚未长期保存的原件另存到月度库。
 `stats restore-rows --db ... --archive ... --release ...` 按清单下载、校验和恢复；省略 release 恢复全部月份。
 规范化行不进 main；模型、特征、参数与冻结预测规则不变。
 
@@ -712,7 +718,7 @@ T59 增加正式处置入口，由审查者在 **Actions → Football cloud feed
 `state/audit/jc_candidate_reviews/<run-id>/{plan,identity_inventory,review,operation}.json`；
 其他归档文件保持原字节，旧截点的日报仍显示当时待核状态。
 发布脚本使用 `PUBLISH_EXPECTED_BASE` 检查数据分支仍是核验基线；远端前进即失败，
-不能用普通 rebase 或恢复包跳过重新核验。运行证据留在 `candidate-review-<run>-<attempt>` artifact（90 天），
+不能用普通 rebase 或恢复包跳过重新核验。运行证据留在 `candidate-review-<run>-<attempt>` artifact（90 天），T217 另将它整包存入长期附件库。
 先看发布步骤结果，不能把“处置准备完成”当作正式发布成功。
 首批计划目标为四个国家队 `cleared`、湘南海洋继续 pending；开发验收与正式运行分记，
 线上处置及下一份日报是否从 5 变为 1 仍须审查者触发后核对。
@@ -876,6 +882,7 @@ E0 的 2425/2526 与 JPN 的 2024–2025。省略时默认 2021–2026；这些�
 每次运行重新检查 robots，读取失败或规则禁止时停止；原有限速器保留，回填发送入口另留 2.1 秒间隔余量。
 逐跳请求记录追加到数据分支 `state/audit/fd_backfill_requests.csv`；CSV/robots 原件及 SHA256 校验文件、
 完整运行记录、审计作为 `apis-source-<run-id>-<attempt>` artifact 保留 90 天，不提交到 main。
+T217 另把其中的原件和采集元数据存进长期附件库。
 回填成功后手动运行 `operation=predict` 使用新增历史；每周一当季增量逻辑保持原样。
 
 欧战回填使用快速开始里的 `--source fdorg|apif` 命令，API 的 `--from/--to` 只接受四位起始年。
@@ -1090,7 +1097,7 @@ GitHub App / 邮件是否提醒取决于账号的订阅与通知设置；编辑�
 “已入库但无赛前预测”不是遗漏原因；仅与最新清单同次捕获、同编号/ID的明确跳过记录算原因证据。
 没有证据时仍报确定缺预测，但原因未查明；整批缺失单独说明，不互相冒充原因。
 编号日/营业日只作清单标识，不替代开球日；截点前没有可用清单时写
-“截点前没有可用清单，无法核对是否漏预测”，不输出零漏项计数，不凭编号断档推断。竞彩原件 artifact 保留 90 天。
+“截点前没有可用清单，无法核对是否漏预测”，不输出零漏项计数，不凭编号断档推断。竞彩原件 artifact 保留 90 天，T217 另把原件存进长期附件库。
 未记录的来源明确显示未知，配额可读取已有配额快照并标日期，均非实时查询。
 命令的 `--out` 是输出目录；写入归档内部时只允许 `daily/`。本地生成不推送，推送命令仅允许在 Actions 中执行。
 
