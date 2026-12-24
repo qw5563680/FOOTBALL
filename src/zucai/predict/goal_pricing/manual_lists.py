@@ -3,13 +3,26 @@
 from collections import Counter, defaultdict
 
 from zucai.predict.base import utc
-from zucai.predict.goal_pricing.league_standings import LeagueTables, _adjust, _Game, _Table
+from zucai.predict.goal_pricing.league_standings import (
+    LeagueTables,
+    _adjust,
+    _fixture_key,
+    _Game,
+    _owners,
+    _Table,
+    _unique,
+)
 from zucai.predict.seasons import season_bounds, season_for
 from zucai.sources.apif_stats import instant
 from zucai.sources.sporttery import BEIJING
 
 OK, LISTED, PROBLEM = "ok", "listed", "problem"
 OUTCOMES = {
+    "playoff_by_id": (OK, "按编号找到，不进表"),
+    "playoff_by_names": (OK, "按主客队名和开球时刻找到，不进表"),
+    "playoff_pending": (LISTED, "还没过赛季边界，要挡的这一场还没出现"),
+    "playoff_missing": (PROBLEM, "已过赛季边界，要挡的这一场在本季比赛里没找到"),
+    "playoff_short": (PROBLEM, "挡掉以后表里的队场数不够"),
     "ruling_by_id": (OK, "按编号找到改判"),
     "ruling_by_names": (OK, "按主客队名和开球时刻找到改判"),
     "added": (OK, "补进表"),
@@ -54,16 +67,28 @@ def _failed(results, error):
     return _sides(game) if game else None
 
 
-def _rulings(zone, active, audit, games, aliases, clubs):
+def _playoff_outcome(zone, game, by_id, written, clubs, ended):
+    if game is None:
+        return "playoff_missing" if ended else "playoff_pending"
+    if by_id and written != (game.home_name, game.away_name):
+        return "names_differ"
+    if ended and any(
+        team in clubs and clubs[team].played < zone.games(clubs[team])
+        for team in (game.home, game.away)
+    ):
+        return "playoff_short"
+    return "playoff_by_id" if by_id else "playoff_by_names"
+
+
+def _rulings(zone, active, audit, games, aliases, clubs, *, ended, results):
     """Classify every list entry from the same lookups that the table builder makes."""
-    owners = defaultdict(set)
-    for game in games.values():
-        owners[game.home_name].add(int(game.home))
-        owners[game.away_name].add(int(game.away))
-    unique = {name: next(iter(ids)) for name, ids in owners.items() if len(ids) == 1}
+    owners = _owners(games)
+    unique = _unique(owners)
     rows = []
     for change, item in zip(active, audit, strict=True):
-        row = dict(kind=change.kind, effective_utc=change.effective_utc.isoformat())
+        row = dict(kind=change.kind)
+        if change.effective_utc is not None:
+            row["effective_utc"] = change.effective_utc.isoformat()
         if change.kind == "points":
             written = (change.team,)
             row.update(team=change.team, change=change.points)
@@ -88,27 +113,47 @@ def _rulings(zone, active, audit, games, aliases, clubs):
                 away=change.away,
                 kickoff_utc=change.kickoff_utc.isoformat(),
             )
-            home, away = unique.get(change.home), unique.get(change.away)
+            identity = _fixture_key(change, aliases, unique)
+            home, away, _ = identity
             by_id = change.match_id in aliases
-            original = games.get(aliases.get(change.match_id, (home, away, change.kickoff_utc)))
-            if not games:
+            original = games.get(identity)
+            if original is not None:
+                row["found"] = dict(match=original.match_id, **_sides(original))
+            if change.kind == "playoff":
+                outcome = (
+                    _playoff_outcome(zone, original, by_id, written, clubs, ended)
+                    if games
+                    else "season_empty"
+                )
+                if (
+                    (original is not None and identity in results)
+                    or item["action"] != ("不进表" if original else "没找到")
+                    or item["match_id"] != change.match_id
+                    or item["source"] != (original.match_id if original else None)
+                    or item["teams"] != [home, away]
+                    or item["kickoff"] != identity[2].isoformat()
+                    or item["score"] != ([original.scored, original.conceded] if original else None)
+                ):
+                    raise ValueError(f"{change.match_id} 附加赛的自查与建表不一致")
+            elif not games:
                 outcome = "season_empty"
             elif original is not None:
                 named = (original.home_name, original.away_name)
                 differs = by_id and written != named
                 outcome = "names_differ" if differs else f"ruling_by_{'id' if by_id else 'names'}"
-                row["found"] = dict(match=original.match_id, **_sides(original))
             elif home is not None and away is not None and home != away:
                 outcome = "added"
                 row.update(home_id=home, away_id=away)
             else:
                 outcome = "name_not_unique"
-            if item["action"] != _ACTIONS[outcome]:
+            if change.kind == "result" and item["action"] != _ACTIONS[outcome]:
                 raise ValueError(f"{change.match_id} 改判的自查与建表不一致")
         if outcome in ("name_not_unique", "season_empty"):
             row["candidates"] = {name: sorted(owners.get(name, ())) for name in written}
         rows.append(dict(row, outcome=outcome, status=OUTCOMES[outcome][0]))
-    for change in zone.adjustments[len(active) :]:
+    for change in zone.adjustments:
+        if change in active:
+            continue
         row = dict(kind=change.kind, effective_utc=change.effective_utc.isoformat())
         if change.kind == "points":
             row.update(team=change.team, change=change.points)
@@ -171,7 +216,7 @@ class TableCensus(LeagueTables):
                 valid += int(state is not None)
             else:
                 announcements.append(dict(at=at.isoformat(), valid=state is not None))
-            active = [a for a in zone.adjustments if a.effective_utc <= at]
+            active = [a for a in zone.adjustments if a.active_at(at)]
             results, points = _adjust(games, active, aliases) if active else (games, {})
             table = _Table(zone, points)
             if table.extend(results.values()) != state:
@@ -189,16 +234,20 @@ class TableCensus(LeagueTables):
         last = dict(error=table.error, game=_failed(results, table.error), clubs=len(table.clubs))
 
         audit = []
-        active = [
-            a for a in zone.adjustments if self.cutoff is None or a.effective_utc <= self.cutoff
-        ]
+        active = [a for a in zone.adjustments if a.active_at(self.cutoff)]
         results, _ = _adjust(games, active, aliases, audit)
         for item, change in zip(audit, active, strict=True):
-            item["effective_utc"] = change.effective_utc.isoformat()
+            if change.effective_utc is not None:
+                item["effective_utc"] = change.effective_utc.isoformat()
             if "team_id" in item:
                 item["in_table"] = item["team_id"] in table.clubs
-        rulings = _rulings(zone, active, audit, games, aliases, table.clubs)
-        for a in zone.adjustments[len(active) :]:
+        ended = self.cutoff is None or season_bounds(key[1], key[0])[1] <= self.cutoff
+        rulings = _rulings(
+            zone, active, audit, games, aliases, table.clubs, ended=ended, results=results
+        )
+        for a in zone.adjustments:
+            if a in active:
+                continue
             audit.append(
                 dict(action="未生效", effective_utc=a.effective_utc.isoformat(), note=a.note)
             )

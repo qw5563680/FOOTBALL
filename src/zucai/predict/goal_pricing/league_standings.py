@@ -24,8 +24,13 @@ _FORMATS = {
     "split": {"format", "after", "groups", "group_rounds", "tiebreak"},
     "conferences": {"format", "members", "leader"},
 }
-_COMMON = {"league", "season", "kind", "effective_utc", "evidence", "note"}
-_RESULT = {"match_id", "home", "away", "kickoff_utc", "home_goals", "away_goals"}
+_COMMON = {"league", "season", "kind", "evidence", "note"}
+_FIXTURE = {"match_id", "home", "away", "kickoff_utc"}
+_ADJUSTMENT_FIELDS = {
+    "points": _COMMON | {"effective_utc", "team", "points"},
+    "result": _COMMON | _FIXTURE | {"effective_utc", "home_goals", "away_goals"},
+    "playoff": _COMMON | _FIXTURE,
+}
 _POSTSEASON = re.compile(
     r"play[\s-]?offs?|relegation|promotion|championship round|finals?|附加赛|升降级|决赛"
     r"|\bround\s+of\s+\d+\b|\bplay-in\b|\b\d+(?:st|nd|rd|th)\s+place\b|\bMLS Cup\b",
@@ -41,7 +46,7 @@ _REGULAR = re.compile(
 @dataclass(frozen=True, slots=True)
 class Adjustment:
     kind: str
-    effective_utc: pd.Timestamp
+    effective_utc: pd.Timestamp | None
     evidence: tuple[str, ...]
     note: str
     team: str | None = None
@@ -52,6 +57,9 @@ class Adjustment:
     kickoff_utc: pd.Timestamp | None = None
     home_goals: int = 0
     away_goals: int = 0
+
+    def active_at(self, cutoff):
+        return self.effective_utc is None or cutoff is None or self.effective_utc <= cutoff
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,10 +195,10 @@ def _timestamp(value):
 
 
 def _adjustment(entry, zones):
-    if not isinstance(entry, dict) or entry.get("kind") not in ("points", "result"):
+    kind = entry.get("kind") if isinstance(entry, dict) else None
+    if not isinstance(kind, str) or kind not in _ADJUSTMENT_FIELDS:
         raise ValueError("积分调整类型无效")
-    points = entry["kind"] == "points"
-    if set(entry) != _COMMON | ({"team", "points"} if points else _RESULT):
+    if set(entry) != _ADJUSTMENT_FIELDS[kind]:
         raise ValueError("积分调整字段缺失或多余")
     key = entry["league"], entry["season"]
     if (
@@ -201,16 +209,21 @@ def _adjustment(entry, zones):
     ):
         raise ValueError("积分调整赛季或出处无效")
     fields = {k: v for k, v in entry.items() if k not in ("league", "season")}
-    fields["effective_utc"] = _timestamp(entry["effective_utc"])
+    fields["effective_utc"] = None if kind == "playoff" else _timestamp(entry["effective_utc"])
     fields["evidence"] = tuple(entry["evidence"])
-    if points:
+    if kind == "points":
         if not _text(entry["team"]) or type(entry["points"]) is not int or not entry["points"]:
             raise ValueError("积分调整球队或分数无效")
     else:
         if (
             not all(_text(entry[k]) for k in ("home", "away", "match_id"))
             or entry["home"] == entry["away"]
-            or any(type(n) is not int or n < 0 for n in (entry["home_goals"], entry["away_goals"]))
+            or (
+                kind == "result"
+                and any(
+                    type(n) is not int or n < 0 for n in (entry["home_goals"], entry["away_goals"])
+                )
+            )
         ):
             raise ValueError("积分调整比赛或比分无效")
         fields["kickoff_utc"] = _timestamp(entry["kickoff_utc"])
@@ -241,9 +254,16 @@ def read_league_zones(path=ZONES_PATH, *, adjustments_path=None):
     changes = defaultdict(list)
     for entry in _read(adjustments_path or ADJUSTMENTS_PATH, "adjustments", list):
         key, change = _adjustment(entry, zones)
+        if change.match_id and any(
+            previous.match_id == change.match_id and "playoff" in (previous.kind, change.kind)
+            for previous in changes[key]
+        ):
+            raise ValueError(f"{key} 附加赛编号重复或与改判冲突：{change.match_id}")
         changes[key].append(change)
     for key, entries in changes.items():
-        ordered = sorted(entries, key=lambda item: item.effective_utc)
+        ordered = sorted(
+            entries, key=lambda item: (item.effective_utc is not None, item.effective_utc)
+        )
         zones[key] = replace(zones[key], adjustments=tuple(ordered))
     return zones
 
@@ -399,14 +419,29 @@ class _Game:
         )
 
 
-def _adjust(games, changes, aliases, audit=None):
-    """Apply rulings only to a private copy of fixtures visible at this checkpoint."""
-    results = games.copy()
+def _owners(games):
     names = defaultdict(set)
     for game in games.values():
         names[game.home_name].add(game.home)
         names[game.away_name].add(game.away)
-    unique = {name: next(iter(ids)) for name, ids in names.items() if len(ids) == 1}
+    return names
+
+
+def _unique(names):
+    return {name: next(iter(ids)) for name, ids in names.items() if len(ids) == 1}
+
+
+def _fixture_key(change, aliases, unique):
+    return aliases.get(
+        change.match_id, (unique.get(change.home), unique.get(change.away), change.kickoff_utc)
+    )
+
+
+def _adjust(games, changes, aliases, audit=None):
+    """Apply rulings only to a private copy of fixtures visible at this checkpoint."""
+    results = games.copy()
+    unique = _unique(_owners(games))
+    excluded = set()
     points = Counter()
     for change in changes:
         if change.kind == "points":
@@ -417,11 +452,17 @@ def _adjust(games, changes, aliases, audit=None):
                 audit.append(dict(team=change.team, team_id=team, points=change.points))
             continue
 
-        home, away = unique.get(change.home), unique.get(change.away)
-        identity = aliases.get(change.match_id, (home, away, change.kickoff_utc))
+        identity = _fixture_key(change, aliases, unique)
+        home, away, _ = identity
         original = games.get(identity)
-        if original is not None:
+        if change.kind == "playoff":
+            game = original
+            if game is not None:
+                excluded.add(identity)
+            action = "不进表" if game else "没找到"
+        elif original is not None:
             game = replace(original, scored=change.home_goals, conceded=change.away_goals)
+            action = "改判"
         elif home is not None and away is not None and home != away:
             game = _Game(
                 change.kickoff_utc,
@@ -433,21 +474,25 @@ def _adjust(games, changes, aliases, audit=None):
                 change.home,
                 change.away,
             )
+            action = "加进表"
         else:
             game = None
-        if game is not None:
+            action = "队名未唯一对上"
+        if change.kind == "result" and game is not None:
             results[game.identity] = game
         if audit is not None:
             audit.append(
                 dict(
                     match_id=change.match_id,
-                    action="改判" if original else "加进表" if game else "队名未唯一对上",
+                    action=action,
                     source=original.match_id if original else None,
                     kickoff=(game.kickoff if game else change.kickoff_utc).isoformat(),
                     score=[original.scored, original.conceded] if original else None,
                     teams=[game.home, game.away] if game else [home, away],
                 )
             )
+    for identity in excluded:
+        results.pop(identity)
     return results, points
 
 
@@ -540,6 +585,48 @@ class _Table:
         return _ranked(self.clubs)
 
 
+class _PlayoffTargets:
+    """Check the target fixture before its own result is available."""
+
+    def __init__(self, rules, rows):
+        self.rules = {rule.match_id: rule for rule in rules}
+        self.by_id = {}
+        self.names = defaultdict(dict)
+        for stamp, mid, row in rows:
+            if mid in self.rules:
+                self.by_id[mid] = stamp, (row["home_id"], row["away_id"], utc(row["kickoff_utc"]))
+            for side in ("home", "away"):
+                seen = self.names[row.get(side)]
+                team = row[side + "_id"]
+                seen[team] = min(stamp, seen.get(team, stamp))
+
+    def excludes(self, row, at):
+        target = row["home_id"], row["away_id"], utc(row["kickoff_utc"])
+        if row.get("match_id") in self.rules:
+            return True
+        # A duplicate of the target shares its pregame identity. Other fixtures
+        # can supply names or override a fallback only once visible at this cutoff.
+        aliases = {
+            mid: key for mid, (stamp, key) in self.by_id.items() if key == target or stamp < at
+        }
+        if target in aliases.values():
+            return True
+        for rule in self.rules.values():
+            if rule.kickoff_utc != target[2]:
+                continue
+            owners = {}
+            for name in (rule.home, rule.away):
+                owners[name] = {
+                    team for team, stamp in self.names.get(name, {}).items() if stamp < at
+                }
+            for side in ("home", "away"):
+                if row.get(side) in owners:
+                    owners[row[side]].add(row[side + "_id"])
+            if _fixture_key(rule, aliases, _unique(owners)) == target:
+                return True
+        return False
+
+
 class LeagueTables:
     """Snapshots are indexed by both the announcement and the result clock."""
 
@@ -557,6 +644,11 @@ class LeagueTables:
                 continue
             available = utc(row["available_utc"])
             series[key].append((max(available, kickoff), row["match_id"], row))
+        self._playoffs = {}
+        for key, zone in zones.items():
+            rules = [a for a in zone.adjustments if a.kind == "playoff"]
+            if rules:
+                self._playoffs[key] = _PlayoffTargets(rules, series.get(key, ()))
         self._checkpoints = {
             key: self._build_checkpoints(rows, zones[key]) for key, rows in series.items()
         }
@@ -567,11 +659,14 @@ class LeagueTables:
     @staticmethod
     def _build_checkpoints(rows, zone):
         stamps, states = [], []
-        games, aliases, changes = {}, {}, []
+        games, aliases = {}, {}
+        changes = [a for a in zone.adjustments if a.effective_utc is None]
         table = _Table(zone)
         # At equality an official ruling is effective, but a result is not yet known.
         events = [((stamp, 1), mid, row) for stamp, mid, row in rows]
-        events.extend(((a.effective_utc, 0), "", a) for a in zone.adjustments)
+        events.extend(
+            ((a.effective_utc, 0), "", a) for a in zone.adjustments if a.effective_utc is not None
+        )
         events.sort(key=lambda event: event[:2])
         for clock, items in groupby(events, key=lambda event: event[0]):
             added = []
@@ -604,6 +699,8 @@ class LeagueTables:
             return None
         stamps, states = self._checkpoints[key]
         at = min(utc(cutoff), utc(row["kickoff_utc"]))
+        if key in self._playoffs and self._playoffs[key].excludes(row, at):
+            return None
         index = bisect_left(stamps, (at, 1)) - 1
         if index < 0 or not (table := states[index]):
             return None
