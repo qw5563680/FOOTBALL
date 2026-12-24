@@ -137,6 +137,7 @@ STATE_FILE = (
     r"stats_(?:rows_manifest|people_rows_manifest|coverage|backfill_cursor)\.json|"
     rf"audit/jc_(?:catalog|skipped)/{MONTH}\.csv|"
     r"audit/(?:jc|fd|fdorg|apif|sfc|stats|injuries)_[a-z_]+\.csv|"
+    r"audit/standings_probe\.json|"
     r"audit/archive_originals_repairs\.csv|"
     r"alias_candidates/(?:fdorg|apif|jc)\.json|publication/(?:forecast|sfc)_history\.json)"
     rf"|{CANDIDATE_REVIEW_FILE}|{CATALOGUE_FILE}|{re.escape(MISSED_DATES_FILE)}|{re.escape(JC_OTHER_NAME_USES)}"
@@ -805,6 +806,7 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             "state/audit/apif_people_probes.csv",
             "state/audit/apif_people_probe_assets.csv",
             "state/audit/apif_season_pages_assets.csv",
+            "state/audit/standings_probe.json",
             PEOPLE_MANIFEST,
             "state/stats_coverage.json",
             "state/nations_league.json",
@@ -1006,10 +1008,11 @@ def main():
             "jc-supplement",
             "team-countries",
             "season-pages",
+            "standings",
             "people",
             "fixture-batch",
         ),
-        help="仅 probe：赛季权限、桥接元数据、球队资料或技术数据",
+        help="仅 probe：赛季权限、桥接元数据、球队资料、技术数据或积分榜",
     )
     parser.add_argument("--per-scope", type=int, help="仅 stats probe：每联赛季最多抽样场数")
     parser.add_argument("--from", dest="first", help="仅 backfill：起始年或赛季，如 2021 / 2122")
@@ -1020,7 +1023,7 @@ def main():
     parser.add_argument(
         "--max-requests",
         type=int,
-        help="本批请求上限（目录回填、jc-kickoffs、jc-supplement、season-pages）",
+        help="本批请求上限（目录回填、jc-kickoffs、jc-supplement、season-pages、standings）",
     )
     parser.add_argument(
         "--resume",
@@ -1052,15 +1055,18 @@ def main():
         (args.command == "backfill" and args.catalogue)
         or (
             args.command == "probe"
-            and args.probe_kind in {"jc-kickoffs", "jc-supplement", "season-pages"}
+            and args.probe_kind in {"jc-kickoffs", "jc-supplement", "season-pages", "standings"}
             and args.resume is None
         )
     ):
         parser.error(
-            "--max-requests 仅供目录回填、jc-kickoffs、jc-supplement、season-pages；"
+            "--max-requests 仅供目录回填、jc-kickoffs、jc-supplement、season-pages、standings；"
             "--resume 仅供 backfill"
         )
-    if args.probe_kind == "season-pages" and args.max_requests is not None:
+    if args.probe_kind == "standings" and args.max_requests is not None:
+        if not 1 <= args.max_requests <= 200:
+            parser.error("standings --max-requests 必须在 1–200 之间")
+    elif args.probe_kind == "season-pages" and args.max_requests is not None:
         if not 1 <= args.max_requests <= 1000:
             parser.error("season-pages --max-requests 必须在 1–1000 之间")
     elif args.max_requests is not None and not 1 <= args.max_requests <= 7000:
@@ -1151,6 +1157,7 @@ def main():
     elif args.command == "probe" and args.probe_kind in {
         "team-countries",
         "season-pages",
+        "standings",
         "people",
         "fixture-batch",
     }:
@@ -1167,6 +1174,8 @@ def main():
             or args.leagues is not None
             or args.seasons is not None
         ):
+            if args.probe_kind == "standings":
+                parser.error("standings 只按积分表配置探测 APIF，不接受赛事或年份")
             if args.probe_kind == "season-pages":
                 parser.error("season-pages 仅支持 APIF 原件目录的当季，无需指定范围")
             if args.probe_kind == "people":
@@ -1231,6 +1240,13 @@ def main():
     logging.basicConfig(level=logging.INFO)
     target = args.db.resolve()
     archive = args.archive.resolve()
+    if args.command == "probe" and args.probe_kind == "standings":
+        from zucai.cloud_standings_probe import archive_standings_probe
+
+        if target.exists() or target.parent != Path("data").resolve():
+            parser.error("standings probe 须在全新隔离目录中运行")
+        archive_standings_probe(archive, target, args.run_id, max_requests=args.max_requests or 200)
+        return
     if args.command == "probe" and args.probe_kind == "season-pages":
         from zucai.cloud_season_pages_probe import archive_season_pages_probe
 

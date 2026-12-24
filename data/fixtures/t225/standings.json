@@ -1,0 +1,75 @@
+{
+  "说明": "合成的离线接口回答。球队、积分、分组、日期、错误内容均为虚构，未验证接口权限和真实字段。",
+  "single": {
+    "get": "standings",
+    "parameters": {"league": "39", "season": "2021"},
+    "errors": [],
+    "results": 1,
+    "paging": {"current": 1, "total": 1},
+    "response": [{
+      "league": {
+        "id": 39, "name": "Premier League", "country": "England", "season": 2021,
+        "standings": [[
+          {
+            "rank": 1, "team": {"id": 912301, "name": "合成甲队"},
+            "points": 7, "group": "合成常规赛", "description": "合成说明", "status": "same",
+            "all": {"played": 3, "win": 2, "draw": 1, "lose": 0, "goals": {"for": 5, "against": 3}},
+            "update": "2022-05-20T10:00:00+00:00"
+          },
+          {
+            "rank": 2, "team": {"id": 912302, "name": "合成乙队"},
+            "points": -1, "group": "合成常规赛", "description": null, "status": "down",
+            "all": {"played": 3, "win": 0, "draw": 1, "lose": 2, "goals": {"for": 3, "against": 5}},
+            "update": "2022-05-20T10:00:00+00:00"
+          }
+        ]]
+      }
+    }]
+  },
+  "multi": {
+    "get": "standings",
+    "parameters": {"league": "39", "season": "2022"},
+    "errors": [],
+    "results": 1,
+    "paging": {"current": 1, "total": 1},
+    "response": [{
+      "league": {
+        "id": 39, "name": "Premier League", "country": "England", "season": 2022,
+        "standings": [
+          [{
+            "rank": 1, "team": {"id": 912301, "name": "合成甲队"},
+            "points": 3, "group": "合成 A", "description": "合成 <示例>", "status": "up",
+            "all": {"played": 1, "win": 1, "draw": 0, "lose": 0, "goals": {"for": 5, "against": 0}},
+            "update": "2023-02-12T12:00:00+00:00"
+          }],
+          [{
+            "rank": 1, "team": {"id": 912303, "name": "合成丙队"},
+            "points": 0, "group": "合成 B", "description": null, "status": "same",
+            "all": {"played": 1, "win": 0, "draw": 0, "lose": 1, "goals": {"for": 0, "against": 5}},
+            "update": "2023-02-12T12:00:00+00:00"
+          }]
+        ]
+      }
+    }]
+  },
+  "empty": {
+    "get": "standings", "parameters": {"league": "39", "season": "2021"},
+    "errors": [], "results": 0, "paging": {"current": 1, "total": 1}, "response": []
+  },
+  "denied": {
+    "get": "standings", "parameters": {"league": "39", "season": "2021"},
+    "errors": {"access": "合成权限不足"}, "results": 0, "paging": {"current": 1, "total": 1}, "response": []
+  },
+  "plan": {
+    "get": "standings", "parameters": {"league": "39", "season": "2021"},
+    "errors": {"plan": "合成套餐不支持"}, "results": 0, "paging": {"current": 1, "total": 1}, "response": []
+  },
+  "limited": {
+    "get": "standings", "parameters": {"league": "39", "season": "2021"},
+    "errors": {"rateLimit": "合成限流"}, "results": 0, "paging": {"current": 1, "total": 1}, "response": []
+  },
+  "error": {
+    "get": "standings", "parameters": {"league": "39", "season": "2021"},
+    "errors": {"service": "合成服务错误"}, "results": 0, "paging": {"current": 1, "total": 1}, "response": []
+  }
+}

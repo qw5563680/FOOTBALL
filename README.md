@@ -485,6 +485,7 @@ python -m zucai.market_blend_reestimate --archive <计分归档副本> --out <�
 新增映射须在 PR 提供目录ID、名称、国家、赛季证据并由审查者核准为 `verified`；不自动按相似名称放行。
 `download_policy.scope` 可从 `related` 改为 `all`，但仍只能下载已核准映射。
 
+- [接口积分榜探路](docs/DATA_SOURCES.md#接口积分榜)由审查者在主干手动选 `operation=probe`、`options={"probe_kind":"standings","max_requests":200}`，赛事和年份留空。再次触发只取未存上、校验不符或临时出错的季，逐季结果见数据分支 `state/audit/standings_probe.json`。
 - Actions `operation=probe options={"probe_kind":"catalogue"}`：hosted runner 各请求一次 APIF `/leagues` 与 FDORG `/competitions`，不请求 `/status`、不导入比赛；FD使用核实DIV静态清单。
 - `operation=probe options={"probe_kind":"jc-catalogue"}`：自托管运行器枚举过去12完整北京时间月的逐日分页，汇总真实 `leagueId` /名称/场数；与90行来源名称精确对照，缺失或歧义交所有者决定。只列赛事，不导入赛果，不请求比分头信息。
 - `operation=probe options={"probe_kind":"jc-supplement","max_requests":5}`：同一自托管运行器与所有者本机代理，取回并归档「普查结束次日」到「触发时北京日期前一天」每天的官方按日页面到 `state/catalogue/supplement/jc/`；只归档原始页面与元数据，不导入比赛、不改开启检查规则。仅跳过分页完整且全部结算的日子；分页不全或未结算的日子不发布新页面，下次重取；旧页在新一天全部结算后移入 `supplement/superseded/<运行编号>/` 留底；到请求上限即停并在摘要写明还差哪几天及原因。
