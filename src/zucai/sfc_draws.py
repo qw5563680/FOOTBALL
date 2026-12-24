@@ -866,7 +866,7 @@ def _half_summary(pending):
     return {"期数": len(pending), "场数": sum(map(len, pending.values())), "各年": years}
 
 
-def report(archive):
+def report(archive, *, database=None):
     data = _Archive(archive)
     state, rows = data.state, data.rows
     settled, cancelled, roster, names, unchecked = _local_checks(data)
@@ -884,6 +884,18 @@ def report(archive):
         for side in ("home", "away")
         if match[side]
     }
+    # Keep the old saved report for draws-only archives with no match evidence.
+    legacy = (
+        database is None
+        and not (data.folder / "draws-half.jsonl").exists()
+        and not (data.folder.parent / "feed_manifest.json").is_file()
+    )
+    if legacy:
+        half = _half_summary(state["half_pending"])
+    else:
+        from zucai.sfc_draws_half import summary
+
+        half = summary(data, database)
     result = {
         "总期数": len(rows),
         "各年期数": dict(sorted(Counter(map(_year, rows)).items())),
@@ -901,7 +913,7 @@ def report(archive):
         "各年来源有空项期数": dict(
             sorted(Counter(_year(k) for k, row in rows.items() if row["missing"]).items())
         ),
-        "半场比分待补": _half_summary(state["half_pending"]),
+        "半场比分待补": half,
         "尚无官方记录未比": unchecked,
         "结算不一致期数": len(settled),
         "结算差异": settled,
@@ -916,8 +928,9 @@ def report(archive):
         "500网差异": differences,
         "不同队名数": len(teams),
     }
-    state["report"] = result
-    data.save()
+    if legacy:
+        state["report"] = result
+        data.save()
     return result
 
 
