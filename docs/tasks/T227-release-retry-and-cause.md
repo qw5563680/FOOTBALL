@@ -167,9 +167,16 @@
 
 ## 补正一（2026-12-24）：上传碰到 502，GitHub 可能留下一个空的同名附件
 
-出处：审查窗口 12-24 21:45 的提醒；GitHub 文档「Upload a release asset」一节（Claude 12-24 21:48 取的网页原文）：「When an upstream failure occurs, you will receive a 502 Bad Gateway status. This may leave an empty asset with a state of starter. It can be safely deleted.」同一节还写：同名附件再传会被拒（422），要先删旧的才能重传。下面四条以这里为准，别的照旧。
+出处：审查窗口 12-24 21:45 的提醒；GitHub 文档「Upload a release asset」一节（Claude 12-24 21:48 取的网页原文）：「When an upstream failure occurs, you will receive a 502 Bad Gateway status. This may leave an empty asset with a state of starter. It can be safely deleted.」同一节还写：同名附件再传会被拒（422），要先删旧的才能重传。下面六条以这里为准，别的照旧（第 5、6 条是同一天审查窗口提醒、Claude 对过代码以后补的）。
 
 1. 「不盖、不删」不改（「不做」第 4 条，T78 定的）：范围第 2 条重新列清单时，看到同名附件但大小或 SHA256 对不上的，照旧拒绝，全程没有 DELETE 请求。空的同名附件也是这样办。
 2. 日志多写三样：这种拒绝在范围第 3 条那一行里，加上那个同名附件的编号、大小和接口回的 `state`（回什么写什么；文档里传到一半留下的空附件叫 `starter`）。好让人一眼看出是不是传到一半留下的空附件。
 3. 验收第 1 条 f 加一种情况：POST 回 502、重新列清单里有同名附件但大小是 0 → 拒绝，全程没有 DELETE 请求，日志那一行里有这个附件的编号、大小 0 和 `state`。
 4. 「以后要补」第 3 条写实一点：会留下空附件是 GitHub 文档写明的，文档说可以放心删；留下以后同名的再传会一直被拒，要人清。审查窗口 12-24 数过，20 个长期库里这种空附件是 0 个（是它数的，Claude 没重数）。要不要改成程序自己删这种空附件，是改 T78 的规矩，由所有者定；定之前，日志里出现了照旧由 Claude 当天报所有者。记进任务表「为赶进度先放下的（埋点）」。
+5. 「现状」第 2、4 条补一句：三次补采失败，日志里的类名都是 `ReleaseHttpError`。这三班和第 544 班的提交（`0559c35a7a`、`63fda1fb56`、`f5f164fb08`、`18974cf13c`）上，`github_api.py` 和主干 `1480f955` 是同一份（blob `7d4a520f2508`）：GitHub 的回答被认成限流（额度用光，或二次限流）时，`GitHubApi.request` 抛的是 `GitHubRateLimited`（第 118、220、239 行），不是 `ReleaseHttpError`。所以这三次是 GitHub 回了一个程序不认作限流的错误码；是 5 开头（本单会重试）还是 4 开头（本单照旧不重试），日志没记。说不准是哪一种的，只剩第 544 班那一次。
+6. 「现状」第 6 条补四处（行号是主干 `1480f955` 上的；本单不动，和原来三处一起留给 T228，见「不做」第 6 条）：
+   - `digest_watchdog.py` 的 `read`（第 42 行起，日报读看门狗的状态）：只问一次，不是 200 就当「拿不到」。
+   - `football-feeds.yml` 第 134 行（作业 `dispatch-gated-daily`，时间门放行以后派整条链）：只发一次；发不成，这一班整条链就没起。
+   - `football-feeds.yml` 第 1512 行（作业 `dispatch-stats-tail`，派补采）：只发一次，发不成记下原因。
+   - `football-pregame-lineups.yml` 第 254 行（首发接力）：只发一次，发不成写「首发接力触发失败」。
+   - 后三处是「派运行」：要重试得先查有没有已经起来，不然会起两遍。四处有没有真的失败过，Claude 没数日志（审查窗口说没见过）。
