@@ -2672,8 +2672,9 @@ SFC 失败不撤销已采集竞彩，collection.sfc 标 partial 并保存安全�
 
 #### T233 同一期切到备用时保留比赛对应
 
-- `ingest_issue` 按期号和场序找上一行。沿用要求原有 `match_id`、联赛相同、澳客开球与上一行的 `kickoff_utc` 或
-  `source_kickoff_utc` 为同一时刻。库里该场仍在、未取消、开球与上一行 `kickoff_utc` 相同，且 `_pending_for` 未查到本期待处理更正。
+- `ingest_issue` 按期号和场序找上一行，用原有 `match_id` 查库。澳客的联赛名须与上一行的 `league` 或该场在库里的 `Match.league` 完全相同。
+  澳客开球与上一行的 `kickoff_utc` 或 `source_kickoff_utc` 须为同一时刻。库里该场仍在、未取消、开球与上一行 `kickoff_utc` 相同，
+  且 `_pending_for` 未查到本期待处理更正。
   主客至少一边原文相同或按 T89 认出同队同侧。澳客自己认到同一场时按独立对应记数。
 - 同一编号、`counterpart_id` 互指或联赛、主客球队 ID、开球时刻相同，均算同一场。已有竞彩登记时优先用竞彩。
   若澳客认成另一场或有一边认成别队，写入 `mapping_evidence.requires_manual_review`，标「澳客对应与上一班不一致，须人工核对」。

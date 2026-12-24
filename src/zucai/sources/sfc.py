@@ -615,7 +615,7 @@ def _okooo_binding(session, fixture, observed, previous, *, refreshing, pending)
         chosen = _prefer_jc(session, old)
         return chosen, "matched", [chosen.match_id], saved
 
-    if problem or pending or fixture.league != previous["league"]:
+    if problem or pending or fixture.league not in (previous["league"], old.league):
         return regular
     if not any(
         stamp and fixture.kickoff_utc == datetime.fromisoformat(stamp)

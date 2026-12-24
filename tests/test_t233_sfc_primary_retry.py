@@ -360,6 +360,35 @@ def test_b_three_failures_keep_fourteen_and_l_readers_agree(offline, tmp_path):
     engine.dispose()
 
 
+@pytest.mark.parametrize(
+    ("league", "minutes", "carry"),
+    [
+        ("亚冠精英", 0, True),
+        ("亚冠杯", 0, True),
+        ("亚冠", 0, False),  # 500 网的另一种获批写法不能拿来替澳客认联赛。
+        ("亚冠精英", 1, False),
+    ],
+)
+def test_w_okooo_league_must_match_previous_label_or_linked_match(session, league, minutes, carry):
+    backup = _lineup()
+    fixture = replace(backup.fixtures[5], league="亚冠精英")
+    backup.fixtures[5] = fixture
+    primary, _ = _seed(session, backup)
+    primary.fixtures[5] = replace(primary.fixtures[5], league="亚冠杯")
+    previous = _store(session, primary, primary=True, at=ORIGINAL + timedelta(minutes=1))
+    assert previous.snapshot[5]["league"] == "亚冠杯"
+    assert previous.snapshot[5]["matched_identity"]["league"] == "亚冠精英"
+
+    backup.fixtures[5] = replace(
+        fixture, league=league, kickoff_utc=fixture.kickoff_utc + timedelta(minutes=minutes)
+    )
+    record = _store(session, backup)
+    for rows in (record.snapshot, sfc.refresh_snapshot(session, record)):
+        assert rows[5]["league"] == league
+        assert rows[5]["match_id"] == ("fdorg:6" if carry else None)
+        assert (6 in _carried(rows)) == carry
+
+
 @pytest.mark.parametrize("change", ["source", "database", "cancelled", "league"])
 def test_c_d_changed_clock_league_or_cancelled(session, lineup, change):
     row = lineup.fixtures[5]
