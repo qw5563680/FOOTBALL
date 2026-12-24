@@ -23,7 +23,7 @@ LINEUP_TAG = r"pregame-lineups-[0-9]{8}"
 RELEASE_ASSET_LIMIT = 1000
 MIN_RELEASE_HEADROOM = 300
 MAX_RELEASE_NUMBER = 99
-# Waits (seconds) before repeating a call that failed at connection level (reset, timeout).
+# Seconds between attempts after transport errors or HTTP 5xx.
 # The separate GitHub rate handler repeats only an explicit rejection.
 RETRY_WAITS = (2, 5, 10)
 NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
@@ -99,12 +99,13 @@ class ReleaseHttpError(requests.HTTPError):
             for secret in {token, quote(token, safe=""), json.dumps(token)[1:-1]}:
                 body = body.replace(secret, "[REDACTED]")
         excerpt = body[:200].replace("\r", "\\r").replace("\n", "\\n")
+        self.status_code = status_code
         self.summary = f"Release HTTP {status_code}: {excerpt}"
         super().__init__(self.summary)
 
 
 class ReleaseRejectedError(ReleaseHttpError):
-    """GitHub refused an actual upload with a terminal HTTP 4xx response."""
+    """GitHub refused a write with a terminal HTTP 4xx response."""
 
 
 @dataclass(frozen=True)
@@ -123,7 +124,44 @@ class ReleaseSelection:
 
 
 class _UploadInterrupted(Exception):
-    """The connection failed while an upload body was being sent (cause: the request error)."""
+    """A failed upload whose actual outcome must be checked before resending."""
+
+
+class _DownloadInterrupted(Exception):
+    """The response started but its body could not be read completely."""
+
+
+@dataclass
+class _ReleaseAction:
+    """Report the innermost failed action once, without exception text or signed URLs."""
+
+    action: str
+    subject: str
+    attempts: int = 1
+    detail: str = ""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, error, traceback):
+        if error is None or getattr(error, "_release_reported", False):
+            return
+        error._release_reported = True
+        status = error.status_code if isinstance(error, ReleaseHttpError) else None
+        if self.action == "读库" and status == 404:
+            return
+        if isinstance(error, GitHubRateLimited):
+            status = error.status
+        http = f"，HTTP {status}" if status is not None else ""
+        LOG.warning(
+            "长期库%s失败：%s，%s%s，共试 %d 次%s",
+            self.action,
+            self.subject,
+            kind.__name__,
+            http,
+            max(self.attempts, getattr(error, "_release_attempts", 1)),
+            self.detail,
+        )
 
 
 class ReleaseStore:
@@ -152,7 +190,7 @@ class ReleaseStore:
         self._releases = {}
         self._asset_index = {}
 
-    def _request(self, method, url, *, retry=True, before_retry=None, **kwargs):
+    def _request(self, method, url, *, before_retry=None, **kwargs):
         parsed = urlparse(url)
         if parsed.scheme != "https" or parsed.username or parsed.password:
             raise ValueError("Release URL 无效")
@@ -176,41 +214,82 @@ class ReleaseStore:
                 **kwargs,
             )
 
-        # Only a read is repeated here: it changes nothing, so asking again is safe. An
-        # upload body is a consumed stream; upload() repeats its whole checked procedure.
-        waits = RETRY_WAITS if method == "GET" and retry else ()
-        for wait in (*waits, None):
+        # Each GET hop (including a signed redirect) has one shared retry budget.
+        # A POST may already have succeeded. Only the caller can reconcile it.
+        waits = RETRY_WAITS if method == "GET" else ()
+        for attempt, wait in enumerate((*waits, None), 1):
             try:
-                if api_host:
-                    return self._api.request(send, before_retry=before_retry, reserve=True)
-                return send()
+                response = (
+                    self._api.request(send, before_retry=before_retry, reserve=True)
+                    if api_host
+                    else send()
+                )
             except requests.RequestException as exc:
                 if wait is None:
-                    raise type(exc)("Release 网络请求失败") from None
-                time.sleep(wait)
+                    error = type(exc)("Release 网络请求失败")
+                    error._release_attempts = attempt
+                    raise error from None
+                LOG.warning("GitHub 读取遇到 %s，%d 秒后重试", type(exc).__name__, wait)
+            else:
+                if wait is None or not 500 <= response.status_code < 600:
+                    if attempt > 1:
+                        response._release_attempts = attempt
+                    return response
+                response.close()
+                LOG.warning("GitHub 读取遇到 HTTP %d，%d 秒后重试", response.status_code, wait)
+            time.sleep(wait)
 
     def _raise_for_status(self, response, *, redact_body=False, upload=False):
         status = response.status_code
         if 400 <= status < 600:
             body = "[REDACTED]" if redact_body else response.text
             error = ReleaseRejectedError if upload and status < 500 else ReleaseHttpError
-            raise error(status, body, token=self.token)
+            failure = error(status, body, token=self.token)
+            failure._release_attempts = getattr(response, "_release_attempts", 1)
+            raise failure
 
     def _release(self, tag, *, create=False):
         _asset_tag(tag)
         if tag in self._releases:
             return self._releases[tag]
-        response = self._request("GET", f"{self.base}/releases/tags/{quote(tag, safe='')}")
-        if response.status_code == 404 and create:
-            response = self._request(
-                "POST", f"{self.base}/releases", json={"tag_name": tag, "name": tag}
-            )
-            if response.status_code == 422:  # Another writer may have created the month.
-                response = self._request("GET", f"{self.base}/releases/tags/{tag}")
-        self._raise_for_status(response)
-        release = response.json()
+        release = self._read_release(tag, missing_ok=create)
+        if release is None:
+            release = self._create_release(tag)
         self._releases[tag] = release
         return release
+
+    def _read_release(self, tag, *, missing_ok):
+        with _ReleaseAction("读库", tag):
+            response = self._request("GET", f"{self.base}/releases/tags/{quote(tag, safe='')}")
+            if missing_ok and response.status_code == 404:
+                response.close()
+                return None
+            self._raise_for_status(response)
+            release = response.json()
+            if not isinstance(release, dict):
+                raise ValueError("Release 库信息须为对象")
+            return release
+
+    def _create_release(self, tag):
+        with _ReleaseAction("建库", tag) as action:
+            for attempt, wait in enumerate((*RETRY_WAITS, None), 1):
+                action.attempts = attempt
+                response = self._request(
+                    "POST", f"{self.base}/releases", json={"tag_name": tag, "name": tag}
+                )
+                if response.status_code == 422:  # Concurrent creation: one last lookup.
+                    response.close()
+                    return self._read_release(tag, missing_ok=False)
+                if wait is None or not 500 <= response.status_code < 600:
+                    self._raise_for_status(response, upload=True)
+                    return response.json()
+                response.close()
+                LOG.warning("GitHub 建库遇到 HTTP %d，%d 秒后重查", response.status_code, wait)
+                time.sleep(wait)
+                release = self._read_release(tag, missing_ok=True)
+                if release is not None:
+                    return release
+        raise AssertionError("unreachable")
 
     def select_monthly_release(self, base_tag: str) -> ReleaseSelection:
         """Select once before publishing, counting every asset through the GitHub API."""
@@ -237,6 +316,10 @@ class ReleaseStore:
 
     def lineup_days(self):
         """List only the independent pregame tags, including any missed feed runs."""
+        with _ReleaseAction("列清单", "pregame-lineups-*"):
+            return self._lineup_days()
+
+    def _lineup_days(self):
         prefix = "refs/tags/"
         response = self._request("GET", f"{self.base}/git/matching-refs/tags/pregame-lineups-")
         self._raise_for_status(response)
@@ -255,6 +338,10 @@ class ReleaseStore:
             return {}
         for name in wanted:
             validate_name(name)
+        with _ReleaseAction("列清单", "models-*"):
+            return self._model_package_locations(wanted)
+
+    def _model_package_locations(self, wanted):
         found, checked = {}, set()
         page = 1
         while True:
@@ -284,6 +371,13 @@ class ReleaseStore:
         release_id = int(release["id"])
         if not refresh and release_id in self._asset_index:
             return self._asset_index[release_id]
+        tag = release.get("tag_name") or next(
+            (key for key, row in self._releases.items() if row is release), str(release_id)
+        )
+        with _ReleaseAction("列清单", tag):
+            return self._list_assets(release_id)
+
+    def _list_assets(self, release_id):
         assets, page = {}, 1
         while True:
             response = self._request(
@@ -305,14 +399,14 @@ class ReleaseStore:
     def _download_asset(self, asset, dest):
         # A transfer cut off half-way starts again from the asset's own address; the caller
         # still verifies the hash of whatever arrives.
-        for wait in (*RETRY_WAITS, None):
+        for attempt, wait in enumerate((*RETRY_WAITS, None), 1):
             try:
                 return self._download_once(asset, dest)
-            except ReleaseHttpError:
-                raise
-            except requests.RequestException as exc:
+            except _DownloadInterrupted as interrupted:
                 if wait is None:
-                    raise type(exc)("Release 网络请求失败") from None
+                    error = type(interrupted.__cause__)("Release 网络请求失败")
+                    error._release_attempts = attempt
+                    raise error from None
                 time.sleep(wait)
         raise AssertionError("unreachable")
 
@@ -325,7 +419,6 @@ class ReleaseStore:
             response = self._request(
                 "GET",
                 url,
-                retry=False,
                 headers={"Accept": "application/octet-stream"},
                 stream=True,
             )
@@ -339,29 +432,38 @@ class ReleaseStore:
                 dest = Path(dest)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 with dest.open("wb") as output:
-                    for block in response.iter_content(1024 * 1024):
-                        output.write(block)
+                    try:
+                        for block in response.iter_content(1024 * 1024):
+                            output.write(block)
+                    except requests.RequestException as exc:
+                        raise _DownloadInterrupted from exc
             return dest
         raise ValueError("Release 下载重定向过多")
 
     def upload(self, tag: str, path: Path) -> dict:
-        """Upload one immutable asset; a connection-level failure repeats the whole procedure.
-
-        Only an interrupted upload invalidates its Release inventory. Reconciling an
-        ambiguous upload before resending keeps an asset that arrived from being sent twice.
-        A same-name asset with another hash still refuses the upload.
-        """
-        for wait in (*RETRY_WAITS, None):
-            try:
-                return self._upload_once(tag, path)
-            except _UploadInterrupted as interrupted:
-                if wait is None:
-                    raise interrupted.__cause__ from None
-                time.sleep(wait)
+        """Reconcile an ambiguous upload before deciding whether to resend it."""
+        path = Path(path)
+        _asset_tag(tag)
+        validate_name(path.name)
+        with _ReleaseAction("传附件", f"{tag}/{path.name}") as action:
+            for attempt, wait in enumerate((*RETRY_WAITS, None), 1):
+                action.attempts = attempt
+                try:
+                    return self._upload_once(tag, path, action)
+                except _UploadInterrupted as interrupted:
+                    cause = interrupted.__cause__
+                    if wait is None:
+                        raise cause from None
+                    reason = (
+                        f"HTTP {cause.status_code}"
+                        if isinstance(cause, ReleaseHttpError)
+                        else type(cause).__name__
+                    )
+                    LOG.warning("GitHub 传附件遇到 %s，%d 秒后重查清单", reason, wait)
+                    time.sleep(wait)
         raise AssertionError("unreachable")
 
-    def _upload_once(self, tag: str, path: Path) -> dict:
-        path = Path(path)
+    def _upload_once(self, tag: str, path: Path, action) -> dict:
         if path.is_symlink() or not path.is_file():
             raise ValueError("Release 上传需要普通文件")
         want = descriptor(tag, path)
@@ -370,12 +472,16 @@ class ReleaseStore:
         existing = assets.get(path.name)
         if existing is not None:
             digest = existing.get("digest")
-            if digest is None:
+            if digest is None and existing.get("size") == want["size"]:
                 with TemporaryDirectory(prefix="stats-release-") as temporary:
                     digest = "sha256:" + sha256(
                         self._download_asset(existing, Path(temporary) / "asset")
                     )
             if digest != "sha256:" + want["sha256"] or existing.get("size") != want["size"]:
+                action.detail = (
+                    f"，同名文件哈希冲突，编号 {existing.get('id', '未知')}，"
+                    f"大小 {existing.get('size', '未知')}，state {existing.get('state', '未知')}"
+                )
                 raise ValueError("Release asset collision：同名文件哈希冲突，禁止覆盖")
             assets[path.name] = {**existing, "digest": digest}
             return want
@@ -392,6 +498,9 @@ class ReleaseStore:
                     headers={"Content-Type": "application/octet-stream"},
                     before_retry=lambda: stream.seek(0),
                 )
+                self._raise_for_status(response, upload=True)
+            except ReleaseRejectedError:
+                raise
             except GitHubRateLimited as exc:
                 if exc.status is None:
                     raise
@@ -399,7 +508,6 @@ class ReleaseStore:
             except requests.RequestException as exc:
                 self._asset_index.pop(int(release["id"]), None)
                 raise _UploadInterrupted from exc
-        self._raise_for_status(response, upload=True)
         asset = response.json()
         if asset.get("name") != want["name"] or asset.get("size") != want["size"]:
             raise ValueError("Release 上传大小或文件名不符")
@@ -417,10 +525,12 @@ class ReleaseStore:
         _asset_tag(tag)
         validate_name(name)
         release = self._release(tag)
-        asset = self._assets(release).get(name)
-        if asset is None:
-            raise ValueError(f"Release asset 缺失：{tag}/{name}")
-        return self._download_asset(asset, dest)
+        assets = self._assets(release)
+        with _ReleaseAction("取附件", f"{tag}/{name}") as action:
+            if name not in assets:
+                action.detail = f"，附件缺失，清单共 {len(assets)} 份"
+                raise ValueError(f"Release asset 缺失：{tag}/{name}")
+            return self._download_asset(assets[name], dest)
 
 
 def publish_raw(raw_root, out, *, release, tag, run_id):

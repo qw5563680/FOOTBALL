@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import time
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
@@ -350,7 +351,8 @@ def test_reserve_only_restored_assets_and_full_pages():
     assert github.restore_reserve(man, {TAG: 700, TAG + "-2": 129}) == 2 * (316 + 610 + 2 + 8 + 2)
 
 
-def test_incomplete_upload_resumes_without_overwrite():
+def test_incomplete_upload_resumes_without_overwrite(monkeypatch):
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
     service = Service(artifact(9))
     service.block = SUMS
     assert service.sweep().errors and service.uploads == [MONDAY]
@@ -361,6 +363,7 @@ def test_incomplete_upload_resumes_without_overwrite():
 
 
 def test_multipart_resume(monkeypatch):
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
     service = Service(artifact(5, "web-research"), artifact(6, "candidate-review"))
     monkeypatch.setattr(packages, "MAX_PACKAGE", 1250)
     service.block = MONDAY
@@ -654,7 +657,7 @@ def test_retry_transient_reads_only(path, monkeypatch):
     service = Service(artifact(1))
     original = service.request
     waits = []
-    monkeypatch.setattr(github.time, "sleep", waits.append)
+    monkeypatch.setattr(time, "sleep", waits.append)
 
     def unstable(method, url, **kwargs):
         response = original(method, url, **kwargs)
@@ -669,18 +672,21 @@ def test_retry_transient_reads_only(path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "status,method,attempts", [(502, "GET", 4), (403, "GET", 1), (502, "POST", 1)]
+    "status,method,attempts",
+    [(502, "GET", 4), (503, "GET", 4), (403, "GET", 1), (502, "POST", 4), (422, "POST", 1)],
 )
-def test_bounded_retry_does_not_resend_uploads(status, method, attempts, monkeypatch):
+def test_bounded_retry_rechecks_uploads_and_counts_each_read_once(
+    status, method, attempts, monkeypatch
+):
     service = Service(artifact(1))
     original = service.request
     waits = []
-    monkeypatch.setattr(github.time, "sleep", waits.append)
+    monkeypatch.setattr(time, "sleep", waits.append)
     service.block = MONDAY
 
     def failed(verb, url, **kwargs):
         response = original(verb, url, **kwargs)
-        if method == "GET" and url.endswith("/zip"):
+        if (method == "GET" and url.endswith("/zip")) or method == verb == "POST":
             response.status_code = status
         return response
 
@@ -691,6 +697,8 @@ def test_bounded_retry_does_not_resend_uploads(status, method, attempts, monkeyp
         sum(p.endswith("/zip" if method == "GET" else "/example") for p in service.calls)
         == attempts
     )
+    if method == "POST":
+        assert sum(p.endswith("/releases/44/assets") for p in service.calls) == attempts + 1
     assert not service.uploads
 
 
@@ -709,7 +717,7 @@ def test_retry_honors_reserve(monkeypatch):
     service = Service(artifact(1))
     original = service.request
     service.quota_at = 1
-    monkeypatch.setattr(github.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
 
     def limited(method, url, **kwargs):
         response = original(method, url, **kwargs)
