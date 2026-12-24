@@ -301,6 +301,12 @@ def run(archive: Path, *, as_of=None, replay_days=None):
                 LOG.exception("独立融合计分失败，保留已归档评分证据")
                 blend_raw = None
                 blend_summary = dict(previous_blend or {}, status="unavailable")
+        try:
+            from zucai import sfc_draws_half
+
+            sfc_draws_half.fill(archive, database, now=generated)
+        except Exception:
+            LOG.exception("胜负游戏往期开奖补半场比分失败，继续生成记分板")
         if digest(database) != before:
             raise ValueError("记分板计算改变了恢复库")
     latest = {r["match_id"]: r for r in prematch_rows(forecasts, at)}
