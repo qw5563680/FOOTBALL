@@ -11,7 +11,8 @@ from test_t139_missing_player_id import FIXTURE_ID, _fixture, _lineups
 from test_t139_missing_player_id import lineup_database as lineup_database
 from test_t143_pregame import GAME, KICK, RAW, _projection
 from test_t143_pregame import observe as observe
-from zucai.pregame_import import complete_lineups, import_pending
+from zucai.pregame_import import complete_lineups, import_pending, update_coverage
+from zucai.pregame_lineups import day_tag
 from zucai.pregame_schedule import _catalog, daily_line, schedule
 from zucai.result_source_links import RESULT_LINK_FILE
 from zucai.stats_archive import INDEX_FILE
@@ -91,7 +92,11 @@ def test_refuse_wrong_team_or_scope(tmp_path, numbers, league, reason):
     assert not schedule(tmp_path, feed, NOW)
     from zucai.pregame_coverage import classify_sales
 
-    rows = classify_sales(tmp_path, feed, list(_catalog(tmp_path, feed)), {}, NOW, {"jc:1"})
+    catalog = list(_catalog(tmp_path, feed))
+    early = classify_sales(tmp_path, feed, catalog, {"listed_utc": NOW.isoformat()}, NOW, {"jc:1"})
+    assert early["jc:1"]["category"] == ("还不能判" if reason == "身份没对上" else reason)
+    state = {"listed_utc": KICK.isoformat()}
+    rows = classify_sales(tmp_path, feed, catalog, state, KICK, {"jc:1"})
     assert rows["jc:1"]["category"] == reason
 
 
@@ -140,6 +145,7 @@ def test_bad_response_and_retry(lineup_database, observe):
         assert outcome["errors"] == int(h < 72)
     assert len(observe.release.downloads) == 3
     assert state["closed"]
+    assert not state["refused"]  # The rejected answer was not marked full.
     audit = list(iter_audit(lineup_database.parent / AUDIT_FILE))
     assert any(r["outcome"] == "rejected" and "球队" in r["detail"] for r in audit)
 
@@ -226,7 +232,8 @@ def test_coverage_matches_digest_by_date_and_league(tmp_path, capsys):
     feed["created_utc"] = KICK.isoformat()
     stamp = NOW.isoformat()
     state = dict(
-        observed_utc=stamp,
+        observed_utc=KICK.isoformat(),
+        listed_utc=KICK.isoformat(),
         complete={FIXTURE_ID: stamp},
         asked={FIXTURE_ID: stamp, "1494797": stamp},
         limited={"1494797": "day"},
@@ -263,8 +270,9 @@ def test_daily_limit_and_eligible_but_unasked(tmp_path, lineup_database, observe
     feed = projection(tmp_path, indexed=True)
     catalog = list(_catalog(tmp_path, feed))
     keys = {"jc:1", "jc:2"}
+    state = {"listed_utc": KICK.isoformat()}
     assert {
-        r["category"] for r in classify_sales(tmp_path, feed, catalog, {}, KICK, keys).values()
+        r["category"] for r in classify_sales(tmp_path, feed, catalog, state, KICK, keys).values()
     } == {"流程没醒"}
     tag = probe.day_tag(KICK)
     directory = observe.release.root / tag
@@ -287,8 +295,10 @@ def test_direct_absent_or_with_no_proof(tmp_path):
     feed = projection(tmp_path, link="none", league="德乙")
     catalog = list(_catalog(tmp_path, feed))
 
+    state = {"listed_utc": KICK.isoformat()}
+
     def category():
-        return classify_sales(tmp_path, feed, catalog, {}, KICK, {"jc:4"})["jc:4"]["category"]
+        return classify_sales(tmp_path, feed, catalog, state, KICK, {"jc:4"})["jc:4"]["category"]
 
     assert not schedule(tmp_path, feed, NOW)
     assert category() == "身份没对上"
@@ -356,7 +366,9 @@ def sale_row(root, feed, key, *, catalog=None, at=KICK, state=None):
 
     if catalog is None:
         catalog = list(_catalog(root, feed))
-    return classify_sales(root, feed, catalog, state or {}, at, {key})[key]
+    if state is None:
+        state = {"listed_utc": at.isoformat()}
+    return classify_sales(root, feed, catalog, state, at, {key})[key]
 
 
 @pytest.mark.parametrize("key", ["jc:1", GAME["match_id"]])
@@ -429,7 +441,9 @@ def test_review_latest_visible_sale_only_and_same_daily_total(tmp_path):
     assert sale_row(tmp_path, feed, "jc:2", catalog=catalog)["category"] == "流程没醒"
     assert sale_row(tmp_path, feed, "jc:3", catalog=catalog)["category"] == "被规矩筛掉"
     assert sale_row(tmp_path, feed, "jc:1", catalog=catalog)["category"] == "流程没醒"
-    coverage = dict(pregame_lineups={"observed_utc": KICK.isoformat()})
+    coverage = dict(
+        pregame_lineups={"observed_utc": KICK.isoformat(), "listed_utc": KICK.isoformat()}
+    )
     feed["created_utc"] = KICK.isoformat()
     save(tmp_path, feed, COVERAGE, [coverage])
     (tmp_path / "feed_manifest.json").write_text(json.dumps(feed))
@@ -483,7 +497,8 @@ def test_review_sales_with_different_kickoffs_in_one_call(tmp_path):
                 retained="0",
             )
         )
-    rows = classify_sales(tmp_path, feed, sales, {}, KICK + timedelta(hours=1), keys)
+    at = KICK + timedelta(hours=1)
+    rows = classify_sales(tmp_path, feed, sales, {"listed_utc": at.isoformat()}, at, keys)
     assert rows["jc:2"]["category"] == "流程没醒"
     assert rows["jc:3"]["reason"] == "未保留开售记录或已撤下"
 
@@ -505,3 +520,236 @@ def test_review_both_index_and_direct_proof_arrived_too_late(tmp_path):
     proof[feed["result_source_links"]["columns"].index("verified_utc")] = LATER.isoformat()
     save(tmp_path, feed, RESULT_LINK_FILE, [proof])
     assert sale_row(tmp_path, feed, "jc:1")["category"] == "开球前库里没有接口比赛"
+
+
+# T221: a last opportunity to ask is not a last opportunity to receive an answer.
+def test_unsettled_sales_use_one_rule_in_digest_and_report(tmp_path):
+    from zucai.pregame_coverage import report
+    from zucai.pregame_schedule import COVERAGE
+
+    feed = projection(tmp_path, indexed=True)
+    at = KICK - timedelta(seconds=1)
+    feed["created_utc"] = at.isoformat()
+    state = dict(
+        observed_utc=at.isoformat(),
+        listed_utc=at.isoformat(),
+        complete={FIXTURE_ID: NOW.isoformat()},
+        asked={"1494797": NOW.isoformat()},
+    )
+    coverage = dict(pregame_lineups=state)
+    save(tmp_path, feed, COVERAGE, [coverage])
+    (tmp_path / "feed_manifest.json").write_text(json.dumps(feed))
+    catalog = list(_catalog(tmp_path, feed))
+    line = daily_line(tmp_path, feed, catalog, coverage, at)
+    assert line == (
+        "昨天开售的竞彩比赛共 4 场，开球前采到官方首发 1 场，"
+        "还不能判 3 场（还没开球，或开球后还没重新查过），没采到 0 场"
+        "（接口没给 0 场，到上限没问 0 场，流程没醒 0 场，被规矩筛掉 0 场，"
+        "开球前库里没有接口比赛 0 场，接口这一路没批准 0 场，身份没对上 0 场）。"
+    )
+    lines = report(tmp_path, KICK.date(), KICK.date()).splitlines()
+    assert lines[0] == f"{KICK.date()} 北京日 " + line.replace("昨天开售", "当天开售")
+    assert len(lines) == 5
+    for n in range(2, 5):
+        assert f"jc:{n} " in lines[n] and lines[n].endswith("还不能判（还没开球）")
+
+
+def test_unapproved_is_known_even_before_kickoff(tmp_path):
+    feed = projection(tmp_path, link="forward", league="英冠")
+    state = {"listed_utc": NOW.isoformat(), "asked": {FIXTURE_ID: CUTOFF.isoformat()}}
+    for key in ("jc:1", "jc:4"):
+        assert (
+            sale_row(tmp_path, feed, key, at=LATER, state=state)["category"] == "接口这一路没批准"
+        )
+    state["complete"] = {FIXTURE_ID: NOW.isoformat()}
+    assert (
+        sale_row(tmp_path, feed, "jc:1", at=LATER, state=state)["category"] == "开球前采到官方首发"
+    )
+
+
+@pytest.mark.parametrize("legacy_state", [False, True])
+def test_must_list_at_or_after_kickoff_even_if_asked(tmp_path, legacy_state):
+    feed = projection(tmp_path, indexed=True)
+    state = {"asked": {"1494797": NOW.isoformat()}, "observed_utc": KICK.isoformat()}
+    field = "observed_utc" if legacy_state else "listed_utc"
+    state[field] = (KICK - timedelta(microseconds=1)).isoformat()
+    for key in ("jc:1", "jc:2"):
+        row = sale_row(tmp_path, feed, key, state=state)
+        assert (row["category"], row["reason"]) == ("还不能判", "开球后还没重新查过附件库")
+    # No candidate, so a stale listing alone cannot change the reason.
+    assert sale_row(tmp_path, feed, "jc:4", state=state)["category"] == "身份没对上"
+    state[field] = KICK.isoformat()
+    assert sale_row(tmp_path, feed, "jc:1", state=state)["category"] == "流程没醒"
+    assert sale_row(tmp_path, feed, "jc:2", state=state)["category"] == "接口没给"
+
+
+def test_complete_then_pending_take_precedence_across_routes(tmp_path):
+    feed = projection(tmp_path, link="forward", indexed=True)
+    columns = feed["technical_data"]["columns"]["apif_fixture_index"]
+    change_projection(tmp_path, feed, INDEX_FILE, columns, "jc:2", match_id="jc:1")
+    state = {
+        "listed_utc": KICK.isoformat(),
+        "asked": {FIXTURE_ID: NOW.isoformat()},
+        "unread": {day_tag(NOW): {"1494797": ["answer.zip"]}},
+    }
+    assert sale_row(tmp_path, feed, "jc:1", state=state)["category"] == "还不能判"
+    state["complete"] = {FIXTURE_ID: CUTOFF.isoformat()}
+    assert sale_row(tmp_path, feed, "jc:1", state=state)["category"] == "开球前采到官方首发"
+
+
+def _broken_listing(*args):
+    raise OSError("offline")
+
+
+@pytest.mark.parametrize("prior", [None, "observed_utc", "listed_utc"])
+def test_failed_directory_listing_never_advances_success_time(
+    tmp_path, lineup_database, observe, monkeypatch, prior
+):
+    feed = projection(tmp_path)
+    state = {prior: NOW.isoformat()} if prior else {}
+    with monkeypatch.context() as m:
+        m.setattr(observe.release, "lineup_days", _broken_listing)
+        for hour in (1, 2):
+            at = KICK + timedelta(hours=hour)
+            assert import_pending(lineup_database, observe.release, state, at)["errors"] == 1
+            update_coverage(lineup_database, state, {"records": {}}, at)
+            assert state["observed_utc"] == at.isoformat()
+            assert state.get("listed_utc") == (NOW.isoformat() if prior else None)
+            row = sale_row(tmp_path, feed, "jc:1", state=state, at=at)
+            assert row["reason"] == "开球后还没重新查过附件库"
+    import_pending(lineup_database, observe.release, state, at)
+    assert state["listed_utc"] == at.isoformat()
+    assert sale_row(tmp_path, feed, "jc:1", state=state, at=at)["category"] == "流程没醒"
+
+
+@pytest.mark.parametrize("problem", ["day", "limit"])
+def test_missing_day_or_bad_limit_is_rechecked(
+    tmp_path, lineup_database, observe, monkeypatch, problem
+):
+    feed = projection(tmp_path)
+    tag = day_tag(NOW)
+    folder = observe.release.root / tag
+    folder.mkdir(parents=True)
+    limit = folder / "limit.json"
+    limit.write_text("{}")
+    state = {}
+    with monkeypatch.context() as m:
+        if problem == "day":
+            m.setattr(observe.release, "lineup_assets", _broken_listing)
+        assert import_pending(lineup_database, observe.release, state, KICK)["errors"] == 1
+        assert state["unlisted"] == [tag]
+        row = sale_row(tmp_path, feed, "jc:1", state=state)
+        assert (row["category"], row["reason"]) == ("还不能判", "回答还没读进库")
+    limit.write_text(json.dumps(dict(daily_requests=300, stopped_at=FIXTURE_ID)))
+    assert import_pending(lineup_database, observe.release, state, KICK)["errors"] == 0
+    assert not state["unlisted"]
+    assert sale_row(tmp_path, feed, "jc:1", state=state)["category"] == "到上限没问"
+
+
+def test_both_beijing_days_in_window_matter(tmp_path):
+    feed = projection(tmp_path, link="forward")
+    at = KICK - timedelta(minutes=100)  # 00:35 Beijing
+    for key in ("jc:1", GAME["match_id"]):
+        change_projection(
+            tmp_path,
+            feed,
+            "state/matches.jsonl",
+            feed["columns"]["matches"],
+            key,
+            kickoff_utc=at.isoformat(),
+        )
+    for days, expected in [(1, "还不能判"), (0, "还不能判"), (2, "流程没醒")]:
+        state = {"listed_utc": at.isoformat(), "unlisted": [day_tag(at - timedelta(days=days))]}
+        assert sale_row(tmp_path, feed, "jc:1", state=state, at=at)["category"] == expected
+
+
+def test_unread_survives_unlisted_day_then_clears_on_success(
+    tmp_path, lineup_database, observe, monkeypatch
+):
+    feed = projection(tmp_path, indexed=True)
+    observe(45)
+    (answer,) = observe.release.root.rglob("answer-*.zip")
+    tag = answer.parent.name
+    state = {"asked": {FIXTURE_ID: NOW.isoformat()}}
+    with monkeypatch.context() as m:
+        m.setattr(observe.release, "download", _broken_listing)
+        assert import_pending(lineup_database, observe.release, state, KICK)["errors"] == 1
+        assert state["unread"] == {tag: {FIXTURE_ID: [answer.name]}}
+        row = sale_row(tmp_path, feed, "jc:1", state=state)
+        assert (row["category"], row["reason"]) == ("还不能判", "回答还没读进库")
+        m.setattr(observe.release, "lineup_assets", _broken_listing)
+        import_pending(lineup_database, observe.release, state, KICK)
+        assert state["unread"] == {tag: {FIXTURE_ID: [answer.name]}}
+    assert import_pending(lineup_database, observe.release, state, KICK)["inserted"] == 39
+    update_coverage(lineup_database, state, {"records": {}}, KICK)
+    assert not state["unread"] and not state["unlisted"]
+    assert sale_row(tmp_path, feed, "jc:1", state=state)["category"] == "开球前采到官方首发"
+
+
+def test_indexed_full_refusal_is_not_an_empty_reply(tmp_path, lineup_database, observe):
+    feed = projection(tmp_path, indexed=True)
+    observe(45)
+    (answer,) = observe.release.root.rglob("answer-*-full-*.zip")
+    with sqlite3.connect(lineup_database) as db:
+        db.execute("UPDATE apif_fixture_index SET home_provider_id=home_provider_id+1000")
+    state = {}
+    assert import_pending(lineup_database, observe.release, state, KICK) == dict(
+        processed=1, inserted=0, errors=0
+    )
+    assert state["refused"] == {FIXTURE_ID: answer.name}
+    import_pending(lineup_database, observe.release, state, KICK)
+    row = sale_row(tmp_path, feed, "jc:1", state=state)
+    assert (row["category"], row["reason"]) == ("身份没对上", "接口给了完整首发，入库检查没过")
+    for days in (6, 7):
+        update_coverage(lineup_database, state, {"records": {}}, KICK + timedelta(days=days))
+        assert (FIXTURE_ID in state["refused"]) == (days == 6)
+
+
+def test_direct_full_refusal_is_pending_for_72_hours(tmp_path, lineup_database, observe):
+    feed = projection(tmp_path)
+    no_index(lineup_database, "finished")
+    observe(45, games=[dict(direct(), season=2025)])
+    (answer,) = observe.release.root.rglob("answer-*-full-*.zip")
+    state = {}
+    for hours in (0, 71, 72):
+        at = KICK + timedelta(hours=hours)
+        import_pending(lineup_database, observe.release, state, at)
+        row = sale_row(tmp_path, feed, "jc:1", state=state, at=at)
+        if hours < 72:
+            assert row["reason"] == "回答还没读进库"
+            assert not state["refused"]
+        else:
+            assert not state["unread"]
+            assert state["refused"] == {FIXTURE_ID: answer.name}
+            assert row["reason"] == "接口给了完整首发，入库检查没过"
+
+
+def test_reservation_without_matching_answer_changes_only_missed_reason(
+    tmp_path, lineup_database, observe
+):
+    feed = projection(tmp_path)
+    observe(45)
+    (answer,) = observe.release.root.rglob("answer-*.zip")
+    delayed = answer.rename(tmp_path / answer.name)
+    state = {}
+    assert import_pending(lineup_database, observe.release, state, KICK)["processed"] == 0
+    row = sale_row(tmp_path, feed, "jc:1", state=state)
+    assert (row["category"], row["reason"]) == ("流程没醒", "登记过请求，没有存下回答")
+    assert FIXTURE_ID not in state["asked"]
+    delayed.rename(answer)
+    import_pending(lineup_database, observe.release, state, KICK)
+    assert not state["unanswered"]
+
+
+def test_listing_started_before_kickoff_despite_later_publication(
+    tmp_path, lineup_database, observe
+):
+    feed = projection(tmp_path)
+    at = KICK + timedelta(minutes=20)
+    state = {}
+    import_pending(lineup_database, observe.release, state, CUTOFF)
+    update_coverage(lineup_database, state, {"records": {}}, at)
+    assert state["listed_utc"] == CUTOFF.isoformat() and state["observed_utc"] == at.isoformat()
+    assert sale_row(tmp_path, feed, "jc:1", state=state, at=at)["category"] == "还不能判"
+    import_pending(lineup_database, observe.release, state, at)
+    assert sale_row(tmp_path, feed, "jc:1", state=state, at=at)["category"] == "流程没醒"

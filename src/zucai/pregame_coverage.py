@@ -24,19 +24,47 @@ from zucai.stats_schedule import pregame_links
 from zucai.stats_scope import LEGACY_DETAIL_LEAGUES
 
 FULL = "开球前采到官方首发"
+PENDING = "还不能判"
 EMPTY = "接口没给"
 LIMIT = "到上限没问"
 MISSED = "流程没醒"
 ABSENT = "开球前库里没有接口比赛"
-CATEGORIES = (FULL, EMPTY, LIMIT, MISSED, FILTERED, ABSENT, UNAPPROVED, UNMATCHED)
+MISSING = (EMPTY, LIMIT, MISSED, FILTERED, ABSENT, UNAPPROVED, UNMATCHED)
+CATEGORIES = (FULL, PENDING, *MISSING)
 
 
-def _classify(route, state, at, retained):
+def _pending_reason(state, at, kickoff, route=None):
+    # A request can finish after the polling window, up to kickoff.
+    if at < kickoff:
+        return "还没开球"
+    if route and route.candidate:
+        listed = state.get("listed_utc", state.get("observed_utc"))
+        if not listed or instant(listed) < kickoff:
+            return "开球后还没重新查过附件库"
+    unread = route and any(route.fixture in day for day in state.get("unread", {}).values())
+    unlisted = state.get("unlisted", ())
+    if unread or any(
+        day_tag(kickoff - timedelta(minutes=m)) in unlisted for m in (START_MINUTES, END_MINUTES)
+    ):
+        return "回答还没读进库"
+    return ""
+
+
+def _classify(route, state, at, retained, *, legacy=False):
     kickoff = instant(route.game.kickoff_utc)
-    for name, category in (("complete", FULL), ("asked", EMPTY)):
-        stamp = state.get(name, {}).get(route.fixture)
-        if stamp and instant(stamp) < min(at, kickoff):
-            return category, "同一份回答主客各 11 人" if name == "complete" else "已请求，未采全"
+    complete = state.get("complete", {}).get(route.fixture)
+    if complete and instant(complete) < min(at, kickoff):
+        return FULL, "同一份回答主客各 11 人"
+    if not legacy:
+        if route.category == UNAPPROVED:
+            return UNAPPROVED, route.reason
+        if reason := _pending_reason(state, at, kickoff, route):
+            return PENDING, reason
+        if route.fixture in state.get("refused", {}):
+            return UNMATCHED, "接口给了完整首发，入库检查没过"
+    asked = state.get("asked", {}).get(route.fixture)
+    if asked and instant(asked) < min(at, kickoff):
+        return EMPTY, "已请求，未采全"
     blocked = state.get("limited", {}).get(route.fixture)
     if blocked:
         return LIMIT, "上限记录点名的首个被挡场次"
@@ -51,6 +79,8 @@ def _classify(route, state, at, retained):
         return FILTERED, "未保留开售记录或已撤下"
     if route.category:
         return route.category, route.reason
+    if not legacy and any(route.fixture in day for day in state.get("unanswered", {}).values()):
+        return MISSED, "登记过请求，没有存下回答"
     return MISSED, "有已核验的候选，窗口内无请求记录"
 
 
@@ -86,7 +116,7 @@ def _review_routes(archive, feed, games, sales, at):
     return fixtures
 
 
-def _window_choices(fixtures, sales, catalog, state, at):
+def _window_choices(fixtures, sales, catalog, state, at, *, legacy):
     games = fixtures.games
     windows = defaultdict(set)
     for key in sales & games.keys():
@@ -106,7 +136,7 @@ def _window_choices(fixtures, sales, catalog, state, at):
                 late.append((row["match_id"], fixture))
         for route in fixtures.resolve(keys, groups, visible):
             for key in route.peers:
-                category, reason = _classify(route, state, at, key in retained)
+                category, reason = _classify(route, state, at, key in retained, legacy=legacy)
                 choices[key].append((category, reason, "直连" if route.direct else "索引"))
 
         # Use late rows only to explain a missing route, never to establish identity.
@@ -128,7 +158,8 @@ def classify_sales(archive, feed, catalog, state, at, sales):
         if game.status == "finished":
             game.status = "scheduled"
     fixtures = _review_routes(archive, feed, games, sales, at)
-    choices = _window_choices(fixtures, sales, catalog, state, at)
+    legacy = "teams" not in feed["columns"]
+    choices = _window_choices(fixtures, sales, catalog, state, at, legacy=legacy)
     apif = defaultdict(list)
     if sales - choices.keys():
         for game in games.values():
@@ -150,11 +181,16 @@ def classify_sales(archive, feed, catalog, state, at, sales):
             category, reason = _unlinked(game, apif)
             route_name = ""
         row = records.get(key, {})
+        kickoff = getattr(game, "kickoff_utc", None) or row.get("kickoff_utc")
+        # An unlinked sale (including a late index) can still be in the future.
+        if not legacy and not route_name and category != UNAPPROVED and kickoff:
+            if pending := _pending_reason(state, at, instant(kickoff)):
+                category, reason = PENDING, pending
         results[key] = dict(
             match_id=key,
             jc_num=getattr(game, "jc_num", None) or row.get("jc_num"),
             league=getattr(game, "league", None) or row.get("league") or "未知",
-            kickoff_utc=getattr(game, "kickoff_utc", None) or row.get("kickoff_utc"),
+            kickoff_utc=kickoff,
             route=route_name,
             category=category,
             reason=reason,
@@ -165,6 +201,7 @@ def classify_sales(archive, feed, catalog, state, at, sales):
 def describe(rows, *, legacy=False):
     counts = Counter(row["category"] for row in rows.values())
     missing = len(rows) - counts[FULL]
+    pending = ""
     if legacy:
         # Old index-only projections do not contain the team table.
         unmatched = sum(not r["route"] for r in rows.values())
@@ -173,10 +210,13 @@ def describe(rows, *, legacy=False):
             f"没对上接口比赛 {unmatched} 场"
         )
     else:
-        reasons = "，".join(f"{key} {counts[key]} 场" for key in CATEGORIES[1:])
+        if counts[PENDING]:
+            missing -= counts[PENDING]
+            pending = f"还不能判 {counts[PENDING]} 场（还没开球，或开球后还没重新查过），"
+        reasons = "，".join(f"{key} {counts[key]} 场" for key in MISSING)
     return (
         f"昨天开售的竞彩比赛共 {len(rows)} 场，开球前采到官方首发 {counts[FULL]} 场，"
-        f"没采到 {missing} 场（{reasons}）。"
+        f"{pending}没采到 {missing} 场（{reasons}）。"
     )
 
 
