@@ -3,6 +3,7 @@
 import json
 from collections import Counter
 
+from zucai.sources.apif_stats import lineup_lists
 from zucai.sources.fd_audit import append_unique
 
 DETAIL_ENDPOINTS = (
@@ -107,9 +108,13 @@ def _detail_payload(endpoint, rows, parameters):
                 return invalid
             has_data = True
         elif endpoint == "fixtures/lineups":
-            if any(not isinstance(row.get(key), list) for key in ("startXI", "substitutes")):
+            try:
+                squad = lineup_lists(row)
+            except ValueError:
                 return invalid
-            players = row["startXI"] + row["substitutes"]
+            if squad is None:
+                continue
+            players = squad[0] + squad[1]
             if any(not isinstance(p, dict) or not _entity(p.get("player")) for p in players):
                 return invalid
             has_data |= bool(players)

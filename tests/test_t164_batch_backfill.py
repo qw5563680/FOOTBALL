@@ -257,7 +257,7 @@ def test_unreviewed_policy_uses_the_existing_single_requests(batch, tmp_path):
     assert "fixture_batch" not in report
 
 
-def test_catalogue_unavailable_endpoint_never_sends_a_batch(batch):
+def test_catalogue_unavailable_endpoint_still_stores_a_batch(batch):
     database, archive, release, client = batch
     engine = get_engine(database)
     with session_scope(engine) as session:
@@ -265,9 +265,17 @@ def test_catalogue_unavailable_endpoint_never_sends_a_batch(batch):
             game = session.get(Match, index.match_id)
             index.provider_league_id = 104
             index.league = game.league = "挪甲"
+            fixture = index.evidence["fixture"]
+            index.evidence = dict(
+                index.evidence, fixture=dict(fixture, league=dict(fixture["league"], id=104))
+            )
     engine.dispose()
     export_feeds(database, archive, NOW.date(), "unsupported-base")
+    body = json.loads(CONSTRUCTED.read_bytes())
+    for member in body["response"]:
+        member["league"]["id"] = 104
     with responses.RequestsMock() as http:
+        http.get(API + "/fixtures?ids=103-102", json=body)
         report = collect_batch(
             database,
             archive,
@@ -279,11 +287,12 @@ def test_catalogue_unavailable_endpoint_never_sends_a_batch(batch):
             client_factory=client,
             fixture_batch_charge=2,
         )
-        assert report["requests"] == len(http.calls) == 0
+        assert report["requests"] == len(http.calls) == 1
     assert report["stats_progress"]["history"]["pending"] == 0
-    assert report["stats_progress"]["history"]["unavailable"]["statistics"] == 2
+    assert report["stats_progress"]["history"]["unavailable"]["statistics"] == 0
     state = load_cursor(archive / "state/stats_backfill_cursor.json")
-    assert {entry["reason"] for entry in state["records"].values()} == {"目录标注不提供"}
+    assert {entry["outcome"] for entry in state["records"].values()} == {"ok"}
+    assert {row["provider_fixture_id"] for row in table(database, "match_stats")} == {"103", "102"}
 
 
 def test_pregame_lineup_remains_single_and_uses_same_saved_rows(batch, tmp_path):

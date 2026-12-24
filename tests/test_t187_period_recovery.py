@@ -190,13 +190,24 @@ def test_tail_consumes_one_answer_at_checkpoint_without_replacing_single_rows(
         assert report["requests"] == len(http.calls) == 1
         assert _requested_ids(http) == ["3101"]
     after = _rows(database)
-    assert _without_period(after) == _without_period(before)
-    assert _flags(after) == {"3101": {("90", 1, 0)}}
+    if circuit:
+        for table, rows in after.items():
+            assert [row for row in rows if row["version"] == 1] == before[table]
+            added = [row for row in rows if row["version"] == 2]
+            assert len(added) == len(before[table])
+            assert all(row["period_basis"] == "90" for row in added)
+    else:
+        assert _without_period(after) == _without_period(before)
+        assert _flags(after) == {"3101": {("90", 1, 0)}}
     assert _coverage(archive) == dict.fromkeys(DETAILS, 0)
     entries = history_entries(load_cursor(path))
     for endpoint in DETAILS:
         entry = entries["3101", endpoint]
-        assert entry["outcome"] == "ok" and entry["period_evidence"]["status"] == "FT"
+        assert entry["outcome"] == "ok"
+        if circuit:
+            assert entry["raw_location"].endswith(f"?fixture=3101/{endpoint}")
+        else:
+            assert entry["period_evidence"]["status"] == "FT"
         assert entry["batch_attempts"] == 1
     uploads = release.uploads.copy()
     with responses.RequestsMock() as http:

@@ -281,12 +281,26 @@ def _numeric_tree(value):
     return value
 
 
+def lineup_lists(row):
+    """A team-only placeholder has no squad. Only the bench may be omitted."""
+    if "startXI" not in row and "substitutes" not in row:
+        return None
+    starters, bench = row.get("startXI"), row.get("substitutes", [])
+    if not isinstance(starters, list) or not isinstance(bench, list):
+        raise ValueError("阵容名单字段缺失或格式无效")
+    return starters, bench
+
+
 def _lineups(rows, identity, endpoint, captured, skipped):
     result, missing_ids = [], []
     seen, seen_players = set(), set()
     for row in rows:
         if not isinstance(row.get("team"), dict):
             raise ValueError("阵容球队字段无效")
+        if endpoint == "lineups":
+            squad = lineup_lists(row)
+            if squad is None:
+                continue
         side = _side(row, identity)
         if side in seen:
             raise ValueError("阵容球队重复")
@@ -311,11 +325,9 @@ def _lineups(rows, identity, endpoint, captured, skipped):
                 value=meta,
             )
             result.append(team_row)
-            entries = []
-            for field, role in (("startXI", "start"), ("substitutes", "bench")):
-                if not isinstance(row.get(field), list):
-                    raise ValueError("阵容名单字段缺失")
-                entries.extend((role, player) for player in row[field])
+            starters, bench = squad
+            entries = [("start", player) for player in starters]
+            entries.extend(("bench", player) for player in bench)
         else:
             if not isinstance(row.get("players"), list):
                 raise ValueError("players 字段缺失")

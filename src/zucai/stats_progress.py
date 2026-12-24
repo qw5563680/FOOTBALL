@@ -13,7 +13,6 @@ from zucai.sources.sporttery import BEIJING
 from zucai.stats_direct import direct_league_id, technical_competitions, technical_season
 from zucai.stats_match_identity import linked_completed_matches, verified_match_groups
 from zucai.stats_schedule import (
-    EMPTY_CIRCUIT_REASON,
     fixture_season_region,
     is_error_review,
     match_units,
@@ -23,7 +22,6 @@ from zucai.stats_scope import DETAILS
 from zucai.stats_tail import STOP_LABELS
 
 _LABELS = dict(statistics="球队统计", events="比赛事件", lineups="首发", players="球员")
-_UNAVAILABLE = {EMPTY_CIRCUIT_REASON, "目录标注不提供", "T30 实测 unsupported；待人工复核"}
 
 
 def _stored_observations(session, now, leagues, linked_finished):
@@ -120,13 +118,13 @@ def progress(database, selection, cursor, now, *, batch_order=False, saved=None)
         identity = physical(row["match_id"])
         fixtures[region].add(identity)
         old = cursor["records"].get(row["key"], {})
-        reason = unsupported(row, cursor, context)
+        reason = unsupported(row, cursor, context, permission_only=batch_order)
         if batch_order:
             if old.get("outcome") == "ok" or (saved is not None and saved(row)):
                 continue
             if is_error_review(row, cursor):
                 review_pending[region][row["endpoint"]].add(identity)
-            elif old.get("batch_empty") or reason in _UNAVAILABLE:
+            elif old.get("batch_empty") or reason:
                 unavailable[region][row["endpoint"]].add(identity)
             else:
                 pending[region][row["endpoint"]].add(identity)
