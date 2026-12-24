@@ -76,6 +76,7 @@ class Service:
         response._content_consumed = True
         if host == "github.com":
             assert not headers.get("Authorization")
+            assert headers["Accept"] == "application/octet-stream"
             name = path.split("/")[-1]
             assert path == f"/offline/football/releases/download/{TAG}/{name}"
             self.public.append(name)
@@ -120,7 +121,11 @@ class Service:
         elif path.endswith("/zip"):
             key = int(path.split("/")[-2])
             self.downloads.append(key)
-            body = self.sources[key]
+            if headers.get("Accept") in {"application/vnd.github+json", "application/json"}:
+                body = self.sources[key]
+            else:
+                response.status_code = 415
+                body = {"message": "Must accept 'application/json'."}
             if self.quota_at == key:
                 self.remaining = 8
         elif path.endswith("/releases"):
@@ -203,6 +208,16 @@ def example():
     assert not report.errors and not report.stop
     assert (report.moved, report.files, report.size) == (2, 2, 32)
     return service
+
+
+def test_actions_zip_accepts_json_and_release_download_keeps_octet_stream(tmp_path):
+    service = Service(artifact(7))
+    store = github.OriginalsStore(repository="offline/football", token="test", session=service)
+    [row] = store.artifacts()
+    dest = tmp_path / "artifact.zip"
+    store.action(row, dest)
+    assert dest.read_bytes() == service.sources[7]
+    assert store.public(TAG, LEGACY, tmp_path / LEGACY).read_bytes() == service.assets[LEGACY]
 
 
 def test_determinism_and_readback():

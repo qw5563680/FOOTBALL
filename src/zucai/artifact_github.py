@@ -105,6 +105,14 @@ class OriginalsStore(ReleaseStore):
         self._selected = None
 
     def _request(self, method, url, **kwargs):
+        # The Actions ZIP endpoint requires JSON Accept even though it serves a download.
+        if method == "GET" and re.fullmatch(
+            rf"{re.escape(self.base)}/actions/artifacts/[0-9]+/zip", url
+        ):
+            kwargs["headers"] = {
+                **kwargs.get("headers", {}),
+                "Accept": "application/vnd.github+json",
+            }
         # Retry status failures even on streaming reads. The base class handles
         # interrupted transfers separately and checks our reserve on every call.
         waits = RETRY_WAITS if method == "GET" else ()
