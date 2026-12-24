@@ -24,6 +24,10 @@ MONDAY = "stats-raw-originals-20261221.zip"
 SUMS = "SHA256SUMS-raw-originals-20261221"
 LEGACY = "stats-raw-123-1.zip"
 MANIFEST = {"row_shards": [{"tag": TAG}], "injury_receipts": [{"tag": TAG}]}
+QUEUE_PATHS = [
+    "/repos/offline/football/actions/workflows/football-feeds.yml/runs",
+    "/repos/offline/football/actions/workflows/football-stats-tail.yml/runs",
+]
 
 
 def digest(data):
@@ -84,20 +88,19 @@ class Service:
             assert self.remaining >= 0
         if path == "/rate_limit":
             body = dict(resources=dict(core=dict(limit=self.limit, remaining=self.remaining)))
-        elif path.endswith("/actions/runs"):
-            assert params == {"per_page": 100}
-            active = self.busy_after is not None and len(self.downloads) >= self.busy_after
-            body = {
-                "workflow_runs": [
-                    dict(
-                        name="Football technical data tail",
-                        path=".github/workflows/football-stats-tail.yml",
-                        status="in_progress",
-                    )
-                ]
-                if active
-                else self.workflow_runs
-            }
+        elif path in QUEUE_PATHS:
+            assert method == "GET" and params == {"per_page": 100}
+            workflow = path.split("/")[-2]
+            runs = [
+                run for run in self.workflow_runs if run["path"] == f".github/workflows/{workflow}"
+            ]
+            if (
+                workflow == "football-stats-tail.yml"
+                and self.busy_after is not None
+                and len(self.downloads) >= self.busy_after
+            ):
+                runs.insert(0, dict(name="Football technical data tail", status="in_progress"))
+            body = {"workflow_runs": runs[:100]}
         elif path.endswith("/actions/artifacts"):
             assert params["per_page"] == 100
             start = (params["page"] - 1) * 100
@@ -147,6 +150,10 @@ class Service:
         response.headers["x-ratelimit-remaining"] = str(self.remaining)
         response._content = body if isinstance(body, bytes) else json.dumps(body).encode()
         return response
+
+    @property
+    def queue_calls(self):
+        return [path for path in self.calls if path in QUEUE_PATHS]
 
     def index(self, name=MONDAY):
         with ZipFile(BytesIO(self.assets[name])) as z:
@@ -415,6 +422,16 @@ def test_snapshot_reads_only_one_blob_and_whole_run_segments(monkeypatch, tmp_pa
     ]
 
 
+def test_second_queue_request_respects_restore_reserve():
+    service = Service(artifact(1))
+    reserve = github.restore_reserve(MANIFEST, {})
+    service.remaining = reserve + 1
+    report = service.sweep()
+    assert report.stop and not report.errors and not service.downloads
+    assert service.calls == ["/rate_limit", QUEUE_PATHS[0]]
+    assert service.remaining == reserve
+
+
 def test_no_false_owner_alarm_before_listing_or_partial_upload():
     service = Service(artifact(7))
     service.remaining = service.limit = 20
@@ -428,7 +445,7 @@ def test_no_false_owner_alarm_before_listing_or_partial_upload():
     def shorten(method, url, **kwargs):
         response = original(method, url, **kwargs)
         if url.endswith("/zip"):
-            service.remaining = 8 + 1 + 1 + 1
+            service.remaining = 8 + len(QUEUE_PATHS) + 1 + 1
             response.headers["x-ratelimit-remaining"] = str(service.remaining)
         return response
 
@@ -520,7 +537,21 @@ def test_busy_recognizes_workflow_path_despite_run_name(file, title, status):
     ]
     report = service.sweep()
     assert report.stop and not report.errors and not service.downloads
-    assert service.calls == ["/rate_limit", "/repos/offline/football/actions/runs"]
+    assert service.calls == ["/rate_limit", *QUEUE_PATHS]
+
+
+@pytest.mark.parametrize("file", ["football-feeds.yml", "football-stats-tail.yml"])
+def test_busy_yields_to_active_run_beyond_latest_100_repository_runs(file):
+    service = Service(artifact(1))
+    # The active run is 102nd repository-wide, but the newest for its workflow.
+    service.workflow_runs = [
+        dict(id=i, path=".github/workflows/ci.yml", status="completed") for i in range(102, 1, -1)
+    ]
+    service.workflow_runs.append(dict(id=1, path=f".github/workflows/{file}", status="in_progress"))
+    report = service.sweep()
+    assert report.stop and not report.errors
+    assert not service.downloads and not service.uploads
+    assert service.calls == ["/rate_limit", *QUEUE_PATHS]
 
 
 def test_read_only_gate_completed_run_and_similarly_named_workflow_do_not_block():
@@ -541,7 +572,7 @@ def test_read_only_gate_completed_run_and_similarly_named_workflow_do_not_block(
     ]
     report = service.sweep()
     assert not report.errors and not report.stop and report.moved == 1
-    assert service.calls.count("/repos/offline/football/actions/runs") == 3
+    assert service.queue_calls == QUEUE_PATHS * 3
 
 
 def test_quota_when_upload_is_rate_limited():
@@ -648,16 +679,14 @@ def test_bounded_retry_does_not_resend_uploads(status, method, attempts, monkeyp
     assert not service.uploads
 
 
-def test_one_queue_read_per_transfer_and_none_for_published_outputs():
+def test_one_read_per_workflow_per_transfer_and_none_for_published_outputs():
     service = Service(
         artifact(1, "daily"), artifact(2), artifact(3, "scoreboard"), artifact(4, "forecasts")
     )
     service.busy_after = 1
     report = service.sweep()
     assert report.stop and not report.errors and report.moved == 4
-    assert (
-        service.calls.count("/repos/offline/football/actions/runs") == 3
-    )  # start, day, one download
+    assert service.queue_calls == QUEUE_PATHS * 3  # start, day, one download
     assert service.downloads == [2] and service.uploads == [MONDAY, SUMS]
 
 
@@ -692,7 +721,7 @@ def test_no_originals_after_filtering_keeps_index_without_extra_queue_check():
     report = service.sweep()
     assert not report.errors and not report.stop and report.moved == 1
     assert service.downloads == [4] and service.index()["artifacts"][0]["selected"] == 0
-    assert service.calls.count("/repos/offline/football/actions/runs") == 2
+    assert service.queue_calls == QUEUE_PATHS * 2
 
 
 def test_bad_archive_still_yields_to_a_waiting_run():
@@ -710,7 +739,7 @@ def test_fully_deduplicated_day_keeps_index_without_extra_queue_check():
     assert not report.errors and report.moved == 2
     item = service.index("stats-raw-originals-20261220.zip")["artifacts"][0]
     assert item["selected"] == item["skipped"] == 3
-    assert service.calls.count("/repos/offline/football/actions/runs") == 4
+    assert service.queue_calls == QUEUE_PATHS * 4
 
 
 def test_readme_checksum_template_retrieves_the_published_checksum():

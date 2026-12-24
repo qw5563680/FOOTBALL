@@ -181,17 +181,20 @@ class OriginalsStore(ReleaseStore):
             page += 1
 
     def busy(self):
-        runs = self._json(f"{self.base}/actions/runs", per_page=100)["workflow_runs"]
-        for run in runs:
-            if run["status"] not in ACTIVE:
-                continue
-            # A custom run-name can change between dispatches of the same file.
-            workflow = run["path"].partition("@")[0].removeprefix(".github/workflows/")
-            if workflow == "football-feeds.yml" and run.get("display_title") == GATE_RUN_TITLE:
-                continue
-            if workflow in WORKFLOWS:
-                return True
-        return False
+        # Keep a separate window for each workflow so unrelated runs cannot crowd it out.
+        busy = False
+        for workflow in WORKFLOWS:
+            url = f"{self.base}/actions/workflows/{workflow}/runs"
+            runs = self._json(url, per_page=100)["workflow_runs"]
+            if not isinstance(runs, list):
+                raise ValueError("GitHub 运行列表格式无效")
+            for run in runs:
+                if workflow == "football-feeds.yml" and run.get("display_title") == GATE_RUN_TITLE:
+                    continue
+                if run["status"] in ACTIVE:
+                    busy = True
+                    break
+        return busy
 
     def _artifact_listing(self):
         # Include ignored CI artifacts in the completeness check. Never expose
