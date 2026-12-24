@@ -101,6 +101,7 @@ def test_half_roundtrip_preserves_official_files_and_prior_evidence(case):
     assert report["官方没给"]["场数"] == report["已补"]["场数"] == 2
     assert report["已补"]["各来源"] == {"fd": 2}
     assert report["已补"]["各年"]["2022"]["各来源"] == {"fd": 1}
+    assert report["比赛编号或来源变化"] == []
     assert report["还差"]["场数"] == 0
     with sqlite3.connect(db) as conn:
         conn.execute("UPDATE results SET ht_away_goals=1")
@@ -112,6 +113,69 @@ def test_half_roundtrip_preserves_official_files_and_prior_evidence(case):
     assert report["还差"]["各年"]["2023"]["原因"] == {"和库里对不上": 1}
     assert report["和库里对不上"][0]["half"] == "1:0"
     assert all(path.read_bytes() == raw for path, raw in original.items() if path != db)
+
+
+@pytest.fixture
+def filled_game(case):
+    root, db, out = case
+    seed(root)
+    add_game(db)
+    half.fill(root, db, now=WHEN)
+    return root, db, out, out.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("match_id", "source"), [("apif:9", "apif"), ("fd:9", "fd"), ("fd:5", "apif")]
+)
+def test_recheck_same_half_keeps_first_source_and_lists_current_match(
+    filled_game, match_id, source
+):
+    root, db, out, original = filled_game
+    [saved] = draws._lines(out)
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE matches SET match_id=?, result_provider=?", (match_id, source))
+        conn.execute("UPDATE results SET match_id=?", (match_id,))
+    half.fill(root, db, now=WHEN + timedelta(days=1))
+    report = summary(root, db)
+    assert report["已补"]["各来源"] == {"fd": 1}
+    assert report["已补"]["各年"]["2023"]["场数"] == 1
+    assert report["还差"]["场数"] == 0 and not report["还差"]["逐场"]
+    assert report["和库里对不上"] == []
+    current = dict(half="1:0", match_id=match_id, source=source, result_available_utc=AVAILABLE)
+    assert report["比赛编号或来源变化"] == [{"saved": saved, "current": [current]}]
+    assert out.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("change", "reason", "current"),
+    [
+        ("UPDATE results SET ht_away_goals=1", "半场比分变化", ["1:1"]),
+        ("DELETE FROM matches", "库里没有这一场", []),
+        ("UPDATE results SET home_goals=3", "全场比分对不上", []),
+        ("UPDATE results SET ht_home_goals=NULL", "库里有但没有半场比分", []),
+        (None, "几个来源半场比分不一样", []),
+    ],
+    ids=["different-half", "missing-match", "different-full", "missing-half", "conflict"],
+)
+def test_recheck_different_or_unverifiable_half_counts_as_missing(
+    filled_game, change, reason, current
+):
+    root, db, out, original = filled_game
+    if change is None:
+        add_game(db, "apif", ht=(0, 1))
+    else:
+        with sqlite3.connect(db) as conn:
+            conn.execute(change)
+    half.fill(root, db)
+    report = summary(root, db)
+    assert report["已补"]["场数"] == 0
+    assert report["还差"]["原因"] == {"和库里对不上": 1}
+    assert report["还差"]["逐场"] == {"和库里对不上": {"23001": [1]}}
+    [row] = report["和库里对不上"]
+    assert row["reason"] == reason and row["half"] == "1:0"
+    assert [c["half"] for c in row["current"]] == current
+    assert report["比赛编号或来源变化"] == []
+    assert out.read_bytes() == original
 
 
 @pytest.mark.parametrize(

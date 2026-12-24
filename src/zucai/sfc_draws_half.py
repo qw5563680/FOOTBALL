@@ -330,6 +330,7 @@ def summary(data, database=None):
     sources, reasons, details = {}, {}, {}
     unknown = {}
     changed = []
+    provenance_changes = []
     for key, game in sorted(pending.items()):
         old = saved.get(key)
         if games is None:
@@ -340,12 +341,16 @@ def summary(data, database=None):
         else:
             reason, names, choices = games.match(game)
             if old:
-                if any(
-                    all(old[k] == row[k] for k in ("half", "match_id", "source")) for row in choices
-                ):
+                # match() only returns candidates that agree on the half-time score.
+                if choices and choices[0]["half"] == old["half"]:
                     sources[key] = old["source"]
+                    if not any(
+                        row["match_id"] == old["match_id"] and row["source"] == old["source"]
+                        for row in choices
+                    ):
+                        provenance_changes.append({"saved": old, "current": choices})
                     continue
-                changed.append({**old, "current": choices, "reason": reason or "来源或比分变化"})
+                changed.append({**old, "current": choices, "reason": reason or "半场比分变化"})
                 reason = CHANGED
             elif names:
                 unknown[key] = names
@@ -359,6 +364,7 @@ def summary(data, database=None):
         "已补": _counts(sources, years, "各来源"),
         "还差": {**_counts(reasons, years, "原因", unknown), "逐场": details},
         "官方后来给了": len(official),
+        "比赛编号或来源变化": provenance_changes,
         CHANGED: changed,
         "与官方不同": [
             {**saved[k], "official": v}
