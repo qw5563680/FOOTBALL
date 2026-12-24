@@ -21,6 +21,7 @@ from zucai.sources.api_football import API, ApiFootball
 from zucai.sources.apif_quota import QuotaExceeded
 from zucai.sources.apif_stats import envelope, identifier
 from zucai.sources.base import RawStore, _atomic_write
+from zucai.stats_link import provider_season
 from zucai.stats_release import ReleaseStore, publish_raw, write_release_summary
 from zucai.stats_release import sha256 as file_sha256
 
@@ -69,7 +70,9 @@ def season_plan():
     for league, seasons in zones.items():
         code, _, _ = LEAGUES[league]
         for season in seasons:
-            year = season_bounds(season, league)[0].year
+            start, _ = season_bounds(season, league)
+            # After the 2026 transition APIF labels J1 by its ending year, but not J2.
+            year = provider_season(start, code) if code == 98 else start.year
             if year < 2021:
                 raise ValueError("探路只取 2021 年起的赛季")
             rows.append(
@@ -133,8 +136,14 @@ def _table(entries):
     return dict(group=group, team_count=len(entries), teams=[_team(entry) for entry in entries])
 
 
-def _describe(row, raw):
-    doc = json.loads(raw)
+def _retry_on_resume(status, doc):
+    errors = doc.get("errors") if isinstance(doc, dict) else None
+    if status == 403 or (isinstance(errors, dict) and ("plan" in errors or "access" in errors)):
+        return False
+    return status == 429 or 500 <= status < 600 or bool(errors)
+
+
+def _describe(row, doc):
     if not isinstance(doc, dict):
         raise ValueError("积分榜回答格式有误")
     if doc.get("errors"):
@@ -181,10 +190,15 @@ def _verify(release, asset, pages, directory, *, reuse=False):
                     or meta["url"] != _url(row)
                 ):
                     raise ValueError("积分榜原件 SHA256 或请求地址不符")
+                doc = json.loads(raw)
             except (KeyError, ValueError, BadZipFile):
                 if reuse:
                     continue
                 raise
+            # Leave transient failures in the normal, budgeted request queue.
+            # The original remains in its source run's immutable ZIP.
+            if reuse and _retry_on_resume(meta["status_code"], doc):
+                continue
             row.update(
                 member=member,
                 asset=asset,
@@ -195,7 +209,7 @@ def _verify(release, asset, pages, directory, *, reuse=False):
             try:
                 if not meta["quota_headers_valid"]:
                     raise ValueError("额度响应头无效")
-                tables = _describe(row, raw)
+                tables = _describe(row, doc)
             except ValueError as exc:
                 row.update(outcome="failed", reason=str(exc))
             except (KeyError, AttributeError, TypeError):
@@ -321,7 +335,7 @@ def _summary(report):
             f"{row['table_count']} 张表",
         ]
         if row.get("returned_id") is not None and row["outcome"] == "failed":
-            parts.append(f"返回编号 {row['returned_id']} 起始年 {row['returned_year']}")
+            parts.append(f"返回编号 {row['returned_id']} 接口年份 {row['returned_year']}")
         for table in row["tables"]:
             parts.append(f"{table['group']}（{table['team_count']} 支队）")
             parts.extend(

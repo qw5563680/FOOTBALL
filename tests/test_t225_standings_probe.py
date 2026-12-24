@@ -1,4 +1,4 @@
-"""T225-0 合成接口回答和本地 Release，禁止真实请求。"""
+"""T225-0 已存目录节选、合成积分榜和本地 Release，禁止真实请求。"""
 
 import json
 import os
@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 import textwrap
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +20,7 @@ from test_stats_rows import LocalRelease
 from zucai import cloud_standings_probe as probe
 from zucai.cloud_feeds import MANIFEST, archive_info, export_feeds, main, restore_feeds
 from zucai.db import get_engine, init_db
+from zucai.predict.seasons import season_bounds
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "data/fixtures"
@@ -138,12 +139,25 @@ def test_fixed_plan_is_exactly_configured_league_seasons():
         293,
         307,
     }
-    assert all(
-        r["year"] == int(r["season"])
-        if r["season"].startswith("20")
-        else r["year"] == 2000 + int(r["season"][:2])
-        for r in rows
-    )
+    years = {(r["league"], r["season"]): r["year"] for r in rows}
+    assert years["日职", "2627"] == 2027
+    assert years["日乙", "2627"] == 2026
+
+
+def test_every_requested_year_covers_the_season_and_offers_standings():
+    catalogue = json.loads((FIXTURES / "t225/catalogue-seasons.json").read_bytes())
+    assert catalogue["columns"] == ["year", "start", "end", "coverage.standings"]
+    rows = probe.season_plan()
+    assert len(rows) == 178
+    assert set(catalogue["leagues"]) == {str(r["league_id"]) for r in rows}
+    for row in rows:
+        seasons = catalogue["leagues"][str(row["league_id"])]
+        matches = [s for s in seasons if s[0] == row["year"]]
+        assert len(matches) == 1, row
+        _, start, end, standings = matches[0]
+        low, high = season_bounds(row["season"], row["league"])
+        assert low.date() <= date.fromisoformat(start) <= date.fromisoformat(end) < high.date(), row
+        assert standings is True, row
 
 
 def test_readback_resume_and_restore(env, tmp_path):
@@ -218,12 +232,13 @@ def test_readback_resume_and_restore(env, tmp_path):
     ("case", "status", "reason"),
     [
         ("empty", 200, "回答为空"),
-        ("error", 200, "合成服务错误"),
-        ("error", 500, "合成服务错误"),
         ("denied", 403, "合成权限不足"),
+        ("error", 403, "合成服务错误"),
+        ("denied", 200, "合成权限不足"),
+        ("plan", 200, "合成套餐不支持"),
     ],
 )
-def test_failed_replies_are_archived_but_never_counted(env, case, status, reason):
+def test_terminal_failures_are_archived_and_not_retried(env, case, status, reason):
     with responses.RequestsMock() as http:
         http.get(FIRST, body=body(case), status=status)
         report = env.run("error", "--max-requests", "1")
@@ -238,6 +253,45 @@ def test_failed_replies_are_archived_but_never_counted(env, case, status, reason
 
 
 @pytest.mark.parametrize(
+    ("case", "status", "reason"),
+    [
+        ("empty", 429, "HTTP 429"),
+        ("empty", 503, "HTTP 503"),
+        ("error", 500, "合成服务错误"),
+        ("error", 200, "合成服务错误"),
+        ("limited", 200, "合成限流"),
+    ],
+)
+def test_transient_failures_retry_once_next_run_within_budget(env, case, status, reason):
+    with responses.RequestsMock() as http:
+        http.get(FIRST, body=body(case), status=status)
+        report = env.run("first", "--max-requests", "1")
+        original = report["seasons"][0]
+        assert report["requests"] == len(http.calls) == 1
+        assert original["http"] == status and original["outcome"] == "failed"
+        assert not original["tables"] and reason in original["reason"]
+        assert reason in env.summary.read_text()
+        asset = original["asset"]
+        path = env.release.root / asset["tag"] / asset["name"]
+
+        http.get(FIRST, body=body("single"))
+        again = env.run("retry", "--max-requests", "1")
+        assert again["requests"] == 1 and again["remaining_quota"] == report["remaining_quota"] - 1
+        assert [c.request.url for c in http.calls] == [FIRST, FIRST]
+        recovered = again["seasons"][0]
+        assert recovered["outcome"] == "complete" and recovered["source_run"] == "retry"
+        assert recovered["asset"]["name"] != asset["name"]
+        assert again["seasons"][1]["outcome"] == "pending"
+        assert sha256(path.read_bytes()).hexdigest() == asset["sha256"]
+        with ZipFile(path) as bundle:
+            assert bundle.read(original["member"]) == body(case)
+
+        http.get(SECOND, body=body("multi"))
+        assert env.run("next", "--max-requests", "1")["seasons"][0]["outcome"] == "reused"
+        assert [c.request.url for c in http.calls] == [FIRST, FIRST, SECOND]
+
+
+@pytest.mark.parametrize(
     ("key", "wrong"),
     [("id", 1), ("country", "Other"), ("name", "Premier League 2"), ("season", 2020)],
 )
@@ -247,6 +301,9 @@ def test_reject_other_competition_or_season(env, key, wrong):
     with responses.RequestsMock() as http:
         http.get(FIRST, json=doc)
         row = env.run("wrong", "--max-requests", "1")["seasons"][0]
+        http.get(SECOND, body=body("multi"))
+        assert env.run("again", "--max-requests", "1")["seasons"][0] == row
+        assert [c.request.url for c in http.calls] == [FIRST, SECOND]
     assert row["asset"] and row["outcome"] == "failed" and "不符" in row["reason"]
     assert not row["tables"]
     assert row[{"id": "returned_id", "season": "returned_year"}.get(key, key)] == wrong
@@ -358,6 +415,8 @@ def test_whole_plan_and_second_run_without_another_sports_request(env):
         )
         report = env.run("all")
         assert report["requests"] == len(set(requested)) == 178
+        assert (98, 2027) in requested and (98, 2026) not in requested
+        assert (99, 2026) in requested
         assert report["counts"] == {"complete": 178}
         assert env.summary.stat().st_size < 1024 * 1024
         assert "美职 2026 253 USA Major League Soccer" in env.summary.read_text()
