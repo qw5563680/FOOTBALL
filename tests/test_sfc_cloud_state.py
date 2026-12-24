@@ -188,11 +188,13 @@ def test_bridge_failure_never_redirects_or_publishes_issue(tmp_path, monkeypatch
     path, engine = database(tmp_path)
     engine.dispose()
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("zucai.sources.c500.sleep", lambda _: None)
     responses.add(responses.GET, C500Sfc.url, body=RAW)
     responses.add(responses.GET, URL, status=status, headers={"Location": URL + "?date=2026-11-01"})
     result = collect_current_sfc(path)
-    assert result["status"] == "partial" and result["requests"] == 2
-    assert [c.request.url for c in responses.calls] == [C500Sfc.url, URL]
+    attempts = 3 if status == 503 else 1
+    assert result["status"] == "partial" and result["requests"] == 1 + attempts
+    assert [c.request.url for c in responses.calls] == [C500Sfc.url] + [URL] * attempts
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT count(*) FROM sfc_issues").fetchone()[0] == 0
 

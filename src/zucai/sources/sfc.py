@@ -108,21 +108,23 @@ def _preferred_candidate(candidates):
     if priorities.get(ordered[0].source, 3) == priorities.get(ordered[1].source, 3):
         return None
 
-    def equivalent(a, b):
-        return (
-            a.counterpart_id == b.match_id
-            or b.counterpart_id == a.match_id
-            or _same_stored_fixture(a, b)
-        )
-
     group, pending = [ordered[0]], ordered[1:]
     while pending:
-        joined = [m for m in pending if any(equivalent(m, other) for other in group)]
+        joined = [m for m in pending if any(_equivalent(m, other) for other in group)]
         if not joined:
             return None
         group.extend(joined)
         pending = [m for m in pending if m not in joined]
     return ordered[0]
+
+
+def _equivalent(a, b):
+    return (
+        a.match_id == b.match_id
+        or a.counterpart_id == b.match_id
+        or b.counterpart_id == a.match_id
+        or _same_stored_fixture(a, b)
+    )
 
 
 def _same_stored_fixture(a, b):
@@ -495,7 +497,7 @@ def _map_okooo_fixture(session, fixture, observed):
         evidence["names"] = approved
     if len(teams) != 2:
         evidence["missing_names"] = [side for side in ("home", "away") if side not in teams]
-        return None, "unmatched", [], evidence
+        return None, "unmatched", [], evidence, teams
     candidates = list(
         session.scalars(
             select(Match)
@@ -510,7 +512,129 @@ def _map_okooo_fixture(session, fixture, observed):
     )
     match = _preferred_candidate(candidates)
     mapping = "matched" if match is not None else "ambiguous" if candidates else "unmatched"
-    return match, mapping, [row.match_id for row in candidates], evidence
+    return match, mapping, [row.match_id for row in candidates], evidence, teams
+
+
+_CARRIED = "carried_from_issue_snapshot"
+_OKOOO_CONFLICT = "澳客对应与上一班不一致，须人工核对"
+
+
+def carried_sources(rows):
+    """The original 500 observations behind links still usable in this view."""
+    return [
+        proof["primary_snapshot"]["observed_utc"]
+        for row in rows
+        if row.get("match_id")
+        and (proof := row.get("mapping_evidence") or {}).get("basis") == _CARRIED
+    ]
+
+
+def _primary_snapshot(record, row):
+    """Save just the fields needed to trace and later reuse a 500 bridge."""
+    return dict(
+        source_url=record.source_url,
+        observed_utc=record.observed_utc,
+        raw_sha256=record.raw_sha256,
+        fixture_id=row["fixture_id"],
+        home=row["home"],
+        away=row["away"],
+        match_id=row.get("match_id"),
+        mapping_evidence=row.get("mapping_evidence", {}),
+    )
+
+
+def _prefer_jc(session, match):
+    if match.source == "jc":
+        return match
+    candidates = list(
+        session.scalars(
+            select(Match).where(
+                Match.source == "jc",
+                Match.status != "cancelled",
+                Match.kickoff_utc == match.kickoff_utc,
+                or_(
+                    Match.counterpart_id == match.match_id,
+                    Match.match_id == match.counterpart_id,
+                    (Match.league == match.league)
+                    & (Match.home_team_id == match.home_team_id)
+                    & (Match.away_team_id == match.away_team_id),
+                ),
+            )
+        )
+    )
+    return candidates[0] if len(candidates) == 1 else match
+
+
+def _link_problem(match, row):
+    if match is None:
+        return "上一班对应的比赛已不在库里"
+    if match.status == "cancelled":
+        return "上一班对应的比赛已取消"
+    kickoff = row.get("kickoff_utc")
+    if not kickoff or datetime.fromisoformat(_iso(match.kickoff_utc)) != datetime.fromisoformat(
+        kickoff
+    ):
+        return "上一班对应的比赛开球时刻已变"
+
+
+def _okooo_binding(session, fixture, observed, previous, *, refreshing, pending):
+    """T89 still identifies the page independently. Only the same issue slot can lend a link."""
+    saved = (previous or {}).get("mapping_evidence") or {}
+    if saved.get("requires_manual_review"):
+        return None, "unmatched", [], saved
+
+    direct, mapping, candidates, proof, teams = _map_okooo_fixture(session, fixture, observed)
+    primary = saved.get("primary_snapshot")
+    if primary:
+        proof["primary_snapshot"] = primary
+    regular = direct, mapping, candidates, proof
+    if not previous or not previous.get("match_id") or not primary:
+        return regular
+    if refreshing and saved.get("basis") != _CARRIED:
+        return regular
+
+    old = session.get(Match, previous["match_id"])
+    problem = _link_problem(old, previous)
+    if problem and refreshing:
+        return None, "unmatched", candidates, dict(saved, link_problem=problem)
+    if not old:
+        return regular
+    other_match = direct is not None and not _equivalent(old, direct)
+    other_team = not refreshing and any(
+        team_id != getattr(old, side + "_team_id") for side, team_id in teams.items()
+    )
+    if other_match or other_team:
+        proof.update(
+            basis="okooo_identity_conflict",
+            requires_manual_review=True,
+            link_problem=_OKOOO_CONFLICT,
+        )
+        return None, "unmatched", candidates, proof
+    if refreshing:
+        # The stored decision already checked the slot, printed names and amendments.
+        chosen = _prefer_jc(session, old)
+        return chosen, "matched", [chosen.match_id], saved
+
+    if problem or pending or fixture.league != previous["league"]:
+        return regular
+    if not any(
+        stamp and fixture.kickoff_utc == datetime.fromisoformat(stamp)
+        for stamp in (previous.get("kickoff_utc"), previous.get("source_kickoff_utc"))
+    ):
+        return regular
+    # Any resolved side is known to agree by the conflict check above.
+    if not teams and fixture.home != previous["home"] and fixture.away != previous["away"]:
+        return regular
+    if direct is not None and direct.source == "jc":
+        return regular
+    chosen = _prefer_jc(session, old)
+    if direct is None:
+        proof["basis"] = _CARRIED
+    elif chosen.source != "jc":
+        return regular
+    else:
+        proof["jc_preferred_over"] = direct.match_id
+    return chosen, "matched", [chosen.match_id], proof
 
 
 def _snapshot_rows(
@@ -522,6 +646,9 @@ def _snapshot_rows(
     bridge_conflicts=(),
     own_fixtures=False,
     okooo_observed=None,
+    previous_rows=None,
+    refreshing=False,
+    pending=False,
 ):
     snapshot = []
     for fixture in issue.fixtures:
@@ -530,8 +657,13 @@ def _snapshot_rows(
             if fixture.fixture_id in bridge_conflicts:
                 raise ValueError(f"{fixture.fixture_id} 新旧比赛ID对照冲突，须人工核对")
             if okooo_observed is not None:
-                match, mapping, candidates, evidence = _map_okooo_fixture(
-                    session, fixture, okooo_observed
+                match, mapping, candidates, evidence = _okooo_binding(
+                    session,
+                    fixture,
+                    okooo_observed,
+                    (previous_rows or {}).get(fixture.seq),
+                    refreshing=refreshing,
+                    pending=pending,
                 )
             else:
                 match, mapping, candidates, evidence = _map_fixture(
@@ -585,7 +717,7 @@ def _snapshot_rows(
                 mapping=mapping,
                 reason="conflicting_identity"
                 if evidence["basis"] == "conflicting_identity"
-                else mapping
+                else evidence.get("link_problem", mapping)
                 if mapping != "matched"
                 else None,
                 candidate_ids=candidates,
@@ -718,6 +850,8 @@ def _refresh_timed_snapshot(session, issue):
             {},
             mapped_only=True,
             okooo_observed=datetime.fromisoformat(issue.observed_utc),
+            previous_rows={row["seq"]: row for row in rows},
+            refreshing=True,
         )
     bridges = {}
     conflicts = {}
@@ -792,6 +926,7 @@ def ingest_issue(
     bridges=(),
     mapped_only=False,
     own_fixtures=False,
+    pending=None,
 ):
     if observed.utcoffset() is None:
         raise ValueError("采集时间必须有时区")
@@ -809,8 +944,21 @@ def ingest_issue(
     # The public current page rolls past old fixtures. Preserve their archived
     # ID evidence, including its original capture time, without inventing aliases.
     bridge_conflicts = {}
-    for row in (record.snapshot or []) if record and not okooo else []:
-        saved = row.get("mapping_evidence", {})
+    previous_rows = {}
+    previous_okooo = record and is_okooo(record.source_url)
+    for row in (record.snapshot or []) if record else []:
+        saved = row.get("mapping_evidence") or {}
+        if okooo:
+            # Pass through the original proof on every later backup, without nesting it.
+            if not previous_okooo:
+                saved = dict(saved, primary_snapshot=_primary_snapshot(record, row))
+            previous_rows[row["seq"]] = dict(row, mapping_evidence=saved)
+            continue
+        if previous_okooo:
+            primary = saved.get("primary_snapshot")
+            if not primary:
+                continue
+            row, saved = primary, primary["mapping_evidence"]
         successful = saved.get("basis") == "provider_fixture_and_team_ids"
         if saved.get("previous_bridge"):
             saved, successful = saved["previous_bridge"], True
@@ -832,6 +980,9 @@ def ingest_issue(
             bridge_conflicts[fid] = saved
         if current is None:
             bridge_map[fid] = dict(saved, reused_from_issue_snapshot=True)
+    if pending is None:
+        check = record.official_verification if record else None
+        pending = (check or {}).get("pending_amendments", ())
     snapshot = _snapshot_rows(
         session,
         issue,
@@ -840,6 +991,8 @@ def ingest_issue(
         bridge_conflicts=bridge_conflicts,
         own_fixtures=own_fixtures,
         okooo_observed=observed if okooo else None,
+        previous_rows=previous_rows,
+        pending=bool(_pending_for(issue.issue_no, pending)),
     )
     if (
         len(snapshot) != 14
@@ -1097,6 +1250,7 @@ def _collect_500_bridge(source, *, jc_root=None):
     # The 500-only identity bridge shares the session and at-least-one-second limiter.
     bridge_source = C500FixtureBridge(store=source.store, session=source.session)
     bridge_source.limiter = source.limiter
+    bridge_source.pages = source.pages
     if jc_root is None:
         path = bridge_source.fetch_raw()
         raw, meta = source.store.load(path), source.store.load_metadata(path)
@@ -1123,9 +1277,12 @@ def collect_current_sfc(db, *, previous_schedule=None, previous_pending=(), jc_r
         linked_existing=0,
         rejected_rows=0,
         requests=0,
+        primary_attempts=0,
+        bridge_attempts=0,
         errors=[],
         issue_no=None,
         mapped=0,
+        carried=0,
         unmatched=0,
         okooo=dict(
             status="not_needed",
@@ -1184,7 +1341,6 @@ def collect_current_sfc(db, *, previous_schedule=None, previous_pending=(), jc_r
         result["official_unavailable"] = unavailable
         _resolve_schedule(result, notices, previous_schedule, known, datetime.now(UTC), failures)
         result["requests_scope"] = "500.com"
-        result["requests"] += 1
         root_capture, root_error = None, None
         try:
             root_capture = _capture_500(source)
@@ -1197,7 +1353,7 @@ def collect_current_sfc(db, *, previous_schedule=None, previous_pending=(), jc_r
         root = root_capture[0] if root_capture else None
         # Periods are followed in order, one at a time (zucai.sfc_sequence). The root page
         # is taken unless it shows a period that is not in line yet; when it is not the
-        # period that is due, that one is asked for by number with one more GET.
+        # period that is due, that one is asked for by number.
         selected, prior_checks = _resolve_schedule(
             result, notices, previous_schedule, known, observed, failures
         )
@@ -1227,7 +1383,6 @@ def collect_current_sfc(db, *, previous_schedule=None, previous_pending=(), jc_r
             and root.issue_no not in state["expected"]
         ):
             result["due_issue_no"] = wanted[0]
-            result["requests"] += 1
             try:
                 captures.append(_capture_500(source, issue=wanted[0]))
                 result["due_status"] = "collected"
@@ -1244,7 +1399,6 @@ def collect_current_sfc(db, *, previous_schedule=None, previous_pending=(), jc_r
             raise root_error
         bridges, bridge_observed = (), observed
         if root:
-            result["requests"] += int(jc_root is None or not jc_root.attempted)
             try:
                 bridges, bridge_observed, skipped = _collect_500_bridge(source, jc_root=jc_root)
                 if skipped:
@@ -1272,6 +1426,7 @@ def collect_current_sfc(db, *, previous_schedule=None, previous_pending=(), jc_r
                     mapped_only=True,
                     # T78: a row no regular source carries stands as its own fixture.
                     own_fixtures=not okooo,
+                    pending=result["pending_amendments"],
                 )
                 pending_names.extend(
                     pending_short_names(
@@ -1298,6 +1453,7 @@ def collect_current_sfc(db, *, previous_schedule=None, previous_pending=(), jc_r
                 rows.extend(unmatched)
                 # The last capture is the due period when one was fetched by number.
                 primary = (issue.issue_no, len(unmatched), OKOOO_PROVIDER if okooo else "500.com")
+                result["carried"] = len(carried_sources(record.snapshot))
             # Fixture/team ID bridges can establish a name match only after their own capture.
             checked_at = max(
                 observed,
@@ -1373,7 +1529,9 @@ def collect_current_sfc(db, *, previous_schedule=None, previous_pending=(), jc_r
                 from zucai.sources.base import _atomic_write
 
                 _atomic_write(audit, previous_audit)
-        result.update(inserted=0, linked_existing=0, rejected_rows=0, mapped=0, unmatched=0)
+        result.update(
+            inserted=0, linked_existing=0, rejected_rows=0, mapped=0, carried=0, unmatched=0
+        )
         detail = f"{type(exc).__name__}: {exc}"[:200] if str(exc) else type(exc).__name__
         if backup:
             result["okooo"]["reason"] = "备用名单归档失败：" + detail
@@ -1382,6 +1540,11 @@ def collect_current_sfc(db, *, previous_schedule=None, previous_pending=(), jc_r
     finally:
         temporary.unlink(missing_ok=True)
         if source is not None:
+            result["requests"] = sum(source.pages.attempts.values())
+            for page, count in source.pages.attempts.items():
+                result[f"{page}_attempts"] = count
+            for page, reasons in source.pages.retry_reasons.items():
+                result[f"{page}_retry_reasons"] = reasons
             source.session.close()
         if engine is not None:
             engine.dispose()

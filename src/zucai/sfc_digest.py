@@ -24,6 +24,7 @@ from zucai.sfc_okooo_names import is_okooo
 from zucai.sfc_publication import deadline_message, deadline_status, resolve_publications
 from zucai.sfc_reports import read_reports
 from zucai.sfc_sequence import known_official, period_windows, sequence, verification_at
+from zucai.sources.sfc import carried_sources
 from zucai.upset import cell as upset_cell
 
 _TEAM_SIDES = {"home": "主队", "away": "客队"}
@@ -425,9 +426,13 @@ def _issue_lines(
         report_line = detail + f"历史冻结报告见{link(latest_frozen[0] + '/sfc.json')}。"
     else:
         report_line = "尚无当日冻结报告。"
+    rows = disclosed_rows(report) if report else issue["snapshot"]
+    backup_note = "本期名单来自备用来源澳客。"
+    if okooo and (count := len(carried_sources(rows))):
+        backup_note = f"本期名单来自备用来源澳客，其中 {count} 场沿用 500 网上一班的对应。"
     lines = [
         f"期号：{number}；{deadline_source}：{deadline}（北京时间，{state}）。",
-        *(["本期名单来自备用来源澳客。"] if okooo else []),
+        *([backup_note] if okooo else []),
         f"官方核对：{official_label.get(check.get('status'), '待核')}。"
         + _md(check.get("reason") or "本期归档只有第三方来源，尚无官方核对记录。"),
         *_pending_lines(check, now),
@@ -478,7 +483,6 @@ def _issue_lines(
             else ["| 序号 | 对阵 | 北京开球 | 状态 |", "| --- | --- | --- | --- |"]
         ),
     ]
-    rows = disclosed_rows(report) if report else issue["snapshot"]
     for row in sorted(rows, key=lambda r: r["seq"]):
         p = row.get("probabilities") or {}
         selection = row.get("selection") or (list("hda") if not p else [])

@@ -3,11 +3,13 @@
 import hashlib
 import logging
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from time import sleep
 
+import requests
 from lxml import html
 from lxml.etree import ParserError
 from requests.adapters import HTTPAdapter
@@ -154,6 +156,32 @@ def _cell(row, class_name):
     return nodes[0].text_content().strip()
 
 
+class _PageRequests:
+    """Count actual GETs, including failures. Parsing never triggers another request."""
+
+    def __init__(self):
+        self.attempts = Counter()
+        self.retry_reasons = defaultdict(list)
+
+    def get(self, page, session, limiter, url, **kwargs):
+        session.mount("https://", HTTPAdapter(max_retries=0))
+        for attempt in range(1, 4):
+            limiter.wait()
+            self.attempts[page] += 1
+            try:
+                response = session.get(url, allow_redirects=False, **kwargs)
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                if attempt == 3 or exc.response is not None:
+                    raise
+                reason = f"{type(exc).__name__}: {exc}"
+            else:
+                if attempt == 3 or response.status_code not in (500, 502, 503, 504):
+                    return response
+                reason = f"HTTP {response.status_code}"
+            self.retry_reasons[page].append(reason[:200])
+            sleep(5)
+
+
 class C500Sfc(Source[SfcSnapshot]):
     """Read fixture identity only; never interpret page odds or ranks as a model."""
 
@@ -164,26 +192,28 @@ class C500Sfc(Source[SfcSnapshot]):
         self.store = store if store is not None else RawStore()
         self.session = session if session is not None else make_session()
         self.limiter = RateLimiter(1)
+        self.pages = _PageRequests()
 
     def fetch_raw(
         self, *, issue: str | None = None, current_only=False, single_attempt=False
     ) -> Path:
         if issue is not None:
             issue_number(issue)
-        self.limiter.wait()
         if current_only or single_attempt:
             if current_only and issue is not None:
                 raise ValueError("current-only fetch cannot select an issue")
-            from requests.adapters import HTTPAdapter
-
-            # One GET, no automatic retry, no redirect: the scheduled collector's budget.
-            self.session.mount("https://", HTTPAdapter(max_retries=0))
-            response = self.session.get(
-                self.url, params={"expect": issue} if issue else None, allow_redirects=False
+            # The scheduled flags disable transport retries. Each GET now has an explicit budget.
+            response = self.pages.get(
+                "due" if issue else "primary",
+                self.session,
+                self.limiter,
+                self.url,
+                params={"expect": issue} if issue else None,
             )
             if 300 <= response.status_code < 400:
                 raise ValueError("SFC redirect rejected")
         else:
+            self.limiter.wait()
             response = self.session.get(self.url, params={"expect": issue} if issue else {})
         path = self.store.save_response(self.name, f"issue-{issue or 'current'}", response, "html")
         response.raise_for_status()
@@ -284,10 +314,10 @@ class C500FixtureBridge(Source[dict]):
         self.store = store if store is not None else RawStore()
         self.session = session if session is not None else make_session()
         self.limiter = RateLimiter(1)
+        self.pages = _PageRequests()
 
     def fetch_raw(self) -> Path:
-        self.limiter.wait()
-        response = self.session.get(URL, allow_redirects=False)
+        response = self.pages.get("bridge", self.session, self.limiter, URL)
         path = self.store.save_response(self.name, "current", response, "html")
         response.raise_for_status()
         if 300 <= response.status_code < 400:
@@ -428,6 +458,7 @@ class C500JcRoot:
 
     def __init__(self):
         self.limiter = RateLimiter(1)
+        self.pages = _PageRequests()
         self._snapshot = None
         self._error = None
 
@@ -454,9 +485,7 @@ class C500JcRoot:
         else:
             # The standalone backup holds the original response only in memory.
             with make_session() as session:
-                session.mount("https://", HTTPAdapter(max_retries=0))
-                self.limiter.wait()
-                response = session.get(URL, allow_redirects=False)
+                response = self.pages.get("bridge", session, self.limiter, URL)
                 if 300 <= response.status_code < 400:
                     raise ValueError("500竞彩根页发生重定向，拒绝跟随未核实的路径")
                 response.raise_for_status()

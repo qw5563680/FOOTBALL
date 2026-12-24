@@ -63,7 +63,7 @@ from zucai.sfc_okooo_names import is_okooo
 from zucai.sfc_publication import PUBLICATION_FIELDS, deadline_message, deadline_status
 from zucai.sfc_sequence import known_official, verification_at
 from zucai.simulate import hit_summary
-from zucai.sources.sfc import refresh_snapshot
+from zucai.sources.sfc import carried_sources, refresh_snapshot
 
 LOG = logging.getLogger(__name__)
 OPTIONS = {"h": "3", "d": "1", "a": "0"}
@@ -735,6 +735,14 @@ def _model_notice(report):
     return "**P2 未验证模型，BET 禁用；不构成购买建议。**"
 
 
+def _carried_note(rows):
+    observations = carried_sources(rows)
+    if not observations:
+        return []
+    stamp = _beijing(observations[0])
+    return [f"其中 {len(observations)} 场沿用 500 网于 {stamp}（北京时间）读取的对应。"]
+
+
 def _markdown(report):
     if report.get("publication_schema") and report["sale_state"] != "published_before_deadline":
         return _unconfirmed_markdown(report)
@@ -765,6 +773,7 @@ def _markdown(report):
         f"模式：{_md(report['mode'])}；historical_replay 为事后重建，不能当作未见验证。",
         "",
         f"期次来源：{_md(source['url'])}（第三方）；读取：{_beijing(source['observed_utc'])}。",
+        *_carried_note(rows),
         f"{deadline_label}：{deadline}；"
         f"状态：{_md(report['sale_state'])}。官方资格、网点出票窗口均未核实。",
         f"日期依据：{_md(source['date_basis'])}；issue_year_assumed 表示使用期号年份解释短日期。",
@@ -844,6 +853,7 @@ def _markdown(report):
 def _unconfirmed_markdown(report):
     """Keep evidence in JSON while exposing only fixtures for an ineligible issue."""
     source = report["source"]
+    rows = disclosed_rows(report)
     published = _beijing(report["published_utc"]) if report["published_utc"] else "未知"
     deadline = _beijing(report["sale_end_utc"]) if report["sale_end_utc"] else "未知"
     lines = [
@@ -856,11 +866,11 @@ def _unconfirmed_markdown(report):
         f"停售时间：{deadline}（北京时间）。",
         f"发布提交：{report['publication_commit'] or '未知'}；状态：{report['sale_state']}。",
         f"期次来源：{_md(source['url'])}（第三方）；读取：{_beijing(source['observed_utc'])}。",
+        *_carried_note(rows),
         "",
         "|序号|赛事/对阵|北京时间|状态|",
         "|---|---|---|---|",
     ]
-    rows = disclosed_rows(report)
     for row in rows:
         kickoff = _beijing(row["kickoff_utc"])
         if row.get("kickoff_basis") == "placeholder":

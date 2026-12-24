@@ -78,13 +78,14 @@ def test_sfc_bridge_and_jc_fallback_use_one_capture(tmp_path):
 
 
 @responses.activate
-def test_standalone_failure_is_cached_and_is_not_retried():
+def test_standalone_failure_is_cached_and_is_not_retried(monkeypatch):
+    monkeypatch.setattr("zucai.sources.c500.sleep", lambda _: None)
     responses.get(URL, status=503)
     root = C500JcRoot()
     for _ in range(2):
         with pytest.raises(requests.HTTPError, match="503"):
             root.snapshot()
-    assert root.attempted and len(responses.calls) == 1
+    assert root.attempted and len(responses.calls) == 3
 
 
 @responses.activate
