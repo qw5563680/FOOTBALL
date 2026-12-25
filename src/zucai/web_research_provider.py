@@ -51,8 +51,8 @@ class ProviderError(ValueError):
         super().__init__(code if status_code is None else f"{code} {status_code}")
 
 
-class _RequestDeadline(Exception):
-    """Interrupt blocking transport without being handled as a Requests error."""
+class _RequestDeadline(BaseException):
+    """A one-shot alarm must escape logging's catch-all Exception handler."""
 
 
 def _json(value):

@@ -1,4 +1,6 @@
+import io
 import json
+import logging
 import re
 import signal
 from dataclasses import replace
@@ -503,6 +505,44 @@ def test_archived_citation_crosses_punctuation_and_newlines_before_factual_recor
             "4pei60cw2wccao32zjs3tflzo/match-preview"
         ),
     ]
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX real timer")
+def test_fact_deadline_interrupts_log_write(provider, monkeypatch):
+    events = []
+    swallowed = []
+    original = signal.getsignal(signal.SIGALRM)
+
+    class Stream(io.StringIO):
+        def write(self, message):
+            events.append("writing")
+            sleep(1)
+            return super().write(message)
+
+    handler = logging.StreamHandler(Stream())
+    handler.handleError = swallowed.append
+    logger = logging.Logger("offline-facts")
+    logger.addHandler(handler)
+
+    def post(*args, **kwargs):
+        logger.warning("waiting for headers")
+        events.append("still waiting")
+        sleep(1)
+        raise web_research_provider.requests.Timeout
+
+    monkeypatch.setattr(web_research_provider.requests, "post", post)
+    monkeypatch.setattr(web_research_provider, "_FACTS_REQUEST_SECONDS", 0.1)
+    start = monotonic()
+    try:
+        with pytest.raises(web_research_provider.ProviderError, match="^timeout$"):
+            provider.facts_research("提示词", MATERIAL)
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
+    elapsed = monotonic() - start
+    assert signal.getsignal(signal.SIGALRM) == original
+    assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+    assert events == ["writing"] and not swallowed and elapsed < 0.75
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX real timer")
