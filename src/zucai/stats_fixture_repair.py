@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 from zucai.github_api import GitHubRateLimited
+from zucai.predict.base import SFC_FIXTURE_SOURCE
 from zucai.sale_first_fixtures import add_sale_first_fixtures
 from zucai.sources.apif_stats import envelope, instant
 from zucai.stats_archive import validate_asset
@@ -166,6 +167,30 @@ def _identity_version(database):
     return dict(aliases_sha256=digest(aliases), teams_sha256=digest(teams))
 
 
+def _list_receipts(db, cutoff):
+    # A single-candidate link need not have produced any audit row. The index
+    # itself retains that original and, if refreshed, the later fixture receipt.
+    for key, captured, sha, location, evidence in db.execute(
+        """SELECT i.provider_fixture_id, i.captured_utc, i.raw_sha256, i.raw_location, i.evidence
+           FROM apif_fixture_index i JOIN matches m ON m.match_id=i.match_id
+           WHERE m.source=?""",
+        (SFC_FIXTURE_SOURCE,),
+    ):
+        proof = json.loads(evidence)
+        stamp = proof.get("fixture_captured_utc", captured)
+        if instant(stamp) <= cutoff:
+            yield (
+                key,
+                dict(
+                    provider_fixture_id=key,
+                    captured_utc=stamp,
+                    raw_sha256=proof.get("fixture_raw_sha256", sha),
+                    raw_location=proof.get("fixture_raw_location", location),
+                    reason="list_fixture",
+                ),
+            )
+
+
 def retry_fixture_links(database, raw_root, *, read_original=None, observed_utc, queue_ids=None):
     """Recover links using archived receipts, retaining unresolved evidence by reason."""
     database, raw_root = Path(database), Path(raw_root)
@@ -180,14 +205,21 @@ def retry_fixture_links(database, raw_root, *, read_original=None, observed_utc,
     }
     with closing(sqlite3.connect(database)) as db:
         pending -= registered_fixtures(db, pending)
+        listed = dict(_list_receipts(db, observed_utc))
     if pending:
         version = _identity_version(database)
         if all(previous.get(key) == value for key, value in version.items()):
             pending.clear()
     grouped = defaultdict(list)
     for key, row in latest.items():
-        if key in pending or (row["outcome"] == "rejected" and row["reason"] in RETRY_REASONS):
+        if key in listed:
+            # Reuse the latest audited original if at least as recent as the index.
+            if instant(row["captured_utc"]) >= instant(listed[key]["captured_utc"]):
+                listed[key] = row
+        elif key in pending or (row["outcome"] == "rejected" and row["reason"] in RETRY_REASONS):
             grouped[row["raw_location"]].append(row)
+    for row in listed.values():
+        grouped[row["raw_location"]].append(row)
     with transaction(database, "stats_link_audit.csv") as (session, _):
         add_sale_first_fixtures(session)
         report = reconcile_technical_match_links(session, observed_utc)
