@@ -9,7 +9,7 @@ from datetime import datetime
 from functools import cached_property
 from pathlib import Path
 
-from zucai.injuries_identity import KICKOFF_TOLERANCE
+from zucai.injuries_identity import after_earlier_kickoff, injury_kickoff
 from zucai.injuries_storage import (
     AUDIT_NAME,
     RECEIPT_VERSION,
@@ -167,6 +167,15 @@ def _fixture_roster(page, injuries, fixture, basis, verify_identity, *, with_pla
     if verify_identity and unresolved_capture_identity(snapshot, injuries):
         return unavailable
     indexed_kickoff = instant(fixture["kickoff_utc"]) if verify_identity else None
+    previous = getattr(injuries, "previous", {}).get(fixture["match_id"], ())
+    if (
+        indexed_kickoff is not None
+        and page.detail["daily"]
+        and after_earlier_kickoff(
+            fixture.get("match_kickoff", indexed_kickoff), previous, page.stamp
+        )
+    ):
+        return unavailable
     side_by_id = {fixture[f"{side}_provider_id"]: side for side in ("home", "away")}
     listed = set()
     verified_rows = set()
@@ -183,9 +192,13 @@ def _fixture_roster(page, injuries, fixture, basis, verify_identity, *, with_pla
             return unavailable
         if indexed_kickoff is not None:
             kickoff = instant(row["fixture_kickoff_utc"])
-            if abs(kickoff - indexed_kickoff) > KICKOFF_TOLERANCE or (
-                page.detail["daily"] and page.stamp >= kickoff
-            ):
+            if not injury_kickoff(
+                indexed_kickoff,
+                kickoff,
+                previous,
+                league_id=fixture.get("provider_league_id"),
+                season=row["provider_season"],
+            ) or (page.detail["daily"] and page.stamp >= kickoff):
                 return unavailable
         if basis is not None and row["availability_basis"] != basis:
             continue

@@ -214,7 +214,7 @@ def _capture_identities(session, games, aliases, leagues, seen):
     return identities
 
 
-def import_fd_games(session, games, *, seen, assume, aliases, leagues):
+def import_fd_games(session, games, *, seen, assume, aliases, leagues, raw_location=""):
     if not isinstance(assume, timedelta) or not timedelta(0) < assume <= timedelta(days=14):
         raise ValueError("必须显式指定--assume-known-after，正延时且不超过14天")
     games = list(games)
@@ -330,6 +330,8 @@ def import_fd_games(session, games, *, seen, assume, aliases, leagues):
                     game.full,
                     game.half,
                     kickoff_utc=game.kickoff_utc,
+                    raw_sha256=game.raw_sha256,
+                    raw_location=raw_location,
                 )
                 result = apply_result(session, observed, seen, assume)
                 closing_groups = _closing(session, key, game.closing) if not older else 0
@@ -514,7 +516,13 @@ def fetch_fd(
             with session_scope(engine) as session:
                 session.connection().exec_driver_sql("BEGIN IMMEDIATE")
                 result = import_fd_games(
-                    session, games, seen=seen, assume=assume, aliases=aliases, leagues=leagues
+                    session,
+                    games,
+                    seen=seen,
+                    assume=assume,
+                    aliases=aliases,
+                    leagues=leagues,
+                    raw_location=str(path),
                 )
             result["dst_resolved_rows"] = len(resolved)
             append_unique(

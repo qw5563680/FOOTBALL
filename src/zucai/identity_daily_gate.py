@@ -31,6 +31,7 @@ from zucai.identity_gate_evidence import (
 from zucai.identity_gate_evidence import (
     snapshot as _snapshot,
 )
+from zucai.kickoff_moves import archived_kickoffs, proof_kickoff, within_link_window
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
 
 BEIJING = ZoneInfo("Asia/Shanghai")
@@ -139,6 +140,12 @@ def _provider_project(facts, league, pid, when):
 
 def _relation_graph(facts, matches):
     """One ownership graph for legacy pointers and currently eligible explicit links."""
+    previous = {}
+    if facts.get("archive_root"):
+        folder = Path(facts["archive_root"])
+        previous = archived_kickoffs(
+            folder, json.loads((folder / "feed_manifest.json").read_bytes()), matches
+        )
     eligible = [
         link
         for link in facts.get("result_links", [])
@@ -151,11 +158,17 @@ def _relation_graph(facts, matches):
             and all(
                 matches[mid][key] == link[key] for key in ("league", "home_team_id", "away_team_id")
             )
-            and _clock(matches[mid]["kickoff_utc"]) == _clock(link[clock])
+            and proof_kickoff(
+                _clock(matches[mid]["kickoff_utc"]), _clock(link[clock]), previous.get(mid, ())
+            )
             for mid, clock in (
                 (link["provider_match_id"], "provider_kickoff_utc"),
                 (link["counterpart_id"], "counterpart_kickoff_utc"),
             )
+        )
+        and within_link_window(
+            matches[link["provider_match_id"]]["kickoff_utc"],
+            matches[link["counterpart_id"]]["kickoff_utc"],
         )
     ]
     edges = [

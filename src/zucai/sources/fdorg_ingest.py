@@ -368,7 +368,19 @@ def _reconcile_unsettled(match, score, seen):
     return "availability_quarantined"
 
 
-def _persist(session, key, game, seen, assume, existing, sides, *, actual_clock=False):
+def _persist(
+    session,
+    key,
+    game,
+    seen,
+    assume,
+    existing,
+    sides,
+    *,
+    actual_clock=False,
+    raw_sha256="",
+    raw_location="",
+):
     old = session.get(Result, key, populate_existing=True)
     if existing and (
         existing.source != "fdorg"
@@ -443,6 +455,10 @@ def _persist(session, key, game, seen, assume, existing, sides, *, actual_clock=
             home_team_id=teams[0].id,
             away_team_id=teams[1].id,
             kickoff_utc=game.kickoff_utc,
+            writer="fdorg_schedule",
+            captured_utc=seen,
+            raw_sha256=raw_sha256,
+            raw_location=raw_location,
             status="scheduled",
             result_checked_utc=seen,
             result_provider="fdorg",
@@ -464,6 +480,8 @@ def _persist(session, key, game, seen, assume, existing, sides, *, actual_clock=
         game.full if status == "finished" else None,
         game.half if status == "finished" else None,
         kickoff_utc=game.kickoff_utc,
+        raw_sha256=raw_sha256,
+        raw_location=raw_location,
     )
     if old and old.available_utc and status == "finished" and not changed:
         if datetime.fromisoformat(old.available_utc) <= game.kickoff_utc:
@@ -495,6 +513,7 @@ def import_fdorg_games(
     actual_results=False,
     imported_utc=None,
     origin_sha256=None,
+    origin_location="",
     round_audit_dir=None,
 ):
     """Import one capture in the caller's transaction, with a savepoint per fixture."""
@@ -578,6 +597,8 @@ def import_fdorg_games(
                             existing,
                             sides,
                             actual_clock=actual,
+                            raw_sha256=origin_sha256,
+                            raw_location=origin_location,
                         )
                 session.flush()
                 if actual:

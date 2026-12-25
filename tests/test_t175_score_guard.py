@@ -49,6 +49,8 @@ def _candidate(
     key = f"{source}:candidate-{index}"
     upsert_match(
         session,
+        writer="test_schedule",
+        captured_utc="2026-01-01T00:00:00Z",
         match_id=key,
         source=source,
         league="日职",

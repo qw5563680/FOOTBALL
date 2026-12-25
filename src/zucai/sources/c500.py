@@ -4,7 +4,7 @@ import hashlib
 import logging
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from time import sleep
@@ -117,7 +117,8 @@ class C500JcHistory(Source[GameResult]):
             len(rows),
             len(games),
         )
-        return [(g, captured) for g in games]
+        digest = hashlib.sha256(raw).hexdigest()
+        return [(replace(g, raw_sha256=digest, raw_location=str(path)), captured) for g in games]
 
 
 @dataclass(frozen=True)

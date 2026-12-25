@@ -10,6 +10,7 @@ from zucai.cloud_feeds import archive_info
 from zucai.digest_context import _table, audit_rows, jc_digest_batch
 from zucai.forecast_archive import _path, verify_forecasts
 from zucai.forecast_publication import publication_times
+from zucai.kickoff_moves import archived_kickoffs, proof_kickoff, within_link_window
 from zucai.report.render import load_batch
 from zucai.result_source_links import RESULT_LINK_FILE, _validate_claims
 from zucai.scoreboard.score import frozen_market, instant
@@ -283,6 +284,7 @@ def _known_alias(entry, now, archived):
 def _verified_fixture_groups(archive, feed, matches, now):
     if RESULT_LINK_FILE not in feed["files"]:
         return {}
+    previous = archived_kickoffs(archive, feed, matches)
     columns = feed["result_source_links"]["columns"]
     links = []
     with _path(archive, RESULT_LINK_FILE).open(encoding="utf-8") as stream:
@@ -295,14 +297,19 @@ def _verified_fixture_groups(archive, feed, matches, now):
             if any(
                 key not in matches
                 or any(matches[key][field] != proof[field] for field in MATCH_PROOF_FIELDS)
-                or instant(matches[key]["kickoff_utc"]) != instant(proof[stamp])
+                or not proof_kickoff(
+                    instant(matches[key]["kickoff_utc"]),
+                    instant(proof[stamp]),
+                    previous.get(key, ()),
+                )
                 for key, stamp in (
                     (left, "provider_kickoff_utc"),
                     (right, "counterpart_kickoff_utc"),
                 )
             ):
                 continue
-            links.append((left, right))
+            if within_link_window(matches[left]["kickoff_utc"], matches[right]["kickoff_utc"]):
+                links.append((left, right))
     _validate_claims(links)
     groups = {}
     for left, right in links:

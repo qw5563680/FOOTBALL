@@ -87,7 +87,12 @@ def _state(session):
 
 def _collect(session, fixture=None, bridges=None):
     return _map_fixture(
-        session, fixture or _fixture(), bridges or {}, mapped_only=True, own_fixtures=True
+        session,
+        fixture or _fixture(),
+        bridges or {},
+        mapped_only=True,
+        own_fixtures=True,
+        observation=(CUTOFF, "a" * 64, "fixture"),
     )
 
 

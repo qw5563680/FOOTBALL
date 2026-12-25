@@ -10,6 +10,7 @@ from pathlib import Path
 from sqlalchemy import inspect, or_, select, text
 from sqlalchemy.orm import Session, aliased
 
+from zucai.kickoff_moves import proof_kickoff, session_kickoffs, within_link_window
 from zucai.models import Match, ResultSourceLink, Team
 
 RESULT_LINK_FILE = "state/result_source_links.jsonl"
@@ -216,7 +217,7 @@ def record_result_link(
 
 
 def load_result_links(session: Session) -> list[tuple[str, str, str]]:
-    """Read only evidence that still exactly describes both current match identities."""
+    """Read proofs of both identities, allowing only documented small kickoff changes."""
     if not inspect(session.connection()).has_table("result_source_links"):
         return []
     _validate_claims(
@@ -225,7 +226,15 @@ def load_result_links(session: Session) -> list[tuple[str, str, str]]:
     provider, counterpart = aliased(Match), aliased(Match)
     home, away = aliased(Team), aliased(Team)
     query = (
-        select(ResultSourceLink, home.name, away.name, provider.source, counterpart.source)
+        select(
+            ResultSourceLink,
+            home.name,
+            away.name,
+            provider.source,
+            counterpart.source,
+            provider.kickoff_utc,
+            counterpart.kickoff_utc,
+        )
         .join(provider, provider.match_id == ResultSourceLink.provider_match_id)
         .join(counterpart, counterpart.match_id == ResultSourceLink.counterpart_id)
         .join(home, home.id == ResultSourceLink.home_team_id)
@@ -233,8 +242,6 @@ def load_result_links(session: Session) -> list[tuple[str, str, str]]:
         .where(
             provider.source.in_(_ALLOWED_TARGETS),
             counterpart.source.in_(_COUNTERPART_SOURCES),
-            provider.kickoff_utc == ResultSourceLink.provider_kickoff_utc,
-            counterpart.kickoff_utc == ResultSourceLink.counterpart_kickoff_utc,
             *(
                 getattr(match, key) == getattr(ResultSourceLink, key)
                 for match in (provider, counterpart)
@@ -248,7 +255,24 @@ def load_result_links(session: Session) -> list[tuple[str, str, str]]:
         )
     )
     result = []
-    for link, home_name, away_name, provider_source, counterpart_source in session.execute(query):
+    previous = session_kickoffs(session)
+    for (
+        link,
+        home_name,
+        away_name,
+        provider_source,
+        counterpart_source,
+        provider_time,
+        counterpart_time,
+    ) in session.execute(query):
+        if not within_link_window(provider_time, counterpart_time):
+            continue
+        if not proof_kickoff(
+            provider_time, link.provider_kickoff_utc, previous.get(link.provider_match_id, ())
+        ) or not proof_kickoff(
+            counterpart_time, link.counterpart_kickoff_utc, previous.get(link.counterpart_id, ())
+        ):
+            continue
         if not _canonical_team(home_name) or not _canonical_team(away_name):
             continue
         if (

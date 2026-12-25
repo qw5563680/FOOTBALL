@@ -26,6 +26,7 @@ from zucai.db import get_engine, init_db
 from zucai.fd_collection import FD_COLLECTION_FILE, read_fd_success
 from zucai.fd_stats_archive import export_fd_links, restore_fd_links, validate_fd_links_manifest
 from zucai.fd_stats_links import FD_LINK_FILE
+from zucai.kickoff_moves import MOVE_FILE, export_moves, restore_moves, validate_moves_manifest
 from zucai.result_source_identity import (
     RESULT_IDENTITY_FILE,
     export_result_identities,
@@ -459,6 +460,9 @@ def export_feeds(
         shootouts = export_rounds(db, archive, SHOOTOUTS) if EXPORT_SHOOTOUTS else None
         if shootouts is not None:
             files.append(SHOOTOUT_FILE)
+        moves = export_moves(db, archive)
+        if moves is not None:
+            files.append(MOVE_FILE)
         result_links = export_result_links(db, archive)
         if result_links is not None:
             files.append(RESULT_LINK_FILE)
@@ -582,6 +586,8 @@ def export_feeds(
         manifest["match_rounds"] = rounds
     if shootouts is not None:
         manifest["match_shootouts"] = shootouts
+    if moves is not None:
+        manifest["match_kickoff_moves"] = moves
     if result_links is not None:
         manifest["result_source_links"] = result_links
     if result_identities is not None:
@@ -607,6 +613,7 @@ def archive_info(archive: Path) -> dict:
                 ROUND_FILE,
                 SHOOTOUT_FILE,
                 RESULT_LINK_FILE,
+                MOVE_FILE,
                 RESULT_IDENTITY_FILE,
             }
             and not _technical_state_key(key)
@@ -641,6 +648,7 @@ def archive_info(archive: Path) -> dict:
         read_receipts(archive / RECEIPT_FILE)
     validate_round_manifest(meta)
     validate_round_manifest(meta, SHOOTOUTS)
+    validate_moves_manifest(meta)
     validate_result_links_manifest(meta)
     validate_result_identities_manifest(meta)
     if "state/jc_fixture_backup.json" in meta["files"]:
@@ -761,6 +769,7 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             restore_sfc_state(db, archive, meta["files"])
             restore_rounds(db, archive, meta)
             restore_rounds(db, archive, meta, SHOOTOUTS)
+            restore_moves(db, archive, meta)
             restore_result_links(db, archive, meta)
             restore_fd_links(db, archive, meta)
             restore_result_identities(db, archive, meta)
@@ -790,6 +799,7 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             "state/audit/fdorg_round_changes.csv",
             "state/audit/apif_round_sources.csv",
             RESULT_LINK_FILE,
+            MOVE_FILE,
             RESULT_IDENTITY_FILE,
             RECEIPT_FILE,
             "state/audit/apif_results_crosscheck.csv",

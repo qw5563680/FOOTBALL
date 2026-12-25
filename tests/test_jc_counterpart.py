@@ -44,6 +44,8 @@ def seed(s, key, *, reverse=False, hours=0, counterpart=None, league=None):
     teams = list(s.scalars(select(Team).order_by(Team.id)))
     upsert_match(
         s,
+        writer="test_schedule",
+        captured_utc="2026-01-01T00:00:00Z",
         match_id=key,
         source=key.split(":")[0],
         league=league or SAMPLE["league"],
@@ -321,6 +323,8 @@ def test_pooled_training_refuses_unlinked_duplicates_then_excludes_api(db, provi
         for row in history.itertuples():
             upsert_match(
                 s,
+                writer="test_schedule",
+                captured_utc="2026-01-01T00:00:00Z",
                 match_id=row.match_id,
                 source=row.source,
                 league=row.league,

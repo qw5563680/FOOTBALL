@@ -11,6 +11,7 @@ from sqlalchemy import URL, Engine, create_engine, event, inspect
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
+from zucai.kickoff_moves import move_kickoff
 from zucai.models import Base, Match
 
 
@@ -118,10 +119,42 @@ def init_db(engine: Engine) -> None:
         """)
 
 
-def upsert_match(session: Session, *, match_id: str, **fields: Any) -> Match:
+def upsert_match(
+    session: Session,
+    *,
+    match_id: str,
+    writer=None,
+    captured_utc=None,
+    raw_sha256="",
+    raw_location="",
+    **fields: Any,
+) -> Match:
     """Insert a complete fixture or update its supplied fields under the same source ID."""
     if not fields:
         raise ValueError("需要提供赛程字段")
+    if "kickoff_utc" in fields:
+        match = session.get(Match, match_id)
+        move_kickoff(
+            session,
+            match,
+            fields["kickoff_utc"],
+            fields.get("status"),
+            writer=writer,
+            captured_utc=captured_utc,
+            raw_sha256=raw_sha256,
+            raw_location=raw_location,
+        )
+        if match is not None:
+            del fields["kickoff_utc"]
+            for name, value in fields.items():
+                setattr(match, name, value)
+            session.flush()
+            session.refresh(match)
+            return match
+        # A concurrent insert must fail rather than silently change an unobserved kickoff.
+        return session.scalars(
+            insert(Match).values(match_id=match_id, **fields).returning(Match)
+        ).one()
     stmt = insert(Match).values(match_id=match_id, **fields)
     upsert = stmt.on_conflict_do_update(
         index_elements=[Match.match_id], set_={key: stmt.excluded[key] for key in fields}

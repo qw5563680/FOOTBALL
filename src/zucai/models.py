@@ -68,6 +68,28 @@ class Match(Base):
     counterpart_id: Mapped[str | None]
 
 
+class MatchKickoffMove(Base):
+    """Keep the original ID even when a backup match is replaced and deleted."""
+
+    __tablename__ = "match_kickoff_moves"
+    __table_args__ = (CheckConstraint("seq >= 1 AND applied IN (0,1)"),)
+
+    match_id: Mapped[str] = mapped_column(primary_key=True)
+    seq: Mapped[int] = mapped_column(primary_key=True)
+    old_kickoff_utc: Mapped[str] = mapped_column(UTCString)
+    new_kickoff_utc: Mapped[str] = mapped_column(UTCString)
+    old_status: Mapped[str]
+    new_status: Mapped[str]
+    writer: Mapped[str]
+    captured_utc: Mapped[str] = mapped_column(UTCString)
+    raw_sha256: Mapped[str]
+    raw_location: Mapped[str]
+    applied: Mapped[int]
+    reason: Mapped[str]
+    moved_index_fixtures: Mapped[list[str]] = mapped_column(JSON)
+    released_claims: Mapped[list[str]] = mapped_column(JSON)
+
+
 class MatchRound(Base):
     """Schedule metadata, one accepted provider identity per stored match."""
 

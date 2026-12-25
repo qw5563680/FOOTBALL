@@ -101,6 +101,8 @@ def test_relink_jc_cli_preserves_evidence_and_restores_hashed_audit(
         for match_id, source in ((api_id, provider), (JC_ID, "jc")):
             upsert_match(
                 session,
+                writer="test_schedule",
+                captured_utc="2026-01-01T00:00:00Z",
                 match_id=match_id,
                 source=source,
                 league=GAME["league"],

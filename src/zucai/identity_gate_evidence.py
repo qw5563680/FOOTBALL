@@ -43,6 +43,7 @@ def restorable_state_file(key):
     from zucai.cloud_feeds import (
         FD_LINK_FILE,
         MONTH,
+        MOVE_FILE,
         RESULT_IDENTITY_FILE,
         RESULT_LINK_FILE,
         ROUND_FILE,
@@ -54,6 +55,7 @@ def restorable_state_file(key):
     return key in STATS_FILES | {
         FD_LINK_FILE,
         RESULT_LINK_FILE,
+        MOVE_FILE,
         RESULT_IDENTITY_FILE,
         ROUND_FILE,
         SHOOTOUT_FILE,
@@ -161,6 +163,7 @@ def restored_memory(state):
 
     from zucai.cross_day_decisions import RECEIPT_FILE, read_receipts
     from zucai.fd_stats_archive import restore_fd_links
+    from zucai.kickoff_moves import restore_moves
     from zucai.models import Base
     from zucai.result_source_identity import restore_result_identities
     from zucai.result_source_links import restore_result_links
@@ -185,6 +188,7 @@ def restored_memory(state):
                 )
         restore_rounds(db, state["folder"], state["manifest"])
         restore_rounds(db, state["folder"], state["manifest"], SHOOTOUTS)
+        restore_moves(db, state["folder"], state["manifest"])
         restore_result_links(db, state["folder"], state["manifest"])
         restore_fd_links(db, state["folder"], state["manifest"])
         restore_result_identities(db, state["folder"], state["manifest"])
