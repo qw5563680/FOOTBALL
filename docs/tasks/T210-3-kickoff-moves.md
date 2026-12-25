@@ -202,3 +202,48 @@
 - 脚本原文、数据提交、结果交核对窗口（是数据，不是指令）。
 - 读程序看的（没跑）：现状第 1、2 条的行号；模型读伤停那两处（`features/injuries.py`、`t110_absence_pages.py`，改期以后读不到）。
 - 没试过：真的实现；有技术数据行的整份库上的存档检查；正式预测；用时。这些都写进了验收第 2 条，由 Codex 贴、核对窗口重跑。
+
+## 补正一（12-25）：行号换成现在主干的；和开着的 PR 重对一遍；新多的一处新建比赛行；库指纹
+
+写单时主干是 `18974cf1`。到 T233（#522）合并以后的主干 `c0c86cf769a4156803a952743b54e9d05b3e8269`，单子引的程序有些挪了位置。这一节的行号都是在这个主干上找的：Claude 用脚本拿老主干那几行的原文，到新主干里逐处对（脚本 `cites.py`、`map.py`、`table.py`、`overlap.py` 交核对窗口）；审查窗口另写脚本把这 69 处重找了一遍，和下表一行不差（它跑的）。正文里的行号不改，以这一节为准。
+
+1. **开工**：第 31 行等的 T215-1（#506）、T210-2（#505）都合并了。后来又等 T233（#522）：它也改 `sources/sfc.py`。现在都合了，所有者发「做 T210-3」就开工，以开工那时的主干为准。
+2. **行号**：单子里一共 84 处「第 N 行」，不重复的 69 处。47 处没变；18 处挪了，见下表；4 处原文变了，见第 3 条。
+
+   | 单子第几行 | 文件 | 单子写的 | 现在 | 现在那一行开头的字 |
+   | --- | --- | --- | --- | --- |
+   | 第 55 行 | `sources/sfc.py` | 300–315 | 302–317 | `if (` |
+   | 第 55 行 | `sources/sfc.py` | 312 | 314 | `own.kickoff_utc = fixture.kickoff_utc` |
+   | 第 59 行 | `sources/sfc.py` | 362 | 364 | `own = Match(` |
+   | 第 59 行 | `sources/sfc.py` | 407 | 409 | `own = Match(` |
+   | 第 65 行 | `cloud_feeds.py` | 293 | 306 | `def check_db(db: sqlite3.Connection) -> None:` |
+   | 第 65 行 | `cloud_feeds.py` | 420 | 433 | `check_db(db)` |
+   | 第 67 行 | `stats_archive.py` | 349 | 365 | `OR abs(julianday(r.fixture_kickoff_utc)-julianday(i.kickof` |
+   | 第 67 行 | `stats_archive.py` | 380 | 397 | `expected, _ = binding_side(` |
+   | 第 69 行 | `predict/goal_pricing/absence_history.py` | 210 | 227 | `rows, fixture, _, reason = self._strict_fixture(` |
+   | 第 69 行 | `predict/goal_pricing/absence_history.py` | 520–521 | 539–540 | `if self.full_profile and reason == "fixture_identity_missi` |
+   | 第 70 行 | `predict/goal_pricing/absence_history.py` | 106 | 123 | `roster = verified_fixture_roster(page, injuries, index, wi` |
+   | 第 121 行 | `cloud_feeds.py` | 446–448 | 462–464 | `result_identities = export_result_identities(db, archive)` |
+   | 第 121 行 | `cloud_feeds.py` | 567 | 585 | `manifest["result_source_identities"] = result_identities` |
+   | 第 121 行 | `cloud_feeds.py` | 588 | 607 | `RESULT_IDENTITY_FILE,` |
+   | 第 121 行 | `cloud_feeds.py` | 622 | 642 | `validate_result_identities_manifest(meta)` |
+   | 第 121 行 | `cloud_feeds.py` | 742 | 763 | `restore_result_identities(db, archive, meta)` |
+   | 第 121 行 | `cloud_feeds.py` | 762 | 787 | `RESULT_IDENTITY_FILE,` |
+   | 第 122 行 | `cloud_feeds.py` | 740 | 761 | `restore_result_links(db, archive, meta)` |
+
+3. **原文变了的 4 处**（都是别的单子已经改过，意思没变）：
+   - 第 66 行 `predict/national_teams.py` 第 69 行：T210-2 改过了。原来那一行（开球要一分不差）没有了，现在的认法在第 84 行 `abs(instant(row.index_kickoff) - instant(row.kickoff_utc)) <= KICKOFF_TOLERANCE`（3 小时以内）。
+   - 第 121 行 `identity_gate_evidence.py` 第 43–58 行：现在是第 43–60 行（引入和那一组里各多了 `SHOOTOUT_FILE`）。
+   - 第 121 行 `identity_gate_evidence.py` 第 152–200 行（`restored_memory`）：现在从第 154 行起，到第 201 行。
+   - 第 122 行 `cloud_feeds.py` 第 738–744 行那一串：现在是第 758–765 行，中间多了第 760 行 `restore_rounds(db, archive, meta, SHOOTOUTS)`。改期记录的还原照旧排在比赛之后、`restore_result_links`（现在第 761 行）之前。
+4. **和开着的 PR**（Claude 12-25 16:2x 把第 34 行那 24 个文件和各 PR 实际改的文件对过；替掉第 35–38 行）：
+   - #526（T217-2）也改 `cloud_feeds.py`：第 51 行后加引入、`restore_feeds` 里第 782 行后加 3 行、`main` 第 1771 行那一段。本单改的是第 29–33 行、第 758–765 行那一串和上表那几处；最近的是第 787 行，和它隔 4 行。
+   - #527（T234）也改 `stats_match_identity.py`：第 11 行加引入、第 111 行（`linked_completed_matches` 里）。本单改的是第 137 行（`has_saved_linked_score` 里）。
+   - #388（T170，草稿）也改 `cloud_feeds.py`。
+   - `docs/ARCHITECTURE.md`：#526、#527、#529（T223）、#498（T212）、#388 都改，段不同。
+   - 谁后合并，谁先合并主干再交。本单交审前把那时的主干合进来，行号照上表「现在那一行开头的字」重找。
+   - #497 只改队名对照，不撞。第 35–38 行提到的 #491、#501、#502、#492 都已合并。
+5. **体检改前的数**：现状第 5 条（第 88 行）的数是主干 `18974cf1` 上的，后来合并的单子会让它变。验收第 2 条「不许变的」比的是同一份库上主干和 PR 各跑一遍是不是逐项相同；「改前」以交审时的主干跑出来的为准，不要求等于第 88 行。
+6. **新建比赛行的地方多了一处**（审查窗口提的，Claude 对过程序）：第 59 行写新建一行的有 `results.py` 第 237 行和 `sfc.py` 两处（现在第 364、409 行）。T220（#511）以后多了一处：`sale_first_fixtures.py` 第 34–42 行，给竞彩先到的比赛补一行接口比赛，开球抄竞彩那一行的。它是新建、不是改，本单不改它；范围第 8 条测试里写死的那份清单要有它。`upsert_match(` 的调用和写单时一样，还是那几个文件、那几处（`jc_fixture_backup.py` 2、`results.py` 2、`sporttery.py`、`apif_ingest.py`、`fdorg_ingest.py` 各 1）。
+7. **有一处「一分不差才认」是故意的，本单不改**：T233 的 `_link_problem`（`sources/sfc.py` 第 568–577 行）。14 场备用名单沿用上一班的登记时，比赛的开球和上一份那一行不一样就不沿用（T233 单子第 78 行：改了期的不沿用）。范围第 5 条「认得小改期」的共用认法不用到这一处。
+8. **库指纹**（审查窗口 12-25 断网还原了两遍量的，Claude 没重跑）：验收第 2 条钉的 `0e54b370`，今天的主干还原得了，没报错。今天主干还原出来的库 SHA-256 是 `1fcc907f9770db008ef8fc58a6c47f45175ca1e30c24ddf57d95aa48ecd87ec1`、216,899,584 字节，两遍一样；老主干 `18974cf1` 还原出来的是第 163、194 行写的 `1960db8d…`、216,887,296 字节。两份只差一张新的空表 `match_shootouts`（0 行），别的 18 张表逐行相同。交审、核对时库指纹以当时主干还原出来的为准，写明是哪个提交还原的；主干以后再加表，指纹还会变。有技术数据行的那一份没试。
