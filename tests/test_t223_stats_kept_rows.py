@@ -28,6 +28,7 @@ from test_t219_store_all_four import _item, _seed, _tail
 from zucai.db import get_engine, session_scope
 from zucai.models import MatchEvent
 from zucai.predict.goal_pricing.history import _events_by_side, _read_event_pages, _whole_event_page
+from zucai.sources import apif_stats
 from zucai.sources.api_football import API
 from zucai.sources.apif_stats import instant, parse_endpoint
 from zucai.stats_audit import AUDIT_FILE, audit_batch, audit_files, write_audit
@@ -437,14 +438,61 @@ def test_reparse_can_still_reject_a_row_without_claiming_a_complete_page(lineup_
         inserted=1, rejected=1, empty=False
     )
     latest = read_audit(path)[-1]
-    assert latest["reason"] == "解析规则更新后重读"
+    assert latest["reason"] == "解析规则更新后重读，还挡着 1 行"
+    assert not latest["record_key"]
     assert json.loads(latest["detail"])["rejected"] == 1
     assert not _read_event_pages(lineup_database.parent)
     assert not saved_endpoint_observations(path, instant(CAPTURE))
+    before = [part.read_bytes() for part in (lineup_database, *audit_files(path))]
     assert ingest_apif(lineup_database, saved, endpoint="events") == dict(
         inserted=0, rejected=1, empty=False
     )
-    assert read_audit(path)[-1] == latest
+    assert [part.read_bytes() for part in (lineup_database, *audit_files(path))] == before
+
+
+@pytest.mark.parametrize("blocked_reads", [1, 2, 3])
+def test_first_clean_reparse_after_repeated_rejections_stops_requeue(
+    lineup_database, tmp_path, monkeypatch, blocked_reads
+):
+    payload = _payload("events", [_event(-5), _event(-2), _event(26, "Goal", detail="Penalty")])
+    saved = _archive(tmp_path, "events", payload)
+    path = _audit(lineup_database)
+    parse_events = apif_stats._events
+
+    # Replay the same capture under the old rule, then lift only that restriction.
+    def reject_outside_cards(rows, *args, **kwargs):
+        if any(row["time"]["elapsed"] < 0 for row in rows):
+            raise ValueError("事件分钟不得为负")
+        return parse_events(rows, *args, **kwargs)
+
+    with monkeypatch.context() as old:
+        old.setattr(apif_stats, "_events", reject_outside_cards)
+        for _ in range(blocked_reads):
+            assert ingest_apif(lineup_database, saved, endpoint="events")["rejected"] == 2
+    assert not _read_event_pages(lineup_database.parent)
+    if blocked_reads > 1:
+        assert read_audit(path)[-1]["reason"] == "解析规则更新后重读，还挡着 2 行"
+
+    assert ingest_apif(lineup_database, saved, endpoint="events") == dict(
+        inserted=2, rejected=0, empty=False
+    )
+    latest = read_audit(path)[-1]
+    assert latest["reason"] == "解析规则更新后重读" and not latest["record_key"]
+    assert json.loads(latest["detail"])["rejected"] == 0
+    stamp = instant(CAPTURE)
+    assert _read_event_pages(lineup_database.parent)[FIXTURE_ID] == [
+        (stamp, frozenset({"event:0", "event:1", "event:2"}))
+    ]
+    cursor = empty_cursor()
+    record(cursor, _item("events", FIXTURE_ID), "ok", stamp)
+    blocked = set()
+    seen = saved_endpoint_observations(path, stamp, rejected_rows=blocked)
+    assert seen[FIXTURE_ID, "events"] == stamp
+    assert requeue_rejected_rows(cursor, blocked) == 0
+
+    before = [part.read_bytes() for part in audit_files(path)]
+    assert ingest_apif(lineup_database, saved, endpoint="events")["duplicate"]
+    assert [part.read_bytes() for part in audit_files(path)] == before
 
 
 def test_duplicate_filter_does_not_change_csv(tmp_path):

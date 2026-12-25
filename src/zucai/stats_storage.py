@@ -654,10 +654,12 @@ def _ingest_payload(
                 if endpoint == "events"
                 else "partial:missing-player-id"
             )
-        # A previously rejected row can now parse. Detail and capture time are not
-        # in the audit key, so keep the original and distinguish the new receipt.
+        # The audit key omits detail and capture time. A blocked reparse must
+        # leave a distinct key for the first complete receipt of these same bytes.
         if endpoint in DETAILS and has_receipt(audit, receipt):
             receipt["reason"] = "解析规则更新后重读"
+            if rejected:
+                receipt["reason"] += f"，还挡着 {len(rejected)} 行"
         receipts.append(receipt)
         write_audit(audit, receipts)
     return dict(inserted=inserted, rejected=len(rejected), empty=not rows)
