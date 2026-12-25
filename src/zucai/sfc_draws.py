@@ -35,6 +35,7 @@ FIRST_DRAW = "04028"
 PAGE_SIZE = 30
 STEP_SECONDS = 150
 REQUEST_SECONDS = 20
+MAX_RECHECKS = 3
 FIELDS = {
     "issue_no": "lotteryDrawNum",
     "draw_date": "lotteryDrawTime",
@@ -652,34 +653,83 @@ def _compare(row, other, evidence):
     return {"issue_no": row["issue_no"], **evidence, "fields": fields, "name_differences": names}
 
 
+def _check_history(folder):
+    """Use file order for verdicts. Only complete pages leave a row."""
+    latest = {}
+    rereads = Counter()
+    for row in _lines(folder / "draws-check.jsonl"):
+        key = row["issue_no"]
+        if key in latest:
+            rereads[key] += 1
+        latest[key] = row
+    return latest, dict(rereads)
+
+
+def _differences(check):
+    return {k: v for k, v in check["fields"].items() if v["status"] == "不一致"}
+
+
+def _recheck_state(attempts):
+    return {
+        "attempts": attempts,
+        "next_utc": (_now() + timedelta(hours=24)).isoformat() if attempts < MAX_RECHECKS else None,
+    }
+
+
 def _check(archive, net, now):
     site = archive.state["check"]
     if _paused(site, now):
         return
-    done = {r["issue_no"] for r in _lines(archive.folder / "draws-check.jsonl")}
+    latest, completed = _check_history(archive.folder)
+    rechecks = site.setdefault("rechecks", {})
+    due = {}
+    for key, check in latest.items():
+        if not _differences(check):
+            continue
+        # An old mismatch without a clock is due immediately.
+        saved = rechecks.get(key, {})
+        attempts = max(saved.get("attempts", 0), completed.get(key, 0))
+        when = saved.get("next_utc")
+        if attempts < MAX_RECHECKS and (not when or datetime.fromisoformat(when) <= now):
+            due[key] = attempts
     settled = {r["issue_no"] for r in _lines(archive.folder / "settled.jsonl")}
     samples = sorted(
         k for k in archive.rows if k in settled or (k >= FIRST_2023 and int(k[2:]) % 20 == 1)
     )
-    queue = site["queue"] = [k for k in dict.fromkeys(site["queue"] + samples) if k not in done]
-    if not queue:
+    queue = site["queue"] = [k for k in dict.fromkeys(site["queue"] + samples) if k not in latest]
+    if not due and not queue:
         return
     policy = net.robots("check", CHECK_URL)
-    for key in queue[:2]:
+    for key in (list(due) + queue)[:2]:
         url = CHECK_URL + issue_number(key) + ".shtml"
-        path = net.fetch("check", url, policy)
+        before = net.counts["check"]
+        try:
+            path = net.fetch("check", url, policy)
+        finally:
+            # Count a dispatched request even on a short read or host pause. A
+            # robots or time-budget refusal before dispatch costs no attempt.
+            if key in due and net.counts["check"] > before:
+                rechecks[key] = _recheck_state(due[key] + 1)
         raw, evidence = net.read(path)
         parsed = inspect_page(raw, url, "kaijiang.500.com")
         record = next(
             (r for r in parsed.get("records", []) if r.get("期号") == key and complete(r)), None
         )
-        queue.remove(key)
+        if key not in due:
+            queue.remove(key)
         if record:
-            archive.checks.append(_compare(archive.rows[key], record, evidence))
+            verdict = _compare(archive.rows[key], record, evidence)
+            archive.checks.append(verdict)
+            if key in due:
+                if not _differences(verdict):
+                    rechecks[key]["next_utc"] = None
+            elif _differences(verdict):
+                rechecks[key] = _recheck_state(0)
             site.get("incomplete", {}).pop(key, None)
         else:
             site.setdefault("incomplete", {})[key] = parsed.get("result", "字段不齐")
-            queue.append(key)
+            if key not in due:
+                queue.append(key)
     _resume(site)
 
 
@@ -871,12 +921,8 @@ def report(archive, *, database=None):
     state, rows = data.state, data.rows
     settled, cancelled, roster, names, unchecked = _local_checks(data)
     failures = {k: errors for k, r in sorted(rows.items()) if (errors := _self_check(r))}
-    checks = _lines(data.folder / "draws-check.jsonl")
-    differences = {}
-    for row in checks:
-        bad = {key: value for key, value in row["fields"].items() if value["status"] == "不一致"}
-        if bad:
-            differences[row["issue_no"]] = bad
+    checks, rereads = _check_history(data.folder)
+    differences = {key: bad for key, row in checks.items() if (bad := _differences(row))}
     teams = {
         match[side]
         for row in rows.values()
@@ -924,6 +970,7 @@ def report(archive, *, database=None):
         "自检不一致期数": len(failures),
         "自检差异": failures,
         "500网核对期数": len(checks),
+        "500网重读次数": rereads,
         "500网不一致期数": len(differences),
         "500网差异": differences,
         "不同队名数": len(teams),
