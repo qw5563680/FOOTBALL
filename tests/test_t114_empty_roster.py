@@ -150,13 +150,16 @@ def test_sync_empty_official_roster_checks_only_the_existing_root_read(
     monkeypatch.setattr(cloud_feeds, "fetch_results", lambda *args, **kwargs: None)
     monkeypatch.setattr(cloud_feeds.time, "sleep", lambda _: None)
     monkeypatch.setattr("zucai.sources.sfc.collect_current_sfc", sfc)
+    monkeypatch.setattr("zucai.sources.c500.sleep", lambda _: None)
     monkeypatch.setattr(RawStore, "save_response", save_at)
     with responses.RequestsMock() as http:
         http.get(CALCULATOR, status=200, body=OFFICIAL)
         if root_state != "unattempted":
             http.get(URL, body=root_raw if root_raw is not None else ConnectionError("offline"))
         cloud_feeds.main()
-        assert len(http.calls) == (1 if root_state == "unattempted" else 2)
+        attempts = {"unattempted": 0, "unavailable": 3}.get(root_state, 1)
+        assert [c.request.url for c in http.calls].count(URL) == attempts
+        assert len(http.calls) == 1 + attempts
     assert draw_requests == ["https://webapi.sporttery.cn/robots.txt"]
 
     manifest = cloud_feeds.archive_info(archive)

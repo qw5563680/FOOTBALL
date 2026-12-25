@@ -21,7 +21,12 @@ from zucai.frozen_models import frozen_batch_path, load_frozen_batch
 from zucai.models import SfcIssue
 from zucai.pick_nine import DEFAULT_PICK_NINE_MAX_LINES, validate_pick_nine_budget
 from zucai.report.render import _json_bytes, _timestamp
-from zucai.report.sfc import DEFAULT_SFC_MAX_LINES, build_sfc_report, write_sfc_report
+from zucai.report.sfc import (
+    DEFAULT_SFC_MAX_LINES,
+    bridge_decisions,
+    build_sfc_report,
+    write_sfc_report,
+)
 from zucai.sfc_publication import (
     PUBLICATION_FIELDS,
     PUBLISHED_REF,
@@ -176,7 +181,8 @@ def publish_reports(archive, *, now=None, pick_nine_max_lines=DEFAULT_PICK_NINE_
     with TemporaryDirectory(prefix="sfc-reports-") as temporary:
         stage = Path(temporary)
         database = stage / "data/zucai.db"
-        restore_feeds(archive, database)
+        feed = restore_feeds(archive, database)
+        decisions = bridge_decisions(feed.get("collection", {}).get("sfc") or {}, at)
         original = digest(database)
         engine = get_engine(database)
         try:
@@ -203,6 +209,9 @@ def publish_reports(archive, *, now=None, pick_nine_max_lines=DEFAULT_PICK_NINE_
                             allow_missing=True,
                             forecast_sha256=hashlib.sha256(_json_bytes(batch)).hexdigest(),
                         )
+                        # A retained issue has no trace of the failed read. Use this run's log.
+                        if issue.issue_no in decisions:
+                            report["source"]["bridge_fallback"] = decisions[issue.issue_no]
                         report["forecast_sources"] = sources
                         report["run_id"] = run["run_id"]
                         references = {
