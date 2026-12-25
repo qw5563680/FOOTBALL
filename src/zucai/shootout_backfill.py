@@ -82,11 +82,8 @@ def backfill_shootouts(database, *, known=None, processed_at=None, store=None):
         reports.append(report)
     history, _ = source_history(root / PACKAGES, processed_at, PACKAGE_FIELDS)
     packages, complete = read_packages(root, store, history, now)
-    evidence = [*retained(prior), *reports]
-    if complete:
-        evidence.extend(retained(history))
-        evidence.extend(packages)
-    else:
+    evidence = [*retained(prior), *reports, *retained(history), *packages]
+    if not complete:
         for report in packages:
             if report["observations"]:
                 report["reasons"]["等包读完再判"] += len(report["observations"])
@@ -103,6 +100,8 @@ def backfill_shootouts(database, *, known=None, processed_at=None, store=None):
     sources = {}
     pending = {}
     for key, values in fixtures.items():
+        if not complete and all("package" in row for _, _, row in values):
+            continue
         provider = key.split(":")[0]
         finished = []
         for state, pair, row in values:
@@ -112,6 +111,11 @@ def backfill_shootouts(database, *, known=None, processed_at=None, store=None):
             else:
                 finished.append((state, pair, row))
         agreed, reason = _agreed(provider, finished)
+        if not complete and not reason:
+            # All known votes can veto, but only the catalogue can supply
+            # a score, capture time or provenance before the scan completes.
+            finished = [item for item in finished if "package" not in item[2]]
+            agreed, reason = _agreed(provider, finished)
         if reason:
             skipped[reason] += 1
             pending[key] = reason

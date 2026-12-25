@@ -96,8 +96,10 @@ def instant(iso):
 
 class OriginalsStore(ReleaseStore):
     def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self._api = _Budget(wait_for_quota=False)
+        # The anonymous Release listing has its own quota. Do not even load
+        # the authenticated job's usage file in the parent constructor.
+        budget = _Budget(wait_for_quota=False, share_usage=kwargs.get("token") != "")
+        super().__init__(api=budget, **kwargs)
         self._api.reserve = 0
         self.counts = {}
         self._selected = None

@@ -4,10 +4,12 @@ import csv
 import hashlib
 import io
 import json
+import signal
 from datetime import datetime, timedelta
 from pathlib import Path
 from zipfile import ZipFile
 
+import pytest
 import requests
 import responses
 from sqlalchemy import select
@@ -15,11 +17,13 @@ from sqlalchemy import select
 import test_apif_ingest as apif
 from test_apif_ingest import db as db
 from test_t215_shootouts import raw
-from zucai import cloud_feeds
+from zucai import cloud_feeds, shootout_sources
+from zucai.artifact_github import OriginalsStore
 from zucai.db import get_engine, session_scope
 from zucai.match_shootouts import store_shootouts
 from zucai.models import MatchShootout
 from zucai.shootout_backfill import backfill_shootouts
+from zucai.stats_release import ReleaseStore
 
 TAG = "stats-raw-202612-9"
 RAW = "stats-raw-1234-1.zip"
@@ -204,7 +208,7 @@ def test_disagreements_live_and_original_bytes(db, tmp_path):
     assert pending()["apif:1"] == "点球数冲突"
 
 
-def test_cap_includes_failed_attempts_and_hash_changes(db):
+def test_all_unread_packages_including_past_sixty_and_hash_changes(db):
     path = Path(db.url.database)
     empty = package({})
     items = {f"stats-raw-{i:04}-1.zip": empty for i in range(62)}
@@ -212,7 +216,7 @@ def test_cap_includes_failed_attempts_and_hash_changes(db):
     name = next(iter(items))
     store.bad.add(name)
     backfill_shootouts(path, store=store)
-    assert len(store.calls) == 60 and len(audit(PACKAGES)) == 59
+    assert len(store.calls) == 62 and len(audit(PACKAGES)) == 61
     store.bad.clear()
     backfill_shootouts(path, store=store)
     assert len(store.calls) == 63 and store.calls.count(name) == 2
@@ -394,3 +398,127 @@ def test_partial_inventory_cannot_publish_one_side_of_a_later_conflict(db, tmp_p
     assert audit(restored.parent / SCAN)[0]["status"] == "complete"
     assert audit(restored.parent / PENDING)[0]["provider_match_id"] == "apif:1"
     assert result["skipped"] == {"点球数冲突": 1}
+
+
+@pytest.mark.parametrize("drip", [False, True])
+def test_deadline_interrupts_stalled_or_trickling_package_and_resumes(db, monkeypatch, drip):
+    path = Path(db.url.database)
+    names = [f"stats-raw-{i:04}-1.zip" for i in range(3)]
+    store = Store({name: package({}) for name in names})
+    clock = 0
+    alarms = []
+    original = signal.getsignal(signal.SIGALRM)
+
+    def timer(which, seconds):
+        assert which == signal.ITIMER_REAL
+        alarms.append(clock + seconds if seconds else None)
+
+    monkeypatch.setattr(shootout_sources, "monotonic", lambda: clock)
+    monkeypatch.setattr(signal, "setitimer", timer)
+    public = store.public
+
+    def blocked(tag, name, dest):
+        nonlocal clock
+        if name != names[1]:
+            public(tag, name, dest)
+            clock += 200
+            return
+        store.calls.append(name)
+        with dest.open("wb") as out:
+            for _ in range(401):
+                if drip:
+                    out.write(b"a")
+                clock += 1
+                if alarms and alarms[-1] == clock:
+                    signal.raise_signal(signal.SIGALRM)
+        pytest.fail("stalled download ran beyond the batch deadline")
+
+    store.public = blocked
+    assert backfill_shootouts(path, store=store)["packages"] == 1
+    assert clock == 600 and alarms[-1] is None
+    assert signal.getsignal(signal.SIGALRM) == original
+    assert store.calls == names[:2]
+    assert json.loads(audit(SCAN)[0]["missing"]) == names[1:]
+    store.public = public
+    assert backfill_shootouts(path, store=store)["packages"] == 2
+    assert store.calls == names[:2] + names[1:]
+    assert audit(SCAN)[0]["status"] == "complete"
+
+
+def test_anonymous_inventory_neither_reads_nor_writes_job_quota(tmp_path, monkeypatch):
+    usage = tmp_path / "usage.jsonl"
+    monkeypatch.setenv("ZUCAI_GITHUB_USAGE_FILE", str(usage))
+    monkeypatch.setenv("ZUCAI_GITHUB_RESERVE", "25")
+    url = "https://api.github.com/repos/offline/football/releases"
+    with responses.RequestsMock() as http:
+        http.get(url, json=[], headers={"X-RateLimit-Remaining": "3"})
+        assert (
+            list(OriginalsStore(repository="offline/football", token="")._pages("releases")) == []
+        )
+        assert not usage.exists()
+        http.get(url, json=[], headers={"X-RateLimit-Remaining": "0"})
+        client = ReleaseStore(repository="offline/football", token="test")
+        with client._request("GET", url) as response:
+            assert response.ok
+        recorded = usage.read_bytes()
+        assert len(recorded.splitlines()) == 1 and json.loads(recorded)["remaining"] == 0
+        assert (
+            list(OriginalsStore(repository="offline/football", token="")._pages("releases")) == []
+        )
+        assert usage.read_bytes() == recorded
+        assert [c.request.headers.get("Authorization") for c in http.calls] == [
+            None,
+            "Bearer test",
+            None,
+        ]
+
+
+@pytest.mark.parametrize(
+    "state,pair,reason",
+    [
+        ("PEN", (4, 2), "点球数冲突"),
+        ("FT", (4, 3), "非点球决胜"),
+    ],
+)
+def test_cached_veto_survives_inventory_failure_and_recovery(db, tmp_path, state, pair, reason):
+    path = Path(db.url.database)
+    raw(tmp_path, "cat", (1, "PEN", (4, 3)))
+    store = Store({RAW: package({APIF: [fixture(1, state, pair)]})})
+    assert backfill_shootouts(path, store=store)["inserted"] == 0
+    assert pending()["apif:1"] == reason
+    with session_scope(db) as s:
+        apif.seed(s, "apif:1")
+
+    def unavailable(endpoint):
+        raise requests.ConnectionError
+
+    broken = Store({})
+    broken._pages = unavailable
+    for reader, status in [(broken, "unavailable"), (store, "complete")]:
+        assert backfill_shootouts(path, store=reader)["inserted"] == 0
+        assert audit(SCAN)[0]["status"] == status
+        assert pending()["apif:1"] == reason
+        with session_scope(db) as s:
+            assert not s.scalars(select(MatchShootout)).all()
+    assert store.calls == [RAW]
+
+
+def test_partial_uses_new_observations_only_to_veto(db, tmp_path):
+    path = Path(db.url.database)
+    raw(tmp_path, "cat", (1, "PEN", (4, 3)), (2, "PEN", (4, 3)))
+    with session_scope(db) as s:
+        for number in (1, 2, 3):
+            apif.seed(s, f"apif:{number}")
+    store = Store(
+        {
+            RAW: package({APIF: [fixture(1, pair=(4, 2)), fixture(2), fixture(3)]}),
+            ORIGINALS: package({}),
+        }
+    )
+    store.bad.add(ORIGINALS)
+    assert backfill_shootouts(path, store=store)["inserted"] == 1
+    assert audit(SCAN)[0]["status"] == "partial"
+    assert pending()["apif:1"] == "点球数冲突"
+    with session_scope(db) as s:
+        assert s.scalars(select(MatchShootout.match_id)).all() == ["apif:2"]
+    assert audit(PACKAGES)[0]["inserted"] == "0"

@@ -5,10 +5,14 @@ import hashlib
 import json
 import logging
 import re
+import signal
+import threading
 from collections import Counter
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 from zipfile import BadZipFile, ZipFile
 from zlib import error as ZlibError
 
@@ -17,7 +21,7 @@ from zucai.match_rounds import write_csv
 from zucai.stats_release import TAG, sha256
 
 LOG = logging.getLogger(__name__)
-MAX_PACKAGES = 60
+PACKAGE_SECONDS = 10 * 60
 PACKAGES = "state/audit/apif_shootout_packages.csv"
 PENDING = "state/audit/apif_shootout_pending.csv"
 SCAN = "state/audit/apif_shootout_scan.csv"
@@ -182,6 +186,37 @@ def _record_scan(path, now, listed, read, missing):
     LOG.info("点球补旧列出 %s 个包，本班读入 %d 个，还剩 %s 个", listed, read, remaining)
 
 
+class _Deadline(Exception):
+    """Interrupt the whole read, including requests retries and slow streams."""
+
+
+def _stop_read(*_):
+    raise _Deadline
+
+
+@contextmanager
+def _remaining_time(deadline):
+    # The apis job runs in the main thread on Linux. Never replace another
+    # timer or start a download that we cannot interrupt at the deadline.
+    remaining = deadline - monotonic()
+    if (
+        remaining <= 0
+        or not hasattr(signal, "setitimer")
+        or threading.current_thread() is not threading.main_thread()
+        or any(signal.getitimer(signal.ITIMER_REAL))
+    ):
+        raise _Deadline
+    previous = signal.signal(signal.SIGALRM, _stop_read)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, remaining)
+        yield
+        if monotonic() >= deadline:
+            raise _Deadline
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def read_packages(root, store, prior, now):
     """Until the whole listing is available a later ZIP could veto any score."""
     path = root / SCAN
@@ -198,18 +233,24 @@ def read_packages(root, store, prior, now):
         LOG.warning("点球补旧列长期库失败，下班再读（%s）", type(exc).__name__)
         _record_scan(path, now, None, 0, [])
         return [], False
+    deadline = monotonic() + PACKAGE_SECONDS
     pending = sorted(inventory.keys() - seen)
     reports = []
     with TemporaryDirectory(prefix="shootouts-") as directory:
         dest = Path(directory) / "package.zip"
-        for name, digest in pending[:MAX_PACKAGES]:
+        for name, digest in pending:
             tag, size = inventory[name, digest]
             try:
-                store.public(tag, name, dest)
-                if dest.stat().st_size != size or sha256(dest) != digest:
-                    raise ValueError("长期原件包大小或 SHA256 不符")
-                reports.extend(_package(dest, tag, name, digest, now))
+                with _remaining_time(deadline):
+                    store.public(tag, name, dest)
+                    if dest.stat().st_size != size or sha256(dest) != digest:
+                        raise ValueError("长期原件包大小或 SHA256 不符")
+                    pages = _package(dest, tag, name, digest, now)
+                reports.extend(pages)
                 seen.add((name, digest))
+            except _Deadline:
+                LOG.warning("点球补旧无法继续限时读取 %s，剩余包下班再读", name)
+                break
             except (
                 OSError,
                 RuntimeError,
@@ -223,6 +264,8 @@ def read_packages(root, store, prior, now):
                 status = getattr(exc, "status_code", None)
                 reason = f"HTTP {status}" if status else type(exc).__name__
                 LOG.warning("点球补旧跳过 %s，下班再读（%s）", name, reason)
+            finally:
+                dest.unlink(missing_ok=True)
     missing = sorted(name for name, digest in inventory.keys() - seen)
     _record_scan(path, now, len(inventory), len(pending) - len(missing), missing)
     return reports, not missing

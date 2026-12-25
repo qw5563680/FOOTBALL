@@ -167,7 +167,7 @@ class _ReleaseAction:
 class ReleaseStore:
     """Only github.com repositories and GitHub's API/upload hosts receive credentials."""
 
-    def __init__(self, repository=None, token=None, session=None):
+    def __init__(self, repository=None, token=None, session=None, *, api=None):
         repository = repository or os.environ.get("GITHUB_REPOSITORY", "")
         if repository.startswith("https://"):
             parsed = urlparse(repository)
@@ -186,7 +186,7 @@ class ReleaseStore:
         self.token = token if token is not None else os.environ.get("GITHUB_TOKEN")
         self.session = session or requests.Session()
         self.base = f"https://api.github.com/repos/{repository}"
-        self._api = GitHubApi()
+        self._api = api if api is not None else GitHubApi()
         self._releases = {}
         self._asset_index = {}
 
