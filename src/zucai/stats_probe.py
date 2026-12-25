@@ -102,9 +102,12 @@ def _detail_payload(endpoint, rows, parameters):
             if (
                 not isinstance(row.get("time"), dict)
                 or "elapsed" not in row["time"]
-                or not isinstance(row.get("type"), str)
-                or not row["type"].strip()
+                or "type" not in row
             ):
+                return invalid
+            if row["type"] is None:
+                continue
+            if not isinstance(row["type"], str) or not row["type"].strip():
                 return invalid
             has_data = True
         elif endpoint == "fixtures/lineups":
@@ -146,6 +149,8 @@ def _detail_payload(endpoint, rows, parameters):
             has_data = True
         else:
             return invalid
+    if endpoint == "fixtures/events" and not has_data:
+        return "empty", "没有提供类型的事件"
     return ("ok", "") if has_data else ("empty", "只有元数据，没有有效阵容或球员统计")
 
 

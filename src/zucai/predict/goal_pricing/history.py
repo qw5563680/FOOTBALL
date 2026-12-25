@@ -366,9 +366,8 @@ def _select_provider(rows):
 
 
 def _events_by_side(rows):
-    if not rows:
-        return {side: {} for side in _SIDES}
     sides = {}
+    has_play = False
     for side in _SIDES:
         penalties = own_goals = 0
         red_minutes = []
@@ -377,6 +376,9 @@ def _events_by_side(rows):
             if item.side != side:
                 continue
             kind, detail, elapsed, extra = item.value
+            if kind == "Card" and elapsed is not None and elapsed < 0:
+                continue  # Outside play, including pages containing only these cards.
+            has_play = True
             detail = detail.casefold()
             penalties += kind == "Goal" and detail == "penalty"
             own_goals += kind == "Goal" and detail == "own goal"
@@ -391,7 +393,7 @@ def _events_by_side(rows):
             red_minutes=tuple(sorted(red_minutes)),
             red_fraction=None if unknown_red_time else (90 - min((90, *red_minutes))) / 90,
         )
-    return sides
+    return sides if has_play else {side: {} for side in _SIDES}
 
 
 def _read_event_pages(root):

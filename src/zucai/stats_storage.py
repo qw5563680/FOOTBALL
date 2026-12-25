@@ -50,7 +50,7 @@ from zucai.sources.football_data import (
 from zucai.sources.teams import normalize_team
 from zucai.stats_audit import AUDIT_FIELDS as AUDIT_FIELDS
 from zucai.stats_audit import AUDIT_KEY as AUDIT_KEY
-from zucai.stats_audit import active_audit, audit_batch, is_stats_audit
+from zucai.stats_audit import active_audit, audit_batch, has_receipt, is_stats_audit
 from zucai.stats_audit import read_audit as read_audit
 from zucai.stats_audit import write_audit as write_audit
 from zucai.stats_direct import (
@@ -64,6 +64,7 @@ from zucai.stats_direct import (
 )
 from zucai.stats_match_identity import has_current_linked_score
 from zucai.stats_schema import migrate_stats
+from zucai.stats_scope import DETAILS
 
 MODELS = {
     "csv": MatchStat,
@@ -371,10 +372,7 @@ def _record_duplicate(audit, provider_fixture_id, endpoint, metadata, *, records
             and row["endpoint"] == endpoint
             and row["raw_sha256"] == metadata["raw_sha256"]
             and row["outcome"] == "ingested"
-            # Older roster receipts could accept the other side and reject this side's player ID.
-            and not (
-                endpoint in {"lineups", "players"} and json.loads(row["detail"]).get("rejected")
-            )
+            and not (endpoint in DETAILS and json.loads(row["detail"]).get("rejected"))
         ]
         latest = max(previous, key=lambda row: instant(row["captured_utc"]), default=None)
     if latest is None:
@@ -633,26 +631,36 @@ def _ingest_payload(
             )
             for r in rejected
         ]
-        for player in skipped:
-            detail = {k: v for k, v in player.items() if k != "record_key"}
+        for item in skipped:
+            detail = {k: v for k, v in item.items() if k not in ("record_key", "reason")}
             receipts.append(
                 dict(
                     audit_row,
                     outcome="skipped",
-                    reason="球员没有供应商编号",
-                    record_key=player["record_key"],
+                    reason=item.get("reason", "球员没有供应商编号"),
+                    record_key=item["record_key"],
                     detail=dict(detail, match_id=binding.match_id),
                 )
             )
-        receipts.append(
-            dict(
-                audit_row,
-                outcome="ingested",
-                reason="无半场数据" if half and not rows else "",
-                detail=_receipt_detail(rows, inserted, len(rejected)),
-                **({"record_key": "partial:missing-player-id"} if skipped else {}),
-            )
+        receipt = dict(
+            audit_row,
+            outcome="ingested",
+            reason="无半场数据" if half and not rows else "",
+            detail=_receipt_detail(rows, inserted, len(rejected)),
         )
+        if skipped:
+            receipt["record_key"] = (
+                "partial:missing-event-type"
+                if endpoint == "events"
+                else "partial:missing-player-id"
+            )
+        # The audit key omits detail and capture time. A blocked reparse must
+        # leave a distinct key for the first complete receipt of these same bytes.
+        if endpoint in DETAILS and has_receipt(audit, receipt):
+            receipt["reason"] = "解析规则更新后重读"
+            if rejected:
+                receipt["reason"] += f"，还挡着 {len(rejected)} 行"
+        receipts.append(receipt)
         write_audit(audit, receipts)
     return dict(inserted=inserted, rejected=len(rejected), empty=not rows)
 

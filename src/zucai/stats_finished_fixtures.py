@@ -7,8 +7,9 @@ from collections import Counter
 from zucai.fixture_batch import FINISHED, batch_parameters, split_block, unpack_batch
 from zucai.sources.api_common import LocalValidationError
 from zucai.sources.apif_stats import fixture_identity, instant
+from zucai.stats_audit import iter_audit
 from zucai.stats_scope import DETAILS
-from zucai.stats_storage import load_raw, read_audit
+from zucai.stats_storage import load_raw
 
 
 def read_batch(path, fixture_ids, location, *, direct_fixture_ids=()):
@@ -81,19 +82,32 @@ def endpoint_view(member, fixture_id, endpoint, context, provenance, *, linked_f
     return json.dumps(payload).encode(), metadata, outcome, context
 
 
-def saved_endpoint_observations(audit, now):
-    """Find validated endpoint receipts predating the cutoff, including manual imports."""
-    observations = {}
-    for row in read_audit(audit):
-        if row["endpoint"] not in DETAILS or row["outcome"] != "ingested" or row["record_key"]:
+def saved_endpoint_observations(audit, now, *, rejected_rows=None):
+    """Keep clean observations unless a later receipt blocks this fixture/endpoint."""
+    observations, latest = {}, {}
+    for row in iter_audit(audit):
+        if row["endpoint"] not in DETAILS:
             continue
-        detail = json.loads(row["detail"])
-        if detail.get("rejected") or not detail.get("valid_keys"):
+        refused = row["outcome"] == "rejected" and row["reason"] != "解析拒绝"
+        if not refused and row["outcome"] != "ingested":
             continue
         stamp = instant(row["captured_utc"])
-        if stamp <= now:
-            key = (row["provider_fixture_id"], row["endpoint"])
+        if stamp > now:
+            continue
+        key = (row["provider_fixture_id"], row["endpoint"])
+        detail = {} if refused else json.loads(row["detail"])
+        blocked = bool(detail.get("rejected"))
+        if not row["record_key"] and not blocked and detail.get("valid_keys"):
             observations[key] = max(observations.get(key, stamp), stamp)
+        # Captures and partial receipts count for recency only. Audit order breaks ties.
+        if key not in latest or stamp >= latest[key][0]:
+            latest[key] = stamp, refused, blocked
+
+    for key, (_, refused, blocked) in latest.items():
+        if refused or blocked:
+            observations.pop(key, None)
+        if blocked and rejected_rows is not None:
+            rejected_rows.add(key)
     return observations
 
 

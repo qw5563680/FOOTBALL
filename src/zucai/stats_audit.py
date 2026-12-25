@@ -10,6 +10,7 @@ from pathlib import Path
 
 from zucai.sources.apif_stats import instant
 from zucai.sources.base import _atomic_write
+from zucai.stats_scope import DETAILS
 
 AUDIT_FILE = "state/audit/stats_ingest_audit.csv"
 AUDIT_PART_BYTES = 40_000_000
@@ -151,6 +152,14 @@ def active_audit(path):
     return states.get(Path(path).resolve()) if states and is_stats_audit(path) else None
 
 
+def has_receipt(path, row):
+    """Check the six audit fields, including receipts buffered in this transaction."""
+    key = tuple(str(row.get(field, "")) for field in AUDIT_KEY)
+    if (batch := active_audit(path)) is not None:
+        return key in batch._seen
+    return any(_row_key(previous) == key for previous in iter_audit(path))
+
+
 @contextmanager
 def audit_batch(path):
     """Buffer audit rows for an isolated writer. The caller chooses when to flush."""
@@ -199,7 +208,7 @@ class AuditBatch:
         self.clocks.update(dict.fromkeys(previous, stamp))
         duplicate = (fixture, endpoint, row["raw_sha256"])
         older = self._latest.get(duplicate)
-        if not (endpoint in {"lineups", "players"} and detail.get("rejected")) and (
+        if not (endpoint in DETAILS and detail.get("rejected")) and (
             older is None or stamp > older[0]
         ):
             self._latest[duplicate] = (stamp, row)

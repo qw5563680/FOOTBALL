@@ -1157,7 +1157,7 @@ Actions 按赛事×季×端点汇总抽样数、有效响应数、有效率、�
 | `/leagues?id=` coverage | 12 个采集联赛与欧冠：events / lineups / statistics_fixtures 全 true；statistics_players 芬超 2022/2024 false；injuries 日职、韩职、中超、欧协联 false，澳超 2022 false |
 | `fixtures/statistics` | 固定 16 类（Shots on/off Goal、Total/Blocked Shots、Shots inside/outsidebox、Fouls、Corner Kicks、Offsides、Ball Possession `"60%"`、Yellow/Red Cards、Goalkeeper Saves、Total passes、Passes accurate、Passes % `"85%"`），偶见 `Free Kicks`；`expected_goals` / `goals_prevented` 为字符串（`"0.96"`）。**xG 自 2024 季起出现，2022 季 19 个联赛全部没有**；2024 季丹超、澳超、2026 季韩职样本为 null |
 | `fixtures/statistics?half=true` | 两次实测：资格赛样本 results 0；联赛阶段样本（fixture 1636207）除 `statistics` 外另返回 `statistics_1h`、`statistics_2h` 两组，上下半场相加等于全场（AC 米兰角球 4＋6＝10）。**半场统计在该样本上可得**；其他联赛与历史赛季未实测。2026-11-18 更正：原结论「参数被忽略，半场统计不可得」只比较了 `statistics` 一组，是审查者的错误，见 `docs/reviews/2026-11-18-t47-t49-review.md` |
-| `fixtures/events` | 54/54 联赛季 + 欧战联赛阶段有数据：`time.elapsed/extra`、`type`（Goal / Card / subst / Var）、`detail`、team、player、assist |
+| `fixtures/events` | 54/54 联赛季 + 欧战联赛阶段有数据：`time.elapsed/extra`、`type`（Goal / Card / subst / Var，偶见 null）、`detail`、team、player、assist。场外的牌可给负分钟，见下文 T223 |
 | `fixtures/lineups` | 全部有数据：formation、coach、startXI / substitutes（player.id/name/number/pos/grid）；赛后抓取不证明赛前已知 |
 | `fixtures/players` | 国内 15 联赛有（games.minutes/rating/position、shots、passes、tackles、duels、dribbles、fouls、cards、penalty）；欧罗巴 / 欧协联**联赛阶段有、资格赛没有**；芬超 2022/2024、韩职 2024 为空 |
 | `injuries?league&season` | 每季一页 200–6000 条，`player.type`（Missing Fixture / Questionable）、`player.reason`、`fixture.id/date`、team；日职、韩职、中超、葡超、欧协联三季为空 |
@@ -1234,11 +1234,32 @@ FT 的 period_basis 为 `90`；AET/PEN 为 `incl_extra_time`，同时 `extra_tim
 `eligible_90=false`；其他状态为 unknown，不进入 90 分钟特征。没有半场列，也不请求 half 参数。
 这里的 FT 标记遵从所有者定稿规则，不声称统计端点自身返回了分段口径。
 
-events 保存 type/detail、time.elapsed/extra、team/player/assist 原文；规范值另外给 elapsed+extra，
-elapsed 未知则总时间未知，不把未知补成 0。lineups 保存 formation/coach/startXI/substitutes 和球员
+events 保留原件位置、type/detail、time.elapsed/extra、team/player/assist。规范值的 `total_minute` 为分钟加补时，
+分钟未知时为空。仅 `Card` 接受负整数分钟，`extra` 须为空或非负整数。这类牌保留原分钟，
+记 `outside_play=true`、`total_minute=null`，不计少一人的时间。类型明确为 `null` 的事件逐条跳过，
+审计保留 `comments`，其余事件沿用原来的位置。全部为 `null` 算没数据，缺类型字段或类型无效仍拒收。
+lineups 保存 formation/coach/startXI/substitutes 和球员
 id/name/number/pos/grid，规范 role 为 team/start/bench；captured_before_kickoff 严格按原件抓取时间 < 开球判断。
 players 以 role=player_stats 保存完整原文和规范 JSON，单列 games.minutes/rating/position，数字字符串转数值；
 不推断未提供的出场时间、射门或抢断定义。没有球员原文的空响应只记审计。
+同一场的首发、球员统计各自跨两队数正整数编号。出现多次的编号每一处都跳过，保留其他人。
+名单的跳过人数按队分首发和替补计，审计逐人记编号和原因。不据此判断其他场次单独出现的同号球员是谁。
+
+**T223 原件复核（12-25）**。数据分支 `7facab5a` 配合本地 725 个 `stats-raw` 包，含 2,614 份批量原件、
+50,384 份逐场回答、44,128 场。按包名、包内路径排序，每场取最后一份。下列「曾出现」另按所有回答去重。
+
+- 968 场有 1,074 张负分钟牌，黄牌 933 张、红牌 141 张。−5 分钟 1,065 张，−4 分钟 6 张，−3 分钟 3 张，
+  补时均为空。每场 1 至 5 张的分别有 884、67、13、3、1 场。911 场在 90 分钟内结束，另 57 场打到加时或点球。
+  135 场有负分钟红牌，其中常规时间结束的 127 场有 133 张。按全部 141 张红牌核对名单和出场时间，
+  73 张给没有出场分钟记录的替补，57 张给上场不足 90 分钟的首发，4 张在两队名单里找不到人，
+  3 张给缺出场分钟的首发，2 张没有球员编号，另有 1 张给踢满 90 分钟的首发、1 张给有出场分钟的替补。
+- 41,282 场首发或替补名单有人，132 场有重复编号（曾出现 148 场）。共 35 个编号，其中 22 个在同场对应不同名字，
+  涉及 104 场。这 22 个编号也在 1,005 场里单独出现。
+  136 处重复中同队 131 处、跨队 5 处。46 场只跳过两名替补，53 场各跳过一名首发和一名替补，
+  31 场跳过两名首发，另两场分别跳过两名首发和两名替补、四名首发和四名替补。
+  球员统计有 75 场重复（曾出现 86 场），每场跳过两行。
+- `1630758`（日天皇杯，点球 8 比 7）、`1545629`（瑞典杯，点球 3 比 4）各有一条事件的 `type` 和 `detail` 都为空，
+  `comments` 为 `Penalty Shootout`。两场合计 13 份回答遇到这种情况。
 
 所有技术数据在 T31 导入均为 `backfilled`，available_utc 留 null；不借用结果可知时间，
 赛后抓取的阵容不宣称赛前已知。原件与 sidecar 的 URL、HTTP、SHA256、抓取 UTC 均须核验；

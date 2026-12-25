@@ -469,6 +469,20 @@ def requeue_batch_exclusions(cursor):
     return changed
 
 
+def requeue_rejected_rows(cursor, rejected_rows):
+    """Reopen history entries marked ok despite rows rejected on the last capture."""
+    changed = 0
+    for entry in cursor["records"].values():
+        row = entry["unit"]
+        if entry["outcome"] != "ok" or not _error_review_unit(row):
+            continue
+        if (row["fixture_id"], row["endpoint"]) in rejected_rows:
+            entry["outcome"] = "pending"
+            entry["reason"] = ""
+            changed += 1
+    return changed
+
+
 def unsupported(row, cursor, context=None, *, permission_only=False):
     if scope_key(row) in cursor["unsupported"]:
         return cursor["unsupported"][scope_key(row)]
