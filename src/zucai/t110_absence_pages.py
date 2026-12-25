@@ -168,8 +168,12 @@ def _fixture_roster(page, injuries, fixture, basis, verify_identity, *, with_pla
         return unavailable
     indexed_kickoff = instant(fixture["kickoff_utc"]) if verify_identity else None
     previous = getattr(injuries, "previous", {}).get(fixture["match_id"], ())
-    if indexed_kickoff is not None and after_earlier_kickoff(
-        fixture.get("match_kickoff", indexed_kickoff), previous, page.stamp
+    if (
+        indexed_kickoff is not None
+        and page.detail["daily"]
+        and after_earlier_kickoff(
+            fixture.get("match_kickoff", indexed_kickoff), previous, page.stamp
+        )
     ):
         return unavailable
     side_by_id = {fixture[f"{side}_provider_id"]: side for side in ("home", "away")}

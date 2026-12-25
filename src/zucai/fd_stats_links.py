@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import select
 
-from zucai.kickoff_moves import previous_kickoffs, proof_kickoff
+from zucai.kickoff_moves import previous_kickoffs, proof_kickoff, within_link_window
 from zucai.models import FdStatsLink, Match, Team
 from zucai.result_source_links import _archive_context, _stored_rows, _validate_rows
 from zucai.sources.apif_stats import instant
@@ -140,6 +140,8 @@ def _unique_match(matches, league, kickoff, pair, *, fd_counterpart=None):
             abs(instant(m["kickoff_utc"]) - stamp) <= WINDOW
             or (
                 "previous_kickoffs" in m
+                and m["source"] == "jc"
+                and (m["home_team_id"], m["away_team_id"]) == pair
                 and any(abs(old - stamp) <= WINDOW for old in m["previous_kickoffs"])
             )
         )
@@ -192,6 +194,8 @@ def _attach_result_groups(db, matches):
     groups = {}
     for row in rows:
         left, right = row["provider_match_id"], row["counterpart_id"]
+        if not within_link_window(current[left]["kickoff_utc"], current[right]["kickoff_utc"]):
+            continue
         if any(
             current[key][field] != row[field]
             for key in (left, right)

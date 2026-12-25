@@ -10,7 +10,7 @@ from pathlib import Path
 from sqlalchemy import inspect, or_, select, text
 from sqlalchemy.orm import Session, aliased
 
-from zucai.kickoff_moves import proof_kickoff, session_kickoffs
+from zucai.kickoff_moves import proof_kickoff, session_kickoffs, within_link_window
 from zucai.models import Match, ResultSourceLink, Team
 
 RESULT_LINK_FILE = "state/result_source_links.jsonl"
@@ -265,6 +265,8 @@ def load_result_links(session: Session) -> list[tuple[str, str, str]]:
         provider_time,
         counterpart_time,
     ) in session.execute(query):
+        if not within_link_window(provider_time, counterpart_time):
+            continue
         if not proof_kickoff(
             provider_time, link.provider_kickoff_utc, previous.get(link.provider_match_id, ())
         ) or not proof_kickoff(

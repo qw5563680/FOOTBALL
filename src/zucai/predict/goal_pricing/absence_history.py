@@ -207,11 +207,19 @@ class _HistoryInjuries(InjuryLookup):
         return row
 
 
+class _ReadTimeRows(dict):
+    """Keep the same old kickoffs for fixture selection and verified roster membership."""
+
+    def __init__(self, previous):
+        super().__init__()
+        self.previous = previous
+
+
 class _ReadTimePages(InjuryPages):
     """Project frozen receipts into the daily reader only when fixture lookup failed."""
 
-    def __init__(self, indices, *, with_players):
-        super().__init__(indices, {})
+    def __init__(self, indices, *, previous, with_players):
+        super().__init__(indices, _ReadTimeRows(previous))
         self.with_players = with_players
 
     def add(self, page, injuries):
@@ -229,11 +237,12 @@ class _ReadTimePages(InjuryPages):
     def truncated(self, cutoff):
         cropped = _ReadTimePages(
             tuple(row for row in self.indices if utc(row["captured_utc"]) < cutoff),
+            previous=self.previous,
             with_players=self.with_players,
         )
-        cropped.injuries = {
-            key: row for key, row in self.injuries.items() if utc(row["captured_utc"]) < cutoff
-        }
+        cropped.injuries.update(
+            (key, row) for key, row in self.injuries.items() if utc(row["captured_utc"]) < cutoff
+        )
         for scope, pages in self.page_scopes.items():
             cropped.page_scopes[scope] = [p for p in pages if p["frozen"].stamp < cutoff]
         return cropped
@@ -368,8 +377,10 @@ class AbsenceHistory:
             for row in _rows(session, ApifFixtureIndex, (*INDEX_FIELDS, "captured_utc"))
         }
         # Direct fixture bindings must never teach the read-time team mapping.
-        read_time = _ReadTimePages(tuple(indices.values()), with_players=with_players)
         injuries = _HistoryInjuries(session, indices)
+        read_time = _ReadTimePages(
+            tuple(indices.values()), previous=injuries.previous, with_players=with_players
+        )
         if injuries:
             indexed = {row["provider_fixture_id"]: row for row in indices.values()}
             for match_id, row in direct_injury_bindings(session).items():

@@ -10,7 +10,7 @@ from zucai.cloud_feeds import archive_info
 from zucai.digest_context import _table, audit_rows, jc_digest_batch
 from zucai.forecast_archive import _path, verify_forecasts
 from zucai.forecast_publication import publication_times
-from zucai.kickoff_moves import archived_kickoffs, proof_kickoff
+from zucai.kickoff_moves import archived_kickoffs, proof_kickoff, within_link_window
 from zucai.report.render import load_batch
 from zucai.result_source_links import RESULT_LINK_FILE, _validate_claims
 from zucai.scoreboard.score import frozen_market, instant
@@ -308,7 +308,8 @@ def _verified_fixture_groups(archive, feed, matches, now):
                 )
             ):
                 continue
-            links.append((left, right))
+            if within_link_window(matches[left]["kickoff_utc"], matches[right]["kickoff_utc"]):
+                links.append((left, right))
     _validate_claims(links)
     groups = {}
     for left, right in links:

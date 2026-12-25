@@ -616,11 +616,11 @@ class InjuryFeatures(InjuryPages):
             provenance["provider_fixture_id"] = index["provider_fixture_id"]
         if reason:
             return [], provenance, reason
-        if after_earlier_kickoff(
+        detail = page["detail"]
+        if detail["daily"] and after_earlier_kickoff(
             kickoff, self.previous.get(index["match_id"], ()), page["captured_utc"]
         ):
             return [], provenance, "not_known_before_cutoff"
-        detail = page["detail"]
         snapshot = detail["fixtures"].get(index["provider_fixture_id"])
         if snapshot is None:
             return [], provenance, "fixture_absent_from_capture"

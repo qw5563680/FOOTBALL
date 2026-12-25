@@ -35,6 +35,23 @@ def move_kickoff(
         return
     old = _utc(match.kickoff_utc)
     refused = match.status == "finished" and abs(instant(new) - instant(old)) > WINDOW
+    if (
+        refused
+        and session.scalar(
+            select(MatchKickoffMove.seq)
+            .where(
+                MatchKickoffMove.match_id == match.match_id,
+                MatchKickoffMove.applied == 0,
+                MatchKickoffMove.reason == REFUSAL,
+                MatchKickoffMove.old_kickoff_utc == old,
+                MatchKickoffMove.new_kickoff_utc == new,
+            )
+            .limit(1)
+        )
+        is not None
+    ):
+        # Repeated or alternating proposals do not consume a new sequence number.
+        return
     seq = session.scalar(
         select(func.max(MatchKickoffMove.seq)).where(MatchKickoffMove.match_id == match.match_id)
     )
@@ -117,6 +134,11 @@ def proof_kickoff(current, recorded, previous):
         return False
     now, old = instant(current), instant(recorded)
     return abs(now - old) <= WINDOW and old in previous
+
+
+def within_link_window(provider, counterpart):
+    """Both live clocks must still describe the same match after individual corrections."""
+    return abs(instant(provider) - instant(counterpart)) <= WINDOW
 
 
 def _validate(rows, matches):

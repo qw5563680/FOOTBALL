@@ -31,7 +31,7 @@ from zucai.identity_gate_evidence import (
 from zucai.identity_gate_evidence import (
     snapshot as _snapshot,
 )
-from zucai.kickoff_moves import archived_kickoffs, proof_kickoff
+from zucai.kickoff_moves import archived_kickoffs, proof_kickoff, within_link_window
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
 
 BEIJING = ZoneInfo("Asia/Shanghai")
@@ -165,6 +165,10 @@ def _relation_graph(facts, matches):
                 (link["provider_match_id"], "provider_kickoff_utc"),
                 (link["counterpart_id"], "counterpart_kickoff_utc"),
             )
+        )
+        and within_link_window(
+            matches[link["provider_match_id"]]["kickoff_utc"],
+            matches[link["counterpart_id"]]["kickoff_utc"],
         )
     ]
     edges = [

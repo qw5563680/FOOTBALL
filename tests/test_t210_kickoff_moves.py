@@ -25,13 +25,18 @@ from test_t63_result_identity import seed as identity_db
 from test_t98_backup_collection import AT, MID, ROOT, offline_root
 from test_t98_backup_collection import seed as backup_db
 from test_t110_absence_pages import _seal
+from test_t112_injury_features import change
+from test_t164_players import _past_players
+from test_t189_replay_roster import INCLUSIVE, _freeze
 from zucai import cloud_feeds, jc_fixture_backup
 from zucai.db import get_engine, init_db, session_scope, upsert_match
 from zucai.identity_daily_gate import _relation_graph
 from zucai.jc_fixture_backup import collect_backup, reconcile_excluded
 from zucai.kickoff_moves import MOVE_FILE, REFUSAL, export_moves, restore_moves
 from zucai.models import ApifFixtureIndex, Match, MatchKickoffMove, Result, Team
+from zucai.predict.goal_pricing import history
 from zucai.predict.goal_pricing.absence_history import AbsenceHistory
+from zucai.predict.goal_pricing.t164_players import PlayerHistory
 from zucai.result_source_identity import load_result_identities, record_result_identity
 from zucai.result_source_links import load_result_links, record_result_link
 from zucai.sources.apif_ingest import import_apif_games
@@ -41,7 +46,7 @@ from zucai.sources.fdorg_ingest import import_fdorg_games
 from zucai.sources.results import GameResult, apply_result
 from zucai.sources.sporttery import JcMatch, save_schedule
 from zucai.stats_archive import check_injuries
-from zucai.stats_match_identity import has_saved_linked_score
+from zucai.stats_match_identity import has_saved_linked_score, verified_match_groups
 from zucai.web_research_targets import _verified_fixture_groups
 
 __all__ = ["fd_setup", "identity_db", "backup_db", "sfc_session"]
@@ -346,6 +351,69 @@ def test_moved_earlier_excludes_page_even_for_historical_usage(injury_database):
     assert build(injury_database, mode="backfill_replay")["home"]["missing_n"]["value"] is None
 
 
+@pytest.mark.parametrize("minutes", [-240, -180, -15, -5, 0, 5, 180, 240])
+def test_season_backfill_keeps_its_own_availability(injury_database, minutes):
+    ingest(injury_database, daily=False, captured="2024-09-12T12:00:00Z")
+    _seal(injury_database)
+    kickoff = START + timedelta(minutes=minutes)
+    with session_scope(get_engine(injury_database)) as session:
+        move(session, TARGET, kickoff)
+    formal = build(injury_database, mode="backfill_replay", as_of=kickoff)
+    assert formal["home"]["missing_n"]["value"] == 2
+    corpus = history.load_corpus(injury_database, with_absences=True)
+    target = corpus.fixture(TARGET)
+    monday = pd.Timestamp("2024-09-16T12:00:00Z")
+    for view in (corpus._absences, corpus._absences.full):
+        assert not view.cells(target, monday, mode="training")["home_absence"]["listed"]
+        home = view.cells(target, monday + INCLUSIVE, mode="training")["home_absence"]
+        assert (home["missing_n"], home["source"], home["available_utc"]) == (
+            2,
+            "backfilled",
+            monday,
+        )
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+@pytest.mark.parametrize("hours", [-4, -2, 0, 2, 4])
+def test_moved_fixture_freeze_and_replay_agree(injury_database, indexed, hours):
+    _past_players(injury_database)
+    if not indexed:
+        change(injury_database, ApifFixtureIndex, "100")
+    ingest(injury_database)
+    _seal(injury_database)
+    shift(injury_database, hours)
+    at = pd.Timestamp(CAPTURE)
+    daily = _freeze(injury_database, at)[TARGET]
+    assert daily["identity_path"] == ("index" if indexed else "read_time")
+    corpus = history.load_corpus(injury_database, with_absences=True)
+    target = corpus.fixture(TARGET)
+    archive = PlayerHistory.read(injury_database, full_metrics=True)._absences
+    for view in (archive, archive.truncated(at + INCLUSIVE)):
+        ids, replay = view.players(target, at + INCLUSIVE)
+        assert ids == ((10, 12), (20,))
+        assert replay == corpus._absences.full.cells(target, at + INCLUSIVE, mode="cutoff")
+        for side, expected in (("home", 2), ("away", 1)):
+            assert daily[side]["missing_n"] == replay[f"{side}_absence"]["missing_n"] == expected
+    assert archive.truncated(at).players(target, at + INCLUSIVE)[0] == (None, None)
+
+
+def test_unindexed_daily_capture_after_earlier_kickoff_is_not_replayed(injury_database):
+    change(injury_database, ApifFixtureIndex, "100")
+    captured = "2024-09-10T09:00:00Z"
+    ingest(injury_database, captured=captured)
+    _seal(injury_database)
+    shift(injury_database, -4)
+    at = pd.Timestamp(captured)
+    assert _freeze(injury_database, at)[TARGET]["home"]["missing_n"] is None
+    corpus = history.load_corpus(injury_database, with_absences=True)
+    target = corpus.fixture(TARGET)
+    view = corpus._absences.full
+    for replay in (view, view.truncated(at + INCLUSIVE)):
+        assert (
+            replay.cells(target, at + INCLUSIVE, mode="cutoff")["home_absence"]["missing_n"] is None
+        )
+
+
 def test_frozen_db_has_no_change_table_and_stays_unchanged(injury_database):
     ingest(injury_database)
     _seal(injury_database)
@@ -410,6 +478,96 @@ def records(db, name):
     cursor = db.execute(f"SELECT * FROM {name}")
     columns = [item[0] for item in cursor.description]
     return [dict(zip(columns, row, strict=True)) for row in cursor]
+
+
+@pytest.mark.parametrize("minutes,active", [(60, True), (165, False)])
+def test_proof_endpoints_must_still_be_within_three_hours(identity_db, tmp_path, minutes, active):
+    from zucai.fd_stats_links import _attach_result_groups
+
+    database, engine = identity_db
+    with session_scope(engine) as session:
+        provider = session.get(Match, "apif:1")
+        jc = session.get(Match, "jc:1")
+        original = instant(provider.kickoff_utc)
+        jc.kickoff_utc = original - timedelta(hours=2)
+        jc.status = "finished"
+        session.add(Result(match_id=jc.match_id, home_goals=1, away_goals=0))
+        session.flush()
+        session.refresh(jc)
+        assert record_result_link(session, provider, jc, instant(FIRST))
+        assert record_result_identity(session, provider, instant(FIRST))
+        move(session, provider.match_id, original + timedelta(minutes=minutes))
+        assert bool(load_result_links(session)) == active
+        assert bool(verified_match_groups(session)) == active
+        assert provider.match_id in load_result_identities(session)
+    with sqlite3.connect(database) as db:
+        assert has_saved_linked_score(db, "apif:1") == active
+        matches = {r["match_id"]: r for r in records(db, "matches")}
+        (link,) = records(db, "result_source_links")
+        _attach_result_groups(db, list(matches.values()))
+        assert ("jc:1" in matches["apif:1"]["result_group"]) == active
+    folder = tmp_path / "archive"
+    meta = cloud_feeds.export_feeds(database, folder, date(2026, 11, 10), "123-1")
+    link["provenance"] = {}
+    eligible, _ = _relation_graph(dict(archive_root=str(folder), result_links=[link]), matches)
+    assert bool(eligible) == active
+    assert bool(_verified_fixture_groups(folder, meta, matches, instant(FIRST))) == active
+
+
+def test_alternating_refused_times_are_recorded_once_each(fd_setup):
+    database, _, _ = fd_setup
+    with session_scope(get_engine(database)) as session:
+        original = instant(session.get(Match, "jc:1").kickoff_utc)
+        for hours, count in [(4, 1), (4, 1), (5, 2), (4, 2), (5, 2)]:
+            seen = OBSERVED + timedelta(hours=hours)
+            move(session, "jc:1", original + timedelta(hours=hours), result_checked_utc=seen)
+            assert len(moves(session)) == count
+            assert instant(session.get(Match, "jc:1").result_checked_utc) == seen
+        move(session, "jc:1", original + timedelta(hours=1))
+        assert [
+            (m.seq, m.applied, instant(m.new_kickoff_utc) - original) for m in moves(session)
+        ] == [
+            (1, 0, timedelta(hours=4)),
+            (2, 0, timedelta(hours=5)),
+            (3, 1, timedelta(hours=1)),
+        ]
+
+
+@pytest.mark.parametrize("source,away", [("jc", 3), ("fdorg", 2)])
+def test_fd_does_not_count_departed_neighbours(fd_setup, source, away):
+    path, _, _ = fd_setup
+    assert ingest_fd(fd_setup)["inserted"] == 16
+    with session_scope(get_engine(path)) as session:
+        jc = session.get(Match, "jc:1")
+        session.add(Result(match_id=jc.match_id, home_goals=1, away_goals=1))
+        kickoff = instant(jc.kickoff_utc)
+        other = Match(
+            match_id=source + ":10",
+            source=source,
+            league=jc.league,
+            home_team_id=1,
+            away_team_id=away,
+            kickoff_utc=kickoff,
+        )
+        session.add(other)
+        session.flush()
+        if source == "fdorg":
+            assert record_result_link(session, other, jc, instant(FIRST))
+        move(session, other.match_id, kickoff - timedelta(hours=4))
+    with sqlite3.connect(path) as db:
+        cloud_feeds.check_db(db)
+
+
+@pytest.mark.parametrize("minutes", [15, 180, -180])
+def test_fd_target_may_move_within_window(fd_setup, minutes):
+    path, _, _ = fd_setup
+    assert ingest_fd(fd_setup)["inserted"] == 16
+    with session_scope(get_engine(path)) as session:
+        jc = session.get(Match, "jc:1")
+        session.add(Result(match_id=jc.match_id, home_goals=1, away_goals=1))
+        move(session, jc.match_id, instant(jc.kickoff_utc) + timedelta(minutes=minutes))
+    with sqlite3.connect(path) as db:
+        cloud_feeds.check_db(db)
 
 
 @pytest.mark.parametrize("key", ["jc:1", "fdorg:10"])
