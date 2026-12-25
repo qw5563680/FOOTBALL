@@ -133,6 +133,22 @@ class GitHubRateLimited(RuntimeError):
         super().__init__(f"{reason}，恢复时间 {_local_time(self.restored_at)}，当前操作未完成。")
 
 
+@dataclass
+class _Usage:
+    limit: int | None = None
+    minimum: int | None = None
+    remaining: int | None = None
+    reset: float | None = None
+
+    def observe(self, row):
+        limit, remaining = row.get("limit"), row.get("remaining")
+        if type(limit) is int and limit >= 0:
+            self.limit = limit
+        if type(remaining) is int and remaining >= 0:
+            self.minimum = remaining if self.minimum is None else min(self.minimum, remaining)
+            self.remaining, self.reset = remaining, _epoch(row.get("reset"))
+
+
 def _read_usage(path):
     if path is None or not path.is_file():
         return 0, {}
@@ -141,7 +157,7 @@ def _read_usage(path):
     except (OSError, UnicodeError):
         LOG.warning("GitHub 接口用量读取失败")
         return 0, {}
-    count, latest = 0, {}
+    count, usage = 0, {}
     for line in lines:
         try:
             row = json.loads(line)
@@ -154,9 +170,8 @@ def _read_usage(path):
         ):
             continue
         count += 1
-        if type(row.get("remaining")) is int and row["remaining"] >= 0:
-            latest[row["resource"]] = row["remaining"], _epoch(row.get("reset"))
-    return count, latest
+        usage.setdefault(row["resource"], _Usage()).observe(row)
+    return count, usage
 
 
 def _usage_path():
@@ -173,7 +188,12 @@ class GitHubApi:
         )
         self.reserve = _integer(os.environ.get("ZUCAI_GITHUB_RESERVE")) or 0
         self.usage = _usage_path()
-        _, self.quota = _read_usage(self.usage)
+        _, usage = _read_usage(self.usage)
+        self.quota = {
+            resource: (row.remaining, row.reset)
+            for resource, row in usage.items()
+            if row.remaining is not None
+        }
         self.denials = {}
 
     def _note(self, resource, diagnostic=None):
@@ -185,7 +205,12 @@ class GitHubApi:
             self.quota[resource] = remaining, reset
         if self.usage is not None:
             # One short append per attempt, including failures, shared by job subprocesses.
-            row = dict(resource=resource, remaining=remaining, reset=reset)
+            row = dict(
+                resource=resource,
+                limit=_integer(quota.get("x-ratelimit-limit")),
+                remaining=remaining,
+                reset=reset,
+            )
             try:
                 self.usage.parent.mkdir(parents=True, exist_ok=True)
                 with self.usage.open("ab", buffering=0) as output:
@@ -193,38 +218,51 @@ class GitHubApi:
             except OSError:
                 LOG.warning("GitHub 接口用量写入失败")
 
-    def _wait(self, error):
+    def _stop(self, error, resource, floor, *, waiting=False):
+        resource = error.rate_limit.get("x-ratelimit-resource", resource)
+        remaining, _ = self.quota.get(resource, (None, None))
+        LOG.warning(
+            "GitHub 次数不够：%s 还剩 %s（底线 %d），%s 恢复%s",
+            resource,
+            remaining if remaining is not None else "未知",
+            floor,
+            _local_time(error.restored_at),
+            f"，这一步最晚能等到 {_local_time(self.deadline)}" if waiting else "",
+        )
+        raise error
+
+    def _wait(self, error, resource, floor):
         now = time.time()
         if error.restored_at is None or self.deadline is None:
-            raise error
+            self._stop(error, resource, floor, waiting=True)
         ready = error.restored_at + 1
         if not now < ready < self.deadline:
-            raise error
+            self._stop(error, resource, floor, waiting=True)
         LOG.info("GitHub 限流，等待至 %s 后继续。", _local_time(ready))
         time.sleep(ready - now)
         if time.time() >= self.deadline:
-            raise error
+            self._stop(error, resource, floor, waiting=True)
 
-    def _protect_quota(self, resource, reserve):
+    def _protect_quota(self, resource, floor):
         if error := self.denials.get(resource):
             if error.restored_at is None or time.time() < error.restored_at + 1:
-                self._wait(error)
+                self._wait(error, resource, floor)
             self.denials.pop(resource)
             return
         remaining, reset = self.quota.get(resource, (None, None))
         if remaining is None or (reset is not None and time.time() >= reset + 1):
             return
-        floor = self.reserve if reserve and resource == "core" else 0
         if 0 < remaining <= floor:
             diagnostic = GitHubDiagnostic(None, "rate_limited", None, {}, reset)
-            raise GitHubRateLimited(diagnostic, reserved=remaining)
+            self._stop(GitHubRateLimited(diagnostic, reserved=remaining), resource, floor)
         if remaining == 0:
             diagnostic = GitHubDiagnostic(None, "rate_limited", None, {}, reset)
-            self._wait(GitHubRateLimited(diagnostic))
+            self._wait(GitHubRateLimited(diagnostic), resource, floor)
 
     def request(self, send, *, graphql=False, before_retry=None, reserve=False):
         resource = "graphql" if graphql else "core"
-        self._protect_quota(resource, reserve)
+        floor = self.reserve if reserve and resource == "core" else 0
+        self._protect_quota(resource, floor)
         for attempt in range(2):
             try:
                 response = send()
@@ -239,8 +277,8 @@ class GitHubApi:
             error = GitHubRateLimited(diagnostic)
             self.denials[resource] = error
             if attempt:
-                raise error
-            self._wait(error)
+                self._stop(error, resource, floor)
+            self._wait(error, resource, floor)
             self.denials.pop(resource)
             if before_retry is not None:
                 before_retry()
@@ -251,28 +289,30 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("summary",))
     parser.parse_args(argv)
+    line = summary_line()
+    sys.stdout.write(line)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-        write_summary(summary)
-    else:
-        sys.stdout.write(summary_line())
+        write_summary(summary, line)
 
 
 def summary_line():
-    count, quota = _read_usage(_usage_path())
+    def display(value):
+        return "未知" if value is None else value
+
+    count, usage = _read_usage(_usage_path())
+    if not usage:
+        usage["core"] = _Usage()
     scopes = [
-        f"{resource} 最近观测剩余 {remaining} 次，恢复时间 {_local_time(reset)}"
-        for resource, (remaining, reset) in sorted(quota.items())
+        f"{resource}：每小时总数 {display(row.limit)}，最低余量 {display(row.minimum)}，"
+        f"最近余量 {display(row.remaining)}，恢复时间 {_local_time(row.reset)}"
+        for resource, row in sorted(usage.items())
     ]
-    return (
-        f"GitHub 接口调用 {count} 次，"
-        + ("。".join(scopes) if scopes else "余量未知，恢复时间未知")
-        + "。\n"
-    )
+    return f"GitHub 接口调用 {count} 次；" + "；".join(scopes) + "。\n"
 
 
-def write_summary(path):
+def write_summary(path, line=None):
     with Path(path).open("a", encoding="utf-8") as output:
-        output.write(summary_line())
+        output.write(line if line is not None else summary_line())
 
 
 if __name__ == "__main__":

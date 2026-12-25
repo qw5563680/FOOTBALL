@@ -214,3 +214,34 @@ def test_goal_pricing_checks_the_same_frozen_audit_and_restored_snapshot(scoped_
             source, restored, alternate, expected_manifest_sha256=digest, release=release
         )
     assert not restored.exists()
+
+
+@responses.activate
+def test_technical_restore_logs_the_release_failure_before_translation(
+    scoped_archive, tmp_path, monkeypatch, caplog
+):
+    from zucai.stats_release import ReleaseHttpError, ReleaseStore
+
+    source, archive, local = scoped_archive
+    waits = []
+    monkeypatch.setattr("zucai.stats_release.time.sleep", waits.append)
+    root = "https://api.github.com/repos/owner/repo/releases"
+    [tag] = local.root.iterdir()
+    assets = [dict(name=path.name, id=i) for i, path in enumerate(tag.iterdir(), 1)]
+    responses.get(f"{root}/tags/{tag.name}", json={"id": 1, "tag_name": tag.name})
+    responses.get(f"{root}/1/assets", json=assets)
+    for item in assets:
+        responses.get(f"{root}/assets/{item['id']}", status=503, body="busy")
+    dest = tmp_path / "technical.db"
+    with pytest.raises(TechnicalRestoreError) as caught:
+        restore_technical_database(
+            source, dest, archive / ROWS_MANIFEST, release=ReleaseStore("owner/repo", "private")
+        )
+    assert caught.value.reason_code == "technical_restore_failed"
+    assert isinstance(caught.value.__cause__, ReleaseHttpError)
+    assert not dest.exists() and waits == [2, 5, 10]
+    name = assets[int(responses.calls[-1].request.url.split("/")[-1]) - 1]["name"]
+    assert str(caught.value) == f"无法取得清单所列的技术附件 {tag.name}/{name}"
+    assert [r.message for r in caplog.records if r.message.startswith("长期库")] == [
+        f"长期库取附件失败：{tag.name}/{name}，ReleaseHttpError，HTTP 503，共试 4 次"
+    ]

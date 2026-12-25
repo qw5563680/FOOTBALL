@@ -63,7 +63,7 @@ def test_exhausted_budget_waits_for_reset_then_retries_once(clock, caplog):
     assert TOKEN not in summary + (root / "usage.jsonl").read_text() + caplog.text
 
 
-def test_deadline_shorter_than_reset_never_retries(clock, monkeypatch):
+def test_deadline_shorter_than_reset_never_retries(clock, monkeypatch, caplog):
     waits, _ = clock
     monkeypatch.setenv("ZUCAI_GITHUB_DEADLINE", str(NOW + 2))
     calls = []
@@ -86,6 +86,9 @@ def test_deadline_shorter_than_reset_never_retries(clock, monkeypatch):
     assert error.value.request_id == "AB12:12AB"
     assert "20:00:04" in str(error.value) and TOKEN not in str(error.value)
     assert calls == [1] and waits == []
+    assert "GitHub 次数不够：core 还剩 0（底线 0）" in caplog.text
+    assert "20:00:04" in caplog.text and "最晚能等到 2026-11-25 20:00:02" in caplog.text
+    assert TOKEN not in caplog.text
 
 
 def test_retry_after_and_ordinary_permission_failures_are_distinct(clock):
@@ -103,7 +106,7 @@ def test_retry_after_and_ordinary_permission_failures_are_distinct(clock):
     assert api.request(lambda: next(pages)).status_code == 200 and waits == [3]
 
 
-def test_persistent_throttle_returns_to_caller_after_one_wait(clock):
+def test_persistent_throttle_returns_to_caller_after_one_wait(clock, caplog):
     waits, _ = clock
     calls = []
 
@@ -114,6 +117,7 @@ def test_persistent_throttle_returns_to_caller_after_one_wait(clock):
     with pytest.raises(github_api.GitHubRateLimited):
         github_api.GitHubApi().request(send)
     assert waits == [3] and calls == [1, 1]
+    assert caplog.text.count("GitHub 次数不够") == 1 and "20:00:05" in caplog.text
 
 
 def test_release_reserve_keeps_core_calls_available_for_digest(clock, monkeypatch, caplog):
@@ -131,6 +135,7 @@ def test_release_reserve_keeps_core_calls_available_for_digest(clock, monkeypatc
     assert github_api.GitHubApi().request(lambda: response(201)).status_code == 201
     github_api.main(["summary"])
     assert "调用 2 次" in (root / "summary").read_text() and TOKEN not in caplog.text
+    assert "GitHub 次数不够：core 还剩 25（底线 25），2026-11-25 21:00:00" in caplog.text
 
 
 def test_graphql_retries_rejected_mutation_but_not_partial_success(clock):
@@ -167,3 +172,46 @@ def test_explicit_permission_error_is_not_retried_even_with_empty_quota_header(c
     assert api.request(lambda: forbidden) is forbidden
     assert github_api.diagnose(forbidden).category == "permission_denied"
     assert waits == []
+
+
+def test_usage_includes_legacy_rows_minimum_and_latest_per_resource(clock, capsys):
+    _, root = clock
+    usage = root / "usage.jsonl"
+    usage.write_text('{"resource":"core","remaining":6}\n{"resource":"graphql","remaining":42}\n')
+    api = github_api.GitHubApi()
+    for remaining in (3, 999):
+        api.request(
+            lambda remaining=remaining: response(
+                200,
+                **{
+                    "X-RateLimit-Remaining": str(remaining),
+                    "X-RateLimit-Limit": "1000",
+                    "X-RateLimit-Reset": str(NOW + 3600),
+                },
+            )
+        )
+    api.request(lambda: response())
+    rows = [json.loads(line) for line in usage.read_text().splitlines()]
+    assert rows[-2]["limit"] == 1000 and rows[-1]["limit"] is None
+    github_api.main(["summary"])
+    assert (
+        capsys.readouterr().out
+        == (root / "summary").read_text()
+        == (
+            "GitHub 接口调用 5 次；core：每小时总数 1000，最低余量 3，最近余量 999，"
+            "恢复时间 2026-11-25 21:00:00（北京时间）；graphql：每小时总数 未知，最低余量 42，"
+            "最近余量 42，恢复时间 未知。\n"
+        )
+    )
+
+
+def test_no_usage_is_unknown_and_reset_to_zero_is_counted(clock, capsys, monkeypatch):
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY")
+    github_api.main(["summary"])
+    assert capsys.readouterr().out == (
+        "GitHub 接口调用 0 次；core：每小时总数 未知，最低余量 未知，"
+        "最近余量 未知，恢复时间 未知。\n"
+    )
+    api = github_api.GitHubApi()
+    api.request(lambda: response(200, **{"X-RateLimit-Remaining": "0", "X-RateLimit-Limit": TOKEN}))
+    assert "每小时总数 未知，最低余量 0，最近余量 0" in github_api.summary_line()

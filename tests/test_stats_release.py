@@ -35,10 +35,11 @@ def test_empty_raw_directory_does_not_create_or_upload_any_asset(tmp_path):
 
 @pytest.mark.parametrize("case", json.loads(FIXTURE.read_text())["cases"])
 @responses.activate
-def test_upload_failure_reports_status_and_bounded_redacted_body(tmp_path, case):
+def test_upload_failure_reports_status_and_bounded_redacted_body(tmp_path, case, monkeypatch):
     from zucai.cloud_apis import failure_reason
     from zucai.stats_release import ReleaseStore
 
+    _quiet(monkeypatch)
     token = json.loads(FIXTURE.read_text())["token"]
     path = tmp_path / "rows.zst"
     path.write_bytes(FIXTURE.read_bytes())
@@ -343,7 +344,7 @@ def _quiet(monkeypatch):
 
 
 @responses.activate
-def test_a_dropped_read_is_asked_again_and_an_http_answer_is_not(tmp_path, monkeypatch):
+def test_a_dropped_read_is_asked_again_and_a_4xx_answer_is_not(tmp_path, monkeypatch):
     from zucai.stats_release import RETRY_WAITS, ReleaseHttpError, ReleaseStore
 
     waits = _quiet(monkeypatch)
@@ -356,9 +357,9 @@ def test_a_dropped_read_is_asked_again_and_an_http_answer_is_not(tmp_path, monke
     with pytest.raises(ValueError, match="缺失"):
         store.download("stats-raw-202611", "rows.zst", tmp_path / "rows")
     assert waits == list(RETRY_WAITS[:2])
-    # A fresh run sees the new server state, and an ordinary HTTP failure is final.
+    # A fresh run sees the new server state, and an ordinary client error is final.
     waits.clear()
-    responses.replace(responses.GET, tag, status=503, body="busy")
+    responses.replace(responses.GET, tag, status=403, body="forbidden")
     before = len(responses.calls)
     with pytest.raises(ReleaseHttpError):
         ReleaseStore("owner/repo", "private-token").download(

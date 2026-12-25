@@ -5,7 +5,6 @@ import logging
 import os
 import re
 import subprocess
-import time
 from datetime import UTC, datetime
 from tempfile import TemporaryDirectory
 
@@ -13,7 +12,6 @@ from zucai.github_api import GitHubApi
 from zucai.stats_release import (
     MIN_RELEASE_HEADROOM,
     RELEASE_ASSET_LIMIT,
-    RETRY_WAITS,
     TAG,
     ReleaseStore,
     sha256,
@@ -113,16 +111,7 @@ class OriginalsStore(ReleaseStore):
                 **kwargs.get("headers", {}),
                 "Accept": "application/vnd.github+json",
             }
-        # Retry status failures even on streaming reads. The base class handles
-        # interrupted transfers separately and checks our reserve on every call.
-        waits = RETRY_WAITS if method == "GET" else ()
-        for wait in (*waits, None):
-            response = super()._request(method, url, **kwargs)
-            if wait is None or not 500 <= response.status_code < 600:
-                return response
-            response.close()
-            LOG.warning("GitHub 读取遇到 HTTP %d，%d 秒后重试", response.status_code, wait)
-            time.sleep(wait)
+        return super()._request(method, url, **kwargs)
 
     def _json(self, url, **params):
         with self._request("GET", url, params=params) as response:
