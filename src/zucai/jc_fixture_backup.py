@@ -143,7 +143,7 @@ def reconciliation(match_id, proof, observed, official, *, identity_changed=Fals
     }
 
 
-def reconcile_excluded(session, catalogue, proofs, observed):
+def reconcile_excluded(session, catalogue, proofs, observed, *, raw_sha256="", raw_location=""):
     """An official non-selling observation revokes backup sale scope without creating teams."""
     from zucai.sources.sporttery_aliases import approved_canonical, load_aliases
     from zucai.sources.teams import normalize_team
@@ -201,6 +201,10 @@ def reconcile_excluded(session, catalogue, proofs, observed):
                 home_team_id=home.id,
                 away_team_id=away.id,
                 kickoff_utc=_instant(official["kickoff_utc"]),
+                writer="jc_backup_reconcile",
+                captured_utc=observed,
+                raw_sha256=raw_sha256,
+                raw_location=raw_location,
                 jc_num=official["jc_num"],
                 status="scheduled",
             )
@@ -364,6 +368,10 @@ def collect_backup(database, official, jc_root, *, at=None):
                         **fields,
                         jc_num=row.jc_num,
                         kickoff_utc=row.kickoff_utc,
+                        writer="jc_backup",
+                        captured_utc=observed,
+                        raw_sha256=meta["raw_sha256"],
+                        raw_location=URL,
                         status="scheduled",
                     )
                     active[row.match_id] = {

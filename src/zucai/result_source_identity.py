@@ -11,6 +11,7 @@ from pathlib import Path
 from sqlalchemy import func, inspect, or_, select
 from sqlalchemy.orm import Session
 
+from zucai.kickoff_moves import proof_kickoff, session_kickoffs
 from zucai.models import Match, ResultSourceIdentity, Team
 from zucai.result_source_links import _canonical_team, _source, _utc
 
@@ -182,13 +183,14 @@ def load_result_identities(session: Session) -> dict[str, str]:
     if not inspect(session.connection()).has_table("result_source_identities"):
         return {}
     rows = list(
-        session.scalars(
-            select(ResultSourceIdentity)
+        session.execute(
+            select(ResultSourceIdentity, Match.kickoff_utc)
             .join(Match, Match.match_id == ResultSourceIdentity.match_id)
             .where(
                 *(
                     getattr(Match, key) == getattr(ResultSourceIdentity, key)
                     for key in _MATCH_COLUMNS
+                    if key != "kickoff_utc"
                 )
             )
             .order_by(ResultSourceIdentity.match_id, ResultSourceIdentity.verified_utc)
@@ -199,7 +201,10 @@ def load_result_identities(session: Session) -> dict[str, str]:
     teams = {team.id: _row(team, ("name", "aliases")) for team in session.scalars(select(Team))}
     owners = _owners(teams)
     result = {}
-    for model in rows:
+    previous = session_kickoffs(session)
+    for model, current in rows:
+        if not proof_kickoff(current, model.kickoff_utc, previous.get(model.match_id, ())):
+            continue
         row = _row(model, RESULT_IDENTITY_COLUMNS)
         try:
             _validate_row(row, {model.match_id: row}, teams)

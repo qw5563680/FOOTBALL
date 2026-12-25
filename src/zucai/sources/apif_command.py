@@ -178,6 +178,7 @@ def fetch_apif(
                         aliases=aliases,
                         retain_results=True,
                         origin_sha256=sha,
+                        origin_location=str(path),
                         round_audit_dir=audit_dir,
                         exclusions=exclusions,
                         guard_rows=guard_rows,

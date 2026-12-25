@@ -426,6 +426,8 @@ def save_schedule(
     backup_fixtures=None,
     backup_reconciled=None,
     paused_skips=None,
+    raw_sha256="",
+    raw_location="",
 ) -> tuple[int, int]:
     aliases = load_aliases() if aliases is None else aliases
     paused = paused_skips is not None
@@ -501,6 +503,10 @@ def save_schedule(
                 home_team_id=home.id,
                 away_team_id=away.id,
                 kickoff_utc=item.kickoff_utc,
+                writer="jc_schedule",
+                captured_utc=captured,
+                raw_sha256=raw_sha256,
+                raw_location=raw_location,
                 jc_num=item.jc_num,
                 status="scheduled",
                 **({"result_checked_utc": captured} if rescheduled else {}),
@@ -542,6 +548,7 @@ def fetch_schedule(
         path = feed.fetch_raw()
         raw_meta = feed.store.load_metadata(path)
         captured = datetime.fromisoformat(raw_meta["fetched_at_utc"])
+        original = dict(raw_sha256=raw_meta.get("sha256", ""), raw_location=str(path))
         games = feed.parse(
             feed.store.load(path), captured=captured, status_code=raw_meta.get("status_code")
         )
@@ -570,6 +577,7 @@ def fetch_schedule(
                 other_name_uses=uses,
                 backup_fixtures=backup_fixtures,
                 backup_reconciled=reconciled,
+                **original,
             )
             saved, _ = save_schedule(
                 session,
@@ -577,6 +585,7 @@ def fetch_schedule(
                 captured,
                 backup_fixtures=backup_fixtures,
                 backup_reconciled=reconciled,
+                **original,
                 paused_skips=skipped,
             )
             if backup_fixtures:
@@ -584,7 +593,9 @@ def fetch_schedule(
 
                 resolved = {event["match_id"] for event in reconciled}
                 remaining = [row for row in feed.catalog if row["match_id"] not in resolved]
-                reconciled.extend(reconcile_excluded(session, remaining, backup_fixtures, captured))
+                reconciled.extend(
+                    reconcile_excluded(session, remaining, backup_fixtures, captured, **original)
+                )
     finally:
         engine.dispose()
     if metadata is not None:

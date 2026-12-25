@@ -332,6 +332,7 @@ def fetch_fdorg(
                     aliases=aliases,
                     actual_results=True,
                     origin_sha256=sha,
+                    origin_location=str(path),
                     round_audit_dir=audit_dir,
                 )
             result["rejected"] = [*source.rejected, *result["rejected"]]

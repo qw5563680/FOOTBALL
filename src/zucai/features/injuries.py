@@ -12,8 +12,10 @@ from sqlalchemy import inspect, select
 from zucai.injuries_identity import (
     INDEX_FIELDS,
     KICKOFF_TOLERANCE,
+    after_earlier_kickoff,
     compatible_injury_bindings,
     direct_injury_bindings,
+    injury_kickoff,
 )
 from zucai.injuries_storage import (
     AUDIT_NAME,
@@ -22,6 +24,7 @@ from zucai.injuries_storage import (
     unresolved_capture_identity,
     verify_capture_row,
 )
+from zucai.kickoff_moves import session_kickoffs
 from zucai.league_registry import provider_config
 from zucai.models import ApifFixtureIndex, Match, MatchInjury, MatchLineup
 from zucai.result_source_groups import merge_known_result_groups
@@ -64,6 +67,7 @@ class InjuryLookup:
     """Receipts reference immutable injury IDs. Keep only a bounded set of pages."""
 
     def __init__(self, session, fields=None):
+        self.previous = session_kickoffs(session)
         table = MatchInjury.__table__
         columns = [table.c[name] for name in fields] if fields else list(table.c)
         self.present = inspect(session.connection()).has_table(table.name)
@@ -154,6 +158,7 @@ class InjuryPages:
     def __init__(self, indices, injuries):
         self.indices = indices
         self.injuries = injuries
+        self.previous = getattr(injuries, "previous", {})
         self.groups = {}
         self.page_scopes = defaultdict(list)
         self.injury_leagues = {
@@ -288,7 +293,9 @@ class InjuryPages:
         return bindings
 
     @staticmethod
-    def _read_time_candidates(fixtures, target_teams, kickoff, bindings, indexed_id):
+    def _read_time_candidates(
+        fixtures, target_teams, kickoff, bindings, indexed_id, previous=(), scope=None
+    ):
         candidates, failures = [], set()
         for fixture_id, rows in fixtures.items():
             if not rows:
@@ -299,7 +306,13 @@ class InjuryPages:
             if fixture_id != indexed_id and not overlap:
                 continue
             within = [
-                abs(instant(row["fixture_kickoff_utc"]) - kickoff) <= KICKOFF_TOLERANCE
+                injury_kickoff(
+                    kickoff,
+                    row["fixture_kickoff_utc"],
+                    previous,
+                    league_id=scope[0] if scope else None,
+                    season=row["provider_season"],
+                )
                 for row in rows
             ]
             if not all(within):
@@ -345,7 +358,13 @@ class InjuryPages:
         target_sides = {game[side + "_team_id"]: side for side in ("home", "away")}
         kickoff = instant(game["kickoff_utc"])
         candidates, failures = self._read_time_candidates(
-            fixtures, set(target_sides), kickoff, bindings, indexed_id
+            fixtures,
+            set(target_sides),
+            kickoff,
+            bindings,
+            indexed_id,
+            self.previous.get(game["match_id"], ()),
+            scope,
         )
         if len(candidates) > 1:
             return [], indexed_id, None, "read_time_fixture_ambiguous"
@@ -377,7 +396,9 @@ class InjuryPages:
                 index[side + "_provider_id"]: {index[side + "_team_id"]}
                 for side in ("home", "away")
             }
-        rows, reason = self._bind_fixture_rows(fixtures[fixture_id], game, index, bindings)
+        rows, reason = self._bind_fixture_rows(
+            fixtures[fixture_id], game, index, bindings, scope[0]
+        )
         path = (
             "direct"
             if index and index.get("direct")
@@ -389,13 +410,19 @@ class InjuryPages:
         )
         return rows, fixture_id, path, reason
 
-    def _bind_fixture_rows(self, members, game, index, bindings):
+    def _bind_fixture_rows(self, members, game, index, bindings, league_id=None):
         rows = []
         group = self._group(game["match_id"])
         target_sides = {game[side + "_team_id"]: side for side in ("home", "away")}
         kickoff = instant(game["kickoff_utc"])
         for row in members:
-            if abs(instant(row["fixture_kickoff_utc"]) - kickoff) > KICKOFF_TOLERANCE:
+            if not injury_kickoff(
+                kickoff,
+                row["fixture_kickoff_utc"],
+                self.previous.get(game["match_id"], ()),
+                league_id=league_id,
+                season=row["provider_season"],
+            ):
                 return [], "read_time_kickoff_mismatch"
             mapping = bindings.get(row["provider_team_id"], set())
             if not mapping:
@@ -589,6 +616,10 @@ class InjuryFeatures(InjuryPages):
             provenance["provider_fixture_id"] = index["provider_fixture_id"]
         if reason:
             return [], provenance, reason
+        if after_earlier_kickoff(
+            kickoff, self.previous.get(index["match_id"], ()), page["captured_utc"]
+        ):
+            return [], provenance, "not_known_before_cutoff"
         detail = page["detail"]
         snapshot = detail["fixtures"].get(index["provider_fixture_id"])
         if snapshot is None:
@@ -631,7 +662,14 @@ class InjuryFeatures(InjuryPages):
         if index_reason and index_reason != "fixture_identity_missing":
             return [], {}, index_reason, None
         if index and (index["provider_league_id"], index["season"]) != scope:
-            return [], {}, "fixture_identity_mismatch", None
+            indexed_scope = index["provider_league_id"], index["season"]
+            if not any(
+                self._strict_scope(dict(game, kickoff_utc=old), catalogue_scope=catalogue_scope)
+                == indexed_scope
+                for old in self.previous.get(game["match_id"], ())
+            ):
+                return [], {}, "fixture_identity_mismatch", None
+            scope = indexed_scope
         page, provenance, reason = self._capture_page(scope, cutoff, "strict", kickoff)
         if provenance and index:
             provenance["provider_fixture_id"] = index["provider_fixture_id"]

@@ -1,5 +1,6 @@
 """Use exact same-match proofs for technical-data collection and validation."""
 
+import json
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import timedelta
@@ -7,6 +8,7 @@ from operator import itemgetter
 
 from sqlalchemy import or_, select
 
+from zucai.kickoff_moves import has_moves_table, proof_kickoff
 from zucai.models import Match, Result, Team
 from zucai.predict.base import SFC_FIXTURE_SOURCE
 from zucai.result_source_links import load_result_links, record_result_link
@@ -125,17 +127,32 @@ def has_saved_linked_score(db, match_id):
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='result_source_links'"
     ).fetchone():
         return False
+    # Keep recursive traversal and the separate live pair window in SQLite. Supply
+    # only the old proof instants that pass the same check as load_result_links.
+    allowed = []
+    if has_moves_table(db):
+        for key, current, previous in db.execute(
+            "SELECT m.match_id,m.kickoff_utc,k.old_kickoff_utc FROM match_kickoff_moves k "
+            "JOIN matches m ON m.match_id=k.match_id WHERE k.applied=1"
+        ):
+            if proof_kickoff(current, previous, (instant(previous),)):
+                allowed.append((key, previous))
     return (
         db.execute(
             """
-        WITH RECURSIVE proofs(provider, counterpart) AS (
+        WITH RECURSIVE prior(id,stamp) AS (
+            SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)
+        ), proofs(provider, counterpart) AS (
             SELECT p.match_id, c.match_id FROM result_source_links r
             JOIN matches p ON p.match_id=r.provider_match_id
             JOIN matches c ON c.match_id=r.counterpart_id
             WHERE p.league=r.league AND c.league=r.league
               AND p.home_team_id=r.home_team_id AND c.home_team_id=r.home_team_id
               AND p.away_team_id=r.away_team_id AND c.away_team_id=r.away_team_id
-              AND p.kickoff_utc=r.provider_kickoff_utc AND c.kickoff_utc=r.counterpart_kickoff_utc
+              AND (p.kickoff_utc=r.provider_kickoff_utc
+                OR (p.match_id,r.provider_kickoff_utc) IN prior)
+              AND (c.kickoff_utc=r.counterpart_kickoff_utc
+                OR (c.match_id,r.counterpart_kickoff_utc) IN prior)
               AND abs(julianday(p.kickoff_utc)-julianday(c.kickoff_utc))<=0.125
               AND ((p.source='apif' AND c.source IN ('fd', 'fdorg', 'jc')) OR
                    (p.source='fdorg' AND c.source IN ('fd','jc')))
@@ -148,7 +165,7 @@ def has_saved_linked_score(db, match_id):
         JOIN matches m ON m.match_id=id JOIN results r ON r.match_id=id
         WHERE m.status='finished' AND m.match_id<>? LIMIT 1
         """,
-            (match_id, match_id),
+            (json.dumps(allowed), match_id, match_id),
         ).fetchone()
         is not None
     )

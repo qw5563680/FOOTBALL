@@ -26,6 +26,7 @@ def test_cli_initializes_all_tables_without_losing_existing_rows(tmp_path, monke
             "match_stats",
             "match_rounds",
             "match_shootouts",
+            "match_kickoff_moves",
             "match_half_stats",
             "match_events",
             "match_lineups",
@@ -248,8 +249,16 @@ def test_odds_replay_key_keeps_separate_capture_times():
             away_team_id=away.id,
             kickoff_utc="2026-11-01T09:00:00Z",
         )
-        upsert_match(session, **fixture)
-        upsert_match(session, **fixture, jc_num="周日001")
+        upsert_match(
+            session, writer="test_schedule", captured_utc="2026-01-01T00:00:00Z", **fixture
+        )
+        upsert_match(
+            session,
+            writer="test_schedule",
+            captured_utc="2026-01-01T00:00:00Z",
+            **fixture,
+            jc_num="周日001",
+        )
         assert session.scalar(select(func.count()).select_from(Match)) == 1
         assert session.get(Match, "jc:1").jc_num == "周日001"
         market = dict(match_id="jc:1", pool="had", selection="h")

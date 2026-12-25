@@ -56,6 +56,8 @@ def add_official(s, *, counterpart=None):
     teams = {t.name: t.id for t in s.scalars(select(Team))}
     upsert_match(
         s,
+        writer="test_schedule",
+        captured_utc="2026-01-01T00:00:00Z",
         match_id="jc:1",
         source="jc",
         league="英超",

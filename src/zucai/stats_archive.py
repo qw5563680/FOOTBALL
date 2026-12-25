@@ -19,8 +19,10 @@ from zucai.injuries_identity import (
     binding_side,
     compatible_injury_bindings,
     direct_injury_binding,
+    injury_kickoff,
     retained_injury_league_id,
 )
+from zucai.kickoff_moves import previous_kickoffs
 from zucai.sources.base import _atomic_write
 from zucai.stats_direct import DirectArchiveIdentity, direct_row_season
 from zucai.stats_release import validate_name, validate_tag
@@ -319,7 +321,6 @@ def check_injuries(db, *, diagnostics=None):
         OR (r.match_id IS NULL) <> (r.team_id IS NULL)
         OR (r.match_id IS NOT NULL AND (m.match_id IS NULL OR r.provider_team_id IS NULL
             OR r.side IS NULL OR r.league<>m.league
-            OR abs(julianday(r.fixture_kickoff_utc)-julianday(m.kickoff_utc))>0.125
             OR NOT ((r.side='home' AND r.team_id=m.home_team_id)
                 OR (r.side='away' AND r.team_id=m.away_team_id))))
         OR r.captured_before_kickoff <> (julianday(r.captured_utc)<julianday(r.fixture_kickoff_utc))
@@ -333,7 +334,8 @@ def check_injuries(db, *, diagnostics=None):
             "match_injuries", match_id, row_id, ValueError("伤停身份、版本或可知时间校验失败")
         )
     failures.raise_if_failed()
-    _check_direct_injuries(db, failures)
+    previous = previous_kickoffs(db)
+    _check_direct_injuries(db, failures, previous)
     failures.raise_if_failed()
 
 
@@ -353,7 +355,7 @@ def _former_injury_binding(match, index, evidence):
     return dict(index, match_id=match["match_id"], kickoff_utc=match["kickoff_utc"])
 
 
-def _check_direct_injuries(db, failures):
+def _check_direct_injuries(db, failures, previous):
     matches = ",".join(f"m.{key}" for key in MATCH_FIELDS)
     direct = db.execute(f"""
         SELECT {matches},r.id,r.provider_fixture_id,r.provider_season,r.fixture_kickoff_utc,
@@ -363,6 +365,7 @@ def _check_direct_injuries(db, failures):
         WHERE i.provider_fixture_id IS NULL OR r.match_id<>i.match_id OR r.league<>i.league
         OR r.provider_season<>i.season
         OR abs(julianday(r.fixture_kickoff_utc)-julianday(i.kickoff_utc))>0.125
+        OR abs(julianday(r.fixture_kickoff_utc)-julianday(m.kickoff_utc))>0.125
         OR NOT ((r.side='home' AND r.provider_team_id=i.home_provider_id
                 AND r.team_id=i.home_team_id)
             OR (r.side='away' AND r.provider_team_id=i.away_provider_id
@@ -374,6 +377,15 @@ def _check_direct_injuries(db, failures):
         row_id, fixture, season, kickoff, team, side, raw = values[len(MATCH_FIELDS) :]
         match_id = match["match_id"]
         try:
+            league_id = retained_injury_league_id(json.loads(raw), fixture, season, kickoff, team)
+            if not injury_kickoff(
+                match["kickoff_utc"],
+                kickoff,
+                previous.get(match_id, ()),
+                league_id=league_id,
+                season=season,
+            ):
+                raise ValueError("伤停身份、版本或可知时间校验失败")
             key = match_id, fixture
             if key not in checked:
                 row = db.execute(
@@ -383,6 +395,14 @@ def _check_direct_injuries(db, failures):
                 ).fetchone()
                 index = dict(zip(INDEX_FIELDS, row[:-1], strict=True)) if row else None
                 binding = _former_injury_binding(match, index, row[-1]) if row else None
+                if index and index["match_id"] == match_id and match_id in previous:
+                    # The index can follow a match without changing its raw injury pages.
+                    # Verify both team bindings even on this historical path.
+                    if any(
+                        index[k] != match[k] for k in ("league", "home_team_id", "away_team_id")
+                    ):
+                        raise ValueError("改期伤停与比赛赛事或主客不符")
+                    binding = index
                 if binding is None:
                     if teams is None:
                         teams = DirectArchiveIdentity(db).teams
@@ -393,7 +413,6 @@ def _check_direct_injuries(db, failures):
                         raise ValueError("直连伤停与比赛身份或索引校验失败")
                 checked[key] = binding
             binding = checked[key]
-            league_id = retained_injury_league_id(json.loads(raw), fixture, season, kickoff, team)
             expected, _ = binding_side(
                 binding,
                 league=match["league"],
@@ -401,6 +420,7 @@ def _check_direct_injuries(db, failures):
                 season=season,
                 kickoff=kickoff,
                 team=team,
+                previous=previous.get(match_id, ()),
             )
             if expected is None or side != expected or binding["provider_fixture_id"] != fixture:
                 raise ValueError("直连伤停与比赛身份、主客或时段校验失败")

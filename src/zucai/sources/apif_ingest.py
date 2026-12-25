@@ -496,7 +496,19 @@ def _reconcile_unsettled(match, score, seen):
     return "availability_quarantined"
 
 
-def _persist(session, key, game, seen, assume, existing, sides, *, actual_clock=False):
+def _persist(
+    session,
+    key,
+    game,
+    seen,
+    assume,
+    existing,
+    sides,
+    *,
+    actual_clock=False,
+    raw_sha256="",
+    raw_location="",
+):
     old = session.get(Result, key, populate_existing=True)
     if existing and (
         existing.source != "apif"
@@ -571,6 +583,10 @@ def _persist(session, key, game, seen, assume, existing, sides, *, actual_clock=
             home_team_id=teams[0].id,
             away_team_id=teams[1].id,
             kickoff_utc=game.kickoff_utc,
+            writer="apif_schedule",
+            captured_utc=seen,
+            raw_sha256=raw_sha256,
+            raw_location=raw_location,
             status="scheduled",
             result_checked_utc=seen,
             result_provider="apif",
@@ -592,6 +608,8 @@ def _persist(session, key, game, seen, assume, existing, sides, *, actual_clock=
         game.full if status == "finished" else None,
         game.half if status == "finished" else None,
         kickoff_utc=game.kickoff_utc,
+        raw_sha256=raw_sha256,
+        raw_location=raw_location,
     )
     if old and old.available_utc and status == "finished" and not changed:
         if datetime.fromisoformat(old.available_utc) <= game.kickoff_utc:
@@ -626,6 +644,7 @@ def import_apif_games(
     guard_rows=None,
     national_bindings=(),
     origin_sha256=None,
+    origin_location="",
     round_audit_dir=None,
 ):
     """Import one capture in the caller's transaction, with a savepoint per fixture."""
@@ -724,7 +743,16 @@ def import_apif_games(
                     # A linked observation still has its own original score and
                     # clock. Existing counterpart/score fields are never replaced.
                     outcome, assumed, teams = _persist(
-                        session, key, game, seen, None, existing, sides, actual_clock=True
+                        session,
+                        key,
+                        game,
+                        seen,
+                        None,
+                        existing,
+                        sides,
+                        actual_clock=True,
+                        raw_sha256=origin_sha256,
+                        raw_location=origin_location,
                     )
                     session.flush()
                     paid = session.get(Match, key)
@@ -766,7 +794,15 @@ def import_apif_games(
                         target.counterpart_id = key
                 else:
                     outcome, assumed, teams = _persist(
-                        session, key, game, seen, assume, existing, sides
+                        session,
+                        key,
+                        game,
+                        seen,
+                        assume,
+                        existing,
+                        sides,
+                        raw_sha256=origin_sha256,
+                        raw_location=origin_location,
                     )
                 session.flush()
         except _HeldUnbound as exc:

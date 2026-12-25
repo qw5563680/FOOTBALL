@@ -145,6 +145,8 @@ def test_existing_jc_identity_conflict_requires_explicit_repair(database):
         session.flush()
         upsert_match(
             session,
+            writer="test_schedule",
+            captured_utc="2026-01-01T00:00:00Z",
             match_id="jc:2042694",
             source="jc",
             league="欧国联",
@@ -163,6 +165,8 @@ def test_result_uses_approved_canonical_even_when_old_short_team_is_retained(dat
         session.add(Team(id=1156, name="阿尔巴尼", aliases=[]))
         upsert_match(
             session,
+            writer="test_schedule",
+            captured_utc="2026-01-01T00:00:00Z",
             match_id="jc:2042694",
             source="jc",
             league="欧国联",
@@ -229,6 +233,8 @@ def test_rollback_does_not_publish_candidates_for_uncommitted_schedule_teams(dat
     with session_scope(database) as session:
         upsert_match(
             session,
+            writer="test_schedule",
+            captured_utc="2026-01-01T00:00:00Z",
             match_id="jc:2042694",
             source="jc",
             league="欧国联",

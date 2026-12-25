@@ -14,6 +14,7 @@ from lxml.etree import ParserError
 from sqlalchemy import delete, or_, select
 
 from zucai.db import get_engine, init_db, session_scope
+from zucai.kickoff_moves import move_kickoff
 from zucai.models import Match, SfcIssue, SfcIssueMatch, Team
 from zucai.nations import LEAGUE as NATIONS_LEAGUE
 from zucai.nations import UnknownSfcTeam, sfc_team
@@ -173,7 +174,14 @@ def _possible_fixture(session, league, kickoff, home, away):
 
 
 def _map_fixture(
-    session, fixture, bridges, *, mapped_only=False, own_fixtures=False, placeholder=False
+    session,
+    fixture,
+    bridges,
+    *,
+    mapped_only=False,
+    own_fixtures=False,
+    placeholder=False,
+    observation=None,
 ):
     own_id = "c500:" + fixture.fixture_id
     own = session.get(Match, own_id)
@@ -311,7 +319,18 @@ def _map_fixture(
         and datetime.fromisoformat(own.kickoff_utc) != fixture.kickoff_utc
     ):
         # The list moved the kick-off of its own fixture: follow the source at collection.
-        own.kickoff_utc = fixture.kickoff_utc
+        if observation is None:
+            raise ValueError("改开球需要采集证据")
+        move_kickoff(
+            session,
+            own,
+            fixture.kickoff_utc,
+            own.status,
+            writer="sfc_schedule",
+            captured_utc=observation[0],
+            raw_sha256=observation[1],
+            raw_location=observation[2],
+        )
         session.flush()
         session.refresh(own)
     if own and (
@@ -644,6 +663,7 @@ def _snapshot_rows(
     *,
     mapped_only,
     bridge_conflicts=(),
+    observation=None,
     own_fixtures=False,
     okooo_observed=None,
     previous_rows=None,
@@ -672,6 +692,7 @@ def _snapshot_rows(
                     bridge_map,
                     mapped_only=mapped_only,
                     placeholder=placeholder,
+                    observation=observation,
                     # Never from a placeholder time: the fixture would carry a made-up kick-off.
                     own_fixtures=own_fixtures and not placeholder,
                 )
@@ -1005,6 +1026,7 @@ def ingest_issue(
         bridge_map,
         mapped_only=mapped_only,
         bridge_conflicts=bridge_conflicts,
+        observation=(observed, raw_sha256, url),
         own_fixtures=own_fixtures,
         okooo_observed=observed if okooo else None,
         previous_rows=previous_rows,

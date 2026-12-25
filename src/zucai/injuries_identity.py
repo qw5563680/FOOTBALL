@@ -82,12 +82,39 @@ def direct_injury_bindings(session):
     }
 
 
-def binding_side(binding, *, league, league_id, season, kickoff, team):
-    if (binding["league"], binding["provider_league_id"], binding["season"]) != (
-        league,
-        league_id,
-        season,
-    ) or abs(instant(binding["kickoff_utc"]) - instant(kickoff)) > KICKOFF_TOLERANCE:
+def injury_kickoff(current, recorded, previous, *, league_id=None, season=None):
+    """A provider page may still show a kickoff close to a proven earlier value."""
+    recorded = instant(recorded)
+    if abs(instant(current) - recorded) <= KICKOFF_TOLERANCE:
+        return True
+    return any(
+        abs(old - recorded) <= KICKOFF_TOLERANCE
+        and (league_id is None or technical_season(old, league_id) == season)
+        for old in previous
+    )
+
+
+def after_earlier_kickoff(current, previous, captured):
+    if not previous:
+        return False
+    current = instant(current)
+    return any(current < old for old in previous) and instant(captured) >= current
+
+
+def binding_side(binding, *, league, league_id, season, kickoff, team, previous=()):
+    if (
+        (binding["league"], binding["provider_league_id"]) != (league, league_id)
+        or (
+            binding["season"] != season
+            and not (
+                binding.get("direct")
+                and abs(instant(binding["kickoff_utc"]) - instant(kickoff)) > KICKOFF_TOLERANCE
+            )
+        )
+        or not injury_kickoff(
+            binding["kickoff_utc"], kickoff, previous, league_id=league_id, season=season
+        )
+    ):
         return None, "direct_fixture_mismatch" if binding.get(
             "direct"
         ) else "fixture_index_mismatch"

@@ -79,6 +79,8 @@ def db(tmp_path, monkeypatch):
 def clone(session, match, key, *, reverse=False, hours=0, counterpart=None):
     upsert_match(
         session,
+        writer="test_schedule",
+        captured_utc="2026-01-01T00:00:00Z",
         match_id=key,
         source=key.split(":")[0],
         league=match.league,
@@ -366,10 +368,8 @@ def test_fdorg_recapture_cannot_move_link_outside_time_window(db):
         assert evidence(s) == scores
 
 
-@pytest.mark.parametrize("days,expected", [(1, 1), (-1, 0)])
-def test_fd_reimport_checks_effective_time_without_changing_stale_observation_rules(
-    db, days, expected
-):
+@pytest.mark.parametrize("days", [1, -1])
+def test_fd_reimport_checks_effective_time_without_changing_stale_observation_rules(db, days):
     with session_scope(db) as s:
         fd(s)
         before = [tuple(row) for row in s.execute(select(Match.__table__))]
@@ -382,8 +382,22 @@ def test_fd_reimport_checks_effective_time_without_changing_stale_observation_ru
             aliases=FD_ALIASES,
             leagues={"E0": {"league": "英超"}},
         )
-        assert result["suspected_duplicates"] == expected
-        assert result["unchanged"] == 1 - expected
+        assert result["suspected_duplicates"] == 0
+        assert result["unchanged"] == 1
+        if days > 0:
+            # A fresh observation updates its clock, but not the finished fixture's
+            # kickoff. The rejected move is now itself durable evidence.
+            checked = (SEEN + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+            offset = list(Match.__table__.columns.keys()).index("result_checked_utc")
+            before = [
+                (*row[:offset], checked, *row[offset + 1 :]) if row[0] == FD_KEY else row
+                for row in before
+            ]
+            (move,) = evidence(s)["match_kickoff_moves"]
+            assert move[0:2] == (FD_KEY, 1)
+            assert move[6:8] == ("fd_result", checked)
+            assert move[10:12] == (0, "已完场的比赛开球改动超过三小时，不自动改")
+            scores["match_kickoff_moves"] = [move]
         assert [tuple(row) for row in s.execute(select(Match.__table__))] == before
         assert evidence(s) == scores
 

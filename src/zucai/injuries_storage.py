@@ -11,12 +11,13 @@ from sqlalchemy import select
 
 from zucai.injuries_identity import (
     INDEX_FIELDS,
-    KICKOFF_TOLERANCE,
     MATCH_FIELDS,
     binding_side,
     direct_injury_binding,
+    injury_kickoff,
     retained_injury_league_id,
 )
+from zucai.kickoff_moves import session_kickoffs
 from zucai.models import ApifFixtureIndex, Match, MatchInjury
 from zucai.sources.apif_injuries import INJURY_TYPES, parse_injuries
 from zucai.sources.apif_stats import identifier, instant
@@ -150,6 +151,7 @@ class _InjuryLinker:
     def __init__(self, session):
         self.session = session
         self.fixtures = {}
+        self.previous = session_kickoffs(session)
 
     def _fixture(self, fixture_id):
         if fixture_id not in self.fixtures:
@@ -175,8 +177,10 @@ class _InjuryLinker:
         binding, reason, match = self._fixture(injury.provider_fixture_id)
         if binding is None:
             return EMPTY_IDENTITY, reason
+        previous = self.previous.get(binding["match_id"], ())
         side, reason = binding_side(
             binding,
+            previous=previous,
             league=league,
             league_id=league_id,
             season=injury.provider_season,
@@ -185,9 +189,12 @@ class _InjuryLinker:
         )
         if side is None:
             return EMPTY_IDENTITY, reason
-        if (
-            abs(instant(match.kickoff_utc) - instant(injury.fixture_kickoff_utc))
-            > KICKOFF_TOLERANCE
+        if not injury_kickoff(
+            match.kickoff_utc,
+            injury.fixture_kickoff_utc,
+            previous,
+            league_id=league_id,
+            season=injury.provider_season,
         ):
             return EMPTY_IDENTITY, "fixture_index_mismatch"
         return dict(

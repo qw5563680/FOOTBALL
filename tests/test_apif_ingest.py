@@ -60,6 +60,8 @@ def team(s, name):
 def seed(s, key, home="北港", away="东岸", when=WHEN, league="日职", counterpart=None):
     upsert_match(
         s,
+        writer="test_schedule",
+        captured_utc="2026-01-01T00:00:00Z",
         match_id=key,
         source=key.split(":")[0],
         league=league,

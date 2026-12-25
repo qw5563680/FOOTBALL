@@ -47,6 +47,9 @@ class GameResult:
     official_id: str | None = None
     team_ids: tuple[int, int] | None = None
     published_utc: datetime | None = None
+    raw_sha256: str = ""
+    raw_location: str = ""
+    kickoff_captured_utc: datetime | None = None
 
 
 class SportteryResults(Source[GameResult]):
@@ -159,6 +162,19 @@ class SportteryResults(Source[GameResult]):
 
     def kickoff(self, game: GameResult) -> datetime:
         """Resolve the exact kickoff from the official lottery match ID."""
+        return self.with_kickoff(game).kickoff_utc
+
+    def with_kickoff(self, game: GameResult) -> GameResult:
+        # A cached header has its own capture clock, independent of the result page.
+        def from_head(path, metadata, when):
+            return replace(
+                game,
+                kickoff_utc=when,
+                raw_sha256=metadata.get("sha256", ""),
+                raw_location=str(path),
+                kickoff_captured_utc=datetime.fromisoformat(metadata["fetched_at_utc"]),
+            )
+
         sid = game.match_id.split(":")[1]
         folder = self.store.root / "sporttery-head"
         # Only completed-match headers, with HTTP provenance and exact team IDs, may be reused.
@@ -172,14 +188,16 @@ class SportteryResults(Source[GameResult]):
                 except (ValueError, KeyError):
                     continue
                 if datetime.fromisoformat(metadata["fetched_at_utc"]) >= when:
-                    return when
+                    return from_head(cached, metadata, when)
         self.heads_limit.wait()
         response = self.session.get(
             API + "getMatchHeadV1.qry", params={"source": "web", "sportteryMatchId": sid}
         )
         path = self.store.save_response("sporttery-head", f"match-{sid}", response, "json")
         response.raise_for_status()
-        return self._head_time(self.store.load(path), game)
+        return from_head(
+            path, self.store.load_metadata(path), self._head_time(self.store.load(path), game)
+        )
 
     @staticmethod
     def _head_time(raw: bytes, game: GameResult) -> datetime:
@@ -218,7 +236,9 @@ def availability(
     return seen, "captured"
 
 
-def reconcile_backup(session: Session, game: GameResult, home_id: int, away_id: int) -> None:
+def reconcile_backup(
+    session: Session, game: GameResult, home_id: int, away_id: int, seen: datetime
+) -> None:
     """Promote one corroborated backup ID; keep historical quote/forecast values and row IDs."""
     old = session.scalars(
         select(Match).where(
@@ -241,6 +261,10 @@ def reconcile_backup(session: Session, game: GameResult, home_id: int, away_id: 
             league=game.league,
             jc_num=game.jc_num,
             kickoff_utc=game.kickoff_utc,
+            writer="jc_result",
+            captured_utc=game.kickoff_captured_utc or seen,
+            raw_sha256=game.raw_sha256,
+            raw_location=game.raw_location,
             home_team_id=home_id,
             away_team_id=away_id,
             status=old.status,
@@ -306,7 +330,7 @@ def apply_result(
         away = upsert_team(session, game.away, provider)
     sid = game.match_id
     if provider == "jc":
-        reconcile_backup(session, game, home.id, away.id)
+        reconcile_backup(session, game, home.id, away.id, seen)
     if provider == "c500" and game.official_id:
         linked = session.get(Match, game.official_id)
         if (
@@ -357,6 +381,10 @@ def apply_result(
         league=match.league if match else game.league,
         jc_num=game.jc_num,
         kickoff_utc=game.kickoff_utc,
+        writer=f"{provider}_result",
+        captured_utc=game.kickoff_captured_utc or seen,
+        raw_sha256=game.raw_sha256,
+        raw_location=game.raw_location,
         home_team_id=home.id,
         away_team_id=away.id,
         status=game.status,
@@ -427,7 +455,7 @@ def fetch_results(
                     continue
                 if game.kickoff_utc is None:
                     try:
-                        game = replace(game, kickoff_utc=feed.kickoff(game))
+                        game = feed.with_kickoff(game)
                     except (ValueError, KeyError, TypeError) as exc:
                         feed.rejected.append((day, game.match_id, seen, str(exc)))
                         continue
