@@ -8,6 +8,7 @@ from operator import itemgetter
 from sqlalchemy import or_, select
 
 from zucai.models import Match, Result, Team
+from zucai.predict.base import SFC_FIXTURE_SOURCE
 from zucai.result_source_links import load_result_links, record_result_link
 from zucai.sources.apif_stats import instant
 
@@ -108,7 +109,7 @@ def linked_completed_matches(session, games=None, *, as_of=None):
     if as_of is not None:
         scored = scored.where(or_(Result.available_utc.is_(None), Result.available_utc <= as_of))
     finished = set(session.scalars(scored))
-    windows = MatchWindows(games.values())
+    windows = MatchWindows(game for game in games.values() if game.source != SFC_FIXTURE_SOURCE)
     return {
         key
         for group in groups
