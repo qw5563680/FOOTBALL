@@ -53,7 +53,7 @@ def test_c51_mismatch_is_read_again_after_a_day_and_report_follows_the_latest(re
     replay.sleep(23 * 3600)
     replay.run()
     assert _checks(folder) == [first]  # 不到 24 小时不重读
-    replay.sleep(21 * 3600)  # 官方那边 20 小时内不再读，500 网跟着不读（T191 的老规矩）
+    replay.sleep(2 * 3600)
     replay.run()
     rows = _checks(folder)
     assert len(rows) == 2 and rows[0] == first  # 追加一行，老行不改
