@@ -182,12 +182,12 @@ def _usage_path():
 class GitHubApi:
     """Retry only a known rejected operation, using the time its step can spare."""
 
-    def __init__(self, *, wait_for_quota=True):
+    def __init__(self, *, wait_for_quota=True, share_usage=True):
         self.deadline = (
             _epoch(_integer(os.environ.get("ZUCAI_GITHUB_DEADLINE"))) if wait_for_quota else None
         )
         self.reserve = _integer(os.environ.get("ZUCAI_GITHUB_RESERVE")) or 0
-        self.usage = _usage_path()
+        self.usage = _usage_path() if share_usage else None
         _, usage = _read_usage(self.usage)
         self.quota = {
             resource: (row.remaining, row.reset)

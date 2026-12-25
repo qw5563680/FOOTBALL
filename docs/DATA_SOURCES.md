@@ -751,7 +751,7 @@ CLI必须显式启用 `--assume-known-after`；重复相同比分保留原可知
 
 ## 5. football-data.org v4（欧洲主流联赛全量赛程与赛果，T09）
 
-T215-1 只在状态为 `FINISHED` 且 `score.duration` 为 `PENALTY_SHOOTOUT` 时取 `score.penalties.home` 和 `away`。双方须为不同的非负整数。点球胜负单独存，90 分钟比分仍取 `regularTime`。过往欧冠 6 场的原件仅在 11 月 2 日第 22 班的 Actions 附件中，数据分支没有这些原件。本次补旧不读附件，留给 T217 补齐。
+T215-1 只在状态为 `FINISHED` 且 `score.duration` 为 `PENALTY_SHOOTOUT` 时取 `score.penalties.home` 和 `away`。双方须为不同的非负整数。点球胜负单独存，90 分钟比分仍取 `regularTime`。过往欧冠 6 场的 11 月 2 日原件已由 T217-1 搬入长期库。T217-2 从搬家包的 `…/raw/football-data-org/<日期>/matches_*.json` 补旧，按同一比赛编号核对。状态为 `IN_PLAY`、`PAUSED`、`SUSPENDED` 的观察只作记录，不用于判定胜负，也不否决已完赛的比分。
 
 T192 将每场的 `stage` 原文和有效的整数 `matchday` 分开存入 `match_rounds`。读取时按固定对照转成赛程用的写法，例如 `REGULAR_SEASON` 加 12 得到 `Regular Season - 12`。缺轮次号的常规赛、对照表外的值保留原文，不能据此认定为常规轮。旧比赛的原件只在 Actions 附件里保留 90 天，数据分支没有存，补旧命令不为此重采。
 
@@ -821,7 +821,12 @@ APIF 从当前 UTC 日期向前取共 `days` 天。`days=0` 跳过 APIF 日期�
 
 T215-1 只在 `fixture.status.short` 为 `PEN` 时取 `score.penalty.home` 和 `away`，双方须为不同的非负整数。独立记录点球数，90 分钟比分仍取 `score.fulltime`。缺失、相等、负数或类型不符时保留比赛，点球栏为空。
 
-补旧汇总同一编号的全部原件。只看状态为 `PEN` 或点球栏有数的观察，要求这些观察都写 `PEN` 且给出的有效点球数一致。空栏不挡其他有效观察。第 542 班存档中 42 场有数但状态不符，其中 40 场是 0 比 0 占位，另两场为 2008 年欧洲杯的 208473、208475，状态写成 `FT`。另有 71 场只写 `PEN` 而没有点球数，含法国杯 44 场、国际友谊赛 13 场、葡萄牙杯 9 场、英足总杯 4 场和荷兰杯 1 场。两类都不补。
+补旧汇总同一编号的全部原件。只看状态为 `PEN` 或点球栏有数的观察。先排除比赛进行中的页（`P`、`ET`、`BT`、`1H`、`2H`、`HT`、`LIVE`、`INT`、`SUSP`），其余观察须都写 `PEN` 且给出的有效点球数一致。空栏不挡其他有效观察。只有进行中的页或点球数冲突时留在审计里。第 542 班存档中 42 场有数但状态不符，其中 40 场是 0 比 0 占位，另两场为 2008 年欧洲杯的 208473、208475，状态写成 `FT`。另有 71 场只写 `PEN` 而没有点球数，含法国杯 44 场、国际友谊赛 13 场、葡萄牙杯 9 场、英足总杯 4 场和荷兰杯 1 场。两类都不补。
+
+T217-2 继续读 `state/catalogue/*/backfill/api-football/<日期>/fixtures_*.json`，另读 GitHub 长期附件库的两类包。
+普通 `stats-raw-*.zip` 取 `api-football/<日期>/` 下的 `fixtures_*.json` 和 `stats-fixtures_*.json`。
+`stats-raw-originals-*.zip` 在附件内的 `raw/` 或 `data/raw/` 下取同名页，另取第 5 节的 football-data.org 比赛页。
+按随附的 `.meta.json` 核实原件采集时刻和正文哈希。每班读包共用 10 分钟，每包最多 60 秒且不超过剩余时间。单包超时留到下班，继续读后面的包。不发体育数据请求。列出的包读全才用包内证据，以免漏看相反的比分。见[点球胜负审计](ARCHITECTURE.md#点球胜负t215-1t217-2)。
 
 T192 取 `league.round` 去掉首尾空白后的原文，存入 `match_rounds.round_label`，`matchday` 留空。两个接口的轮次字段缺失或类型错误都不会丢掉比赛。补旧只读已存的整季原件；写法冲突先留审计，缺关联不猜。
 
