@@ -233,6 +233,74 @@ def test_sync_passes_paused_counts_to_collection_without_an_extra_request(seeded
     assert "_backup_reconciliations" not in jc
 
 
+def test_previous_sale_day_uses_earlier_publication_only_if_kickoff_passed_during_run(seeded):
+    engine, _, _ = seeded
+    feed = SportteryCalculator()
+    feed.parse(FIX.read_bytes(), captured=AT)
+    listing = next(row for row in feed.catalog if row["match_id"] == KEY)
+    cutoff = AT + timedelta(hours=1)
+    kickoff = datetime.fromisoformat(KICKOFF)
+    before = kickoff - timedelta(seconds=1)
+    prediction = dict(
+        listing,
+        source="jc",
+        model_name="dixon-coles",
+        status="predicted",
+        model_probabilities={"h": 0.4, "d": 0.3, "a": 0.3},
+    )
+    prior = dict(
+        prediction,
+        mode="prematch",
+        as_of_utc=AT.isoformat(),
+        generated_utc=AT.isoformat(),
+        published_utc=AT.isoformat(),
+    )
+    excluded = dict(prediction, status="excluded", reason="计算结束时已开赛")
+
+    def coverage(generated, previous=(), current=excluded):
+        return build_coverage(
+            session,
+            run_id="t235",
+            as_of=cutoff,
+            generated=generated,
+            catalog=[listing],
+            skipped=feed.skipped,
+            schedule={},
+            batches=[
+                dict(
+                    as_of_utc=cutoff.isoformat(),
+                    generated_utc=generated.isoformat(),
+                    mode="prematch",
+                    predictions=[current] if current else [],
+                )
+            ],
+            configured_leagues={"德乙"},
+            previous_rows=previous,
+        )
+
+    with session_scope(engine) as session:
+        _prior(session)
+        session.flush()
+        session.get(Match, KEY).home_team_id = 1
+        session.flush()
+        assert not coverage(before, current=prediction)["gaps"]
+        assert coverage(before, [prior], current=None)["gaps"][0]["match_id"] == KEY
+        missing = coverage(kickoff)
+        assert missing["jc_previous"]["2026-11-06"][0]["reason"] == "计算结束时已开赛"
+        for change in (
+            {"mode": "replay"},
+            {"home": "另一队"},
+            {"published_utc": KICKOFF},
+            {"formal_model": "goal-pricing", "formal_model_version": "t148-v1"},
+        ):
+            assert coverage(kickoff, [{**prior, **change}]) == missing
+        del missing["jc_previous"]
+        missing["gaps"] = []
+        assert coverage(kickoff, [prior]) == missing
+        later = coverage(kickoff + timedelta(minutes=1), [prior])
+        assert not later["gaps"] and "jc_previous" not in later and not any(later["jc"].values())
+
+
 def test_previous_day_gaps_only_until_kickoff_and_not_when_predicted(seeded, tmp_path):
     engine, _, _ = seeded
     feed = SportteryCalculator()
