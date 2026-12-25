@@ -384,7 +384,9 @@ def select_training_history(frame, as_of):
 
             eligible = exclude_pending_fd_overlaps(eligible, groups=groups, as_of=cutoff)
         eligible = linked_representatives(eligible, groups=groups)
-    return screen_training_overlaps(eligible)
+    return screen_training_overlaps(
+        eligible, legacy_cutoff=cutoff if frame.attrs.get("legacy_source_policy") else None
+    )
 
 
 def fitting_history(frame, as_of, *, pooled):
