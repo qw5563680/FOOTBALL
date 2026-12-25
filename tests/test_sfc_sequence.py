@@ -172,14 +172,17 @@ def test_root_showing_a_closed_period_also_asks_for_the_next_number(tmp_path, mo
     path = _database(tmp_path, [])
     monkeypatch.chdir(tmp_path)
     _clock(monkeypatch, datetime(2026, 11, 3, 12, 0, tzinfo=UTC))
+    monkeypatch.setattr("zucai.sources.c500.sleep", lambda _: None)
     responses.add(responses.GET, C500Sfc.url, status=503, match=[DUE("26157")])
     responses.add(responses.GET, C500Sfc.url, body=RAW, match=[ROOT])
     responses.add(responses.GET, URL, body=BRIDGE_RAW)
     result = collect_current_sfc(path)
-    assert result["status"] == "complete" and result["requests"] == 3
+    assert result["status"] == "complete" and result["requests"] == 5
     assert (result["due_issue_no"], result["due_status"]) == ("26157", "unavailable")
     assert result["issue_no"] == "26156"  # the closed period is still refreshed as before
-    assert len(responses.calls) == 3  # one attempt only, no retry on the failed request
+    assert [c.request.url for c in responses.calls] == [C500Sfc.url] + [
+        C500Sfc.url + "?expect=26157"
+    ] * 3 + [URL]
 
 
 @responses.activate
