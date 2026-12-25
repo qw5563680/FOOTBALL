@@ -689,6 +689,21 @@ def test_500_robots_respected(replay):
     assert state["last_run"]["official"] == 6
 
 
+def test_self_check_score_separators_preserve_result_checks():
+    row = draws._record(ITEMS[0], evidence())
+    home_win, draw, away_win = row["matches"][:3]
+    for separator in (":", "：", "-"):
+        home_win["score"] = f"2{separator}1"
+        draw["score"] = f"0{separator}0"
+        away_win["score"] = f"1{separator}10"
+        assert draws._self_check(row) == []
+        home_win["score"] = f"1{separator}2"
+        assert draws._self_check(row) == ["第 1 场比分"]
+    for invalid in ("2/1", "2–1", "2 - 1", "2:", "2-1加时"):
+        home_win["score"] = invalid
+        assert draws._self_check(row) == ["第 1 场比分"]
+
+
 def test_local_report_settled_roster_selfcheck_offline(replay, capsys):
     folder = seed_complete(replay)
     rows = draws.read_draws(replay.root)

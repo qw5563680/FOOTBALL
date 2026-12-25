@@ -829,7 +829,7 @@ def _self_check(row):
         score = game["score"]
         if score in (None, "*") or game["result"] == "*":
             continue
-        parsed = re.fullmatch(r"(\d+):(\d+)", score)
+        parsed = re.fullmatch(r"(\d+)[:：-](\d+)", score)
         if parsed:
             h, a = map(int, parsed.groups())
             if game["result"] == ("3" if h > a else "1" if h == a else "0"):
