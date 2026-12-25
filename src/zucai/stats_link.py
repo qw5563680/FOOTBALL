@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from sqlalchemy import select
 
 from zucai.models import ApifFixtureIndex, Match, MatchEvent, MatchLineup, MatchStat, Result
+from zucai.predict.base import SFC_FIXTURE_SOURCE
 from zucai.sources.api_football import APIF_INDEX_LEAGUE_IDS, LEAGUES
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
 from zucai.sources.apif_identity_guard import load_exclusions, matching_exclusions
@@ -25,6 +26,7 @@ from zucai.stats_match_identity import (
 
 INDEX_REQUEST_LEAGUES = APIF_INDEX_LEAGUE_IDS
 CALENDAR_LEAGUES = {292, 113, 103, 244, 253, 169}
+REPOINT_REASONS = {"repointed_cancelled_target", "repointed_list_fixture"}
 SOURCE_PRIORITY = {"jc": 0, "fd": 1, "fdorg": 2, "apif": 3}
 
 
@@ -73,7 +75,7 @@ def reconcile_technical_match_links(session, observed_utc):
     scores = set(
         session.scalars(select(Result.match_id).join(Match).where(Match.status == "finished"))
     )
-    windows = MatchWindows(games.values())
+    windows = MatchWindows(game for game in games.values() if game.source != SFC_FIXTURE_SOURCE)
     report = dict(proofs=0, same_match_groups=0, double_scored_groups=0)
     seen = set()
     for match_id, (fixture, kickoff) in anchors.items():
@@ -129,7 +131,7 @@ def _can_repoint(session, old, match, identity, captured):
     original = session.get(Match, old.match_id)
     if (
         not original
-        or original.status != "cancelled"
+        or (original.status != "cancelled" and original.source != SFC_FIXTURE_SOURCE)
         or (original.league, original.home_team_id, original.away_team_id)
         != (old.league, old.home_team_id, old.away_team_id)
     ):
@@ -173,7 +175,11 @@ def link_fixtures(
     aliases_sha = hashlib.sha256(
         json.dumps(aliases, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-    matches = list(session.scalars(select(Match).where(Match.league == league)))
+    matches = list(
+        session.scalars(
+            select(Match).where(Match.league == league, Match.source != SFC_FIXTURE_SOURCE)
+        )
+    )
     exclusions = load_exclusions()
     groups = verified_match_groups(session)
     windows = None
@@ -343,7 +349,9 @@ def link_fixtures(
             and any(m.source in {"apif", "fdorg"} for m in direct)
         ):
             if windows is None:
-                windows = MatchWindows(session.scalars(select(Match)))
+                windows = MatchWindows(
+                    session.scalars(select(Match).where(Match.source != SFC_FIXTURE_SOURCE))
+                )
             if windows.exact(direct, fixture_kickoff=kickoff):
                 proposed = direct
         if (
@@ -481,10 +489,12 @@ def link_fixtures(
                 "fixture_raw_location": metadata["raw_location"],
                 "repoints": [*index_row.evidence.get("repoints", []), move],
             }
+            from_list = session.get(Match, old.match_id).source == SFC_FIXTURE_SOURCE
             record_audit(
                 fixture_id,
-                "repointed_cancelled_target",
-                f"原比赛已取消，改指向同场 {match.match_id}",
+                "repointed_list_fixture" if from_list else "repointed_cancelled_target",
+                ("原比赛为 14 场自建行" if from_list else "原比赛已取消")
+                + f"，改指向同场 {match.match_id}",
                 [match.match_id],
                 outcome="linked",
             )

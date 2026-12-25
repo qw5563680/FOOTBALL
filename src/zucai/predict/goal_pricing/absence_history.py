@@ -18,7 +18,7 @@ from zucai.injuries_identity import (
     direct_injury_bindings,
 )
 from zucai.models import ApifFixtureIndex, Match, MatchInjury
-from zucai.predict.base import utc
+from zucai.predict.base import SFC_FIXTURE_SOURCE, utc
 from zucai.stats_match_identity import matches_provider_fixture
 from zucai.t110_absence_pages import (
     UNKNOWN_COUNTS,
@@ -166,6 +166,45 @@ def _historical_daily(pages):
         if page.fixtures is not None:
             return page
     return None
+
+
+class _HistoryInjuries(InjuryLookup):
+    """Expose only proven former list bindings as the current ID, without editing a receipt."""
+
+    def __init__(self, session, indices):
+        super().__init__(session, _ROW_FIELDS)
+        self.former = {}
+        if not self or not indices:
+            return
+        listed = {
+            m.match_id: m
+            for m in session.scalars(select(Match).where(Match.source == SFC_FIXTURE_SOURCE))
+        }
+        if not listed:
+            return
+        moves = ApifFixtureIndex.evidence["repoints"]
+        for key, history in session.execute(
+            select(ApifFixtureIndex.match_id, moves).where(moves.as_string().is_not(None))
+        ):
+            index = indices[key]
+            if not isinstance(history, list):
+                continue
+            for move in history:
+                old = move.get("from_match_id") if isinstance(move, dict) else None
+                game = listed.get(old) if isinstance(old, str) else None
+                if game and all(
+                    getattr(game, k) == index[k] for k in ("league", "home_team_id", "away_team_id")
+                ):
+                    self.former[index["provider_fixture_id"], old] = key
+
+    def get(self, key):
+        row = super().get(key)
+        if row and self.former:
+            target = self.former.get((row["provider_fixture_id"], row["match_id"]))
+            if target is not None:
+                # Preserve the independent apif:<id> equivalence and side checks.
+                return dict(row, match_id=target)
+        return row
 
 
 class _ReadTimePages(InjuryPages):
@@ -330,7 +369,7 @@ class AbsenceHistory:
         }
         # Direct fixture bindings must never teach the read-time team mapping.
         read_time = _ReadTimePages(tuple(indices.values()), with_players=with_players)
-        injuries = InjuryLookup(session, _ROW_FIELDS)
+        injuries = _HistoryInjuries(session, indices)
         if injuries:
             indexed = {row["provider_fixture_id"]: row for row in indices.values()}
             for match_id, row in direct_injury_bindings(session).items():

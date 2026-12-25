@@ -16,7 +16,7 @@ from zucai.sources.api_football import LEAGUES
 from zucai.sources.apif_stats import envelope, fixture_identity, instant
 from zucai.sources.football_data import CONFIG_ROOT, read_json
 from zucai.stats_client import ALLOWED_LEAGUES
-from zucai.stats_link import link_fixtures
+from zucai.stats_link import REPOINT_REASONS, link_fixtures
 from zucai.stats_storage import transaction, write_audit
 
 
@@ -240,7 +240,7 @@ def refresh_context(
                 repointed = {
                     item["provider_fixture_id"]
                     for item in result["audit"]
-                    if item["reason"] == "repointed_cancelled_target"
+                    if item["reason"] in REPOINT_REASONS
                 }
                 blocked = {
                     item["provider_fixture_id"]
@@ -349,7 +349,7 @@ def _same_receipt(previous, receipt):
     if previous is None:
         return False
     if (
-        previous.get("reason") == "repointed_cancelled_target"
+        previous.get("reason") in REPOINT_REASONS
         and receipt["reason"] == "replayed_fixture_link"
         and previous["raw_sha256"] == receipt["raw_sha256"]
     ):
