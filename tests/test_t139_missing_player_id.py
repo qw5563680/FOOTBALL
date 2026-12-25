@@ -318,6 +318,14 @@ def test_roster_structure_failure_refuses_both_sides(lineup_database, tmp_path, 
         orphan = home["players"][-1]
         orphan["statistics"].append(deepcopy(orphan["statistics"][0]))
     saved = _archive(tmp_path, endpoint, original)
+    if bad == "player_repeat":
+        result = ingest_apif(lineup_database, saved, endpoint=endpoint)
+        assert result == {"inserted": 38, "rejected": 0, "empty": False}
+        rows = _lineup_rows(lineup_database)
+        assert rest[0]["startXI"][0]["player"]["id"] not in {r.player_id for r in rows}
+        team = next(r for r in rows if r.record_key == "away:team")
+        assert (team.value["skipped_start"], team.value["skipped_bench"]) == (1, 1)
+        return
     assert ingest_apif(lineup_database, saved, endpoint=endpoint) == {"inserted": 0, "rejected": 1}
     assert _lineup_rows(lineup_database) == []
     (receipt,) = read_audit(_audit(lineup_database))

@@ -616,13 +616,22 @@ T160 允许在同一批准条目内加可选的 `other_jc_names` 字符串数组
 
 仅在判断欧战出局时，若本队同赛事同季最后一场已知比赛是 `League Stage - N` 或 `League Phase - N`，其他球队随后踢的三十二强（排序 202）按附加赛（99）比较，不能据此认定本队出局，十六强及以后、老赛制小组赛和国内杯沿用原判法。
 
-### 点球胜负（T215-1）
+### 点球胜负（T215-1、T217-2）
 
 `match_shootouts` 以 `(match_id, provider)` 为主键。`provider_match_id` 记录来源比赛编号，`home_penalties` 与 `away_penalties` 单独存双方点球数，`via` 记录关联途径，`captured_utc` 和 `origin_sha256` 记录首次看到该值的时刻和原件。90 分钟比分、杯赛进程和模型读数规则保持原样。
 
 两个来源入库和补旧共用轮次的 `RoundTargets`。主客参照依次取来源自己的比赛、入库时关联的比赛、唯一反向指向来源的比赛。另一个目标的主客球队编号都相同才写。参照不明、主客不符或同一来源编号冲突时跳过并记录原因。重复采到同一值保留首见时间，后续更正另记新旧值。变更写入 `state/audit/apif_shootout_changes.csv` 和 `state/audit/fdorg_shootout_changes.csv`。
 
-`python -m zucai.shootout_backfill --database data/zucai.db` 从还原库旁的 `state/catalogue/` 离线补旧。每天在 `cloud_feeds.main` 导出前紧跟轮次补旧运行。正文的路径、哈希、逐场状态和点球数、采集和处理时刻、写入与跳过的数量和原因记入 `state/audit/apif_shootout_sources.csv`。重跑用记下的全部观察重新找关联。状态或点球数冲突时不补，值相同且找到更早有效原件时只修正首见时间和出处，记「较早观察」。
+`cloud_feeds.main` 在导出前紧跟轮次补旧运行。只有 GitHub Actions 的 `apis` 作业执行 `apis` 采集时读取长期附件库。
+按月度库和序号库列出 Release 自带的附件清单，按包名和 SHA256 排序。匿名列库用独立的请求额度，不读写作业共用的令牌用量文件。
+按公开地址逐个读取未读包，校验大小和 SHA256，解析后删除临时文件。读包共用 10 分钟，每包最多 60 秒且不超过总时限的剩余时间。Linux 主线程的计时器覆盖下载、重试日志和等待、校验、解析。单包超时就跳到下一包，总时限到了才收尾。只记已完整读完的包，下班接着读。列库失败时继续处理目录页，下载、校验或解压失败的包留到下一班重试。`sync` 和本地命令 `python -m zucai.shootout_backfill --database data/zucai.db` 只用本地文件。
+
+- `state/audit/apif_shootout_sources.csv` 保留 T215-1 目录页的字段和读法。目录页有更早的有效同比分观察时仍记「较早观察」并修正首见时间和出处。
+- `state/audit/apif_shootout_packages.csv` 按包名和整包 SHA256 去重，记库名、成员路径、正文 SHA256、采集与处理时刻、来源、逐场状态和点球数、读入当班写入与跳过的数量及原因。清点未完成时，候选场次记「等包读完再判」。没有目标页的包也留一行，成员路径为空。包里更早的观察留在审计里，保留已有点球行的采集时刻和出处。
+- `state/audit/apif_shootout_scan.csv` 记最近一次清点的时间、状态、包总数、本班新读数、剩余数和未读包名。列库失败、未读完或还没有清点记录时，审计里和本班新读的包仍可否决目录页的比分，只有目录页能提供新存的比分、采集时刻和出处。清单全部读过后才可凭包内证据补旧。
+- `state/audit/apif_shootout_pending.csv` 每次按来源比赛编号重列未能确认或没有库内关联的场次、原因和点球数。按同一来源的编号汇总目录页和各班留存的包内观察，忽略进行中页，比分冲突不补。每次都按当前库里的关联重新找目标，晚到的比赛无需再次下载原件。两个来源分开入库，沿用原有的主客核对。
+
+三张新增审计表沿用原有的 `apif_*.csv` 存档白名单。恢复旧快照时清掉不属于该版的审计。
 
 非空表单独导出到 `state/match_shootouts.jsonl`，还原和身份核对都检查列、行数、SHA256 和外键。没有这块的旧存档还原为空表。**如需回退，只将 `cloud_feeds.EXPORT_SHOOTOUTS` 改为 `False`，保留读取逻辑，不能整单回退。** 等一整班成功导出不含这个文件和清单块的存档后，旧程序才能接手。
 
@@ -788,7 +797,7 @@ captured_utc 和长期 raw_location。先检查全部清单，再逐原件事务
 | --- | --- |
 | `match_stats` | fd / apif 每场每侧每指标；`stat_key`、原始 JSON 标量 `raw_value`、数值 `value`、`unit` |
 | `match_half_stats` | T75 步骤 A：apif 每场每侧每个半场每指标，列与 `match_stats` 相同；`endpoint` 固定 `statistics_half`，`period_basis` 只取 `1h` / `2h`，`eligible_90` 与 `extra_time_included` 恒为假，`record_key` 为 `<1h或2h>:<home或away>:<stat_key>` |
-| `match_events` | apif 事件；type/detail、elapsed/extra、player/assist ID；完整原事件与规范 `value`（含 total_minute） |
+| `match_events` | apif 事件，保留 type/detail、elapsed/extra、player/assist ID、原事件和规范 `value`。仅牌允许负整数 `elapsed`，此时 `total_minute=null`、`outside_play=true` |
 | `match_lineups` | apif 阵容团队记录、首发、替补、逐场球员统计；用 endpoint 区分 lineups/players，role 区分 team/start/bench/player_stats；formation、minutes/rating/position、`captured_before_kickoff`，完整 raw/value JSON 保留教练和其余字段 |
 | `apif_fixture_index` | 数字 fixture ID → 一个既有 match_id；联赛/赛季、开球、两侧供应商 ID 与规范 team_id、正式别名来源及其规范化内容哈希；fixture ID 和 match_id 两侧唯一 |
 | `match_injuries`（T38） | 供应商伤停观察；league/provider_season、fixture 与球员 ID、原类型与原因、真实捕获时刻；经索引关联，未关联的 match_id/team_id/side 全为 NULL，原件保留并审计 |
@@ -807,10 +816,26 @@ FT 标 `90/false/true`；AET/PEN 标 `incl_extra_time/true/false`；其余状态
 `stats ingest-fd` 挂到已有且联赛/开球一致的 fd 主键，或经 T48 证据核验的既有竞彩主键；不创建球队或比赛。
 解析异常按来源行拒绝并写 `state/audit/stats_ingest_audit.csv`，同批其他有效行可继续。
 空 statistics 对两支已知球队写缺失指标；空 events/lineups/players 只记审计，不虚构事件或球员。
-T139 的阵容与球员统计先验证整份响应的主客、球队和球员唯一性、名单字段及球员统计结构。
-单个球员缺少正整数编号时跳过该人，已识别人员继续入库。首发球队行的规范化 `value` 在受影响侧记录
-`skipped_start` 与 `skipped_bench` 两个计数。`raw_value` 保留本次原文，计数随观察版本变化，完整名单的原有字段口径保持。
-审计沿用同一 CSV，`outcome=skipped`、`reason=球员没有供应商编号`，`detail` 记录比赛 ID、主客侧、姓名、号码、首发或替补（未知时保留未知）。主客编号冲突、重复人员和无效结构整页拒收。
+事件按原件位置编号。只有 `Card` 可以保留负分钟，补时仍须为空或非负整数。两个模型读事件时都略过场外的牌，
+红牌既不计少一人的时间，也不计时间未知。写入过负分钟以后，回退程序也要保留 `history._events_by_side` 的过滤。
+`type=null` 的事件逐条跳过，审计写 `outcome=skipped`、`reason=事件没有类型`，`detail` 带上 `comments`。
+整页都没有类型按空回答处理。缺字段、空白或其他无效类型仍拒收。
+
+首发和逐场球员数据先核对球队、名单和统计结构，主客编号冲突、重复球队和无效结构仍整页拒收。
+在同一份回答的两队里一起数正整数球员编号。缺编号的跳过本人，重复编号的跳过每一处，其余照收。
+首发球队行的规范 `value` 按队记录 `skipped_start` 和 `skipped_bench`，计数随本次名单更新，`raw_value` 保留原文。
+审计一人一行，`outcome=skipped`，原因写「球员没有供应商编号」或「球员编号重复」。
+`detail` 记比赛 ID、主客侧、姓名、号码和首发或替补（未知时保留未知），重复的另记 `player_id`。
+
+跳过球员的入库回执沿用 `partial:missing-player-id`，跳过事件用 `partial:missing-event-type`。
+四样技术数据的回执只要 `rejected > 0`，相同原件再来就重新解析。新旧回执的六项审计键相同时，
+保留旧回执。重读后仍有行被挡，新回执的 `reason` 写「解析规则更新后重读，还挡着 N 行」，N 是本次拒绝行数。
+全部收下才写「解析规则更新后重读」。两种原因分开去重，后续完整回执仍能写入。
+读回执时仍按行键和 `rejected` 判断完整性，完整回执没有行键且拒绝行数为 0。
+单次请求四样的采集按场、按样取截至运行时刻的最后一张入库或整份拒收回执，采集时刻相同取审计里靠后的。
+`capture:` 副本、`partial:` 回执参与排序，逐行拒绝和跳过不参与。最后仍有行被挡时，历史补采的 `ok` 退回 `pending`。
+最后有行被挡或整份拒收时，更早的干净回执不能拦住到期复核。其余仍按原来的完整回执和开球时间判断是否采过。
+赛前记录、出错复核间隔、football-data 的 CSV 路径均不变。
 
 `stats link` 只以正式 auto_verified/approved 的同源 ID 解析规范球队，再核对同联赛季、主客 ID、
 开球 ±3 小时和两侧唯一性；可沿用其他联赛的正式 same_provider_id，但不能凭英文名或相似度猜测。

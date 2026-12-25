@@ -50,6 +50,9 @@ from zucai.round_archive import (
 from zucai.round_backfill import backfill_rounds
 from zucai.sfc_state import export_sfc_state, restore_sfc_state
 from zucai.shootout_backfill import backfill_shootouts
+from zucai.shootout_sources import PACKAGES as SHOOTOUT_PACKAGES
+from zucai.shootout_sources import PENDING as SHOOTOUT_PENDING
+from zucai.shootout_sources import SCAN as SHOOTOUT_SCAN
 from zucai.sources.results import ResultRowsRejected, fetch_results
 from zucai.sources.sporttery import BEIJING, fetch_schedule
 from zucai.sources.sporttery_aliases import JC_OTHER_NAME_USES
@@ -789,6 +792,9 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             "state/audit/apif_shootout_changes.csv",
             "state/audit/fdorg_shootout_changes.csv",
             "state/audit/apif_shootout_sources.csv",
+            SHOOTOUT_PACKAGES,
+            SHOOTOUT_PENDING,
+            SHOOTOUT_SCAN,
             "state/audit/apif_round_changes.csv",
             "state/audit/fdorg_round_changes.csv",
             "state/audit/apif_round_sources.csv",
@@ -1778,7 +1784,25 @@ def main():
         status_collection = daily_collection(previous)
     processed_at = datetime.now(UTC)
     backfill_rounds(target, known=verified_files, processed_at=processed_at)
-    backfill_shootouts(target, known=verified_files, processed_at=processed_at)
+    # Only the APIs job downloads packages. The following sync job sees
+    # the same audit, including any observations that can now be linked.
+    store = None
+    if (
+        args.command == "apis"
+        and os.getenv("GITHUB_ACTIONS") == "true"
+        and os.getenv("GITHUB_JOB") == "apis"
+        and os.getenv("GITHUB_REPOSITORY")
+    ):
+        from zucai.artifact_github import OriginalsStore
+
+        store = OriginalsStore(token="")
+    shootouts = backfill_shootouts(
+        target, known=verified_files, processed_at=processed_at, store=store
+    )
+    if store is not None:
+        LOG.info(
+            "点球补旧读入新包 %d 个，合计补入 %d 行", shootouts["packages"], shootouts["inserted"]
+        )
     if args.command in {"reconcile", "scoped-reconcile", "canonical-apply"}:
         from zucai.identity_trial import verify_merge_restore
 
