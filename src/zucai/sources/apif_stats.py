@@ -241,19 +241,36 @@ def parse_half_statistics(raw, *, fixture, captured_utc):
     return result
 
 
-def _events(rows, identity):
+def _events(rows, identity, skipped, *, offset=0):
     result = []
-    for index, raw in enumerate(rows):
+    for index, raw in enumerate(rows, start=offset):
         side = _side(raw, identity)
         clock = raw.get("time", {})
         elapsed, extra = clock.get("elapsed"), clock.get("extra")
-        if any(v is not None and (type(v) is not int or v < 0) for v in (elapsed, extra)):
-            raise ValueError("事件时间须为非负整数或 null")
-        if not isinstance(raw.get("type"), str):
+        if elapsed is not None and type(elapsed) is not int:
+            raise ValueError("事件分钟须为整数或 null")
+        outside = elapsed is not None and elapsed < 0
+        if (outside and raw.get("type") != "Card") or (
+            extra is not None and (type(extra) is not int or extra < 0)
+        ):
+            raise ValueError("只有牌的分钟可以为负，补时须为非负整数或 null")
+        if "type" in raw and raw["type"] is None:
+            if skipped is not None:
+                skipped.append(
+                    dict(
+                        record_key=f"event:{index}",
+                        reason="事件没有类型",
+                        comments=raw.get("comments"),
+                    )
+                )
+            continue
+        if not isinstance(raw.get("type"), str) or not raw["type"].strip():
             raise ValueError("事件 type 缺失")
         player, assist = raw.get("player") or {}, raw.get("assist") or {}
         value = copy.deepcopy(raw)
-        value["total_minute"] = None if elapsed is None else elapsed + (extra or 0)
+        value["total_minute"] = None if outside or elapsed is None else elapsed + (extra or 0)
+        if outside:
+            value["outside_play"] = True
         result.append(
             dict(
                 **_common(identity, side, "events"),
@@ -291,9 +308,9 @@ def lineup_lists(row):
     return starters, bench
 
 
-def _lineups(rows, identity, endpoint, captured, skipped):
-    result, missing_ids = [], []
-    seen, seen_players = set(), set()
+def _rosters(rows, endpoint):
+    """Count IDs across both teams before accepting even the first occurrence."""
+    rosters, ids = [], Counter()
     for row in rows:
         if not isinstance(row.get("team"), dict):
             raise ValueError("阵容球队字段无效")
@@ -301,6 +318,28 @@ def _lineups(rows, identity, endpoint, captured, skipped):
             squad = lineup_lists(row)
             if squad is None:
                 continue
+            starters, bench = squad
+            entries = [("start", player) for player in starters]
+            entries.extend(("bench", player) for player in bench)
+        else:
+            if not isinstance(row.get("players"), list):
+                raise ValueError("players 字段缺失")
+            entries = [("player_stats", player) for player in row["players"]]
+        for _, player in entries:
+            if not isinstance(player, dict) or not isinstance(player.get("player"), dict):
+                raise ValueError("球员名单条目结构无效")
+            pid = player["player"].get("id")
+            if type(pid) is int and pid > 0:
+                ids[pid] += 1
+        rosters.append((row, entries))
+    return rosters, ids
+
+
+def _lineups(rows, identity, endpoint, captured, skipped):
+    result, omissions = [], []
+    seen = set()
+    rosters, ids = _rosters(rows, endpoint)
+    for row, entries in rosters:
         side = _side(row, identity)
         if side in seen:
             raise ValueError("阵容球队重复")
@@ -325,16 +364,7 @@ def _lineups(rows, identity, endpoint, captured, skipped):
                 value=meta,
             )
             result.append(team_row)
-            starters, bench = squad
-            entries = [("start", player) for player in starters]
-            entries.extend(("bench", player) for player in bench)
-        else:
-            if not isinstance(row.get("players"), list):
-                raise ValueError("players 字段缺失")
-            entries = [("player_stats", player) for player in row["players"]]
         for position, (role, player) in enumerate(entries, start=1):
-            if not isinstance(player, dict) or not isinstance(player.get("player"), dict):
-                raise ValueError("球员名单条目结构无效")
             person = player["player"]
             pid = person.get("id")
             jersey = person.get("number")
@@ -364,21 +394,20 @@ def _lineups(rows, identity, endpoint, captured, skipped):
                 )
             else:
                 fields["position"] = person.get("pos")
-            if type(pid) is not int or pid <= 0:
+            missing = type(pid) is not int or pid <= 0
+            if missing or ids[pid] > 1:
                 skip_counts[role] += 1
-                missing_ids.append(
-                    dict(
-                        record_key=f"{side}:{role}:skip:{position}",
-                        side=side,
-                        role=audit_role,
-                        name=person.get("name"),
-                        number=jersey,
-                    )
+                omission = dict(
+                    record_key=f"{side}:{role}:skip:{position}",
+                    side=side,
+                    role=audit_role,
+                    name=person.get("name"),
+                    number=jersey,
                 )
+                if not missing:
+                    omission.update(reason="球员编号重复", player_id=pid)
+                omissions.append(omission)
                 continue
-            if pid in seen_players:
-                raise ValueError("阵容或球员重复")
-            seen_players.add(pid)
             normalized = copy.deepcopy(player)
             if endpoint == "players":
                 normalized["statistics"] = _numeric_tree(stats)
@@ -398,7 +427,7 @@ def _lineups(rows, identity, endpoint, captured, skipped):
                 **{field: skip_counts[role] for role, field in LINEUP_SKIP_COUNTS.items()},
             )
     if skipped is not None:
-        skipped.extend(missing_ids)
+        skipped.extend(omissions)
     return result
 
 
@@ -425,9 +454,7 @@ def parse_endpoint(raw, *, endpoint, fixture, captured_utc, rejected=None, skipp
                 if endpoint == "statistics":
                     parsed.extend(r for r in _statistics([row], identity) if r["side"] == side)
                 else:
-                    event = _events([row], identity)[0]
-                    event["record_key"] = f"event:{index}"
-                    parsed.append(event)
+                    parsed.extend(_events([row], identity, skipped, offset=index))
             except (ValueError, TypeError, KeyError, AttributeError) as exc:
                 rejected.append({"row_number": index + 1, "reason": str(exc)})
         if endpoint == "statistics":
@@ -438,4 +465,4 @@ def parse_endpoint(raw, *, endpoint, fixture, captured_utc, rejected=None, skipp
         return parsed
     if endpoint == "statistics":
         return _statistics(rows, identity)
-    return _events(rows, identity)
+    return _events(rows, identity, skipped)

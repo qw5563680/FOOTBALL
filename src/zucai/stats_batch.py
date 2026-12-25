@@ -63,6 +63,7 @@ from zucai.stats_schedule import (
     migrate_review_errors,
     record,
     requeue_batch_exclusions,
+    requeue_rejected_rows,
     resume_units,
     unsupported,
     write_daily_summary,
@@ -1543,8 +1544,12 @@ def collect_batch(
                 if period_relabel.changes or period_relabel.audit:
                     report["period_relabel"] = period_relabel.summary
                     write_audit(audit_path, period_relabel.audit)
-            if fixture_batch_charge is not None:
-                saved_observations = saved_endpoint_observations(audit_path, now)
+            if batch_mode:
+                rejected_rows = set()
+                saved_observations = saved_endpoint_observations(
+                    audit_path, now, rejected_rows=rejected_rows
+                )
+                requeue_rejected_rows(cursor, rejected_rows)
             if xg_leagues:
                 complete_xg = _complete_xg(staged)
                 # Reopen old `ok` statistics before queue ordering, so missing

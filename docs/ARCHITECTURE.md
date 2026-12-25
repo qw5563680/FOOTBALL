@@ -765,7 +765,7 @@ captured_utc 和长期 raw_location。先检查全部清单，再逐原件事务
 | --- | --- |
 | `match_stats` | fd / apif 每场每侧每指标；`stat_key`、原始 JSON 标量 `raw_value`、数值 `value`、`unit` |
 | `match_half_stats` | T75 步骤 A：apif 每场每侧每个半场每指标，列与 `match_stats` 相同；`endpoint` 固定 `statistics_half`，`period_basis` 只取 `1h` / `2h`，`eligible_90` 与 `extra_time_included` 恒为假，`record_key` 为 `<1h或2h>:<home或away>:<stat_key>` |
-| `match_events` | apif 事件；type/detail、elapsed/extra、player/assist ID；完整原事件与规范 `value`（含 total_minute） |
+| `match_events` | apif 事件，保留 type/detail、elapsed/extra、player/assist ID、原事件和规范 `value`。仅牌允许负整数 `elapsed`，此时 `total_minute=null`、`outside_play=true` |
 | `match_lineups` | apif 阵容团队记录、首发、替补、逐场球员统计；用 endpoint 区分 lineups/players，role 区分 team/start/bench/player_stats；formation、minutes/rating/position、`captured_before_kickoff`，完整 raw/value JSON 保留教练和其余字段 |
 | `apif_fixture_index` | 数字 fixture ID → 一个既有 match_id；联赛/赛季、开球、两侧供应商 ID 与规范 team_id、正式别名来源及其规范化内容哈希；fixture ID 和 match_id 两侧唯一 |
 | `match_injuries`（T38） | 供应商伤停观察；league/provider_season、fixture 与球员 ID、原类型与原因、真实捕获时刻；经索引关联，未关联的 match_id/team_id/side 全为 NULL，原件保留并审计 |
@@ -784,10 +784,24 @@ FT 标 `90/false/true`；AET/PEN 标 `incl_extra_time/true/false`；其余状态
 `stats ingest-fd` 挂到已有且联赛/开球一致的 fd 主键，或经 T48 证据核验的既有竞彩主键；不创建球队或比赛。
 解析异常按来源行拒绝并写 `state/audit/stats_ingest_audit.csv`，同批其他有效行可继续。
 空 statistics 对两支已知球队写缺失指标；空 events/lineups/players 只记审计，不虚构事件或球员。
-T139 的阵容与球员统计先验证整份响应的主客、球队和球员唯一性、名单字段及球员统计结构。
-单个球员缺少正整数编号时跳过该人，已识别人员继续入库。首发球队行的规范化 `value` 在受影响侧记录
-`skipped_start` 与 `skipped_bench` 两个计数。`raw_value` 保留本次原文，计数随观察版本变化，完整名单的原有字段口径保持。
-审计沿用同一 CSV，`outcome=skipped`、`reason=球员没有供应商编号`，`detail` 记录比赛 ID、主客侧、姓名、号码、首发或替补（未知时保留未知）。主客编号冲突、重复人员和无效结构整页拒收。
+事件按原件位置编号。只有 `Card` 可以保留负分钟，补时仍须为空或非负整数。两个模型读事件时都略过场外的牌，
+红牌既不计少一人的时间，也不计时间未知。写入过负分钟以后，回退程序也要保留 `history._events_by_side` 的过滤。
+`type=null` 的事件逐条跳过，审计写 `outcome=skipped`、`reason=事件没有类型`，`detail` 带上 `comments`。
+整页都没有类型按空回答处理。缺字段、空白或其他无效类型仍拒收。
+
+首发和逐场球员数据先核对球队、名单和统计结构，主客编号冲突、重复球队和无效结构仍整页拒收。
+在同一份回答的两队里一起数正整数球员编号。缺编号的跳过本人，重复编号的跳过每一处，其余照收。
+首发球队行的规范 `value` 按队记录 `skipped_start` 和 `skipped_bench`，计数随本次名单更新，`raw_value` 保留原文。
+审计一人一行，`outcome=skipped`，原因写「球员没有供应商编号」或「球员编号重复」。
+`detail` 记比赛 ID、主客侧、姓名、号码和首发或替补（未知时保留未知），重复的另记 `player_id`。
+
+跳过球员的入库回执沿用 `partial:missing-player-id`，跳过事件用 `partial:missing-event-type`。
+四样技术数据的回执只要 `rejected > 0`，相同原件再来就重新解析。新旧回执的六项审计键相同时，
+新回执的 `reason` 写「解析规则更新后重读」，保留旧回执。完整回执没有行键，仍按实际拒绝行数判断完整性。
+单次请求四样的采集按场、按样取截至运行时刻的最后一张入库或整份拒收回执，采集时刻相同取审计里靠后的。
+`capture:` 副本、`partial:` 回执参与排序，逐行拒绝和跳过不参与。最后仍有行被挡时，历史补采的 `ok` 退回 `pending`。
+最后有行被挡或整份拒收时，更早的干净回执不能拦住到期复核。其余仍按原来的完整回执和开球时间判断是否采过。
+赛前记录、出错复核间隔、football-data 的 CSV 路径均不变。
 
 `stats link` 只以正式 auto_verified/approved 的同源 ID 解析规范球队，再核对同联赛季、主客 ID、
 开球 ±3 小时和两侧唯一性；可沿用其他联赛的正式 same_provider_id，但不能凭英文名或相似度猜测。
