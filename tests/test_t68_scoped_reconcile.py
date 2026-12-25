@@ -120,6 +120,9 @@ def test_scoped_conflicts_not_linked(scoped_db, attack):
         assert con.execute("SELECT counterpart_id FROM matches WHERE match_id='jc:10'").fetchone()[
             0
         ] == ("fd:existing" if attack == "claimed" else None)
+        if attack == "claimed":
+            assert report["rekeyed_matches"] == 0
+            assert con.execute("SELECT count(*) FROM result_source_links").fetchone() == (0,)
     if attack in {"unapproved", "time_scope"}:
         assert report["rekeyed_matches"] == 0
     else:

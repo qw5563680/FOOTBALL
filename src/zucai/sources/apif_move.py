@@ -145,6 +145,17 @@ def move_technical(session, temporary, target, games, row):
     session.flush()
 
 
+def _claimed_elsewhere(session, match, member_ids, *, record_proof):
+    target = match.counterpart_id
+    if not target or target in member_ids:
+        return False
+    # FD ingestion can leave just a reference on the JC row. Keep it intact
+    # and require a T181 proof instead of relying on a new JC pointer.
+    if record_proof and match.source == "jc" and target.startswith("fd:"):
+        return session.get(Match, target) is not None
+    return True
+
+
 def confirm_peers(session, games, *, required, scoped, checking=None):
     """T181 checks for a retained provider row and a unique exact peer group."""
 
@@ -184,8 +195,21 @@ def confirm_peers(session, games, *, required, scoped, checking=None):
             or not matches_provider_fixture(member_ids, fixture)
         ):
             raise ValueError("同联赛三小时内规范身份已有比赛")
+        # Legacy JC rows sometimes lack the canonical fractional-second format
+        # required by immutable result snapshots. Keep T41's JC link for those
+        # rows without rewriting the original kickoff or forging a T181 proof.
+        pointer_only = (
+            (scoped or not required)
+            and {m.source for m in peers.values()} == {"apif", "jc"}
+            and any(
+                m.kickoff_utc
+                != instant(m.kickoff_utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+                for m in peers.values()
+            )
+        )
         if any(
-            m.counterpart_id and m.counterpart_id not in member_ids for m in peers.values()
+            _claimed_elsewhere(session, m, member_ids, record_proof=not pointer_only)
+            for m in peers.values()
         ) or any(not groups.get(mid, set()) <= member_ids for mid in member_ids):
             raise ValueError("同场比赛已有其他来源占用")
         if session.scalar(
@@ -201,18 +225,7 @@ def confirm_peers(session, games, *, required, scoped, checking=None):
             .limit(1)
         ):
             raise ValueError("同场比赛已有其他来源占用")
-        # Legacy JC rows sometimes lack the canonical fractional-second format
-        # required by immutable result snapshots. Keep T41's JC link for those
-        # rows without rewriting the original kickoff or forging a T181 proof.
-        if (
-            (scoped or not required)
-            and {m.source for m in peers.values()} == {"apif", "jc"}
-            and any(
-                m.kickoff_utc
-                != instant(m.kickoff_utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
-                for m in peers.values()
-            )
-        ):
+        if pointer_only:
             continue
         if record_technical_links(session, peers.values(), datetime.now(UTC)):
             linked.append(sorted(member_ids))
