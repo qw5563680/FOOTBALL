@@ -22,7 +22,7 @@ CHANGE_FIELDS = (
 )
 
 
-def store_shootouts(session, observations, *, audit_dir=None, backfill=False):
+def store_shootouts(session, observations, *, audit_dir=None, backfill=False, preserve_captures=()):
     """Apply one provider's accepted observations, returning per-fixture outcomes."""
     counts = defaultdict(Counter)
     if not observations:
@@ -53,7 +53,17 @@ def store_shootouts(session, observations, *, audit_dir=None, backfill=False):
     changes = []
     for observation in observations:
         key = observation[0]
-        _save(session, observation, resolved[key], sides, existing, counts, changes, backfill)
+        _save(
+            session,
+            observation,
+            resolved[key],
+            sides,
+            existing,
+            counts,
+            changes,
+            backfill,
+            key in preserve_captures,
+        )
     session.flush()
     if changes:
         queue_audit(
@@ -67,7 +77,9 @@ def store_shootouts(session, observations, *, audit_dir=None, backfill=False):
     return counts
 
 
-def _save(session, observation, found, sides, existing, counts, changes, backfill):
+def _save(
+    session, observation, found, sides, existing, counts, changes, backfill, preserve_capture
+):
     key, target, (home, away), seen, sha = observation
     provider = key.split(":")[0]
     at = seen.astimezone(UTC).isoformat()
@@ -125,7 +137,9 @@ def _save(session, observation, found, sides, existing, counts, changes, backfil
         stamp = old.captured_utc
         previous = datetime.fromisoformat(stamp) if isinstance(stamp, str) else stamp
         if (old.home_penalties, old.away_penalties) == (home, away):
-            if backfill and seen < previous:
+            # A recovered ZIP may predate a verified T215 row. Keep the archive
+            # evidence separately without rewriting that row's capture or hash.
+            if backfill and not preserve_capture and seen < previous:
                 audit("较早观察", mid, old)
                 old.captured_utc, old.origin_sha256 = seen, sha
             continue

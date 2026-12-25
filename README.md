@@ -131,7 +131,8 @@ T191-1 由审查者在 Football cloud feeds 手动选 `operation=probe`，option
 
 T192 从已还原的同目录存档补比赛轮次，运行 `python -m zucai.round_backfill --database data/zucai.db`，全程断网。
 
-T215-1 从同目录存档补点球胜负，运行 `python -m zucai.shootout_backfill --database data/zucai.db`，全程断网。
+T215-1、T217-2 补点球胜负。每天的 `apis` 作业从 GitHub 长期附件库最多读 60 个新包，把逐页证据留在存档，等清单里的包都读完再用这些证据补旧。
+本地运行 `python -m zucai.shootout_backfill --database data/zucai.db`，只读还原库旁的目录页和已存审计，断网也能重对后来入库的比赛。
 
 T185 离线体检用 `python -m zucai.predict.goal_pricing.health_check --database <只读库> --batch <冻结批次目录> --parameters data/model/goal_pricing_t164-pre.json --out <输出目录>`。加 `--paths` 对照每日和回放，单用 `--compare <旧输出目录> <新输出目录>` 列出变化。
 核对接口登记数时，把同一数据提交的 `state/audit/stats_link_audit.csv` 放到只读库所在目录下的相同相对路径。贴对比表时附上两份数据的提交号，同一提交多次还原得到的库文件 SHA256 可能不同。

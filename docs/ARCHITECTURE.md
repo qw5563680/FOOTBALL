@@ -593,13 +593,21 @@ T160 允许在同一批准条目内加可选的 `other_jc_names` 字符串数组
 
 仅在判断欧战出局时，若本队同赛事同季最后一场已知比赛是 `League Stage - N` 或 `League Phase - N`，其他球队随后踢的三十二强（排序 202）按附加赛（99）比较，不能据此认定本队出局，十六强及以后、老赛制小组赛和国内杯沿用原判法。
 
-### 点球胜负（T215-1）
+### 点球胜负（T215-1、T217-2）
 
 `match_shootouts` 以 `(match_id, provider)` 为主键。`provider_match_id` 记录来源比赛编号，`home_penalties` 与 `away_penalties` 单独存双方点球数，`via` 记录关联途径，`captured_utc` 和 `origin_sha256` 记录首次看到该值的时刻和原件。90 分钟比分、杯赛进程和模型读数规则保持原样。
 
 两个来源入库和补旧共用轮次的 `RoundTargets`。主客参照依次取来源自己的比赛、入库时关联的比赛、唯一反向指向来源的比赛。另一个目标的主客球队编号都相同才写。参照不明、主客不符或同一来源编号冲突时跳过并记录原因。重复采到同一值保留首见时间，后续更正另记新旧值。变更写入 `state/audit/apif_shootout_changes.csv` 和 `state/audit/fdorg_shootout_changes.csv`。
 
-`python -m zucai.shootout_backfill --database data/zucai.db` 从还原库旁的 `state/catalogue/` 离线补旧。每天在 `cloud_feeds.main` 导出前紧跟轮次补旧运行。正文的路径、哈希、逐场状态和点球数、采集和处理时刻、写入与跳过的数量和原因记入 `state/audit/apif_shootout_sources.csv`。重跑用记下的全部观察重新找关联。状态或点球数冲突时不补，值相同且找到更早有效原件时只修正首见时间和出处，记「较早观察」。
+`cloud_feeds.main` 在导出前紧跟轮次补旧运行。只有 GitHub Actions 的 `apis` 作业执行 `apis` 采集时读取长期附件库。
+按月度库和序号库列出 Release 自带的附件清单，按包名和 SHA256 排序。每班最多尝试 60 个新包，失败的也占一个名额。按公开地址下载，校验大小和 SHA256。列库失败时继续处理目录页，下载、校验或解压失败的包留到下一班重试。`sync` 和本地命令 `python -m zucai.shootout_backfill --database data/zucai.db` 只用本地文件。
+
+- `state/audit/apif_shootout_sources.csv` 保留 T215-1 目录页的字段和读法。目录页有更早的有效同比分观察时仍记「较早观察」并修正首见时间和出处。
+- `state/audit/apif_shootout_packages.csv` 按包名和整包 SHA256 去重，记库名、成员路径、正文 SHA256、采集与处理时刻、来源、逐场状态和点球数、读入当班写入与跳过的数量及原因。清点未完成时，候选场次记「等包读完再判」。没有目标页的包也留一行，成员路径为空。包里更早的观察留在审计里，保留已有点球行的采集时刻和出处。
+- `state/audit/apif_shootout_scan.csv` 记最近一次清点的时间、状态、包总数、本班新读数、剩余数和未读包名。列出的包全部读过后才能用包内证据判胜负。清点失败、还没读完或还没有清点记录时，目录页照常补旧，其他步骤也不使用未读全的证据，避免漏看另一页的相反比分。
+- `state/audit/apif_shootout_pending.csv` 每次按来源比赛编号重列未能确认或没有库内关联的场次、原因和点球数。按同一来源的编号汇总目录页和各班留存的包内观察，忽略进行中页，比分冲突不补。每次都按当前库里的关联重新找目标，晚到的比赛无需再次下载原件。两个来源分开入库，沿用原有的主客核对。
+
+三张新增审计表沿用原有的 `apif_*.csv` 存档白名单。恢复旧快照时清掉不属于该版的审计。
 
 非空表单独导出到 `state/match_shootouts.jsonl`，还原和身份核对都检查列、行数、SHA256 和外键。没有这块的旧存档还原为空表。**如需回退，只将 `cloud_feeds.EXPORT_SHOOTOUTS` 改为 `False`，保留读取逻辑，不能整单回退。** 等一整班成功导出不含这个文件和清单块的存档后，旧程序才能接手。
 
