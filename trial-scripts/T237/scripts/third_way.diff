@@ -1,0 +1,25 @@
+--- a/src/zucai/sources/apif_ingest.py
++++ b/src/zucai/sources/apif_ingest.py
+@@ -165,7 +165,21 @@
+             elif retained := renamed or notice_team:
+                 # Keep the provider row outside the approval, without asserting a binding.
+                 return _Side(retained.name, retained, None)
+-            elif decision := self.automatic.get((league, str(provider_id))):
++            elif (decision := self.automatic.get((league, str(provider_id)))) and not (
++                independent
++                and session.scalar(
++                    select(Match.match_id)
++                    .where(
++                        Match.league == league,
++                        Match.match_id.not_in(excluded),
++                        or_(
++                            Match.home_team_id == independent.id,
++                            Match.away_team_id == independent.id,
++                        ),
++                    )
++                    .limit(1)
++                )
++            ):
+                 canonical = decision["canonical"]
+             else:
+                 return _Side(provisional, independent, None)
