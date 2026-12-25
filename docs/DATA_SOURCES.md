@@ -807,7 +807,7 @@ T215-1 只在 `fixture.status.short` 为 `PEN` 时取 `score.penalty.home` 和 `
 T217-2 继续读 `state/catalogue/*/backfill/api-football/<日期>/fixtures_*.json`，另读 GitHub 长期附件库的两类包。
 普通 `stats-raw-*.zip` 取 `api-football/<日期>/` 下的 `fixtures_*.json` 和 `stats-fixtures_*.json`。
 `stats-raw-originals-*.zip` 在附件内的 `raw/` 或 `data/raw/` 下取同名页，另取第 5 节的 football-data.org 比赛页。
-按随附的 `.meta.json` 核实原件采集时刻和正文哈希。每班至多取 60 个新包，不发体育数据请求。列出的包读全才用包内证据，以免漏看相反的比分。见[点球胜负审计](ARCHITECTURE.md#点球胜负t215-1t217-2)。
+按随附的 `.meta.json` 核实原件采集时刻和正文哈希。每班读包共用 10 分钟，每包最多 60 秒且不超过剩余时间。单包超时留到下班，继续读后面的包。不发体育数据请求。列出的包读全才用包内证据，以免漏看相反的比分。见[点球胜负审计](ARCHITECTURE.md#点球胜负t215-1t217-2)。
 
 T192 取 `league.round` 去掉首尾空白后的原文，存入 `match_rounds.round_label`，`matchday` 留空。两个接口的轮次字段缺失或类型错误都不会丢掉比赛。补旧只读已存的整季原件；写法冲突先留审计，缺关联不猜。
 

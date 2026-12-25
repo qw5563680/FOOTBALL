@@ -22,6 +22,7 @@ from zucai.stats_release import TAG, sha256
 
 LOG = logging.getLogger(__name__)
 PACKAGE_SECONDS = 10 * 60
+PER_PACKAGE_SECONDS = 60
 PACKAGES = "state/audit/apif_shootout_packages.csv"
 PENDING = "state/audit/apif_shootout_pending.csv"
 SCAN = "state/audit/apif_shootout_scan.csv"
@@ -186,8 +187,12 @@ def _record_scan(path, now, listed, read, missing):
     LOG.info("点球补旧列出 %s 个包，本班读入 %d 个，还剩 %s 个", listed, read, remaining)
 
 
-class _Deadline(Exception):
-    """Interrupt the whole read, including requests retries and slow streams."""
+class _Deadline(BaseException):
+    """A one-shot alarm must escape broad Exception handlers, including logging.emit."""
+
+
+class _TimerUnavailable(RuntimeError):
+    """Do not start transfers when the job cannot enforce a deadline."""
 
 
 def _stop_read(*_):
@@ -199,13 +204,14 @@ def _remaining_time(deadline):
     # The apis job runs in the main thread on Linux. Never replace another
     # timer or start a download that we cannot interrupt at the deadline.
     remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise _Deadline
     if (
-        remaining <= 0
-        or not hasattr(signal, "setitimer")
+        not hasattr(signal, "setitimer")
         or threading.current_thread() is not threading.main_thread()
         or any(signal.getitimer(signal.ITIMER_REAL))
     ):
-        raise _Deadline
+        raise _TimerUnavailable
     previous = signal.signal(signal.SIGALRM, _stop_read)
     try:
         signal.setitimer(signal.ITIMER_REAL, remaining)
@@ -241,16 +247,24 @@ def read_packages(root, store, prior, now):
         for name, digest in pending:
             tag, size = inventory[name, digest]
             try:
-                with _remaining_time(deadline):
+                package_deadline = min(deadline, monotonic() + PER_PACKAGE_SECONDS)
+                with _remaining_time(package_deadline):
                     store.public(tag, name, dest)
                     if dest.stat().st_size != size or sha256(dest) != digest:
                         raise ValueError("长期原件包大小或 SHA256 不符")
                     pages = _package(dest, tag, name, digest, now)
                 reports.extend(pages)
                 seen.add((name, digest))
-            except _Deadline:
-                LOG.warning("点球补旧无法继续限时读取 %s，剩余包下班再读", name)
+            except _TimerUnavailable:
+                LOG.warning("点球补旧无法启用限时读取，剩余包下班再读")
                 break
+            except _Deadline:
+                if monotonic() >= deadline:
+                    LOG.warning("点球补旧总时限已到，%s 和剩余包下班再读", name)
+                    break
+                LOG.warning(
+                    "点球补旧跳过 %s，下班再读（单包限时 %d 秒）", name, PER_PACKAGE_SECONDS
+                )
             except (
                 OSError,
                 RuntimeError,

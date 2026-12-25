@@ -4,6 +4,7 @@ import csv
 import hashlib
 import io
 import json
+import logging
 import signal
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -400,42 +401,56 @@ def test_partial_inventory_cannot_publish_one_side_of_a_later_conflict(db, tmp_p
     assert result["skipped"] == {"点球数冲突": 1}
 
 
+@pytest.fixture
+def package_clock(monkeypatch):
+    class Clock:
+        now = 0
+        alarm = None
+
+        def timer(self, which, seconds):
+            assert which == signal.ITIMER_REAL
+            self.alarm = self.now + seconds if seconds else None
+
+        def advance(self, seconds=1):
+            self.now += seconds
+            if self.alarm is not None and self.now >= self.alarm:
+                self.alarm = None
+                signal.raise_signal(signal.SIGALRM)
+
+    clock = Clock()
+    monkeypatch.setattr(shootout_sources, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(signal, "setitimer", clock.timer)
+    return clock
+
+
 @pytest.mark.parametrize("drip", [False, True])
-def test_deadline_interrupts_stalled_or_trickling_package_and_resumes(db, monkeypatch, drip):
+def test_deadline_interrupts_stalled_or_trickling_package_and_resumes(
+    db, monkeypatch, package_clock, drip
+):
     path = Path(db.url.database)
     names = [f"stats-raw-{i:04}-1.zip" for i in range(3)]
     store = Store({name: package({}) for name in names})
-    clock = 0
-    alarms = []
     original = signal.getsignal(signal.SIGALRM)
-
-    def timer(which, seconds):
-        assert which == signal.ITIMER_REAL
-        alarms.append(clock + seconds if seconds else None)
-
-    monkeypatch.setattr(shootout_sources, "monotonic", lambda: clock)
-    monkeypatch.setattr(signal, "setitimer", timer)
+    # The second package has only 45 seconds left even though its own limit is 60.
+    monkeypatch.setattr(shootout_sources, "PACKAGE_SECONDS", 65)
     public = store.public
 
     def blocked(tag, name, dest):
-        nonlocal clock
         if name != names[1]:
             public(tag, name, dest)
-            clock += 200
+            package_clock.advance(20)
             return
         store.calls.append(name)
         with dest.open("wb") as out:
-            for _ in range(401):
+            for _ in range(66):
                 if drip:
                     out.write(b"a")
-                clock += 1
-                if alarms and alarms[-1] == clock:
-                    signal.raise_signal(signal.SIGALRM)
+                package_clock.advance()
         pytest.fail("stalled download ran beyond the batch deadline")
 
     store.public = blocked
     assert backfill_shootouts(path, store=store)["packages"] == 1
-    assert clock == 600 and alarms[-1] is None
+    assert package_clock.now == 65 and package_clock.alarm is None
     assert signal.getsignal(signal.SIGALRM) == original
     assert store.calls == names[:2]
     assert json.loads(audit(SCAN)[0]["missing"]) == names[1:]
@@ -443,6 +458,90 @@ def test_deadline_interrupts_stalled_or_trickling_package_and_resumes(db, monkey
     assert backfill_shootouts(path, store=store)["packages"] == 2
     assert store.calls == names[:2] + names[1:]
     assert audit(SCAN)[0]["status"] == "complete"
+
+
+def test_deadline_during_retry_log_stops_the_transfer(db, monkeypatch, package_clock):
+    # Deliver the real SIGALRM inside StreamHandler.emit's except Exception boundary.
+    path = Path(db.url.database)
+    store = OriginalsStore(repository="offline/football", token="")
+    body = package({})
+    notices = []
+    swallowed = []
+    original = signal.getsignal(signal.SIGALRM)
+
+    class RetryStream(io.StringIO):
+        def write(self, message):
+            if "503" in message and "秒后重试" in message:
+                notices.append(message)
+                package_clock.advance(2)
+            return super().write(message)
+
+    monkeypatch.setattr(shootout_sources, "PACKAGE_SECONDS", 2)
+    monkeypatch.setattr("zucai.stats_release.RETRY_WAITS", (0,))
+    handler = logging.StreamHandler(RetryStream())
+    handler.handleError = swallowed.append
+    logger = logging.getLogger("zucai.stats_release")
+    logger.addHandler(handler)
+    try:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as http:
+            http.get(
+                "https://api.github.com/repos/offline/football/releases",
+                json=list(Store({RAW: body, ORIGINALS: body})._pages("releases")),
+            )
+            url = f"https://github.com/offline/football/releases/download/{TAG}/"
+            http.get(url + RAW, body=body)
+            http.get(url + ORIGINALS, status=503)
+            http.get(url + ORIGINALS, body=body)
+            assert backfill_shootouts(path, store=store)["packages"] == 1
+            assert len(notices) == 1 and not swallowed
+            assert len(http.calls) == 3
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
+    assert package_clock.now == 2 and package_clock.alarm is None
+    assert signal.getsignal(signal.SIGALRM) == original
+    assert json.loads(audit(SCAN)[0]["missing"]) == [ORIGINALS]
+
+
+def test_one_trickling_package_cannot_starve_the_rest_for_three_runs(db, package_clock):
+    path = Path(db.url.database)
+    first, slow, last = [f"stats-raw-{i:04}-1.zip" for i in range(3)]
+    store = Store({name: package({}) for name in (first, slow, last)})
+    public = store.public
+
+    def trickle(tag, name, dest):
+        if name != slow:
+            public(tag, name, dest)
+            return
+        store.calls.append(name)
+        with dest.open("wb") as out:
+            for _ in range(601):
+                out.write(b"a")
+                package_clock.advance()
+        pytest.fail("trickling download did not stop")
+
+    store.public = trickle
+    for run in range(1, 4):
+        result = backfill_shootouts(path, store=store)
+        assert result["packages"] == (2 if run == 1 else 0)
+        assert package_clock.now == 60 * run and package_clock.alarm is None
+        assert store.calls == [first, slow, last] + [slow] * (run - 1)
+        [scan] = audit(SCAN)
+        assert scan["status"] == "partial" and json.loads(scan["missing"]) == [slow]
+        assert [row["package"] for row in audit(PACKAGES)] == [first, last]
+    store.public = public
+    assert backfill_shootouts(path, store=store)["packages"] == 1
+    assert store.calls == [first, slow, last, slow, slow, slow]
+    assert audit(SCAN)[0]["status"] == "complete"
+
+
+def test_busy_timer_skips_the_batch_with_one_warning(db, monkeypatch, caplog):
+    store = Store({RAW: package({}), ORIGINALS: package({})})
+    monkeypatch.setattr(signal, "getitimer", lambda which: (30, 0))
+    assert backfill_shootouts(Path(db.url.database), store=store)["packages"] == 0
+    assert not store.calls and not PACKAGES.exists()
+    assert json.loads(audit(SCAN)[0]["missing"]) == [RAW, ORIGINALS]
+    assert caplog.text.count("无法启用限时读取") == 1
 
 
 def test_anonymous_inventory_neither_reads_nor_writes_job_quota(tmp_path, monkeypatch):
