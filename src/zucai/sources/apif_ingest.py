@@ -506,6 +506,7 @@ def _persist(
     sides,
     *,
     actual_clock=False,
+    binding_replay=False,
     raw_sha256="",
     raw_location="",
 ):
@@ -570,6 +571,17 @@ def _persist(
         raise LocalValidationError("未结算观察已到开球时间，但与原有赛程的开球时刻不符")
     if status == "scheduled" and (
         old or previous == "finished" or (previous == "cancelled" and game.kickoff_utc <= seen)
+    ):
+        return "unchanged", False, ()
+    # The page was already captured. Rechecking an old binding alone must
+    # not advance result_checked_utc on a match already in the database.
+    if (
+        binding_replay
+        and not live
+        and previous == status
+        and kickoff == game.kickoff_utc
+        and not changed
+        and (status == "scheduled" or (status == "finished" and old and old.available_utc))
     ):
         return "unchanged", False, ()
     teams = [_materialize(session, side) for side in sides]
@@ -639,6 +651,7 @@ def import_apif_games(
     assume,
     aliases,
     retain_results=False,
+    binding_replays=(),
     imported_utc=None,
     exclusions=None,
     guard_rows=None,
@@ -751,6 +764,7 @@ def import_apif_games(
                         existing,
                         sides,
                         actual_clock=True,
+                        binding_replay=key in binding_replays,
                         raw_sha256=origin_sha256,
                         raw_location=origin_location,
                     )
@@ -801,6 +815,7 @@ def import_apif_games(
                         assume,
                         existing,
                         sides,
+                        binding_replay=key in binding_replays,
                         raw_sha256=origin_sha256,
                         raw_location=origin_location,
                     )

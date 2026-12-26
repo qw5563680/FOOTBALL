@@ -93,19 +93,8 @@ def _exceptions(registry, categories, aliases):
     }
 
 
-def _decision(row, index):
+def _decision(row, owners, aliases, categories, exceptions, provider):
     league, key = row["league"], row["provider_team_id"]
-    owners, aliases, provider = index.owners[key], index.aliases, index.provider
-    categories, exceptions = index.categories, index.exceptions
-    if (league, key) in index.unmarked:
-        team = index.unmarked[league, key]
-        name = owners[team][0]
-        row.update(canonical=name, canonical_team_row_id=team, display_name=name)
-        if reason := old_binding_reason(index, provider, league, key, team):
-            return reason
-        # Authorize ingestion of an existing binding, never a new automatic merge.
-        row.update(section="previous", reason="其他赛事正式对照核实老绑定")
-        return None
     if len(owners) != 1:
         return "同一接口编号绑定多支正式球队"
     team, (name, labels, origins) = next(iter(owners.items()))
@@ -467,12 +456,19 @@ class ClubIndex:
             provisional_team_row_id=self.temporary.get(pid),
             matches=matches,
         )
-        reason = _decision(row, self)
+        if (league, pid) in self.unmarked:
+            team = self.unmarked[league, pid]
+            name = self.owners[pid][team][0]
+            row.update(canonical=name, canonical_team_row_id=team, display_name=name)
+            if reason := old_binding_reason(self, self.provider, league, pid, team):
+                return label(row, "manual", reason)
+            # Existing binding only. Never authorize a new automatic merge here.
+            return label(row, "previous", "其他赛事正式对照核实老绑定")
+        reason = _decision(
+            row, self.owners[pid], self.aliases, self.categories, self.exceptions, self.provider
+        )
         if reason:
-            manual = reason == DUPLICATE or (league, pid) in self.unmarked
-            return label(row, "manual" if manual else "rejected", reason)
-        if row.get("section") == "previous":
-            return row
+            return label(row, "manual" if reason == DUPLICATE else "rejected", reason)
         if _canonical(self.aliases, league, pid):
             return label(row, "previous", "本赛事批准条目")
         if reason := _location(row, self.aliases, self.geography):

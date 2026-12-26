@@ -1,5 +1,6 @@
 """T237-6. Offline old club bindings with the synthetic T09/T10 and T202 fixtures."""
 
+import sqlite3
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import test_t202_identity_retry as retry
 from test_apif_ingest import db as db
 from test_cloud_apis import environment as environment
 from test_t202_identity_retry import database as database
-from zucai import identity_retry_plan
+from zucai import identity_retry, identity_retry_plan
 from zucai.db import session_scope
 from zucai.identity_clubs import ClubIndex
 from zucai.identity_review import write_review
@@ -157,3 +158,41 @@ def test_rule_version_retries_finished_pages_once(database, monkeypatch):
     monkeypatch.setattr(identity_retry_plan, "RULE_VERSION", identity_retry_plan.RULE_VERSION + 1)
     assert retry.run(database, 1)["finished"] == 2
     assert retry.run(database, 2)["attempted"] == 0
+
+
+@pytest.mark.parametrize("status", ["FT", "NS"])
+def test_rechecking_rejected_original_keeps_an_unchanged_match_clock(database, status):
+    sha = retry.store(database, status=status)
+    retry.block(database, sha, reason=ERROR + "：apif:英甲:team:551", audit="rejected_rows")
+    assert retry.run(database)["finished"] == 1
+    page = next(identity_retry_plan.rows(database.parent, identity_retry_plan.PAGES))
+
+    def snapshot():
+        with sqlite3.connect(database) as con:
+            return (
+                con.execute("SELECT * FROM matches WHERE match_id='apif:9901'").fetchone(),
+                con.execute("SELECT * FROM results WHERE match_id='apif:9901'").fetchone(),
+            )
+
+    # The confirmed match predates this rejected capture.
+    with sqlite3.connect(database) as con:
+        con.execute(
+            "UPDATE matches SET result_checked_utc=? WHERE match_id='apif:9901'",
+            ((retry.SEEN - timedelta(hours=1)).isoformat(),),
+        )
+    original = snapshot()
+    assert original[0] and bool(original[1]) == (status == "FT")
+    for _ in range(2):
+        identity_retry._retry(database, page, {"9901"})
+        assert snapshot() == original
+
+    if status == "FT":
+        # A genuine score correction must still arrive, even from this page.
+        with sqlite3.connect(database) as con:
+            con.execute(
+                "UPDATE results SET home_goals=7, available_utc=?, available_source='captured' "
+                "WHERE match_id='apif:9901'",
+                ((retry.SEEN - timedelta(hours=1)).isoformat(),),
+            )
+        identity_retry._retry(database, page, {"9901"})
+        assert snapshot()[1][1] == original[1][1] != 7
