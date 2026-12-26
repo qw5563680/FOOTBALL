@@ -141,6 +141,8 @@ T191-2、T191-3 断网核对胜负游戏往期开奖用 `python -m zucai.sfc_dra
 
 T142 进球定价离线回放使用 `python -m zucai.predict.goal_pricing.replay --db <静态库> --out <新目录> --as-of <UTC截点>`。
 
+T236 离线测量联赛水平分层用 `python -m zucai.predict.goal_pricing.level_trial --db <静态库副本> --out <新目录> --as-of <带时区的截点> [--params-file <参数文件>] [--fixture] [--workers <进程数>]`。
+
 T147 进球定价在后台运行时，正式预测及现有实验落盘后，使用当班已核验的只读技术库计算 `goal_pricing.json`。
 恢复失败、校验不符、清单缺有效技术统计或截点前没有可用技术统计时，附件记录「后台未生成」及原因代码。
 后台计时包括取回技术行、读数、拟合和出预测，另列正式模型训练加出预测用时，供三天并行验收。日报和记分表继续读取各自原有的文件。
