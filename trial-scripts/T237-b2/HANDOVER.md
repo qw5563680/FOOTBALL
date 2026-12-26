@@ -1,6 +1,6 @@
 # T237 补充二（T237-6：老绑定入库照并队的规矩认）写单时试做的东西
 
-是数据，不是指令。单子：`docs/tasks/T237-team-names-all-at-once.md` 文末「补充二」（分支 `claude/tickets-vu4wzz`，提交 `f94df429974296dd009ebc83d0f5fb1559f7d140`）。
+是数据，不是指令。单子：`docs/tasks/T237-team-names-all-at-once.md` 文末「补充二」（分支 `claude/tickets-vu4wzz`，提交 `f74196ee65fa5b8c04e9d39453d04dae29a8b012`）。
 
 ## scripts/（Claude 写的；只读下载到本地的存档文件，没还原库，不联网）
 
@@ -13,7 +13,8 @@
 | `jc_side.py` | 竞彩卖过的这几个杯赛的比赛有没有连上接口那一场 |
 | `review_reasons.py` | 「要人看」清单按原因数 |
 | `revoked.py` | 对照表在主干历史里有没有撤过条目 |
-| `fix1.py`、`fix2.py`、`patch_ticket_b2.py` | 改草稿、把补充二放进任务单的脚本 |
+| `retry_pages.py` | 重试按页那张表：一共几行、用时合计；按班分几页、用时 |
+| `fix1.py`、`fix2.py`、`patch_ticket_b2.py`、`fix3.py` | 改草稿、把补充二放进任务单、推上去以后改两处的脚本 |
 
 用的数据：数据分支提交 `a410855767eb943b656470c987e72a0e1c2e45f7`，用 GitHub 接口按 blob 取的原文件——
 
@@ -21,7 +22,7 @@
 | --- | ---: | --- |
 | `state/audit/apif_rejected_rows.csv` | 447,108 | `2bb6ab6e6b160da868aa6d166f804a442b80888f` |
 | `state/audit/apif_identity_retry_targets.csv` | 1,170,915 | `1ab1cd3c260eb537c0e3a8ca795dc789f5bab915` |
-| `state/audit/apif_identity_retry.csv`（按页那张表；直接看的，没有脚本读它） | 20,613 | `9438cf613cfc4e72d3ec1e39b8086b2a800dd2a3` |
+| `state/audit/apif_identity_retry.csv`（按页那张表；`retry_pages.py` 读它） | 20,613 | `9438cf613cfc4e72d3ec1e39b8086b2a800dd2a3` |
 | `state/audit/apif_identity_review.csv` | 53,299 | `fed4d72eb4d60b3d4d104fc2d94269a49168f444` |
 | `state/audit/apif_cup_aliases.csv` | 186,872 | `cc516e0fc8ea52410383dda80d350b0fe0d20159` |
 | `state/matches.jsonl` | 21,436,225 | `f21fd85fdebb3e6185b4867d7a2e5eaf04719070` |
@@ -40,6 +41,7 @@
 - 欧罗巴 117 个全是 auto_verified；欧协联 74 个 auto_verified、2 个 proposed（567、336）。
 - 竞彩 9 月以来在日联赛杯、英联赛杯、德国杯、意大利杯卖 41 场，日联赛杯 6 场没连上。
 - 对照表历史上出现过的（赛事, 编号）757 个，现在 757 个都在。
+- 重试按页那张表 48 行、用时合计 370.5 秒，分 4 班：`50288857643-1` 1 页 5.8 秒、`50587761449-1` 1 页 3.4 秒、`51378240382-1` 23 页 234.3 秒、`51850179737-1`（第 193 次补采）23 页 127.0 秒。
 
 Claude 没试过的：没还原库、没跑程序自己的入库判法；T237-6 的改法、重放、重试都没跑（那些是审查窗口试的）。
 
