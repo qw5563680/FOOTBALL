@@ -165,7 +165,7 @@ def _check_hand_lists(report):
     return issues + halted
 
 
-def _hand_lists(context, targets, zones, rounds, checks, batch_id):
+def _hand_lists(context, targets, zones, checks, batch_id):
     cutoff = context.cutoff
     try:
         if cutoff not in checks:
@@ -173,11 +173,13 @@ def _hand_lists(context, targets, zones, rounds, checks, batch_id):
             venues = context.neutral_venues
             if venues is None:
                 venues = NeutralVenues.read()
+            # Grouped rounds are rebuilt on access. Reuse the fold's map across batches.
+            rounds = context.fold.schedule.rounds
             census = manual_lists.TableCensus(context.history, zones, rounds, cutoff=cutoff)
-            checks[cutoff] = census, venues
+            checks[cutoff] = census, venues, rounds
         if isinstance(checks[cutoff], str):
             raise ValueError(checks[cutoff])
-        census, venues = checks[cutoff]
+        census, venues, rounds = checks[cutoff]
         report = manual_lists.inspect_hand_lists(
             context.history, targets, zones, rounds, venues, cutoff, census=census
         )
@@ -335,9 +337,7 @@ def build_attachments(
         )
         if trial.personnel_mode == "expected" and any(row["status"] == "predicted" for row in rows):
             document["expected_lineup_models"] = context.personnel.expected.receipts()
-        document["hand_lists"] = _hand_lists(
-            context, targets, zones, rounds, checks, batch["batch_id"]
-        )
+        document["hand_lists"] = _hand_lists(context, targets, zones, checks, batch["batch_id"])
         documents[batch["batch_id"]] = validate_attachment(document, batch, run_id)
     return documents
 

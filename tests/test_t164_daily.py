@@ -2,6 +2,7 @@
 # ruff: noqa: F401, F811
 
 import json
+import sqlite3
 from datetime import date, timedelta
 
 import numpy as np
@@ -21,7 +22,7 @@ from test_t149_goal_pricing_formal import _shell
 from test_t164_version_parameters import selected_document
 from test_train_output_t16 import training_db
 from zucai.predict.base import utc
-from zucai.predict.goal_pricing import formal, manual_lists, t164_daily, technical
+from zucai.predict.goal_pricing import formal, manual_lists, t157_model, t164_daily, technical
 from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE, LEGACY_METRIC_PROFILE
 from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
 from zucai.predict.goal_pricing.t164_context import DailySchedule, prepare_fold
@@ -213,6 +214,49 @@ def test_hand_lists_use_this_batch_targets_and_one_census_per_cutoff(daily_datab
         "fixture_pending",
         "fixture_matched",
     ]
+
+
+@pytest.mark.parametrize(
+    "other_label, expected",
+    [(None, "Regular Season - 8"), ("Playoffs", "conflicting archived rounds")],
+    ids=["one-missing", "conflicting"],
+)
+def test_hand_lists_share_grouped_rounds_with_model(daily_database, other_label, expected):
+    from unittest.mock import Mock, patch
+
+    with sqlite3.connect(daily_database) as db:
+        db.execute(
+            "INSERT INTO matches(match_id,source,league,home_team_id,away_team_id,"
+            "kickoff_utc,status) "
+            "SELECT 'apif:314','apif',league,home_team_id,away_team_id,kickoff_utc,status "
+            "FROM matches WHERE match_id=?",
+            (KNOWN,),
+        )
+        for key, label in (("apif:314", "Regular Season - 8"), (KNOWN, other_label)):
+            if label:
+                db.execute(
+                    "INSERT INTO match_rounds(match_id,provider,provider_match_id,round_label,"
+                    "via,captured_utc) VALUES (?,'apif','314',?,?,?)",
+                    (key, label, "own_row" if key == "apif:314" else "counterpart", CUT),
+                )
+
+    grouped = Mock(wraps=DailySchedule.rounds.fget)
+    with (
+        patch.object(DailySchedule, "rounds", property(grouped)),
+        patch.object(t157_model, "LeagueTables", wraps=t157_model.LeagueTables) as tables,
+        patch.object(
+            manual_lists, "inspect_hand_lists", wraps=manual_lists.inspect_hand_lists
+        ) as inspect,
+    ):
+        _attachments(daily_database, _batch("a"), _batch("b"))
+
+    tables.assert_called_once()
+    model_rounds = tables.call_args.args[2]
+    assert model_rounds[KNOWN] == model_rounds["apif:314"] == expected
+    first, second = inspect.call_args_list
+    assert first.args[3] == model_rounds
+    assert first.args[3] is second.args[3] is first.kwargs["census"].rounds
+    assert grouped.call_count == 2  # Once for the model, once for both batches of checks.
 
 
 def test_hand_lists_warn_first_five_without_changing_predictions(
