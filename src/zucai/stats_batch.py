@@ -411,6 +411,7 @@ def collect_batch(
         saved_requests = saved_fixtures = saved_people_requests = saved_batches = 0
         checkpoint_number = 1
         saved_file_counts = (0, 0, 0)
+        saved_records = None
         checkpoint_started = None
         need_admission = True
         if fixture_batch_charge is not None:
@@ -1324,7 +1325,7 @@ def collect_batch(
             nonlocal destination, stage, current_archive
             nonlocal checkpoint_number, checkpoint_started, need_admission
             nonlocal saved_requests, saved_fixtures, saved_people_requests, saved_batches
-            nonlocal injury_relink_dirty, period_relabel, saved_file_counts
+            nonlocal injury_relink_dirty, period_relabel, saved_file_counts, saved_records
             started_at = monotonic()
             report["requests"] = source.request_count
             if fixture_batch_charge is not None:
@@ -1374,6 +1375,8 @@ def collect_batch(
                 and not match_or_fd
                 and not restored_scoped_snapshot
                 and not fresh_periods
+                # Preparing the next fixture can register pending work before a stop.
+                and cursor["records"] == saved_records
             )
             if manifest_only:
                 needs_release = False
@@ -1522,6 +1525,8 @@ def collect_batch(
                     assets.mkdir()
                     source.pages.clear()
                     checkpoint_number += 1
+                    # record() replaces entries, so keep only a shallow snapshot of the map.
+                    saved_records = cursor["records"].copy()
                     checkpoint_started = None
                     need_admission = True
                     destination = None

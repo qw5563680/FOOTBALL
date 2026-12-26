@@ -818,3 +818,22 @@ def test_t238_recheck_is_not_republished_and_idle_stop_only_updates_manifest(
         for line in lines:
             _, _, seconds, unit = line.split()
             assert float(seconds) >= 0 and unit == "秒"
+
+
+def test_t238_pending_fixture_before_queue_stop_still_updates_coverage(checkpoint_run):
+    run = checkpoint_run
+    _, archive, _, _ = run.batch
+    with responses.RequestsMock() as http:
+        _register(http, PROVIDER_ORDER[:1])
+        report = _collect(run.batch, "new-pending", lambda: bool(http.calls), lambda *_: None)
+    assert report["tail_stop"] == "queued" and report["saved_requests"] == 1
+    # Preparing the next fixture registered pending work even though no request went out.
+    records = load_cursor(archive / CURSOR)["records"]
+    for endpoint in DETAILS:
+        entry = records[f"apif:2:2024:{endpoint}:{PROVIDER_ORDER[1]}:history"]
+        assert entry["outcome"] == "pending" and not entry["attempts"]
+    rows = report["coverage"]["rows"]
+    assert {
+        row["endpoint"]: row["expected"] for row in rows if row["endpoint"] in DETAILS
+    } == dict.fromkeys(DETAILS, 2)
+    assert json.loads((archive / COVERAGE).read_bytes()) == report["coverage"]
