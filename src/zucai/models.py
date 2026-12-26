@@ -110,6 +110,7 @@ class MatchRound(Base):
     via: Mapped[str]
     captured_utc: Mapped[str] = mapped_column(UTCString)
     origin_sha256: Mapped[str | None]
+    season: Mapped[int | None]
 
 
 class MatchShootout(Base):

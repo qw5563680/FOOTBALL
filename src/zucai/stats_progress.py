@@ -6,6 +6,7 @@ from math import ceil
 from sqlalchemy import or_, select
 
 from zucai.db import get_engine, session_scope
+from zucai.match_rounds import session_seasons
 from zucai.models import Match, MatchEvent, MatchLineup, MatchStat
 from zucai.sources.apif_stats import instant
 from zucai.sources.football_data import LEAGUES_PATH, read_json
@@ -81,6 +82,7 @@ def progress(database, selection, cursor, now, *, batch_order=False, saved=None)
         with session_scope(engine) as session:
             groups = verified_match_groups(session, as_of=now)
             linked_finished = linked_completed_matches(session, as_of=now)
+            seasons = session_seasons(session)
             stored = list(_stored_observations(session, now, leagues, linked_finished))
     finally:
         engine.dispose()
@@ -105,7 +107,15 @@ def progress(database, selection, cursor, now, *, batch_order=False, saved=None)
         else:
             identity = physical(match_id)
             league_id = direct_league_id(league)
-            season = technical_season(kickoff, league_id) if league_id is not None else None
+            season = (
+                technical_season(
+                    kickoff,
+                    league_id,
+                    seasons.get(f"apif:{fixture}" if provider == "apif" else match_id),
+                )
+                if league_id is not None
+                else None
+            )
             region = fixture_season_region(kickoff, now, league_id, season)
             if batch_order and region == "history" and (season or kickoff.year) < 2023:
                 continue

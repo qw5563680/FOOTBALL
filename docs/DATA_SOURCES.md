@@ -828,7 +828,13 @@ T217-2 继续读 `state/catalogue/*/backfill/api-football/<日期>/fixtures_*.js
 `stats-raw-originals-*.zip` 在附件内的 `raw/` 或 `data/raw/` 下取同名页，另取第 5 节的 football-data.org 比赛页。
 按随附的 `.meta.json` 核实原件采集时刻和正文哈希。每班读包共用 10 分钟，每包最多 60 秒且不超过剩余时间。单包超时留到下班，继续读后面的包。不发体育数据请求。列出的包读全才用包内证据，以免漏看相反的比分。见[点球胜负审计](ARCHITECTURE.md#点球胜负t215-1t217-2)。
 
-T192 取 `league.round` 去掉首尾空白后的原文，存入 `match_rounds.round_label`，`matchday` 留空。两个接口的轮次字段缺失或类型错误都不会丢掉比赛。补旧只读已存的整季原件；写法冲突先留审计，缺关联不猜。
+T192 取 `league.round` 去掉首尾空白后的原文，存入 `match_rounds.round_label`，`matchday` 留空。两个接口的轮次字段缺失或类型错误都不会丢掉比赛。补旧只读已存的整季原件，缺关联不猜。
+
+T218-1 把同一行的整数 `league.season` 经 `ApiGame.season` 存入 `match_rounds.season`，随轮次写入 `state/match_rounds.jsonl` 第 2 版。
+关联行的赛事名须与接口赛事映射一致。赛季缺失、格式错误或没有轮次时不单独写赛季。只补空赛季不改原件时间。
+旧页沿用已记的轮次观察，从同名 `.meta.json` 的 `fixtures?league=…&season=…` 取赛事和赛季，无需重读已处理的正文。
+轮次写法不同且能判先后时取采得晚的一份，和赛事不符、赛季变更一样记入 `state/audit/apif_round_changes.csv`。
+欧国联没有保存在这里的旧页。2018、2020、2022、2024 四届各补读一次，成功后在 `state/nations_league.json` 的回执记 `season_recorded`，当届照常刷新。
 
 北京时间 2026-11-02（实际采集 UTC 2026-11-01）在本账户完成带凭据验证。
 基地址 `https://v3.football.api-sports.io/`，只支持 api-sports.io 直连；头为
