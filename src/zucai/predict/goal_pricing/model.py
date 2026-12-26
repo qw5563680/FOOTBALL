@@ -522,7 +522,7 @@ def prepare(rows, cutoff, *, earned=None, coach_changes=None):
     )
 
 
-def _fit_strength(data, parameters, weights):
+def _fit_strength(data, parameters, weights, *, minimize=minimize):
     """Joint competition/club likelihood with zero-centered Gaussian team priors."""
     n_teams, n_leagues = len(data.team_index), len(data.league_index)
     attacks, defenses = data.attack, data.defense
@@ -590,6 +590,106 @@ def _fit_strength(data, parameters, weights):
         coefficients[league_stop:],
         log_rates(coefficients),
     )
+
+
+def _level_groups(data):
+    """Only use the two sides of each match already admitted by prepare()."""
+    from zucai.predict.goal_pricing.same_level_form import competition_kind
+
+    leagues = sorted(data.league_index, key=data.league_index.get)
+    domestic = {i for i, name in enumerate(leagues) if competition_kind(name) == "league"}
+    counts = [defaultdict(int) for _ in data.team_index]
+    recent = [defaultdict(int) for _ in data.team_index]
+    last = [{} for _ in data.team_index]
+    days = data.weight_inputs[0]
+    for team, league, age in zip(data.attack, data.leagues, np.tile(days, 2), strict=True):
+        counts[team][league] += 1
+        last[team][league] = min(age, last[team].get(league, age))
+        if league in domestic and age <= 400:
+            recent[team][league] += 1
+
+    def group(i):
+        # A final tie at the very same kickoff uses the sorted competition name.
+        if not recent[i] and (past := domestic & counts[i].keys()):
+            return leagues[min(past, key=lambda j: (last[i][j], j))]
+        frequency = recent[i] or counts[i]
+        return leagues[min(frequency, key=lambda j: (-frequency[j], last[i][j], j))]
+
+    return {team: group(i) for team, i in data.team_index.items()}
+
+
+def _fit_level_strength(data, parameters, weights, level_sd, *, minimize=minimize):
+    """Fit team deviations and group means jointly, with independent Gaussian priors."""
+    groups = _level_groups(data)
+    names = sorted(set(groups.values()))
+    index = {name: i for i, name in enumerate(names)}
+    n, g, k = len(groups), len(names), len(data.league_index)
+    membership = np.empty(n, dtype=int)
+    for team, i in data.team_index.items():
+        membership[i] = index[groups[team]]
+    attacks, defenses, leagues, at_home = data.attack, data.defense, data.leagues, data.home
+    goal = mix_targets(data.actual, data.earned, parameters.mix).T.ravel()
+    stop = 2 * (n + g)
+    penalty = np.repeat([parameters.shrink**-2, level_sd**-2], [2 * n, 2 * g])
+    weight_sum = weights.sum()
+    means = np.bincount(leagues, weights=weights * goal) / np.bincount(leagues, weights=weights)
+    initial = np.r_[np.zeros(stop), np.log(np.maximum(means, 1e-5)), np.zeros(k)]
+
+    def totals(x):
+        attack = x[:n] + x[2 * n : 2 * n + g][membership]
+        defense = x[n : 2 * n] + x[2 * n + g : stop][membership]
+        return attack, defense
+
+    def log_rates(x):
+        attack, defense = totals(x)
+        return (
+            attack[attacks]
+            + defense[defenses]
+            + x[stop + leagues]
+            + at_home * x[stop + k + leagues]
+        )
+
+    def coordinate_sums(values):
+        # Each group derivative is the sum of its teams' unpenalized derivatives.
+        a = np.bincount(attacks, weights=values, minlength=n)
+        d = np.bincount(defenses, weights=values, minlength=n)
+        return np.r_[
+            a,
+            d,
+            np.bincount(membership, weights=a, minlength=g),
+            np.bincount(membership, weights=d, minlength=g),
+            np.bincount(leagues, weights=values, minlength=k),
+            np.bincount(leagues, weights=at_home * values, minlength=k),
+        ]
+
+    curvature = coordinate_sums(weights * np.exp(log_rates(initial)))
+    curvature[:stop] += penalty
+    scales = np.sqrt(weight_sum / np.maximum(curvature, 1e-12))
+
+    def likelihood(x):
+        x = x * scales
+        log_rate = log_rates(x)
+        rates = np.exp(log_rate)
+        prior = penalty * x[:stop]
+        loss = (weights @ (rates - goal * log_rate) + 0.5 * (prior @ x[:stop])) / weight_sum
+        gradient = coordinate_sums(weights * (rates - goal))
+        gradient[:stop] += prior
+        return loss, gradient * scales / weight_sum
+
+    bounds = np.array([(-6, 6)] * stop + [(-14, 5)] * k + [(-6, 6)] * k)
+    result = minimize(
+        likelihood,
+        initial / scales,
+        jac=True,
+        method="L-BFGS-B",
+        bounds=bounds / scales[:, None],
+        options={"maxiter": 3000, "ftol": 1e-12, "gtol": 1e-8},
+    )
+    if not result.success or not np.isfinite(result.fun):
+        raise ValueError(f"球队攻防拟合失败：{result.message}")
+    x = result.x * scales
+    levels = {name: (float(x[2 * n + i]), float(x[2 * n + g + i])) for name, i in index.items()}
+    return (*totals(x), x[stop : stop + k], x[stop + k :], log_rates(x)), groups, levels
 
 
 def _adjust_log_rates(log_rates, log_level, dispersion):
@@ -714,6 +814,8 @@ class GoalPricing:
     half_samples: dict
     all_half_sample: dict | None
     absence_factors: _AbsenceFit | None = None
+    team_groups: dict = field(default_factory=dict)
+    group_strengths: dict = field(default_factory=dict)
 
     @property
     def absence_diagnostics(self):
@@ -744,9 +846,11 @@ class GoalPricing:
         return tiered_share(self.half_samples.get(league), self.all_half_sample)
 
     def predict_score_matrix(self, fixture):
-        def strength(values, team):
+        fallback = self.group_strengths.get(fixture["league"], (0.0, 0.0))
+
+        def strength(values, team, default):
             index = self.team_index.get(team)
-            return values[index] if index is not None else 0.0
+            return values[index] if index is not None else default
 
         league = self.league_index.get(fixture["league"])
         home_id, away_id = fixture["home_id"], fixture["away_id"]
@@ -754,8 +858,16 @@ class GoalPricing:
         advantage = (
             self.home_advantage[league] if league is not None else self.fallback_home_advantage
         )
-        base_home = level + strength(self.attack, home_id) + strength(self.defense, away_id)
-        base_away = level + strength(self.attack, away_id) + strength(self.defense, home_id)
+        base_home = (
+            level
+            + strength(self.attack, home_id, fallback[0])
+            + strength(self.defense, away_id, fallback[1])
+        )
+        base_away = (
+            level
+            + strength(self.attack, away_id, fallback[0])
+            + strength(self.defense, home_id, fallback[1])
+        )
         if not fixture.get("neutral_venue", False):
             base_home += advantage
         logs = [base_home, base_away] + self.match_factors.linear(_context_values(fixture))
@@ -819,7 +931,19 @@ class AbsenceFitError(ValueError):
         self.baseline = baseline
 
 
-def _fit(rows, cutoff, parameters, *, earned, coach_changes, with_absences):
+def _fit(
+    rows,
+    cutoff,
+    parameters,
+    *,
+    earned,
+    coach_changes,
+    with_absences,
+    level_sd,
+    on_strength_iterations=None,
+):
+    if not np.isfinite(level_sd) or level_sd < 0:
+        raise ValueError("联赛水平宽度须为非负有限数")
     if isinstance(rows, PreparedHistory):
         data = rows
         if data.cutoff != utc(cutoff):
@@ -828,7 +952,24 @@ def _fit(rows, cutoff, parameters, *, earned, coach_changes, with_absences):
         data = prepare(rows, cutoff, earned=earned, coach_changes=coach_changes)
     match_weights = _weights(*data.weight_inputs, parameters)
     weights = np.tile(match_weights, 2)
-    attack, defense, league, advantage, logs = _fit_strength(data, parameters, weights)
+    # The offline trial observes the optimizer result without changing the baseline fit.
+    options = {}
+    if on_strength_iterations is not None:
+
+        def record(*args, **kwargs):
+            result = minimize(*args, **kwargs)
+            on_strength_iterations(result.nit)
+            return result
+
+        options["minimize"] = record
+    if level_sd:
+        strengths, groups, levels = _fit_level_strength(
+            data, parameters, weights, level_sd, **options
+        )
+    else:
+        strengths = _fit_strength(data, parameters, weights, **options)
+        groups, levels = {}, {}
+    attack, defense, league, advantage, logs = strengths
     targets = data.actual.T.ravel()
     factors = _fit_poisson(data.context, targets, weights, logs)
     # Estimate the injury effects while controlling for all four context factors.
@@ -861,13 +1002,24 @@ def _fit(rows, cutoff, parameters, *, earned, coach_changes, with_absences):
         rho,
         data.half_samples,
         data.all_half_sample,
+        team_groups=groups,
+        group_strengths=levels,
     )
     if absence_error is not None:
         raise AbsenceFitError(baseline) from absence_error
     return baseline, absences
 
 
-def fit(rows, cutoff, parameters, *, earned=None, coach_changes=None):
+def fit(
+    rows,
+    cutoff,
+    parameters,
+    *,
+    earned=None,
+    coach_changes=None,
+    level_sd=0.0,
+    on_strength_iterations=None,
+):
     baseline, _ = _fit(
         rows,
         cutoff,
@@ -875,11 +1027,13 @@ def fit(rows, cutoff, parameters, *, earned=None, coach_changes=None):
         earned=earned,
         coach_changes=coach_changes,
         with_absences=False,
+        level_sd=level_sd,
+        on_strength_iterations=on_strength_iterations,
     )
     return baseline
 
 
-def fit_pair(rows, cutoff, parameters, *, earned=None, coach_changes=None):
+def fit_pair(rows, cutoff, parameters, *, earned=None, coach_changes=None, level_sd=0.0):
     """Fit T142 and the fixed-penalty absence candidate with shared team strength."""
     baseline, absences = _fit(
         rows,
@@ -888,5 +1042,6 @@ def fit_pair(rows, cutoff, parameters, *, earned=None, coach_changes=None):
         earned=earned,
         coach_changes=coach_changes,
         with_absences=True,
+        level_sd=level_sd,
     )
     return baseline, replace(baseline, absence_factors=absences)
