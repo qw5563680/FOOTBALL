@@ -292,23 +292,42 @@ def _jc_links(session, games, existing, temporary_id, target_id):
     return links
 
 
-def _rekey_fdorg(session, games, links, temporary_id, target_id):
-    # Only the new exception needs a proof. Its checks must see the projected
-    # team IDs in the database. Roll back the whole league plan on rejection
-    # before publishing any successful moves, aliases or audit records.
-    proofs = [
-        (game, peer)
-        for game, peer in links
-        if peer.source == "jc" and peer.counterpart_id is not None
-    ]
-    with session.begin_nested() if proofs else nullcontext():
-        for game in games:
-            if game.home_team_id == temporary_id:
-                game.home_team_id = target_id
-            if game.away_team_id == temporary_id:
-                game.away_team_id = target_id
-        for game, peer in proofs:
-            record_result_link(session, game, peer, datetime.now(UTC))
+_FD_GROUP_CONFLICT = "FD 同场例外要求整支球队全部比赛检查通过"
+
+
+def _rekey_fdorg(session, temporary_id, plans, report, *, uses_fd):
+    """Stage proofs against projected IDs before publishing moves or audit rows."""
+    # T105 requires all leagues to pass together for a stored FD pair. Otherwise
+    # the atomic unit is one team in one league, as in the original T41 checks.
+    groups = [plans] if uses_fd else [[plan] for plan in plans]
+    ready = []
+    for group in groups:
+        proofs = [
+            (game, peer, row)
+            for _, _, _, links, row in group
+            for game, peer in links
+            if peer.source == "jc" and peer.counterpart_id is not None
+        ]
+        with session.begin_nested() if proofs else nullcontext() as savepoint:
+            for target, _, games, _, _ in group:
+                for game in games:
+                    if game.home_team_id == temporary_id:
+                        game.home_team_id = target.id
+                    if game.away_team_id == temporary_id:
+                        game.away_team_id = target.id
+            for game, peer, row in proofs:
+                try:
+                    record_result_link(session, game, peer, datetime.now(UTC))
+                except ValueError as exc:
+                    savepoint.rollback()
+                    for _, _, _, _, audit in group:
+                        audit["reason"] = str(exc) if audit is row else _FD_GROUP_CONFLICT
+                    report["skipped_conflicts"] += len(group)
+                    report["status"] = "partial"
+                    break
+            else:
+                ready.extend(group)
+    return ready
 
 
 def declined_evidence(decision, digest):
@@ -713,18 +732,12 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                             break
                 if uses_fd and blocked:
                     for _, _, _, _, row in plans:
-                        row["reason"] = "FD 同场例外要求整支球队全部比赛检查通过"
+                        row["reason"] = _FD_GROUP_CONFLICT
                         report["skipped_conflicts"] += 1
                     report["status"] = "partial"
                     plans = []
+                plans = _rekey_fdorg(session, temporary.id, plans, report, uses_fd=uses_fd)
                 for target, binding, games, links, row in plans:
-                    try:
-                        _rekey_fdorg(session, games, links, temporary.id, target.id)
-                    except ValueError as exc:
-                        row["reason"] = str(exc)
-                        report["skipped_conflicts"] += 1
-                        report["status"] = "partial"
-                        continue
                     rekeyed.update(game.match_id for game in games)
                     for game, counterpart in links:
                         if counterpart.source == "fd":

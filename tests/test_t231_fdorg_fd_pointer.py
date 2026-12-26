@@ -1,5 +1,6 @@
 """T231: synthetic T40 daily observations and T41 whole-team merges."""
 
+import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
 
@@ -12,6 +13,7 @@ from test_reconcile_jc import make_database as make_database
 from zucai.db import get_engine, session_scope
 from zucai.models import Match
 from zucai.result_source_links import record_result_link
+from zucai.sources import apif_reconcile
 from zucai.sources.apif_reconcile import reconcile
 
 PAIR = SAMPLE["pairs"][0]
@@ -130,8 +132,8 @@ def test_one_other_conflict_blocks_the_entire_team(make_database):
     assert not (database.parent / "state/audit/jc_relink.csv").exists()
 
 
-@pytest.mark.parametrize("another", [False, True])
-def test_existing_proof_blocks_only_its_own_team(make_database, another):
+@pytest.mark.parametrize("another, stored_fd", [(False, False), (True, False), (False, True)])
+def test_existing_proof_blocks_only_its_own_team(make_database, another, stored_fd):
     database = make_database(SAMPLE["pairs"][: 2 if another else 1])
     prepare(database, "current", "fd_missing")
     engine = get_engine(database)
@@ -144,6 +146,14 @@ def test_existing_proof_blocks_only_its_own_team(make_database, another):
         prior = session.get(Match, "fdorg:prior")
         record_result_link(session, prior, jc, datetime.now(UTC))
         prior.kickoff_utc = when - timedelta(hours=4)
+        if stored_fd:
+            # T105 requires all leagues to pass when a stored FD pair is present.
+            path = apif_reconcile.FDORG_ALIASES
+            aliases = json.loads(path.read_bytes())
+            aliases["意甲"] = aliases[PAIR["league"]]
+            path.write_text(json.dumps(aliases), encoding="utf-8")
+            add_copy(session, session.get(Match, API), "fdorg:italy", league="意甲")
+            add_copy(session, jc, "fd:italy", league="意甲")
         if not another:
             # This pair sorts first. Its valid proof must be rolled back too.
             add_copy(
@@ -155,10 +165,13 @@ def test_existing_proof_blocks_only_its_own_team(make_database, another):
     engine.dispose()
     before = database.read_bytes()
     report = reconcile(database, "existing_proof")
-    assert report["status"] == "partial" and report["skipped_conflicts"] == 1
+    assert report["status"] == "partial" and report["skipped_conflicts"] == 1 + int(stored_fd)
     assert report["merged_teams"] == report["rekeyed_matches"] == int(another)
     reasons = {row["reason"] for row in audit(database, "fdorg_identity_merges")}
     assert "赛果关联组件存在同来源的多个比赛" in reasons
+    if stored_fd:
+        assert "FD 同场例外要求整支球队全部比赛检查通过" in reasons
+        assert not (database.parent / "state/audit/fdorg_relink.csv").exists()
     if not another:
         assert database.read_bytes() == before
         assert not (database.parent / "state/audit/jc_relink.csv").exists()
