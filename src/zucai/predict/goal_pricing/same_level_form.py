@@ -185,6 +185,9 @@ class FormHistory:
         self._opponent = lru_cache(maxsize=131072)(self._opponent_raw)
         self._means = lru_cache(maxsize=65536)(self._venue_as_of)
 
+    def _prefix_identity(self, game):
+        return game
+
     def prefix_key(self, cutoff):
         """Allow cross-fold reuse only when all pre-cutoff inputs are exactly the same."""
         if self._prefix is None:
@@ -192,7 +195,7 @@ class FormHistory:
             digest = hashlib.sha256()
             times, stamps = [], [digest.digest()]
             for game in eligible:
-                digest.update(repr(game).encode("utf-8"))
+                digest.update(repr(self._prefix_identity(game)).encode("utf-8"))
                 digest.update(b"\n")
                 times.append(game.known)
                 stamps.append(digest.digest())

@@ -410,6 +410,8 @@ class CandidateFold:
         times, prefixes = self._history_hashes
         identity = (
             self.schedule,
+            self.zones,
+            self.disabled_features,
             row["league"],
             row["home_id"],
             row["away_id"],

@@ -151,7 +151,7 @@ class DailySchedule(MotivationSchedule):
 
 
 def _remember_snapshot(players, cache, first_strength_cutoff, month, history, model):
-    """Share one compact player row per result across all UTC months."""
+    """Share only identical player inputs between UTC month-start views."""
     key = ("player_snapshot", month)
     if key in cache or first_strength_cutoff is None or month < first_strength_cutoff:
         return
@@ -160,7 +160,18 @@ def _remember_snapshot(players, cache, first_strength_cutoff, month, history, mo
     registry = cache.setdefault("player_rows", {})
     compact = []
     for row in rows:
-        identity = row["match_id"], row["member_ids"], row.get("result_equivalents", ())
+        identity = (
+            row["match_id"],
+            row["member_ids"],
+            row.get("result_equivalents", ()),
+            row["kickoff_utc"],
+            row["available_utc"],
+            row["home_id"],
+            row["away_id"],
+            row["home_goals"],
+            row["away_goals"],
+            row["league"],
+        )
         if identity not in registry:
             registry[identity] = {
                 name: row[name]
@@ -245,6 +256,53 @@ class PersonnelAdapter:
             self.cache["active_player_fit"] = fitted
         return fitted
 
+    def lineups(
+        self, history, expected_cutoff, regularization, half_life_days, shrinkage, captured
+    ):
+        from zucai.predict.goal_pricing.t164_expected_lineup import ExpectedLineups
+
+        key = ("expected", captured, half_life_days)
+        if key not in self._lineups:
+            cache = self.cache.setdefault(key, {})
+            positions = self.cache.setdefault(("positions", half_life_days), {})
+            # Player skills depend on the month-start fit, not on the
+            # match's roster. Share a bounded set across expected trials.
+            squads_cache = self.cache.setdefault(("expected", "squads"), OrderedDict())
+            clock = ("expected", "cutoff")
+            if expected_cutoff < self.cache.get(clock, expected_cutoff):
+                squads_cache.clear()
+            self.cache[clock] = expected_cutoff
+
+            # The predictor lives on this adapter. Don't retain the whole fold
+            # through a callback or through the first caller's roster kwargs.
+            adapter = proxy(self)
+
+            def at_month(month):
+                if month not in positions:
+                    fitted = adapter.fitted(month, regularization)
+                    squads = fitted._squads(
+                        adapter._snapshot(month)[0],
+                        month,
+                        half_life_days,
+                        shrinkage,
+                        10,
+                        lineup_cache=squads_cache,
+                    )
+                    positions[month] = squads.player_positions
+                return positions[month]
+
+            self._lineups[key] = ExpectedLineups(
+                self.players,
+                history,
+                expected_cutoff,
+                at_month,
+                cache,
+                positions,
+                captured_only=captured,
+            )
+        self.expected = self._lineups[key]
+        return self.expected
+
     def features(
         self,
         target,
@@ -257,50 +315,14 @@ class PersonnelAdapter:
         **kwargs,
     ):
         if expected_cutoff is not None:
-            from zucai.predict.goal_pricing.t164_expected_lineup import ExpectedLineups
-
-            captured = kwargs.get("captured_training_only", False)
-            key = ("expected", captured, half_life_days)
-            if key not in self._lineups:
-                cache = self.cache.setdefault(key, {})
-                positions = self.cache.setdefault(("positions", half_life_days), {})
-                # Player skills depend on the month-start fit, not on the
-                # match's roster. Share a bounded set across expected trials.
-                squads_cache = self.cache.setdefault(("expected", "squads"), OrderedDict())
-                clock = ("expected", "cutoff")
-                if expected_cutoff < self.cache.get(clock, expected_cutoff):
-                    squads_cache.clear()
-                self.cache[clock] = expected_cutoff
-
-                # The predictor lives on this adapter. Don't retain the whole fold
-                # through a callback or through the first caller's roster kwargs.
-                adapter = proxy(self)
-                shrinkage = kwargs.get("shrinkage_minutes", 450)
-
-                def at_month(month):
-                    if month not in positions:
-                        fitted = adapter.fitted(month, regularization)
-                        squads = fitted._squads(
-                            adapter._snapshot(month)[0],
-                            month,
-                            half_life_days,
-                            shrinkage,
-                            10,
-                            lineup_cache=squads_cache,
-                        )
-                        positions[month] = squads.player_positions
-                    return positions[month]
-
-                self._lineups[key] = ExpectedLineups(
-                    self.players,
-                    history,
-                    expected_cutoff,
-                    at_month,
-                    cache,
-                    positions,
-                    captured_only=captured,
-                )
-            self.expected = self._lineups[key]
+            self.lineups(
+                history,
+                expected_cutoff,
+                regularization,
+                half_life_days,
+                kwargs.get("shrinkage_minutes", 450),
+                kwargs.get("captured_training_only", False),
+            )
             kwargs["expected"] = self.expected
             kwargs["lineup_cache"] = self.cache["expected", "squads"]
         fitted = self.fitted(cutoff, regularization)
@@ -386,7 +408,7 @@ def prepare_fold(
     excluded = tuple(sorted(set(excluded_team_features)))
     if set(excluded) - set(_EXTRA_TEAM_FEATURES):
         raise ValueError("不支持的球队技术量消融")
-    source_identity = id(corpus)
+    source_identity = corpus if metric_profile == FULL_METRIC_PROFILE else id(corpus)
     if excluded:
         corpus = MaskedTechnicalCorpus(corpus, excluded)
     key = ("components", source_identity, excluded, metric_profile)

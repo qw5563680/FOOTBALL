@@ -407,7 +407,8 @@ class Replay:
     def _technical_history(self):
         from zucai.predict.goal_pricing.technical_form import TechnicalFormHistory
 
-        key = ("components", id(self.corpus), (), self.metric_profile)
+        source = self.corpus if self.metric_profile == FULL_METRIC_PROFILE else id(self.corpus)
+        key = ("components", source, (), self.metric_profile)
         if self.metric_profile == FULL_METRIC_PROFILE:
             key += (self._player_history().cache_token,)
         cache = self.component_cache.setdefault(key, {})
@@ -550,8 +551,14 @@ class Replay:
             )
         return scores
 
+    def _loss_scope(self, folds):
+        # On a fixed corpus the ordered fixtures and cutoffs determine the
+        # features and labels. A different selection window needs fresh losses.
+        return tuple((cutoff, tuple(row["match_id"] for row in batch)) for cutoff, batch in folds)
+
     def score_base(self, folds, candidates):
-        unseen = tuple(candidate for candidate in candidates if candidate not in self.base_losses)
+        measured = self.base_losses.setdefault(self._loss_scope(folds), {})
+        unseen = tuple(candidate for candidate in candidates if candidate not in measured)
         scores = {key: [] for key in unseen}
         n = sum(len(batch) for _, batch in folds)
         if unseen:
@@ -560,8 +567,8 @@ class Replay:
                     scores[params].append(value)
                 if number % 5 == 0 or number == len(folds):
                     LOG.info("T164 基准选参第 %d/%d 个周折", number, len(folds))
-            self.base_losses.update({key: fsum(items) / n for key, items in scores.items()})
-        return [self.base_losses[params] for params in candidates]
+            measured.update({key: fsum(items) / n for key, items in scores.items()})
+        return [measured[params] for params in candidates]
 
     def _candidate_week(self, week, parameters, candidates):
         cutoff, batch = week
@@ -577,7 +584,7 @@ class Replay:
         first = self._player_history().first_player_observation
         latest = max(cutoff for cutoff, _ in folds)
         equivalent = [_player_trial(trial, first, latest) for trial in candidates]
-        measured = self.candidate_losses.setdefault(parameters, {})
+        measured = self.candidate_losses.setdefault((self._loss_scope(folds), parameters), {})
         unseen = tuple(dict.fromkeys(trial for trial in equivalent if trial not in measured))
         if not unseen:
             return [measured[trial] for trial in equivalent]
