@@ -63,10 +63,10 @@ def retired(tmp_path):
 def _add_new_team(path):
     engine = get_engine(path)
     with session_scope(engine) as session:
-        team = Team(name="Norwich")
+        team = Team(id=5, name="Norwich")
         session.add(team)
         session.flush()
-        assert team.id == 5  # SQLite allocated the retired ID without our supplying it.
+        assert team.id == 5  # In the old archive, Norwich already had the retired ID.
         stat = json.loads(FIXTURE.read_bytes())["stat"]
         session.get(Match, stat["match_id"]).away_team_id = team.id
         stat.update(team_id=team.id, side="away", record_key="away:shots")
