@@ -17,7 +17,7 @@ BOT = "github-actions[bot]"
 ADMISSION_MARKER = "Record accepted tail admission"
 DISPATCH_WAIT = 600
 POLL_INTERVAL = 15
-CHECKPOINT_REQUESTS = 50
+CHECKPOINT_REQUESTS = 600
 CHECKPOINT_INTERVAL = timedelta(minutes=15)
 STOP_LABELS = {
     "next_daily": "距下一班不到 20 分钟",
@@ -67,8 +67,9 @@ class TailBudget:
         except (OSError, ValueError, KeyError, TypeError):
             return "queue_unavailable"
 
-    def before_batch(self, now, remaining):
-        return self.check(now, 0, remaining, poll_queue=False) or self._queue_stop()
+    def before_batch(self, now, remaining, *, count=0):
+        self.last_queue_check = count
+        return self.check(now, count, remaining, poll_queue=False) or self._queue_stop()
 
 
 def publish_feed_checkpoint(archive, receipt=None, *, publisher):
