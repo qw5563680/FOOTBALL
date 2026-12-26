@@ -84,6 +84,7 @@ class _Teams:
 
     def __init__(self, session, aliases):
         self.automatic = {}
+        self.geography = None
         self.owners = defaultdict(dict)
         for team in session.scalars(select(Team)):
             self.remember(team)
@@ -156,11 +157,10 @@ class _Teams:
         if canonical is None:
             if "t175_evidence_sha256" in entry:
                 raise LocalValidationError("体彩通知定名须有生效的接口绑定")
-            from zucai.identity_clubs import automatic_marker
-
             if previous:
-                if automatic_marker(binding) not in previous.aliases:
-                    raise ValueError(f"已有生效的球队ID关联，新别名未获核准：{binding}")
+                from zucai.identity_clubs import check_stored_binding
+
+                check_stored_binding(self, "apif", league, str(provider_id), previous, binding)
                 canonical = previous.name
             elif retained := renamed or notice_team:
                 # Keep the provider row outside the approval, without asserting a binding.
@@ -682,7 +682,7 @@ def import_apif_games(
         ):
             observation_blocks[match_id] = hits
     excluded.update(observation_blocks)
-    from zucai.identity_clubs import capture_rules
+    from zucai.identity_clubs import capture_rules, remember_stored_bindings
 
     index.automatic = capture_rules(session, "apif", index, rows, STORED_STATUS, excluded)
     counts = dict.fromkeys(COUNT_KEYS, 0)
@@ -804,6 +804,8 @@ def import_apif_games(
                         raw_sha256=origin_sha256,
                         raw_location=origin_location,
                     )
+                if not teams and outcome != "skipped":
+                    remember_stored_bindings(sides)
                 session.flush()
         except _HeldUnbound as exc:
             counts["held_unbound"] += 1

@@ -368,7 +368,8 @@ def test_batch_clash_seen_before_first_assignment(db):
 
 
 @pytest.mark.parametrize("notice_renamed", [False, True])
-def test_withdrawn_local_approval_cannot_be_replaced_by_a_borrowed_id(db, notice_renamed):
+@pytest.mark.parametrize("origin_active", [False, True])
+def test_withdrawn_local_approval_needs_an_active_origin(db, notice_renamed, origin_active):
     mapping = _origins()
     with session_scope(db) as session:
         assert (
@@ -383,10 +384,15 @@ def test_withdrawn_local_approval_cannot_be_replaced_by_a_borrowed_id(db, notice
         result = ingest(
             session,
             game(provider_match_id=91002, kickoff_utc=WHEN - timedelta(days=7)),
-            mapping=mapping,
+            mapping=mapping if origin_active else {},
         )
-        assert result["inserted"] == 0
-        assert "新别名未获核准" in str(result["rejected"])
+        if origin_active:
+            assert result["inserted"] == 1
+            assert session.get(Match, "apif:91002").home_team_id == 1
+            assert "t209:apif:日职:team:551" in session.get(Team, 1).aliases
+        else:
+            assert result["inserted"] == 0
+            assert "新别名未获核准" in str(result["rejected"])
 
 
 def test_late_clash_records_pair_without_splitting(db):

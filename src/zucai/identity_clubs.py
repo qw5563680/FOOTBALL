@@ -14,6 +14,7 @@ from zucai.sources.apif_aliases import binding_scope_allows
 from zucai.sources.apif_identity_guard import (
     excluded_matches,
     legacy_origin_leagues,
+    legacy_reuse_reason,
     load_exclusions,
     load_geography,
 )
@@ -28,6 +29,43 @@ CLASHED = "撞车"
 DUPLICATE = "同一赛事两个编号指向同一支球队"
 LATE = "认过以后出现撞车"
 MARK = "t209:"
+UNAPPROVED = "已有生效的球队ID关联，新别名未获核准"
+
+
+def old_binding_reason(index, provider, league, key, owner):
+    """Validate a stored club binding, never create one from a similar name."""
+    # Import lazily: reconciliation itself uses ClubIndex. Supplying its lookup
+    # keeps this read-only, including when the caller only has a SQLite snapshot.
+    from zucai.sources.apif_reconcile import _formal_entry
+
+    if key in index.aliases.get(league, {}):
+        return UNAPPROVED
+    if index.geography is None:
+        index.geography = load_geography()
+    location = index.geography.by_league(provider, league)
+    if not location or location.kind == "national":
+        return UNAPPROVED
+    try:
+        if index.one(f"{provider}:{league}:team:{key}") != owner:
+            return "来源绑定与正式球队不符"
+        entry, origins = _formal_entry(None, index.aliases, league, key, lookup=index)
+        if entry is None:
+            if any(_canonical(index.aliases, origin, key) for origin in index.aliases):
+                return "同编号的生效对照均带范围，不能借用"
+            return "其他赛事没有同编号的生效对照"
+        if index.one(normalize_team(entry["canonical"])) != owner:
+            return "同一接口编号的正式对照指向别的球队"
+    except ValueError as exc:
+        return str(exc)
+    return legacy_reuse_reason(index.geography, provider, index.aliases, league, key, origins)
+
+
+def check_stored_binding(index, provider, league, key, team, binding):
+    if automatic_marker(binding) not in team.aliases and (
+        team.name.startswith(("apif:", "fdorg:", "fd:", "jc:"))
+        or old_binding_reason(index, provider, league, key, team)
+    ):
+        raise ValueError(f"{UNAPPROVED}：{binding}")
 
 
 def _category_map(registry, path):
@@ -55,8 +93,19 @@ def _exceptions(registry, categories, aliases):
     }
 
 
-def _decision(row, owners, aliases, categories, exceptions, provider):
+def _decision(row, index):
     league, key = row["league"], row["provider_team_id"]
+    owners, aliases, provider = index.owners[key], index.aliases, index.provider
+    categories, exceptions = index.categories, index.exceptions
+    if (league, key) in index.unmarked:
+        team = index.unmarked[league, key]
+        name = owners[team][0]
+        row.update(canonical=name, canonical_team_row_id=team, display_name=name)
+        if reason := old_binding_reason(index, provider, league, key, team):
+            return reason
+        # Authorize ingestion of an existing binding, never a new automatic merge.
+        row.update(section="previous", reason="其他赛事正式对照核实老绑定")
+        return None
     if len(owners) != 1:
         return "同一接口编号绑定多支正式球队"
     team, (name, labels, origins) = next(iter(owners.items()))
@@ -81,7 +130,8 @@ def _decision(row, owners, aliases, categories, exceptions, provider):
         and automatic_marker(prefix + key) not in labels
         and not _canonical(aliases, league, key)
     ):
-        return "已有生效的球队ID关联，新别名未获核准"
+        # Non-club labels and pending local decisions are not eligible for reuse.
+        return UNAPPROVED
     if any(label.startswith(prefix) and label != prefix + key for label in labels):
         return "正式球队在目标赛事已绑定另一接口编号"
     names = {normalize_team(label).casefold() for label in [name, *labels]}
@@ -250,6 +300,13 @@ def remember_auto(team, binding):
         team.aliases.append(marker)
 
 
+def remember_stored_bindings(sides):
+    """Linking or reusing a match can skip materialization. Never add a new ID here."""
+    for side in sides:
+        if side.automatic and side.team and side.binding in side.team.aliases:
+            remember_auto(side.team, side.binding)
+
+
 def _formal_teams(db):
     return {
         i: (name, json.loads(labels))
@@ -309,28 +366,39 @@ class ClubIndex:
         self.temporary = {}
         self.owners = defaultdict(dict)
         self.bound = {}
-        names = defaultdict(set)
+        self.unmarked = {}
+        self.names = defaultdict(set)
         for tid, (name, labels) in teams.items():
             if match := re.fullmatch(rf"{provider}:team:([1-9][0-9]*)", name):
                 self.temporary[match[1]] = tid
             if name.startswith(("apif:", "fdorg:", "fd:", "jc:")):
                 continue
             for item in (name, *labels):
-                names[normalize_team(item).casefold()].add(tid)
+                self.names[normalize_team(item).casefold()].add(tid)
                 if binding := re.fullmatch(rf"{provider}:(.+):team:([1-9][0-9]*)", item):
                     league, pid = binding.groups()
                     self.owners[pid].setdefault(tid, (name, labels, set()))[2].add(league)
                     if automatic_marker(item) in labels:
                         self.bound[league, pid] = tid
+                    elif pid not in aliases.get(league, {}):
+                        location = self.geography.by_league(provider, league)
+                        if location and location.kind != "national":
+                            self.unmarked[league, pid] = tid
         self.equivalent = {pid: tid for pid, tid in self.temporary.items()}
         self.active = set()
+        self.collisions = set()
         for league, entries in aliases.items():
+            reverse = defaultdict(list)
             for pid in entries:
                 canonical = _canonical(aliases, league, pid)
                 if canonical:
                     self.active.add(pid)
-                    for tid in sorted(names[canonical.casefold()]):
+                    for tid in sorted(self.names[canonical.casefold()]):
                         self.owners[pid].setdefault(tid, (*teams[tid], set()))
+                        reverse[tid].append(pid)
+            for keys in reverse.values():
+                if len(keys) > 1:
+                    self.collisions.update((league, pid) for pid in keys)
         for pid, owners in self.owners.items():
             if len(owners) == 1:
                 tid = next(iter(owners))
@@ -378,6 +446,12 @@ class ClubIndex:
                 for row in rows:
                     label(row, "manual", DUPLICATE)
 
+    def one(self, name):
+        owners = self.names.get(name.casefold(), ())
+        if len(owners) > 1:
+            raise ValueError(f"球队名称或来源ID有多个既有身份：{name}")
+        return next(iter(owners), None)
+
     def check(self, pid, tid, games):
         provisional = self.temporary.get(pid)
         history = [*self.by_team[tid], *self.by_team[provisional], *self.incoming[pid]]
@@ -393,11 +467,12 @@ class ClubIndex:
             provisional_team_row_id=self.temporary.get(pid),
             matches=matches,
         )
-        reason = _decision(
-            row, self.owners[pid], self.aliases, self.categories, self.exceptions, self.provider
-        )
+        reason = _decision(row, self)
         if reason:
-            return label(row, "manual" if reason == DUPLICATE else "rejected", reason)
+            manual = reason == DUPLICATE or (league, pid) in self.unmarked
+            return label(row, "manual" if manual else "rejected", reason)
+        if row.get("section") == "previous":
+            return row
         if _canonical(self.aliases, league, pid):
             return label(row, "previous", "本赛事批准条目")
         if reason := _location(row, self.aliases, self.geography):
@@ -425,8 +500,11 @@ class ClubIndex:
         return label(row, "automatic", AUTO)
 
     def review_rows(self):
-        for (_, pid), row in self.decisions.items():
-            if pid in self.active and row["section"] != "automatic":
+        for key, row in self.decisions.items():
+            if (key[1] in self.active or key in self.unmarked) and row["section"] not in {
+                "automatic",
+                "previous",
+            }:
                 yield row
         yield from (r for r in self.monitored() if r["section"] == "late_clash")
 
