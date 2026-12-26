@@ -243,6 +243,7 @@ def _identity_redirects(db, previous):
     if not isinstance(redirects, list):
         raise ValueError("球队身份 redirect 批准清单无效")
     result = {}
+    seen = set()
     approved = approved_fd_merges() if redirects else {}
     for item in redirects:
         if (
@@ -252,17 +253,24 @@ def _identity_redirects(db, previous):
             or item["old_team_id"] < 1
             or item["new_team_id"] < 1
             or item["old_team_id"] == item["new_team_id"]
-            or item["old_team_id"] in result
+            or item["old_team_id"] in seen
         ):
             raise ValueError("球队身份 redirect 缺少有效的批准记录")
-        if item.get("kind") == "automatic_fd_name":
-            verify_fd_redirect(db, item)
-            result[item["old_team_id"]] = item["new_team_id"]
-            continue
+        old_id = item["old_team_id"]
+        seen.add(old_id)
         # Existing T32 snapshots stored this one approved pair without name/scope fields.
         legacy = set(item) == {"old_team_id", "new_team_id", "approval_url"}
-        league = "荷甲" if legacy else item.get("league")
         source = "Den Haag" if legacy else item.get("source_name")
+        old = db.execute("SELECT name FROM teams WHERE id=?", (old_id,)).fetchone()
+        if old is not None and isinstance(source, str) and source and old != (source,):
+            # SQLite reused the ID. Leave any old shard rows unchanged for the ID check.
+            LOG.info("旧球队编号 %s 已发给 %s，去掉旧的换号记录", old_id, old[0])
+            continue
+        if item.get("kind") == "automatic_fd_name":
+            verify_fd_redirect(db, item)
+            result[old_id] = item["new_team_id"]
+            continue
+        league = "荷甲" if legacy else item.get("league")
         canonical = "海牙" if legacy else item.get("canonical")
         entry = approved.get((league, source))
         if (
@@ -271,11 +279,10 @@ def _identity_redirects(db, previous):
             or item.get("approval_url") != entry["approval_pr"]
         ):
             raise ValueError("球队身份 redirect 不在正式 fd 名称批准清单")
-        old = db.execute("SELECT name FROM teams WHERE id=?", (item["old_team_id"],)).fetchone()
         new = db.execute("SELECT name FROM teams WHERE id=?", (item["new_team_id"],)).fetchone()
-        if new != (canonical,) or (old is not None and old != (source,)):
+        if new != (canonical,):
             raise ValueError("球队身份 redirect 与已批准的 fd 名称对不一致")
-        result[item["old_team_id"]] = item["new_team_id"]
+        result[old_id] = item["new_team_id"]
     return result
 
 
@@ -641,7 +648,9 @@ def publish_rows(
             "raw_archives": [*(previous or {}).get("raw_archives", []), *raw_archives],
         }
         if previous and previous.get("identity_redirects"):
-            block["identity_redirects"] = previous["identity_redirects"]
+            block["identity_redirects"] = [
+                item for item in previous["identity_redirects"] if item["old_team_id"] in redirects
+            ]
         scoped_receipts = {
             row["audit_row_sha256"]: row
             for row in (previous or {}).get("scoped_identity_redirects", [])
