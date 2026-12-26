@@ -839,6 +839,7 @@ def generate(
     scored = [r for r in scored if r.get("validation_status") != "experimental_unadopted"]
     from zucai.forecast_publication import publication_times
     from zucai.scoreboard.experimental import render_experiments
+    from zucai.scoreboard.weekly import digest_card
 
     pending_history = {}
     publications = publication_times(archive, manifest, pending=pending_history)
@@ -1104,11 +1105,8 @@ def generate(
     displayed_ids = set()
     training_run = (manifest or {}).get("runs", {}).get(run_id)
     weekly_lines = []
-    if weekly_scorecard:
-        from zucai.scoreboard.weekly import digest_card
-
-        if digest_card(archive, weekly_scorecard, today):
-            weekly_lines.append(f"本周成绩单已出。{_link(weekly_scorecard, repository)}")
+    if card := digest_card(archive, weekly_scorecard, today):
+        weekly_lines.append(f"本周成绩单已出。{_link(card, repository)}")
     lines = [
         DISCLAIMER,
         f"<!-- zucai-daily:{today} -->",
