@@ -1,0 +1,32 @@
+--- a/src/zucai/sources/apif_ingest.py
++++ b/src/zucai/sources/apif_ingest.py
+@@ -128,6 +128,18 @@
+             raise ValueError(f"球队名称或来源ID有多个既有身份：{label}")
+         return next(iter(found.values()), None)
+ 
++    def _formal_elsewhere(self, provider_id, team):
++        """The merge step's rule: this ID is formally approved elsewhere, always for this team."""
++        key, found = str(provider_id), False
++        for origin in self.aliases:
++            canonical = _canonical(self.aliases, origin, key)
++            if canonical is None:
++                continue
++            if (origin, key) in self.collisions or self.one(canonical) is not team:
++                return False
++            found = found or "binding_scope" not in self.aliases[origin][key]
++        return found
++
+     def resolve(self, session, league, provider_id, *, kickoff_utc=None, excluded=()):
+         entry = self.aliases.get(league, {}).get(str(provider_id), {})
+         if "binding_scope" in entry and not binding_scope_allows(
+@@ -159,7 +171,9 @@
+             from zucai.identity_clubs import automatic_marker
+ 
+             if previous:
+-                if automatic_marker(binding) not in previous.aliases:
++                if automatic_marker(
++                    binding
++                ) not in previous.aliases and not self._formal_elsewhere(provider_id, previous):
+                     raise ValueError(f"已有生效的球队ID关联，新别名未获核准：{binding}")
+                 canonical = previous.name
+             elif retained := renamed or notice_team:
