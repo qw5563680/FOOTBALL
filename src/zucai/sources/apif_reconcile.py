@@ -6,6 +6,7 @@ import io
 import json
 import logging
 from collections import defaultdict
+from contextlib import nullcontext
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
@@ -289,6 +290,25 @@ def _jc_links(session, games, existing, temporary_id, target_id):
         # FD exception without changing a league plan that also needs JC linking.
         raise ValueError(reason)
     return links
+
+
+def _rekey_fdorg(session, games, links, temporary_id, target_id):
+    # Only the new exception needs a proof. Its checks must see the projected
+    # team IDs in the database. Roll back the whole league plan on rejection
+    # before publishing any successful moves, aliases or audit records.
+    proofs = [
+        (game, peer)
+        for game, peer in links
+        if peer.source == "jc" and peer.counterpart_id is not None
+    ]
+    with session.begin_nested() if proofs else nullcontext():
+        for game in games:
+            if game.home_team_id == temporary_id:
+                game.home_team_id = target_id
+            if game.away_team_id == temporary_id:
+                game.away_team_id = target_id
+        for game, peer in proofs:
+            record_result_link(session, game, peer, datetime.now(UTC))
 
 
 def declined_evidence(decision, digest):
@@ -698,12 +718,14 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                     report["status"] = "partial"
                     plans = []
                 for target, binding, games, links, row in plans:
-                    for game in games:
-                        if game.home_team_id == temporary.id:
-                            game.home_team_id = target.id
-                        if game.away_team_id == temporary.id:
-                            game.away_team_id = target.id
-                        rekeyed.add(game.match_id)
+                    try:
+                        _rekey_fdorg(session, games, links, temporary.id, target.id)
+                    except ValueError as exc:
+                        row["reason"] = str(exc)
+                        report["skipped_conflicts"] += 1
+                        report["status"] = "partial"
+                        continue
+                    rekeyed.update(game.match_id for game in games)
                     for game, counterpart in links:
                         if counterpart.source == "fd":
                             if game.counterpart_id != counterpart.match_id:
@@ -722,11 +744,9 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                                 )
                         else:
                             # The only occupied JC pointer admitted by _jc_links is
-                            # an unstored FD reference. Keep it and prove the pair now.
+                            # an unstored FD reference, already proved in _rekey_fdorg.
                             keep_fd = counterpart.counterpart_id is not None
-                            if keep_fd:
-                                record_result_link(session, game, counterpart, datetime.now(UTC))
-                            else:
+                            if not keep_fd:
                                 counterpart.counterpart_id = game.match_id
                             relinks.append(
                                 dict(

@@ -1,7 +1,7 @@
 """T231: synthetic T40 daily observations and T41 whole-team merges."""
 
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -11,6 +11,7 @@ from test_reconcile_jc import CONFLICT, SAMPLE, add_copy, audit, inventory
 from test_reconcile_jc import make_database as make_database
 from zucai.db import get_engine, session_scope
 from zucai.models import Match
+from zucai.result_source_links import record_result_link
 from zucai.sources.apif_reconcile import reconcile
 
 PAIR = SAMPLE["pairs"][0]
@@ -127,6 +128,53 @@ def test_one_other_conflict_blocks_the_entire_team(make_database):
     assert audit(database, "fdorg_identity_merges")[0]["reason"] == CONFLICT
     assert database.read_bytes() == before
     assert not (database.parent / "state/audit/jc_relink.csv").exists()
+
+
+@pytest.mark.parametrize("another", [False, True])
+def test_existing_proof_blocks_only_its_own_team(make_database, another):
+    database = make_database(SAMPLE["pairs"][: 2 if another else 1])
+    prepare(database, "current", "fd_missing")
+    engine = get_engine(database)
+    with session_scope(engine) as session:
+        # An old proof survives a reschedule outside the reverse lookup window.
+        jc = session.get(Match, JC)
+        when = datetime.fromisoformat(jc.kickoff_utc)
+        add_copy(session, jc, "fdorg:prior", kickoff_utc=when - timedelta(hours=2))
+        session.flush()
+        prior = session.get(Match, "fdorg:prior")
+        record_result_link(session, prior, jc, datetime.now(UTC))
+        prior.kickoff_utc = when - timedelta(hours=4)
+        if not another:
+            # This pair sorts first. Its valid proof must be rolled back too.
+            add_copy(
+                session, session.get(Match, API), "fdorg:0", kickoff_utc=SAMPLE["historical_utc"]
+            )
+            add_copy(
+                session, jc, "jc:0", kickoff_utc=SAMPLE["historical_utc"], counterpart_id="fd:0"
+            )
+    engine.dispose()
+    before = database.read_bytes()
+    report = reconcile(database, "existing_proof")
+    assert report["status"] == "partial" and report["skipped_conflicts"] == 1
+    assert report["merged_teams"] == report["rekeyed_matches"] == int(another)
+    reasons = {row["reason"] for row in audit(database, "fdorg_identity_merges")}
+    assert "赛果关联组件存在同来源的多个比赛" in reasons
+    if not another:
+        assert database.read_bytes() == before
+        assert not (database.parent / "state/audit/jc_relink.csv").exists()
+        return
+    (linked,) = audit(database, "jc_relink")
+    assert linked["jc_id"] == SAMPLE["pairs"][1]["jc_id"]
+    with sqlite3.connect(database) as conn:
+        assert conn.execute(
+            "SELECT away_team_id FROM matches WHERE match_id=?", (API,)
+        ).fetchone() == (PAIR["temporary_id"],)
+        assert conn.execute(
+            "SELECT counterpart_id FROM matches WHERE match_id=?", (JC,)
+        ).fetchone() == (FD,)
+        assert conn.execute(
+            "SELECT provider_match_id,counterpart_id FROM result_source_links"
+        ).fetchall() == [("fdorg:prior", JC)]
 
 
 def prepare_daily(s, provider, case):
