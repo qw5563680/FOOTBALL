@@ -59,7 +59,7 @@
    - 可下一班还原出来的是新库，它只认插回去的最大号：只插回 1 到 4，再新建，领到的还是 5。要把记下来的最大号补进库里的 `sqlite_sequence` 表，新建才从它后面接着发（补成 6，新建领到 7）；空表也可以先写进去。
    - 用 `backup` 整库复制，记着的最大号跟着走（补成 10000、建一支再删掉、复制，在复制出来的库里新建领到 10002）。程序里这样复制库的有四处：`stats_rows.py` 第 475 行、`stats_people_rows.py` 第 273 行、`identity_rehearsal.py` 第 114 行、`identity_trial.py` 第 129 行。
    - 库里会多出一张 `sqlite_sequence` 表。程序里把全部表名列出来的有七处：`fd_stats_links.py` 第 336 行、`source_results_audit.py` 第 93 行、`stats_archive.py` 第 94、259、433 行、`stats_period_queue.py` 第 17 行、`stats_period_relabel.py` 第 434 行。审查窗口逐处看过：都只问「某几张表在不在」，不会报错；用 `inspect().get_table_names()` 的地方看不到这张表（它试过）。Claude 没逐处读。
-8. 测试：没有哪条现有测试钉着「新队领到下一个号」（帮手搜的）。把库里全部表名写死的有一处：`tests/test_foundation.py` 第 25–46 行，多出 `sqlite_sequence` 就不过（审查窗口跑出来的，Claude 看过这一段）。球队表的样子另外钉在：30 个测试文件里 44 行按位置写的 `INSERT INTO teams VALUES(...)`（Claude 数的）；`cloud_feeds.py` 第 752–753、767–768 行的字段清单和行数核对。
+8. 测试：写单时没有哪条现有测试钉着「新队领到下一个号」（帮手搜的）。**12-27 补正**：#540（T240）12-26 合并以后有了一条靠旧办法的——`tests/test_t240_retired_team_id_redirect.py` 第 63–69 行的帮手 `_add_new_team` 靠 SQLite 把退掉的 5 号再发一遍来造场景（第 69 行 `assert team.id == 5`），本单一装它就不成立。Claude 给「做 T241」那句话之前没有对着当天的主干重查这一句；Codex 做到这里停下来在 #550 说明，Claude 的答复是 #550 评论 8100903401（帮手改成显式写旧 5 号，只改两行），所有者 12-27 03:11 说已经转给 Codex 的那句话里写着同意照评论里的办法改。把库里全部表名写死的有一处：`tests/test_foundation.py` 第 25–46 行，多出 `sqlite_sequence` 就不过（审查窗口跑出来的，Claude 看过这一段）。球队表的样子另外钉在：30 个测试文件里 44 行按位置写的 `INSERT INTO teams VALUES(...)`（Claude 数的）；`cloud_feeds.py` 第 752–753、767–768 行的字段清单和行数核对。
 9. 存档一共四条路，都调 `export_feeds`（`cloud_feeds.py` 第 399 行）：
    - 主路：`cloud_feeds.py` 第 1814 行，直接往存档目录里存。
    - 比分刷新（`season_refresh.py` 第 558 行）、认队重试（`identity_retry.py` 第 400 行）、补采（`stats_batch.py` 第 1421 行）：先往一个空文件夹里存，再把清单整份换进存档（`stats_batch.py` 第 169–179 行，第 177 行换清单）。**那个空文件夹里没有上一版清单。** 这三条路的工作副本是把整个 data 目录复制过去的（`season_refresh.py` 第 490 行、`identity_retry.py` 第 279 行、`stats_batch.py` 第 387 行），库跟着走。
@@ -183,7 +183,7 @@
    - 旁路：还原 → 把整个目录复制一份 → 在副本里建一支再删掉 → 往空文件夹里存——清单里的值算上了建了又删的那一支，不变小。
    - 六处新建各有一条（可以写成一个带参数的测试）。
    - 同一份数据连存两遍：除了清单里记时间的 `created_utc`，两份存档逐字节一样。存了再还原再存，值不变小。
-   - 现有测试：用 `AUTOINCREMENT` 的话，只许在 `tests/test_foundation.py` 的表名单（第 25–46 行）里加 `sqlite_sequence` 一行，别的一条不改；真有哪条非改不可，停下来在 PR 里说明。
+   - 现有测试：用 `AUTOINCREMENT` 的话，只许在 `tests/test_foundation.py` 的表名单（第 25–46 行）里加 `sqlite_sequence` 一行，别的一条不改；真有哪条非改不可，停下来在 PR 里说明。（12-27 补正：多一处例外，`tests/test_t240_retired_team_id_redirect.py` 的帮手 `_add_new_team` 改两行，见现状第 8 条的补正。）
 
 ## 不做
 
