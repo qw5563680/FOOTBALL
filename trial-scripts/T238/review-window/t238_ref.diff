@@ -1,0 +1,120 @@
+--- a/src/zucai/stats_tail.py
++++ b/src/zucai/stats_tail.py
+@@ -17,7 +17,7 @@
+ ADMISSION_MARKER = "Record accepted tail admission"
+ DISPATCH_WAIT = 600
+ POLL_INTERVAL = 15
+-CHECKPOINT_REQUESTS = 50
++CHECKPOINT_REQUESTS = 400
+ CHECKPOINT_INTERVAL = timedelta(minutes=15)
+ STOP_LABELS = {
+     "next_daily": "距下一班不到 20 分钟",
+@@ -67,7 +67,9 @@
+         except (OSError, ValueError, KeyError, TypeError):
+             return "queue_unavailable"
+ 
+-    def before_batch(self, now, remaining):
++    def before_batch(self, now, remaining, count=None):
++        if count is not None:
++            self.last_queue_check = count
+         return self.check(now, 0, remaining, poll_queue=False) or self._queue_stop()
+ 
+ 
+--- a/src/zucai/stats_batch.py
++++ b/src/zucai/stats_batch.py
+@@ -409,6 +409,7 @@
+         people_in_progress = False
+         current_archive = original
+         saved_requests = saved_fixtures = saved_people_requests = saved_batches = 0
++        saved_writes, last_summary = 0, None
+         checkpoint_number = 1
+         checkpoint_started = source.now() if publish_checkpoint is not None else None
+         need_admission = True
+@@ -418,17 +419,18 @@
+             report["requests_by_beijing_day"] = tail_requests
+ 
+             def tail_checkpoint(stamp):
+-                nonlocal need_admission
++                nonlocal need_admission, checkpoint_started
+                 remaining = source.quota.describe()["remaining_quota"]
+                 if publish_checkpoint is not None and need_admission:
+-                    reason = tail_budget.before_batch(stamp, remaining)
++                    reason = tail_budget.before_batch(stamp, remaining, source.request_count)
+                     need_admission = False
++                    checkpoint_started = stamp
+                 else:
+                     reason = tail_budget.check(
+                         stamp,
+                         source.request_count,
+                         remaining,
+-                        poll_queue=publish_checkpoint is None,
++                        poll_queue=True,
+                     )
+                 if reason:
+                     raise TailPaused(reason)
+@@ -1266,9 +1268,45 @@
+             nonlocal destination, stage, current_archive
+             nonlocal checkpoint_number, checkpoint_started, need_admission
+             nonlocal saved_requests, saved_fixtures, saved_people_requests, saved_batches
+-            nonlocal injury_relink_dirty, period_relabel
++            nonlocal injury_relink_dirty, period_relabel, saved_writes, last_summary
+             started_at = monotonic()
+             report["requests"] = source.request_count
++            writes = (
++                report["downloaded_files"]
++                + report.get("reused_files", 0)
++                + report["context_updates"]
++            )
++            if (
++                final
++                and last_summary is not None
++                and source.request_count == saved_requests
++                and writes == saved_writes
++                and not (injury_relink_dirty or period_receipts)
++            ):
++                # Nothing changed since the last published batch: record only why the run stopped.
++                update_daily_report()
++                report["remaining_quota"] = source.quota.describe()["remaining_quota"]
++                report["observed_utc"] = source.now().isoformat()
++                meta = dict(
++                    current_archive,
++                    collection=_batch_collection(original, report, fd_only=fd_only),
++                )
++                save_json(archive / MANIFEST, meta)
++                stage = "archive_upload"
++                publish_checkpoint(
++                    archive,
++                    {
++                        "checkpoint": checkpoint_number,
++                        "requests": 0,
++                        "fixtures": 0,
++                        "changed_bytes": (archive / MANIFEST).stat().st_size,
++                        "started_at": started_at,
++                        "final": True,
++                    },
++                )
++                report["coverage"] = last_summary
++                stage = "collection"
++                return
+             if fixture_batch_charge is not None:
+                 batch_requests = report["fixture_batch"]
+                 batch_requests["quota_units"] = fixture_batch_charge * batch_requests["requests"]
+@@ -1350,9 +1388,7 @@
+             relabeled = period_relabel is not None and bool(period_relabel.changes)
+             match_or_fd = (
+                 requests > people_requests
+-                or report["downloaded_files"]
+-                or report.get("reused_files", 0)
+-                or report["context_updates"]
++                or writes > saved_writes
+                 or identity_changed
+                 or relabeled
+                 or injury_relink_dirty
+@@ -1456,6 +1492,7 @@
+                 saved_requests, saved_fixtures = source.request_count, fixtures
+                 saved_people_requests = people_total
+                 saved_batches += int(requests > 0)
++                saved_writes, last_summary = writes, summary
+                 report.update(
+                     checkpoints_committed=saved_batches,
+                     saved_requests=saved_requests,
