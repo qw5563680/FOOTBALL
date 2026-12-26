@@ -105,6 +105,8 @@ TABLES = {
     "closing_odds": ("match_id", "bookmaker", "pool", "h", "d", "a", "basis"),
 }
 MANIFEST = "feed_manifest.json"
+TEAM_ID_HIGH = "team_id_high"
+TEAM_ID_FLOOR = 10_000  # Where an archive without the key starts: far above any number used so far.
 BACKFILL_COLLECTIONS = {source: f"{source}_backfill" for source in ("apif", "fdorg", "fd")}
 MANUAL_COLLECTIONS = {"apif_scoped", "canonical_apply", "identity_evidence"}
 # T68 第八节第 10 项的体积限制：单个赛事单次运行进数据分支的内容不超过 1 MB。
@@ -396,6 +398,26 @@ def daily_collection(collection):
     }
 
 
+def _team_id_high(db) -> int:
+    """The largest team number ever handed out, including teams deleted since."""
+    high = db.execute("SELECT max(id) FROM teams").fetchone()[0] or 0
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='sqlite_sequence'").fetchone():
+        row = db.execute("SELECT seq FROM sqlite_sequence WHERE name='teams'").fetchone()
+        high = max(high, row[0] if row else 0)
+    return high
+
+
+def _restore_team_id_high(db, meta) -> None:
+    saved = meta.get(TEAM_ID_HIGH, TEAM_ID_FLOOR)
+    if type(saved) is not int or not 0 <= saved <= 2**63 - 1:
+        raise ValueError("清单 team_id_high 须为非负的 SQLite 整数")
+    high = max(saved, _team_id_high(db))
+    if not high:
+        return
+    if not db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='teams'", (high,)).rowcount:
+        db.execute("INSERT INTO sqlite_sequence(name,seq) VALUES('teams',?)", (high,))
+
+
 def export_feeds(
     source: Path,
     archive: Path,
@@ -435,6 +457,7 @@ def export_feeds(
     with sqlite3.connect(source) as db:
         db.execute("BEGIN")
         check_db(db)
+        team_high = _team_id_high(db)
         for table, cols in TABLES.items():
             totals[table] = db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
             query = f"SELECT {','.join(cols)} FROM {table}"
@@ -561,6 +584,7 @@ def export_feeds(
         "operation": os.environ.get("ZUCAI_OPERATION") or None,
         "created_utc": datetime.now(UTC).isoformat(),
         "counts": totals,
+        TEAM_ID_HIGH: team_high,
         "technical_data": technical_data,
         "sources": sources,
         "collection": collection or {},
@@ -766,6 +790,7 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
                 count = db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
                 if count != meta["counts"][table]:
                     raise ValueError(f"{table} 行数校验失败")
+            _restore_team_id_high(db, meta)
             restore_sfc_state(db, archive, meta["files"])
             restore_rounds(db, archive, meta)
             restore_rounds(db, archive, meta, SHOOTOUTS)

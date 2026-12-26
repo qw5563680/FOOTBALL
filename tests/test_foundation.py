@@ -43,6 +43,7 @@ def test_cli_initializes_all_tables_without_losing_existing_rows(tmp_path, monke
             "sfc_issues",
             "sfc_issue_matches",
             "predictions",
+            "sqlite_sequence",
         }
         conn.execute("INSERT INTO teams (name, aliases) VALUES (?, ?)", ("测试队", "[]"))
     assert main(["db", "init"]) == 0
