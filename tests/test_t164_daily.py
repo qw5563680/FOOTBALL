@@ -2,19 +2,28 @@
 # ruff: noqa: F401, F811
 
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 
 import numpy as np
 import pytest
 from sqlalchemy import create_engine
 
-from test_t147_goal_pricing_daily import CODE_SHA, CUT, KNOWN, RUN, daily_database, technical_case
+from test_t147_goal_pricing_daily import (
+    CODE_SHA,
+    CUT,
+    KNOWN,
+    MISSING,
+    RUN,
+    daily_database,
+    technical_case,
+)
 from test_t149_goal_pricing_formal import _shell
 from test_t164_version_parameters import selected_document
 from test_train_output_t16 import training_db
 from zucai.predict.base import utc
-from zucai.predict.goal_pricing import formal, t164_daily, technical
+from zucai.predict.goal_pricing import formal, manual_lists, t164_daily, technical
 from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE, LEGACY_METRIC_PROFILE
+from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
 from zucai.predict.goal_pricing.t164_context import DailySchedule, prepare_fold
 from zucai.predict.goal_pricing.version_parameters import (
     read_version_parameters,
@@ -52,6 +61,7 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
     batch, doc = batches[shell["batch_id"]], docs[shell["batch_id"]]
     assert doc["schema_version"] == 4 and doc["params_sha256"] == config.sha256
     assert doc["version_parameters"] == params
+    assert doc["hand_lists"]["problems"] == sum(doc["hand_lists"]["problem_counts"].values())
     assert batch.get("metric_profile") == params.get("metric_profile")
     row = next(row for row in batch["predictions"] if row["match_id"] == KNOWN)
     fields = {"form", "motivation", "personnel"}
@@ -91,7 +101,10 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
 
     from unittest.mock import patch
 
-    with patch.object(t164_daily, "prepare_fold", capture):
+    with (
+        patch.object(t164_daily, "prepare_fold", capture),
+        patch.object(NeutralVenues, "read", wraps=NeutralVenues.read) as venue_reader,
+    ):
         repeat = t164_daily.build_attachments(
             daily_database,
             [shell],
@@ -105,6 +118,8 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
             generated_utc=utc(CUT),
             absences={},
         )[shell["batch_id"]]
+    venue_reader.assert_called_once_with()
+    assert repeat["hand_lists"] == doc["hand_lists"]
     predicted = {row["match_id"]: row for row in repeat["absence_variant"]["predictions"]}
     assert rebuilt
     if version == "t164-v3":
@@ -155,3 +170,132 @@ def test_daily_schedule_snapshots_next_fixture_without_changing_historical_rules
         schedule._proof(schedule._fixtures[-1], cutoff - timedelta(days=1))
         != "frozen_daily_schedule"
     )
+
+
+def _batch(name, match=KNOWN, cutoff=CUT):
+    return dict(
+        batch_id=name, as_of_utc=cutoff, generated_utc=cutoff, predictions=[dict(match_id=match)]
+    )
+
+
+def _attachments(database, *batches):
+    return t164_daily.build_attachments(
+        database,
+        batches,
+        RUN,
+        code_sha=CODE_SHA,
+        formal_seconds=None,
+        technical=technical.read_technical_inputs(database),
+        requested_version="t164-pre",
+        measure=False,
+    )
+
+
+def test_hand_lists_use_this_batch_targets_and_one_census_per_cutoff(daily_database, monkeypatch):
+    built = []
+    census = manual_lists.TableCensus
+
+    def record(*args, cutoff):
+        built.append(cutoff)
+        return census(*args, cutoff=cutoff)
+
+    monkeypatch.setattr(manual_lists, "TableCensus", record)
+    monkeypatch.setattr(t164_daily, "read_league_zones", lambda: {})
+    rule = (None, date(2026, 10, 25), frozenset(("A", "B")))
+    monkeypatch.setattr(NeutralVenues, "read", lambda: NeutralVenues(fixtures={rule}))
+    later = "2026-10-24T01:00:00+00:00"
+    docs = _attachments(
+        daily_database, _batch("a"), _batch("b", MISSING), _batch("c", cutoff=later)
+    )
+    assert built == [utc(CUT), utc(later)]
+    assert [doc["hand_lists"]["venues"]["items"][0]["outcome"] for doc in docs.values()] == [
+        "fixture_matched",
+        "fixture_pending",
+        "fixture_matched",
+    ]
+
+
+def test_hand_lists_warn_first_five_without_changing_predictions(
+    daily_database, monkeypatch, caplog
+):
+    monkeypatch.setattr(t164_daily, "read_league_zones", lambda: {})
+    rules = set()
+    monkeypatch.setattr(NeutralVenues, "read", lambda: NeutralVenues(fixtures=rules))
+    batch = _batch("check")
+    original = _attachments(daily_database, batch)["check"]
+    assert original.pop("hand_lists")["problems"] == 0
+    assert not [r for r in caplog.records if r.name == t164_daily.__name__]
+    rules.update((None, date(2026, 1, i), frozenset((f"错队{i}", "客队"))) for i in range(1, 7))
+    changed = _attachments(daily_database, batch)["check"]
+    report = changed.pop("hand_lists")
+    assert report["problems"] == 6
+    assert report["problem_counts"] == dict(adjustments=0, conferences=0, venues=6, league_tables=0)
+    assert all(row["outcome"] == "fixture_absent" for row in report["venues"]["items"])
+    assert json.dumps(original, sort_keys=True) == json.dumps(changed, sort_keys=True)
+    [warning] = [r for r in caplog.records if r.name == t164_daily.__name__]
+    assert warning.levelname == "WARNING" and "6 条" in warning.message
+    assert all(f"错队{i}" in warning.message for i in range(1, 6))
+    assert "错队6" not in warning.message
+
+
+@pytest.mark.parametrize("where", ["TableCensus", "inspect_hand_lists"])
+def test_hand_lists_failure_is_local_to_report(daily_database, monkeypatch, caplog, where):
+    def fail(*args, **kwargs):
+        raise ValueError("测试检查失败")
+
+    monkeypatch.setattr(manual_lists, where, fail)
+    doc = _attachments(daily_database, _batch("keep"))["keep"]
+    assert doc["hand_lists"]["status"] == "unavailable"
+    assert "测试检查失败" in doc["hand_lists"]["reason"] and "测试检查失败" in caplog.text
+    assert (
+        doc["predictions"][0]["status"]
+        == doc["absence_variant"]["predictions"][0]["status"]
+        == "predicted"
+    )
+
+
+def test_hand_lists_validation_is_separate_from_the_prediction_envelope(daily_database):
+    batch = _batch("check")
+    doc = _attachments(daily_database, batch)["check"]
+    section = doc["hand_lists"]
+    counts = section["problem_counts"]
+    for bad in (
+        None,
+        dict(section, problems=section["problems"] + 1),
+        dict(section, problem_counts=dict(counts, extra=0)),
+        dict(section, problem_counts=dict(counts, venues=False)),
+        dict(section, venues=dict(section["venues"], items={})),
+        dict(section, league_tables={}),
+        dict(status="unavailable", reason=""),
+    ):
+        with pytest.raises(ValueError):
+            t164_daily.validate_attachment(dict(doc, hand_lists=bad), batch, RUN)
+    unavailable = t164_daily.unavailable_attachment(
+        batch,
+        RUN,
+        version="t164-pre",
+        reason="failed",
+        code_sha=CODE_SHA,
+        database_sha256=doc["database_sha256"],
+        formal_seconds=None,
+        generated_utc=CUT,
+    )
+    assert "hand_lists" not in unavailable
+    with pytest.raises(ValueError):
+        t164_daily.validate_attachment(dict(unavailable, hand_lists=section), batch, RUN)
+
+
+def test_bad_report_does_not_poison_next_batch_at_same_cutoff(daily_database, monkeypatch):
+    inspect = manual_lists.inspect_hand_lists
+
+    def broken_first(rows, targets, *args, **kwargs):
+        result = inspect(rows, targets, *args, **kwargs)
+        if targets:
+            result["problems"] += 1
+        return result
+
+    monkeypatch.setattr(manual_lists, "inspect_hand_lists", broken_first)
+    docs = _attachments(daily_database, _batch("bad"), _batch("next", MISSING))
+    assert docs["bad"]["hand_lists"]["status"] == "unavailable"
+    assert docs["bad"]["predictions"][0]["status"] == "predicted"
+    assert "problem_counts" in docs["next"]["hand_lists"]

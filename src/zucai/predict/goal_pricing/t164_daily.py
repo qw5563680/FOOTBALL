@@ -1,5 +1,7 @@
 """Frozen T164 daily envelopes around the same inference functions used by replay."""
 
+import json
+import logging
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
@@ -9,12 +11,13 @@ from sqlalchemy.orm import Session
 
 from zucai.absences import validate_apif_document
 from zucai.predict.base import utc
-from zucai.predict.goal_pricing import daily
+from zucai.predict.goal_pricing import daily, manual_lists
 from zucai.predict.goal_pricing.history import load_corpus
 from zucai.predict.goal_pricing.known_schedule import read_schedule_rounds
 from zucai.predict.goal_pricing.league_standings import read_league_zones
 from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE
 from zucai.predict.goal_pricing.national_targets import route_national_target
+from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
 from zucai.predict.goal_pricing.t164_context import DailySchedule, prepare_fold
 from zucai.predict.goal_pricing.version_parameters import (
     VersionParameters,
@@ -22,6 +25,7 @@ from zucai.predict.goal_pricing.version_parameters import (
     validate_version_parameters,
 )
 
+_LOG = logging.getLogger(__name__)
 _EVIDENCE = {"t164_inputs", "t164_fit"}
 
 
@@ -54,7 +58,7 @@ def _absences(target, without, with_absences, *, full_profile=False):
     )
 
 
-def _rows(context, batch, trial, version, frozen, exclusions):
+def _rows(context, batch, trial, version, frozen, exclusions, *, targets_out=None):
     rows, _ = daily._prediction_rows(
         context.corpus,
         batch,
@@ -70,6 +74,8 @@ def _rows(context, batch, trial, version, frozen, exclusions):
         for row in usable
     ]
     targets = context.targets(identities, frozen_absences=frozen)
+    if targets_out is not None:
+        targets_out.extend(targets)
     without = context.fold.predict(trial, targets, use_absences=False) if targets else []
     with_absences = context.fold.predict(trial, targets, use_absences=True) if targets else []
     by_id = {
@@ -101,6 +107,100 @@ def _rows(context, batch, trial, version, frozen, exclusions):
             variant = dict(row, absences=None)
         actual_rows.append(variant)
     return rows, actual_rows
+
+
+def _check_hand_lists(report):
+    """Validate the four groups and return the actual issues in report order."""
+    invalid = "手写名单与积分榜的结构或条数无效"
+    groups = {"adjustments", "conferences", "venues", "league_tables"}
+    if not isinstance(report, dict) or report.keys() != groups | {"problems", "problem_counts"}:
+        raise ValueError(invalid)
+    counts = report["problem_counts"]
+    if (
+        not daily._count(report["problems"])
+        or not isinstance(counts, dict)
+        or counts.keys() != groups
+        or not all(map(daily._count, counts.values()))
+        or sum(counts.values()) != report["problems"]
+    ):
+        raise ValueError(invalid)
+    for key, totals, rows in (
+        ("conferences", {"seasons"}, {"items"}),
+        ("venues", {"editions", "fixtures"}, {"items"}),
+        ("league_tables", {"seasons"}, {"stops", "never_formed"}),
+    ):
+        section = report[key]
+        if (
+            not isinstance(section, dict)
+            or section.keys() != totals | rows
+            or not all(daily._count(section[name]) for name in totals)
+            or not all(isinstance(section[name], list) for name in rows)
+        ):
+            raise ValueError(invalid)
+    issues = []
+    for key in ("adjustments", "conferences", "venues"):
+        items = report[key] if key == "adjustments" else report[key]["items"]
+        if not isinstance(items, list):
+            raise ValueError(invalid)
+        start = len(issues)
+        for row in items:
+            if (
+                not isinstance(row, dict)
+                or not isinstance(row.get("outcome"), str)
+                or row["outcome"] not in manual_lists.OUTCOMES
+                or row.get("status") != manual_lists.OUTCOMES[row["outcome"]][0]
+            ):
+                raise ValueError(invalid)
+            if row["status"] == manual_lists.PROBLEM:
+                issues.append(row)
+        if len(issues) - start != counts[key]:
+            raise ValueError(invalid)
+    tables = report["league_tables"]
+    halted = tables["stops"] + tables["never_formed"]
+    if len(halted) != counts["league_tables"] or any(
+        not isinstance(row, dict) or not {"league", "season", "reason"} <= row.keys()
+        for row in halted
+    ):
+        raise ValueError(invalid)
+    return issues + halted
+
+
+def _hand_lists(context, targets, zones, rounds, checks, batch_id):
+    cutoff = context.cutoff
+    try:
+        if cutoff not in checks:
+            # The inference tables lack the independent census used by health section 9.
+            venues = context.neutral_venues
+            if venues is None:
+                venues = NeutralVenues.read()
+            census = manual_lists.TableCensus(context.history, zones, rounds, cutoff=cutoff)
+            checks[cutoff] = census, venues
+        if isinstance(checks[cutoff], str):
+            raise ValueError(checks[cutoff])
+        census, venues = checks[cutoff]
+        report = manual_lists.inspect_hand_lists(
+            context.history, targets, zones, rounds, venues, cutoff, census=census
+        )
+        issues = _check_hand_lists(report)
+        # A non-JSON value must fail here, not when the whole attachment is published.
+        json.dumps(report, allow_nan=False)
+        if issues:
+            details = [
+                dict(row, reason=manual_lists.OUTCOMES[row["outcome"]][1])
+                if "outcome" in row
+                else row
+                for row in issues[:5]
+            ]
+            _LOG.warning(
+                "%s 手写名单与积分榜有 %d 条要处理，前 5 条 %s", batch_id, len(issues), details
+            )
+        return report
+    except Exception as exc:
+        reason = str(exc).strip() or type(exc).__name__
+        # Share setup failures only. A failure inspecting one batch must not mask the next.
+        checks.setdefault(cutoff, reason)
+        _LOG.warning("%s 手写名单与积分榜未生成，%s", batch_id, reason)
+        return dict(status="unavailable", reason=reason)
 
 
 def build_attachments(
@@ -146,6 +246,7 @@ def build_attachments(
         engine.dispose()
     read_seconds = perf_counter() - started if measure else None
     contexts, documents, cache = {}, {}, {}
+    checks = {}
     for batch in batches:
         cutoff = utc(batch["as_of_utc"])
         if cutoff not in contexts:
@@ -182,6 +283,7 @@ def build_attachments(
         # Batches at one cutoff share their fit but publish separate evidence.
         if trial.personnel_mode == "expected" and context.personnel.expected is not None:
             context.personnel.expected.used.clear()
+        targets = []
         rows, actual = _rows(
             context,
             batch,
@@ -189,6 +291,7 @@ def build_attachments(
             config.version,
             frozen,
             (exclusions or {}).get(batch["batch_id"]),
+            targets_out=targets,
         )
         document = dict(
             schema_version=4,
@@ -232,6 +335,9 @@ def build_attachments(
         )
         if trial.personnel_mode == "expected" and any(row["status"] == "predicted" for row in rows):
             document["expected_lineup_models"] = context.personnel.expected.receipts()
+        document["hand_lists"] = _hand_lists(
+            context, targets, zones, rounds, checks, batch["batch_id"]
+        )
         documents[batch["batch_id"]] = validate_attachment(document, batch, run_id)
     return documents
 
@@ -241,9 +347,19 @@ def validate_attachment(document, batch, run_id):
     if not isinstance(document, dict) or document.get("schema_version") != 4:
         raise ValueError("完整版进球定价附件格式无效")
     version = document.get("model_version")
+    legacy = {key: value for key, value in document.items() if key != "version_parameters"}
     if document.get("status") != "unavailable":
         validate_version_parameters(document.get("version_parameters"), version)
-    legacy = {key: value for key, value in document.items() if key != "version_parameters"}
+        report = legacy.pop("hand_lists", None)
+        if isinstance(report, dict) and report.get("status") == "unavailable":
+            if (
+                report.keys() != {"status", "reason"}
+                or not isinstance(report["reason"], str)
+                or not report["reason"].strip()
+            ):
+                raise ValueError("手写名单与积分榜未生成须写明原因")
+        else:
+            _check_hand_lists(report)
     if (
         document.get("status") != "unavailable"
         and document["version_parameters"]["selected_configuration"]["personnel_mode"] == "expected"
