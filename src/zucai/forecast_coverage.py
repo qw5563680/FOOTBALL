@@ -613,8 +613,16 @@ def build_coverage(
             api,
         )
         if day == yesterday:
-            if not entry["formal"] and instant(entry["kickoff_utc"]) > as_of:
-                carryover.setdefault(day, []).append(entry)
+            kickoff = instant(entry["kickoff_utc"])
+            if entry["formal"] or kickoff <= as_of:
+                continue
+            # Only a kickoff during this run can excuse a missing fresh prediction.
+            # Keep the current run's reason if no earlier publication qualifies.
+            if kickoff <= generated and _formal(
+                candidates.get(entry["match_id"], ()), entry["identity"], kickoff, generated, "jc"
+            ):
+                continue
+            carryover.setdefault(day, []).append(entry)
         else:
             jc[day].append(entry)
 

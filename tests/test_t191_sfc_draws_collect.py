@@ -546,6 +546,100 @@ def test_real_500_check_once_no_overwrite(replay, alter):
     assert replay.numbers[0] == 1
 
 
+@pytest.fixture
+def mismatched_check(replay, monkeypatch):
+    folder = seed_complete(replay)
+    (folder / "settled.jsonl").write_text('{"issue_no":"26178","rows":[]}\n')
+    replay.pages[1] = page(1, ITEMS, total=len(ITEMS))
+    # Synthetic change to one field of the complete offline page.
+    replay.checks["26178"] = FULL.replace(b"1129", b"1130")
+
+    def run(seconds):
+        monkeypatch.setattr(draws, "_now", lambda: START + timedelta(seconds=seconds))
+        return replay.run()
+
+    run(0)
+    assert draws.report(replay.root)["500网不一致期数"] == 1
+    return run
+
+
+def test_recheck_after_one_day_clears_only_the_latest_difference(replay, mismatched_check):
+    path = replay.root / "sfc/draws-check.jsonl"
+    official = path.with_name("draws-2026.jsonl")
+    old, original = path.read_bytes(), official.read_bytes()
+    replay.checks["26178"] = FULL
+    assert mismatched_check(86399)["last_run"]["check"] == 0
+    assert mismatched_check(86400)["last_run"]["check"] == 1
+    assert mismatched_check(2 * 86400)["last_run"]["check"] == 0
+    assert path.read_bytes().startswith(old) and len(draws._lines(path)) == 2
+    assert official.read_bytes() == original
+    report = draws.report(replay.root)
+    assert report["500网核对期数"] == 1
+    assert report["500网重读次数"] == {"26178": 1}
+    assert report["500网不一致期数"] == 0 and report["500网差异"] == {}
+
+
+def test_recheck_persistent_mismatch_stops_at_four_rows(replay, mismatched_check):
+    path = replay.root / "sfc/draws-check.jsonl"
+    for day in (1, 2, 3, 4):
+        replay.checks["26178"] = FULL.replace(b"1129", str(1200 + day).encode())
+        assert mismatched_check(day * 86400)["last_run"]["check"] == int(day <= 3)
+    assert len(draws._lines(path)) == 4
+    report = draws.report(replay.root)
+    assert report["500网核对期数"] == report["500网不一致期数"] == 1
+    assert report["500网差异"]["26178"]["任九注数"]["check"] == "1203"
+    assert report["500网重读次数"] == {"26178": 3}
+
+
+@pytest.mark.parametrize(
+    "body,reason", [(SHORT, "没读全"), (b"<html><body></body></html>", "普通网页但缺字段")]
+)
+def test_recheck_incomplete_pages_use_up_attempts_without_a_verdict(
+    replay, mismatched_check, body, reason
+):
+    path = replay.root / "sfc/draws-check.jsonl"
+    original = path.read_bytes()
+    replay.checks["26178"] = body
+    for day in (1, 2, 3):
+        state = mismatched_check(day * 86400)
+        assert state["last_run"]["check"] == 1
+        assert state["check"]["incomplete"] == {"26178": reason}
+        assert "26178" not in state["check"]["queue"]
+        assert mismatched_check(day * 86400 + 1)["last_run"]["check"] == 0
+        assert mismatched_check((day + 1) * 86400 - 1)["last_run"]["check"] == 0
+    assert mismatched_check(4 * 86400)["last_run"]["check"] == 0
+    assert path.read_bytes() == original
+    report = draws.report(replay.root)
+    assert report["500网不一致期数"] == 1 and report["500网重读次数"] == {}
+
+
+def test_recheck_legacy_mismatch_precedes_pending_pages_and_obeys_robots(replay, mismatched_check):
+    archive = draws._Archive(replay.root)
+    archive.state["check"] = {"queue": ["26180", "26172"]}
+    archive.save()
+    replay.robots["check"] = b"User-agent: *\nDisallow: /shtml/sfc/"
+    assert mismatched_check(1)["last_run"]["check"] == 0
+    replay.robots.clear()
+    assert mismatched_check(2)["last_run"]["check"] == 2
+    pages = [(at, url) for at, url in replay.events if url.startswith(draws.CHECK_URL)]
+    assert [url for _, url in pages] == [draws.CHECK_URL + k + ".shtml" for k in ("26178", "26180")]
+    assert pages[1][0] - pages[0][0] >= 5
+
+
+def test_recheck_failed_request_keeps_host_pause_and_attempt_limit(replay, mismatched_check):
+    replay.checks["26178"] = 503
+    site = mismatched_check(86400)["check"]
+    assert site["status"] == "暂停"
+    assert mismatched_check(2 * 86400 - 1)["last_run"]["check"] == 0
+    replay.checks["26178"] = SHORT
+    assert mismatched_check(2 * 86400)["last_run"]["check"] == 1
+    replay.checks["26178"] = FULL.replace(b"1129", b"1131")
+    assert mismatched_check(3 * 86400)["last_run"]["check"] == 1
+    state = mismatched_check(4 * 86400)
+    assert state["last_run"]["check"] == 0 and not state["check"]["incomplete"]
+    assert draws.report(replay.root)["500网重读次数"] == {"26178": 1}
+
+
 def test_half_up_only_pool_teams_are_not_errors(replay):
     seed_complete(replay)
     game = draws.read_draws(replay.root)["26178"]
@@ -593,6 +687,21 @@ def test_500_robots_respected(replay):
     state = replay.run()
     assert state["last_run"]["robots"] == 2 and state["last_run"]["check"] == 0
     assert state["last_run"]["official"] == 6
+
+
+def test_self_check_score_separators_preserve_result_checks():
+    row = draws._record(ITEMS[0], evidence())
+    home_win, draw, away_win = row["matches"][:3]
+    for separator in (":", "：", "-"):
+        home_win["score"] = f"2{separator}1"
+        draw["score"] = f"0{separator}0"
+        away_win["score"] = f"1{separator}10"
+        assert draws._self_check(row) == []
+        home_win["score"] = f"1{separator}2"
+        assert draws._self_check(row) == ["第 1 场比分"]
+    for invalid in ("2/1", "2–1", "2 - 1", "2:", "2-1加时"):
+        home_win["score"] = invalid
+        assert draws._self_check(row) == ["第 1 场比分"]
 
 
 def test_local_report_settled_roster_selfcheck_offline(replay, capsys):

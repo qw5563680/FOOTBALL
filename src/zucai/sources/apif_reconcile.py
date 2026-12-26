@@ -6,7 +6,9 @@ import io
 import json
 import logging
 from collections import defaultdict
+from contextlib import nullcontext
 from copy import deepcopy
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import or_, select, text
@@ -16,6 +18,7 @@ from zucai.db import get_engine, session_scope
 from zucai.identity_clubs import AUTO, ClubIndex, remember_auto
 from zucai.league_registry import daily_codes, provider_config, provider_entries
 from zucai.models import Match, Result, SfcIssue, SfcIssueMatch, Team
+from zucai.result_source_links import record_result_link
 from zucai.sources import fd_counterpart, jc_counterpart
 from zucai.sources.api_football import LEAGUES as APIF_LEAGUES
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
@@ -262,14 +265,23 @@ def _jc_links(session, games, existing, temporary_id, target_id):
             continue
         if len(conflicts) != 1 or conflicts[0].source != "jc":
             raise ValueError(reason)
+        # Preserving the FD pointer requires an immutable proof. Legacy clocks
+        # cannot be snapshotted, but still allow T41's original empty-pointer path.
+        can_prove = game.source == "fdorg" and all(
+            row.kickoff_utc
+            == _utc(row.kickoff_utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+            for row in (game, conflicts[0])
+        )
         try:
-            candidate = jc_counterpart.late_jc_candidate(session, game, team_ids=pair)
+            candidate = jc_counterpart.late_jc_candidate(
+                session, game, team_ids=pair, allow_fd_pointer=can_prove
+            )
         except jc_counterpart.CounterpartConflict as exc:
             raise ValueError(reason) from exc
         if (
             candidate is None
             or candidate.match_id != conflicts[0].match_id
-            or candidate.counterpart_id is not None
+            or candidate.counterpart_id == game.match_id
         ):
             raise ValueError(reason)
         links.append((game, candidate))
@@ -278,6 +290,44 @@ def _jc_links(session, games, existing, temporary_id, target_id):
         # FD exception without changing a league plan that also needs JC linking.
         raise ValueError(reason)
     return links
+
+
+_FD_GROUP_CONFLICT = "FD 同场例外要求整支球队全部比赛检查通过"
+
+
+def _rekey_fdorg(session, temporary_id, plans, report, *, uses_fd):
+    """Stage proofs against projected IDs before publishing moves or audit rows."""
+    # T105 requires all leagues to pass together for a stored FD pair. Otherwise
+    # the atomic unit is one team in one league, as in the original T41 checks.
+    groups = [plans] if uses_fd else [[plan] for plan in plans]
+    ready = []
+    for group in groups:
+        proofs = [
+            (game, peer, row)
+            for _, _, _, links, row in group
+            for game, peer in links
+            if peer.source == "jc" and peer.counterpart_id is not None
+        ]
+        with session.begin_nested() if proofs else nullcontext() as savepoint:
+            for target, _, games, _, _ in group:
+                for game in games:
+                    if game.home_team_id == temporary_id:
+                        game.home_team_id = target.id
+                    if game.away_team_id == temporary_id:
+                        game.away_team_id = target.id
+            for game, peer, row in proofs:
+                try:
+                    record_result_link(session, game, peer, datetime.now(UTC))
+                except ValueError as exc:
+                    savepoint.rollback()
+                    for _, _, _, _, audit in group:
+                        audit["reason"] = str(exc) if audit is row else _FD_GROUP_CONFLICT
+                    report["skipped_conflicts"] += len(group)
+                    report["status"] = "partial"
+                    break
+            else:
+                ready.extend(group)
+    return ready
 
 
 def declined_evidence(decision, digest):
@@ -682,17 +732,13 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                             break
                 if uses_fd and blocked:
                     for _, _, _, _, row in plans:
-                        row["reason"] = "FD 同场例外要求整支球队全部比赛检查通过"
+                        row["reason"] = _FD_GROUP_CONFLICT
                         report["skipped_conflicts"] += 1
                     report["status"] = "partial"
                     plans = []
+                plans = _rekey_fdorg(session, temporary.id, plans, report, uses_fd=uses_fd)
                 for target, binding, games, links, row in plans:
-                    for game in games:
-                        if game.home_team_id == temporary.id:
-                            game.home_team_id = target.id
-                        if game.away_team_id == temporary.id:
-                            game.away_team_id = target.id
-                        rekeyed.add(game.match_id)
+                    rekeyed.update(game.match_id for game in games)
                     for game, counterpart in links:
                         if counterpart.source == "fd":
                             if game.counterpart_id != counterpart.match_id:
@@ -710,7 +756,11 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                                     )
                                 )
                         else:
-                            counterpart.counterpart_id = game.match_id
+                            # The only occupied JC pointer admitted by _jc_links is
+                            # an unstored FD reference, already proved in _rekey_fdorg.
+                            keep_fd = counterpart.counterpart_id is not None
+                            if not keep_fd:
+                                counterpart.counterpart_id = game.match_id
                             relinks.append(
                                 dict(
                                     api_id=game.match_id,
@@ -719,7 +769,7 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                                     api_kickoff_utc=game.kickoff_utc,
                                     jc_kickoff_utc=counterpart.kickoff_utc,
                                     outcome="linked",
-                                    reason="reconcile",
+                                    reason="reconcile_fd_pointer" if keep_fd else "reconcile",
                                     candidates=[counterpart.match_id],
                                 )
                             )

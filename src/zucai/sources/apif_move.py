@@ -18,6 +18,7 @@ from zucai.models import (
     Team,
 )
 from zucai.sources.apif_stats import instant
+from zucai.sources.jc_counterpart import missing_fd_pointer
 from zucai.stats_match_identity import (
     MatchWindows,
     has_bound_team,
@@ -151,9 +152,7 @@ def _claimed_elsewhere(session, match, member_ids, *, record_proof):
         return False
     # FD ingestion can leave just a reference on the JC row. Keep it intact
     # and require a T181 proof instead of relying on a new JC pointer.
-    if record_proof and match.source == "jc" and target.startswith("fd:"):
-        return session.get(Match, target) is not None
-    return True
+    return not (record_proof and missing_fd_pointer(session, match))
 
 
 def confirm_peers(session, games, *, required, scoped, checking=None):

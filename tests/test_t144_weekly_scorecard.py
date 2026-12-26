@@ -523,8 +523,48 @@ def test_manual_cli_only_exports_weekly_files_and_links_only_supplied_friday(
         else:
             difference = [line for line in after if "本周成绩单已出" in line]
             assert len(difference) == 1 and revised in difference[0]
-            after.remove(difference[0])
             assert before == after
+
+
+def test_friday_digest_uses_latest_verified_card_until_midnight(weekly_archive, tmp_path, caplog):
+    archive, _ = weekly_archive
+
+    def digest(label, now=SCORE_AT, supplied=None):
+        return daily_digest.generate(
+            archive, tmp_path / label, now=now, weekly_scorecard=supplied
+        ).read_text()
+
+    empty = digest("before")
+    assert "本周成绩单已出" not in empty
+    first = weekly.run(archive, FRIDAY, now=SCORE_AT).relative_to(archive).as_posix()
+    weekly.run(archive, FRIDAY, now=SCORE_AT, reissue=True)
+    latest = weekly.run(archive, FRIDAY, now=SCORE_AT, reissue=True)
+    path = f"scoreboard/weekly/{FRIDAY}-3.md"
+    linked = digest("latest")
+    line = f"本周成绩单已出。[{path}](../{path})\n"
+    assert linked.count(line) == 1 and linked.replace(line, "") == empty
+    assert digest("supplied", supplied=first) == linked.replace(path, first)
+    assert path in digest("friday", datetime(2026, 11, 6, 15, 59, tzinfo=UTC))
+    assert "本周成绩单已出" not in digest("saturday", datetime(2026, 11, 6, 16, tzinfo=UTC))
+    (archive / first).write_bytes(b"tampered")
+    assert digest("fallback", supplied=first) == linked
+    caplog.clear()
+    latest.write_bytes(b"tampered")
+    assert digest("invalid") == empty
+    assert caplog.text.count("每周成绩单待核对") == 1
+
+
+def test_backdated_weekly_job_links_todays_card_only_on_friday(weekly_archive, tmp_path):
+    archive, _ = weekly_archive
+    old = weekly.run(archive, FRIDAY, now=SCORE_AT).relative_to(archive).as_posix()
+    friday = SCORE_AT + timedelta(days=7)
+    today = weekly.run(archive, "2026-11-13", now=friday).relative_to(archive).as_posix()
+    for offset in (0, 1):
+        text = daily_digest.generate(
+            archive, tmp_path / "daily", now=friday + timedelta(days=offset), weekly_scorecard=old
+        ).read_text()
+        lines = [line for line in text.splitlines() if "本周成绩单已出" in line]
+        assert lines == ([] if offset else [f"本周成绩单已出。[{today}](../{today})"])
 
 
 def test_weekly_workflow_orders_scoring_then_generation_and_only_early_schedule():

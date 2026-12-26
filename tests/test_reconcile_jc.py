@@ -228,6 +228,16 @@ def test_other_conflicts_keep_original_rejection_and_database_bytes(make_databas
     engine.dispose()
     before = db.read_bytes()
     report = apif_reconcile.reconcile(db, kind)
+    if provider == "fdorg" and kind == "jc_linked":
+        assert report["merged_teams"] == report["rekeyed_matches"] == 1
+        with sqlite3.connect(db) as con:
+            assert con.execute(
+                "SELECT provider_match_id,counterpart_id FROM result_source_links"
+            ).fetchall() == [(f"fdorg:{pair['api_id']}", pair["jc_id"])]
+            assert con.execute(
+                "SELECT counterpart_id FROM matches WHERE match_id=?", (pair["jc_id"],)
+            ).fetchone() == ("fd:elsewhere",)
+        return
     assert report["merged_teams"] == report["rekeyed_matches"] == 0
     assert report["skipped_conflicts"] == 1
     assert db.read_bytes() == before

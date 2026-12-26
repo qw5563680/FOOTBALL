@@ -333,7 +333,8 @@ def _read_card(root, stem):
         raise ValueError("每周成绩单文件名无效")
     card = json.loads(_path(root, stem + ".json").read_bytes())
     if (
-        card.get("schema_version") != 1
+        not isinstance(card, dict)
+        or card.get("schema_version") != 1
         or card.get("period_end_beijing") != key[1]
         or card.get("revision") != int(key[2] or 1)
         or card.get("markdown_sha256") != digest(_path(root, stem + ".md"))
@@ -342,21 +343,33 @@ def _read_card(root, stem):
     return card
 
 
-def digest_card(archive, path, today):
-    """A digest links only the verified current Friday edition sent by its scoreboard job."""
-    if not path or today.weekday() != 4 or not path.startswith(DIRECTORY + "/"):
-        return False
-    relative = Path(path)
-    key = STEM.fullmatch(relative.stem)
-    if not key or path != f"{DIRECTORY}/{relative.stem}.md" or key[1] != today.isoformat():
-        return False
-    root = _path(Path(archive), DIRECTORY)
+def digest_card(archive, path, today) -> str | None:
+    """On Friday prefer today's verified job output, then today's latest archived edition."""
+    if today.weekday() != 4:
+        return None
+    stem = Path(path).stem if path else ""
+    key = STEM.fullmatch(stem)
+    supplied_today = key and key[1] == today.isoformat() and path == f"{DIRECTORY}/{stem}.md"
     try:
-        _read_card(root, relative.stem)
+        root = _path(Path(archive), DIRECTORY)
+        if supplied_today:
+            try:
+                _read_card(root, stem)
+            except (ValueError, OSError):
+                # A later, valid reissue can still be available.
+                pass
+            else:
+                return path
+        revision, _ = _known_cards(root, today)
+        if not revision and not supplied_today:
+            return None
     except (ValueError, OSError):
+        revision = 0
+    if not revision:
         LOG.warning("每周成绩单待核对，日报略过其链接")
-        return False
-    return True
+        return None
+    stem = str(today) if revision == 1 else f"{today}-{revision}"
+    return f"{DIRECTORY}/{stem}.md"
 
 
 def _load(archive, day, revision, previous):
