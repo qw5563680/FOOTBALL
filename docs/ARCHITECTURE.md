@@ -1869,6 +1869,13 @@ T41 的竞彩同场例外用已批准的规范球队 ID 替换待移动身份后
 身份审计 reason=`merged_and_linked`，同时复用 T40 写入 `state/audit/jc_relink.csv` 的
 `outcome=linked, reason=reconcile` 回执；无同场链接的原路径仍为 `merged`。APIF/FDORG 共享此路径，不新增名字判断或放宽训练守卫。
 
+T231 对 football-data.org 再放行一种竞彩记号，沿用 T230 的判断。竞彩行的 `counterpart_id` 以 `fd:` 开头，且全库没有这个编号的比赛行时，保留原记号。
+并队时两行的开球时间都须为带微秒的规范 UTC 写法，其余 T41 核对照旧。同队同联赛的全部比赛通过后才挪到正式球队名下，
+并在同一事务以当时的核验时间写一条 `fdorg → jc` 同场证明。身份审计仍写 `merged_and_linked`，补链审计写 `reconcile_fd_pointer`。
+若旧证明冲突等原因使证明校验失败，撤回该队在该联赛的全部挪动和新证明，记 `partial` 及具体原因，同批其他球队继续检查。同一临时球队还涉及已入库的 FD 同场时，沿用 T105 的跨联赛整队保护。
+每日再次采到已有的 football-data.org 比赛，复核通过就记 `linked_existing`，也保留竞彩记号。若竞彩行另被其他比赛声明仍拒绝。
+`relink_jc` 和 API-Football 的迟到竞彩检查沿用原规则。
+
 T105 的 FD 同场例外只处理正式别名已核验的 fdorg 占位球队。替换为规范球队后，同联赛三小时窗口只允许一条冲突记录，
 该条须来源为 fd、主客 ID 与方向一致、开球是同一 UTC 时刻。两侧均须未占用，从 fd 反查也须唯一指向同一条 fdorg。
 同向同刻的 `c500` 行只有在期次行与快照均证明为 `sfc_own_fixture`，且仍无赛果、无来源关联时，才按已知销售名单行保留。
