@@ -53,7 +53,15 @@ def _neighbors(session, match, sources, *, team_ids=None):
     )
 
 
-def late_jc_candidate(session, existing, *, team_ids=None):
+def missing_fd_pointer(session, match):
+    """A JC reference to a football-data ID without its own stored match."""
+    key = match.counterpart_id
+    return (
+        match.source == "jc" and (key or "").startswith("fd:") and session.get(Match, key) is None
+    )
+
+
+def late_jc_candidate(session, existing, *, team_ids=None, allow_fd_pointer=False):
     """Return a unique JC target (including an already verified link), without writing.
 
     Both endpoints must be free of any other claims, even outside this league/window.
@@ -89,7 +97,9 @@ def late_jc_candidate(session, existing, *, team_ids=None):
         raise CounterpartConflict("API 行已有 counterpart", ids + [existing.counterpart_id])
     if claims and not (claims == [target.match_id] and target.counterpart_id == existing.match_id):
         raise CounterpartConflict("API 行已被其他比赛声明", claims)
-    if target.counterpart_id not in (None, existing.match_id):
+    if target.counterpart_id not in (None, existing.match_id) and not (
+        allow_fd_pointer and missing_fd_pointer(session, target)
+    ):
         raise CounterpartConflict("jc 行已有不同 counterpart", ids + [target.counterpart_id])
     target_claims = list(
         session.scalars(
@@ -110,7 +120,7 @@ def late_jc_candidate(session, existing, *, team_ids=None):
     return target
 
 
-def check_late_observation(session, existing, game, pair, target):
+def check_late_observation(session, existing, game, pair, target, *, allow_fd_pointer=False):
     """Check both the saved fixture and this capture; never repair identity or kickoff here."""
     if (
         existing.source != game.provider
@@ -121,7 +131,7 @@ def check_late_observation(session, existing, game, pair, target):
         raise CounterpartConflict(
             "既有 API 身份或开球与当前观察冲突", [existing.match_id, target.match_id]
         )
-    candidate = late_jc_candidate(session, existing)
+    candidate = late_jc_candidate(session, existing, allow_fd_pointer=allow_fd_pointer)
     if candidate is None or candidate.match_id != target.match_id:
         raise CounterpartConflict(
             "既有 API 与 jc 开球窗口无法唯一复核", [existing.match_id, target.match_id]

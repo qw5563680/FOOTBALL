@@ -308,7 +308,9 @@ def _link_target(session, key, game, sides, existing, per_team):
             _check_claims(game, per_team, target)
             if source == "jc" and existing:
                 try:
-                    check_late_observation(session, existing, game, pair, target)
+                    check_late_observation(
+                        session, existing, game, pair, target, allow_fd_pointer=True
+                    )
                 except CounterpartConflict as exc:
                     raise _Suspected(str(exc), exc.candidates) from exc
             if source == "fd" and existing:
