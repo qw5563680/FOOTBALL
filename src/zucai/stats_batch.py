@@ -410,7 +410,8 @@ def collect_batch(
         current_archive = original
         saved_requests = saved_fixtures = saved_people_requests = saved_batches = 0
         checkpoint_number = 1
-        checkpoint_started = source.now() if publish_checkpoint is not None else None
+        saved_file_counts = (0, 0, 0)
+        checkpoint_started = None
         need_admission = True
         if fixture_batch_charge is not None:
             report["fixture_batch"] = {"charge": fixture_batch_charge, "requests": 0}
@@ -421,25 +422,23 @@ def collect_batch(
                 nonlocal need_admission
                 remaining = source.quota.describe()["remaining_quota"]
                 if publish_checkpoint is not None and need_admission:
-                    reason = tail_budget.before_batch(stamp, remaining)
+                    reason = tail_budget.before_batch(stamp, remaining, count=source.request_count)
                     need_admission = False
                 else:
-                    reason = tail_budget.check(
-                        stamp,
-                        source.request_count,
-                        remaining,
-                        poll_queue=publish_checkpoint is None,
-                    )
+                    reason = tail_budget.check(stamp, source.request_count, remaining)
                 if reason:
                     raise TailPaused(reason)
 
             def before_tail_request(stamp):
-                nonlocal destination
+                nonlocal destination, checkpoint_started
                 tail_checkpoint(stamp)
                 if destination is None:
                     destination = _select_release(release, source.now())
                     # Pagination and retries can pass the cutoff while choosing a library.
                     tail_checkpoint(source.now())
+                # Admission can precede restoring personnel rows. Time only collection.
+                if publish_checkpoint is not None and checkpoint_started is None:
+                    checkpoint_started = source.now()
 
             source.batch_preflight = before_tail_request
         stopped = None
@@ -1262,33 +1261,17 @@ def collect_batch(
                 injury_requests = daily_injuries["requests"] if daily_injuries is not None else 0
                 report["daily_statistics"]["requests"] = report["requests"] - injury_requests
 
-        def save_archive(*, final):
-            nonlocal destination, stage, current_archive
-            nonlocal checkpoint_number, checkpoint_started, need_admission
-            nonlocal saved_requests, saved_fixtures, saved_people_requests, saved_batches
-            nonlocal injury_relink_dirty, period_relabel
-            started_at = monotonic()
-            report["requests"] = source.request_count
-            if fixture_batch_charge is not None:
-                batch_requests = report["fixture_batch"]
-                batch_requests["quota_units"] = fixture_batch_charge * batch_requests["requests"]
-            if tail and fixture_batch_charge is not None:
-                report["fixtures_by_beijing_day"] = day_fixture_counts
-            update_daily_report()
-            report["remaining_quota"] = source.quota.describe()["remaining_quota"]
-            if tail:
-                report["observed_utc"] = source.now().isoformat()
-            if any(fixture_proofs.values()):
-                report["technical_same_match"] = fixture_proofs.copy()
-            if period_receipts:
-                from zucai.stats_period_relabel import apply_fresh_periods
+        def timed(name, operation, *args, **kwargs):
+            if publish_checkpoint is None:
+                return operation(*args, **kwargs)
+            started = monotonic()
+            try:
+                return operation(*args, **kwargs)
+            finally:
+                LOG.info("补采存档 %s %.3f 秒", name, monotonic() - started)
 
-                period_relabel = apply_fresh_periods(
-                    staged, period_rechecks, period_receipts, period_relabel
-                )
-                report.setdefault("period_rechecks", []).append(period_relabel.summary)
-                write_audit(audit_path, period_relabel.audit)
-                period_receipts.clear()
+        def save_progress():
+            nonlocal stage
             linkage = link_gaps(staged, source.now())
             if phase is not None or fixture_batch_charge is not None:
                 from zucai.stats_progress import progress
@@ -1335,30 +1318,78 @@ def collect_batch(
             audit.flush()
             save_cursor(cursor_path, cursor)
             save_json(state / "stats_coverage.json", summary)
-            prior_path = state / "stats_rows_manifest.json"
-            previous = json.loads(prior_path.read_bytes()) if prior_path.exists() else None
-            identity_changed = report["identity"]["merged_teams"] and checkpoint_number == 1
-            if previous and identity_changed:
-                previous["identity_redirects"] = [
-                    *previous.get("identity_redirects", []),
-                    *report["identity"]["identity_redirects"],
-                ]
+            return summary
+
+        def save_archive(*, final):
+            nonlocal destination, stage, current_archive
+            nonlocal checkpoint_number, checkpoint_started, need_admission
+            nonlocal saved_requests, saved_fixtures, saved_people_requests, saved_batches
+            nonlocal injury_relink_dirty, period_relabel, saved_file_counts
+            started_at = monotonic()
+            report["requests"] = source.request_count
+            if fixture_batch_charge is not None:
+                batch_requests = report["fixture_batch"]
+                batch_requests["quota_units"] = fixture_batch_charge * batch_requests["requests"]
+            if tail and fixture_batch_charge is not None:
+                report["fixtures_by_beijing_day"] = day_fixture_counts
+            update_daily_report()
+            report["remaining_quota"] = source.quota.describe()["remaining_quota"]
+            if tail:
+                report["observed_utc"] = source.now().isoformat()
+            if any(fixture_proofs.values()):
+                report["technical_same_match"] = fixture_proofs.copy()
+            fresh_periods = bool(period_receipts)
+            if fresh_periods:
+                from zucai.stats_period_relabel import apply_fresh_periods
+
+                period_relabel = apply_fresh_periods(
+                    staged, period_rechecks, period_receipts, period_relabel
+                )
+                report.setdefault("period_rechecks", []).append(period_relabel.summary)
+                write_audit(audit_path, period_relabel.audit)
+                period_receipts.clear()
             # Archive failure here leaves all database/audit/cursor edits in this temp dir.
             requests = source.request_count - saved_requests
             people_total = report.get("people", {}).get("requests", 0)
             people_requests = people_total - saved_people_requests
             relabeled = period_relabel is not None and bool(period_relabel.changes)
+            identity_changed = report["identity"]["merged_teams"] and checkpoint_number == 1
+            file_counts = (
+                report["downloaded_files"],
+                report.get("reused_files", 0),
+                report["context_updates"],
+            )
             match_or_fd = (
                 requests > people_requests
-                or report["downloaded_files"]
-                or report.get("reused_files", 0)
-                or report["context_updates"]
+                or file_counts != saved_file_counts
                 or identity_changed
                 or relabeled
                 or injury_relink_dirty
                 or (checkpoint_number == 1 and report.get("pregame_import", {}).get("inserted"))
             )
-            needs_release = requests or match_or_fd or restored_scoped_snapshot or previous is None
+            manifest_only = (
+                final
+                and checkpoint_number > 1
+                and not requests
+                and not match_or_fd
+                and not restored_scoped_snapshot
+                and not fresh_periods
+            )
+            if manifest_only:
+                needs_release = False
+                summary = report["coverage"]
+            else:
+                summary = timed("算进度", save_progress)
+                prior_path = state / "stats_rows_manifest.json"
+                previous = json.loads(prior_path.read_bytes()) if prior_path.exists() else None
+                if previous and identity_changed:
+                    previous["identity_redirects"] = [
+                        *previous.get("identity_redirects", []),
+                        *report["identity"]["identity_redirects"],
+                    ]
+                needs_release = (
+                    requests or match_or_fd or restored_scoped_snapshot or previous is None
+                )
             if needs_release:
                 if destination is None:
                     destination = _select_release(release, source.now())
@@ -1366,13 +1397,21 @@ def collect_batch(
                 tag = destination.tag
                 raw_archives = []
                 if raw_root.exists():
-                    raw = publish_raw(
-                        raw_root, assets, release=release, tag=tag, run_id=asset_run_id()
+                    raw = timed(
+                        "传原件",
+                        publish_raw,
+                        raw_root,
+                        assets,
+                        release=release,
+                        tag=tag,
+                        run_id=asset_run_id(),
                     )
                     if raw is not None:
                         raw_archives.append(raw)
                 if match_or_fd or restored_scoped_snapshot or previous is None:
-                    publish_rows(
+                    timed(
+                        "publish_rows",
+                        publish_rows,
                         staged,
                         assets,
                         release=release,
@@ -1384,7 +1423,9 @@ def collect_batch(
                         **({"period_relabel": period_relabel} if relabeled else {}),
                     )
                 if people_requests:
-                    publish_people_rows(
+                    timed(
+                        "publish_people_rows",
+                        publish_people_rows,
                         staged,
                         assets,
                         release=release,
@@ -1395,7 +1436,7 @@ def collect_batch(
                     )
             if destination is not None and (needs_release or publish_checkpoint is None):
                 report.update(release_tag=destination.tag, release_usage=destination.usage())
-            if quota_path.exists():
+            if not manifest_only and quota_path.exists():
                 shutil.copyfile(quota_path, state / quota_path.name)
             snapshot = {key: value for key, value in report.items() if key != "coverage"}
             if people_in_progress:
@@ -1413,21 +1454,32 @@ def collect_batch(
                     saved_requests=source.request_count,
                     saved_fixtures=fixtures,
                 )
+            # Per-day totals add this run once, even when only the stop reason changes.
             collection = _batch_collection(original, snapshot, fd_only=fd_only)
             stage = "archive_validation"
             with TemporaryDirectory(prefix="stats-publish-", dir=root) as temporary:
                 files = Path(temporary)
                 feed = files / "feed"
-                meta = export_feeds(
-                    staged,
-                    feed,
-                    date.fromisoformat(original["through_beijing"]),
-                    run_id,
-                    collection=collection,
-                    status_collection=daily_collection(collection) if daily else None,
-                )
-                _copy_evidence(raw_root, database.parent / "raw")
-                _copy_evidence(assets, database.parent / "stats_assets")
+                if manifest_only:
+                    meta = {**current_archive, "collection": collection}
+                    # Preserve export_feeds' field order so only the tail record changes.
+                    feed.mkdir()
+                    (feed / MANIFEST).write_text(
+                        json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+                    )
+                else:
+                    meta = timed(
+                        "export_feeds",
+                        export_feeds,
+                        staged,
+                        feed,
+                        date.fromisoformat(original["through_beijing"]),
+                        run_id,
+                        collection=collection,
+                        status_collection=daily_collection(collection) if daily else None,
+                    )
+                    _copy_evidence(raw_root, database.parent / "raw")
+                    _copy_evidence(assets, database.parent / "stats_assets")
                 if publish_checkpoint is not None:
                     changed_bytes = (feed / MANIFEST).stat().st_size + sum(
                         (feed / key).stat().st_size
@@ -1452,7 +1504,8 @@ def collect_batch(
                     "final": final,
                 }
                 stage = "archive_upload"
-                publish_checkpoint(archive, receipt)
+                timed("发布脚本", publish_checkpoint, archive, receipt)
+                saved_file_counts = file_counts
                 saved_requests, saved_fixtures = source.request_count, fixtures
                 saved_people_requests = people_total
                 saved_batches += int(requests > 0)
@@ -1469,7 +1522,7 @@ def collect_batch(
                     assets.mkdir()
                     source.pages.clear()
                     checkpoint_number += 1
-                    checkpoint_started = source.now()
+                    checkpoint_started = None
                     need_admission = True
                     destination = None
                     period_relabel = None

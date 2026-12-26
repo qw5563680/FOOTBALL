@@ -641,3 +641,180 @@ def test_checkpoint_waits_until_all_pages_of_a_team_endpoint_are_saved(checkpoin
         with ZipFile(release.root / bundle) as source:
             raw = source.read(member)
         assert hashlib.sha256(raw).hexdigest() == row["raw_sha256"]
+
+
+def _people_pages(http, monkeypatch, teams, *, on_response=None):
+    """One synthetic single-page answer per endpoint, even at the real batch size."""
+    monkeypatch.setattr(
+        stats_people_queue,
+        "people_teams",
+        lambda *_: ([TeamScope(t, False, NOW, True) for t in teams], {}),
+    )
+
+    def answer(request):
+        endpoint, team = request.url.removeprefix(API + "/").split("?team=")
+        if on_response:
+            on_response()
+        return (
+            200,
+            {"Content-Type": "application/json"},
+            json.dumps(people_response(endpoint, team)),
+        )
+
+    for endpoint in stats_people_queue.PEOPLE_ENDPOINTS:
+        http.add_callback(responses.GET, f"{API}/{endpoint}", callback=answer)
+
+
+def test_t238_full_batch_waits_for_request_600_and_keeps_polling(batch, monkeypatch):
+    polls, saves = [], []
+    with responses.RequestsMock() as http:
+        _people_pages(http, monkeypatch, range(1, 201))
+        report = _collect(
+            batch,
+            "full-size",
+            lambda: polls.append(len(http.calls)),
+            lambda _, r: saves.append((len(http.calls), r["requests"], r["final"])),
+            include_people=True,
+            leagues="39",
+        )
+    assert report["requests"] == 600 and not report.get("archive_failed"), report
+    assert saves == [(600, 600, False), (600, 0, True)]
+    assert polls == list(range(0, 600, 50))
+
+
+def test_t238_first_batch_clock_excludes_initial_recheck(batch, monkeypatch):
+    from zucai import stats_batch
+
+    client = batch[-1]
+    recheck = stats_batch.retry_fixture_links
+    saves = []
+
+    def slow_recheck(*args, **kwargs):
+        result = recheck(*args, **kwargs)
+        client.clock[0] += CHECKPOINT_INTERVAL
+        return result
+
+    monkeypatch.setattr(stats_batch, "retry_fixture_links", slow_recheck)
+    monkeypatch.setattr(stats_batch, "MAX_FIXTURES", 1)
+    with responses.RequestsMock() as http:
+        _register(http, PROVIDER_ORDER)
+        report = _collect(
+            batch,
+            "slow-setup",
+            lambda: False,
+            lambda _, r: saves.append((r["requests"], r["final"])),
+        )
+    assert report["requests"] == 2, report
+    assert saves == [(2, True)]
+
+
+def test_t238_queue_after_100_saves_same_pages_as_uninterrupted_prefix(checkpoint_run, monkeypatch):
+    run = checkpoint_run
+
+    def collect(sample, stop):
+        client = sample[-1]
+        client.clock[0] = NOW
+        polls, saves = [], []
+
+        def waiting():
+            polls.append(len(http.calls))
+            return stop and len(http.calls) == 101
+
+        def publish(path, receipt):
+            pages = [
+                (row["record_key"], row["outcome"], row["raw_sha256"])
+                for row in read_audit(path / AUDIT)
+            ]
+            saves.append((receipt["requests"], pages, (path / COVERAGE).read_bytes()))
+
+        def finish_first_batch():
+            # Start batch two at 1, so the next checks must be at 51 and 101.
+            client.clock[0] = NOW + CHECKPOINT_INTERVAL
+
+        with responses.RequestsMock() as http:
+            _people_pages(http, monkeypatch, range(1, 36), on_response=finish_first_batch)
+            report = _collect(sample, "prefix", waiting, publish, include_people=True, leagues="39")
+        assert not report.get("archive_failed"), report
+        return report, polls, saves
+
+    monkeypatch.setattr("zucai.stats_tail.CHECKPOINT_REQUESTS", 600)
+    report, polls, saved = collect(run.batch, True)
+    assert polls == [0, 1, 51, 101]
+    assert report["tail_stop"] == "queued" and report["saved_requests"] == 101
+    assert [count for count, _, _ in saved] == [1, 100]
+    monkeypatch.setattr("zucai.stats_tail.CHECKPOINT_REQUESTS", 100)
+    control, _, uninterrupted = collect(run.control, False)
+    assert control["saved_requests"] == 105
+    assert saved == uninterrupted[:2]
+
+
+def test_t238_recheck_is_not_republished_and_idle_stop_only_updates_manifest(
+    checkpoint_run, monkeypatch, caplog
+):
+    from zucai import stats_batch
+
+    run = checkpoint_run
+    database, archive, _, _ = run.batch
+    recheck = stats_batch.retry_fixture_links
+
+    def update_context(*args, **kwargs):
+        return dict(recheck(*args, **kwargs), index_updates=4)
+
+    monkeypatch.setattr(stats_batch, "retry_fixture_links", update_context)
+    prior = {"stats_tail": {"requests_by_beijing_day": {"2026-11-04": 17}}}
+    export_feeds(database, archive, NOW.date(), "earlier", collection=prior)
+    snapshots, calls = [], []
+    caplog.set_level("INFO", logger="zucai.stats_batch")
+
+    def publish(path, receipt):
+        snapshots.append(
+            {
+                p.relative_to(path).as_posix(): p.read_bytes()
+                for p in path.rglob("*")
+                if p.is_file() and ".git" not in p.parts
+            }
+        )
+        calls.append((rows.call_count, people.call_count, export.call_count))
+
+    with (
+        patch.object(stats_batch, "publish_rows", wraps=stats_batch.publish_rows) as rows,
+        patch.object(
+            stats_batch, "publish_people_rows", wraps=stats_batch.publish_people_rows
+        ) as people,
+        patch.object(stats_batch, "export_feeds", wraps=stats_batch.export_feeds) as export,
+        responses.RequestsMock() as http,
+    ):
+        _people_pages(http, monkeypatch, [47, 772])
+        report = _collect(
+            run.batch,
+            "recheck",
+            lambda: len(http.calls) == 3,
+            publish,
+            include_people=True,
+            leagues="39",
+        )
+
+    assert report["tail_stop"] == "queued" and report["context_updates"] == 4, report
+    assert calls == [(1, 1, 1), (1, 2, 2), (1, 3, 3), (1, 3, 3)]
+    before, after = snapshots[-2:]
+    assert {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)} == {
+        "feed_manifest.json"
+    }
+    tail = archive_info(archive)["collection"]["stats_tail"]
+    assert tail["tail_stop"] == "queued" and tail["saved_requests"] == 3
+    assert tail["requests_by_beijing_day"] == {"2026-11-04": 20}
+    assert len(archive_info(archive)["technical_data"]["raw_archives"]) == 1
+    assert len(json.loads(after[PEOPLE_MANIFEST])["raw_archives"]) == 3
+    for name, count in (
+        ("算进度", 3),
+        ("传原件", 3),
+        ("publish_rows", 1),
+        ("publish_people_rows", 3),
+        ("export_feeds", 3),
+        ("发布脚本", 4),
+    ):
+        lines = [line for line in caplog.messages if line.startswith(f"补采存档 {name} ")]
+        assert len(lines) == count
+        for line in lines:
+            _, _, seconds, unit = line.split()
+            assert float(seconds) >= 0 and unit == "秒"
