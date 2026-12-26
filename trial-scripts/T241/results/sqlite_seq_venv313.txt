@@ -1,0 +1,13 @@
+sqlite 3.53.1
+== 现在的写法（普通主键）
+  带编号插 1–5 以后 seq: 没有 sqlite_sequence 表
+  删 5 再新建 → 编号 5 seq 没有 sqlite_sequence 表
+  下一班还原（只有 1–4）以后 seq: 没有 sqlite_sequence 表 → 不补最大号就新建 → 编号 5
+== AUTOINCREMENT
+  带编号插 1–5 以后 seq: (5,)
+  删 5 再新建 → 编号 6 seq (6,)
+  下一班还原（只有 1–4）以后 seq: (4,) → 不补最大号就新建 → 编号 5
+  下一班还原后把 seq 补到 6 → 新建 → 编号 7
+  空表时 seq: None
+  空表先写 seq= 6 → 新建 → 编号 7
+  库里的表: ['sqlite_sequence', 'teams']
