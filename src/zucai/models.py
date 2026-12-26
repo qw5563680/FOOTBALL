@@ -37,6 +37,8 @@ class UTCString(TypeDecorator):
 
 class Team(Base):
     __tablename__ = "teams"
+    # A retired number must never be handed to a later team.
+    __table_args__ = {"sqlite_autoincrement": True}
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(collation="NOCASE"), unique=True)
