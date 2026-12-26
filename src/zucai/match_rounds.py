@@ -196,7 +196,8 @@ def store_rounds(session, observations, seen, sha, audit_dir):
                 old.season = season
             round_change = old and (old.round_label, old.matchday) != (label, day)
             season_change = old and season is not None and old.season != season
-            if not (conflict or mismatch or round_change or season_change):
+            # Backfill audits existing mismatches. A repeat capture alone is not a change.
+            if not (conflict or (mismatch and old is None) or round_change or season_change):
                 continue
             prior = old.captured_utc if old else seen
             stale = seen < (datetime.fromisoformat(prior) if isinstance(prior, str) else prior)

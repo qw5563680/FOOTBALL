@@ -126,6 +126,26 @@ def test_wrong_league_and_unlabelled_page_do_not_set_season(db, tmp_path):
     assert "赛事不符" in (tmp_path / AUDIT).read_text()
 
 
+def test_same_league_mismatch_is_audited_only_when_creating_the_round(db, tmp_path):
+    game = apif.game(league="英超", round_label="R", season=2025)
+    observations = [(game, KEY, KEY)]
+    with session_scope(db) as s:
+        apif.ingest(s, apif.game(season=2025))
+        store_rounds(s, observations, apif.SEEN, "1" * 64, None)
+    path = tmp_path / AUDIT
+    original = path.read_bytes()
+    with path.open(encoding="utf-8", newline="") as stream:
+        reader = csv.DictReader(stream)
+        assert reader.fieldnames == list(CHANGE_FIELDS)
+        (change,) = reader
+    assert change["reason"] == "赛事不符，不存赛季"
+    with session_scope(db) as s:
+        store_rounds(s, observations, apif.SEEN + timedelta(days=1), "2" * 64, None)
+        row = s.get(MatchRound, (KEY, "apif"))
+        assert row.season is None and row.origin_sha256 == "1" * 64
+    assert path.read_bytes() == original
+
+
 def test_both_archive_versions_and_frozen_schema(db, tmp_path, monkeypatch):
     path = Path(db.url.database)
     with session_scope(db) as session:
