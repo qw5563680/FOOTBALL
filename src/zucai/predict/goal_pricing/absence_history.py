@@ -210,16 +210,17 @@ class _HistoryInjuries(InjuryLookup):
 class _ReadTimeRows(dict):
     """Keep the same old kickoffs for fixture selection and verified roster membership."""
 
-    def __init__(self, previous):
+    def __init__(self, previous, seasons):
         super().__init__()
         self.previous = previous
+        self.seasons = seasons
 
 
 class _ReadTimePages(InjuryPages):
     """Project frozen receipts into the daily reader only when fixture lookup failed."""
 
-    def __init__(self, indices, *, previous, with_players):
-        super().__init__(indices, _ReadTimeRows(previous))
+    def __init__(self, indices, *, previous, seasons, with_players):
+        super().__init__(indices, _ReadTimeRows(previous, seasons))
         self.with_players = with_players
 
     def add(self, page, injuries):
@@ -238,6 +239,7 @@ class _ReadTimePages(InjuryPages):
         cropped = _ReadTimePages(
             tuple(row for row in self.indices if utc(row["captured_utc"]) < cutoff),
             previous=self.previous,
+            seasons=self.seasons,
             with_players=self.with_players,
         )
         cropped.injuries.update(
@@ -250,6 +252,7 @@ class _ReadTimePages(InjuryPages):
     def resolve(self, target, cutoff):
         game = dict(
             match_id=target["match_id"],
+            member_ids=target.get("member_ids", ()),
             league=target["league"],
             kickoff_utc=target["kickoff_utc"],
             home_team_id=target["home_id"],
@@ -379,7 +382,10 @@ class AbsenceHistory:
         # Direct fixture bindings must never teach the read-time team mapping.
         injuries = _HistoryInjuries(session, indices)
         read_time = _ReadTimePages(
-            tuple(indices.values()), previous=injuries.previous, with_players=with_players
+            tuple(indices.values()),
+            previous=injuries.previous,
+            seasons=injuries.seasons,
+            with_players=with_players,
         )
         if injuries:
             indexed = {row["provider_fixture_id"]: row for row in indices.values()}

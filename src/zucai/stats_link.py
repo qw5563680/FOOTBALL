@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 
 from sqlalchemy import select
 
+from zucai.match_rounds import session_seasons
 from zucai.models import ApifFixtureIndex, Match, MatchEvent, MatchLineup, MatchStat, Result
 from zucai.predict.base import SFC_FIXTURE_SOURCE
 from zucai.sources.api_football import APIF_INDEX_LEAGUE_IDS, LEAGUES
@@ -55,6 +56,7 @@ def reconcile_technical_match_links(session, observed_utc):
         for key, fixture, kickoff in session.execute(indexes.execution_options(yield_per=1024))
     }
     indexed = {fixture for fixture, _ in anchors.values()}
+    seasons = session_seasons(session)
     for game in games.values():
         if game.source != "apif" or game.status == "cancelled":
             continue
@@ -68,7 +70,11 @@ def reconcile_technical_match_links(session, observed_utc):
             continue
         kickoff = instant(game.kickoff_utc)
         league_id = direct_league_id(game.league)
-        season = technical_season(kickoff, league_id) if league_id is not None else None
+        season = (
+            technical_season(kickoff, league_id, seasons.get(game.match_id))
+            if league_id is not None
+            else None
+        )
         if season is not None and season >= 2022:
             anchors[game.match_id] = (fixture, kickoff)
     groups = verified_match_groups(session, as_of=observed_utc)

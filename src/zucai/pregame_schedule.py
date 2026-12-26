@@ -8,7 +8,9 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 from zucai.forecast_archive import _path
+from zucai.match_rounds import season_index
 from zucai.result_source_links import RESULT_LINK_FILE, validate_result_links_manifest
+from zucai.round_archive import ROUND_FILE, validate_round_manifest
 from zucai.sources.apif_stats import fixture_identity, instant
 from zucai.stats_archive import INDEX_FILE
 from zucai.stats_cursor import CURSOR_FILE, CURSOR_PARTS_PREFIX
@@ -144,17 +146,32 @@ def _teams(archive, feed):
     return stored_teams((r["id"], r["name"], r["aliases"]) for r in rows)
 
 
-def _candidate(route, row, members, teams, now, selection, cursor):
+def _seasons_from_rounds(archive, feed):
+    if ROUND_FILE not in feed["files"] or not _path(archive, ROUND_FILE).exists():
+        return {}
+    validate_round_manifest(feed)
+    block = feed["match_rounds"]
+    if "season" not in block["columns"]:
+        return {}
+    rows = _rows(archive, feed, ROUND_FILE, block["columns"])
+    return season_index(
+        (r["match_id"], r["provider_match_id"], r["season"], r["captured_utc"])
+        for r in rows
+        if r["provider"] == "apif"
+    )
+
+
+def _candidate(route, row, members, teams, now, selection, cursor, recorded=None):
     game = route.game
     kickoff = instant(game.kickoff_utc)
     league = direct_league_id(game.league) if route.direct else row["provider_league_id"]
     if league not in selection["leagues"]:
         return route.reject(UNAPPROVED, "赛事未在技术采集范围")
-    season = technical_season(kickoff, league) if route.direct else row["season"]
+    season = technical_season(kickoff, league, recorded) if route.direct else row["season"]
     if season not in _seasons(selection, league):
         return route.reject(FILTERED, "赛季不在范围")
     if route.direct:
-        context = pregame_context(game, teams)
+        context = pregame_context(game, teams, recorded)
         if not context:
             return route.reject(UNMATCHED, "主客接口队号缺失、有歧义或相同")
     else:
@@ -222,6 +239,7 @@ class FixtureRoutes:
             self.cursor = json.loads(checked(archive, feed, CURSOR_FILE).read_bytes())
         self.selection = plan(None, None, "lineups", now)
         self.teams = None
+        self.seasons = None
 
     def resolve(self, sales, groups, index):
         """Check all visible claims together, then emit one route per provider fixture."""
@@ -235,10 +253,20 @@ class FixtureRoutes:
             row = index.get(fixture)
             if row is None and self.teams is None:
                 self.teams = _teams(self.archive, self.feed)
+                self.seasons = _seasons_from_rounds(self.archive, self.feed)
             key = row["match_id"] if row else self.direct[fixture]
             route = Route(fixture, games[key], peers, row is None)
             members = [games[k] for k in groups.get(key, {key}) | peers]
-            _candidate(route, row, members, self.teams, self.now, self.selection, self.cursor)
+            _candidate(
+                route,
+                row,
+                members,
+                self.teams,
+                self.now,
+                self.selection,
+                self.cursor,
+                self.seasons.get(key) if route.direct else None,
+            )
             yield route
 
 

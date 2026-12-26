@@ -79,6 +79,7 @@ def init_db(engine: Engine) -> None:
         conn.exec_driver_sql("BEGIN IMMEDIATE")
         Base.metadata.create_all(conn)
         for table, columns in {
+            "match_rounds": {"season": "INTEGER"},
             "sfc_issues": {
                 "observed_utc": "VARCHAR(27)",
                 "source_url": "VARCHAR",

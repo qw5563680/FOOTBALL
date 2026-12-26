@@ -39,6 +39,7 @@ class ApiGame:
     round_label: str | None = None
     matchday: int | None = None
     penalties: tuple[int, int] | None = None
+    season: int | None = None
 
 
 def penalty_score(pair):

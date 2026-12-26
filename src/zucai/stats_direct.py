@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from sqlalchemy import select
 
 from zucai.league_registry import provider_config
+from zucai.match_rounds import session_seasons, stored_seasons
 from zucai.models import Match, Team
 from zucai.national_team_scope import RENAMED_NATIONAL_PREFIX, classified_senior_leagues
 from zucai.sfc_notice_approvals import RENAMED_PREFIX
@@ -42,14 +43,18 @@ def _provider_league_ids():
     return {league: codes[0] for league, codes in leagues.items() if len(codes) == 1}
 
 
-def technical_season(kickoff, league_id):
-    """Use existing provider-season conversions or an unambiguous archived interval."""
-    try:
-        return provider_season(kickoff, league_id)
-    except ValueError:
-        from zucai.stats_scope import catalogue_season
+def technical_season(kickoff, league_id, recorded=None, *, catalogue_only=False):
+    """Use the fixture page first, preserving the caller's legacy date fallback."""
+    if recorded is not None:
+        return recorded
+    if not catalogue_only:
+        try:
+            return provider_season(kickoff, league_id)
+        except ValueError:
+            pass
+    from zucai.stats_scope import catalogue_season
 
-        return catalogue_season(league_id, kickoff)
+    return catalogue_season(league_id, kickoff)
 
 
 class _ProviderTeams:
@@ -122,7 +127,7 @@ def direct_league_id(league):
     return _provider_league_ids().get(league)
 
 
-def direct_context(session, match, *, teams=None, linked_finished=None):
+def direct_context(session, match, *, teams=None, linked_finished=None, seasons=None):
     fixture = _DIRECT_FIXTURE.fullmatch(match.match_id)
     league_id = direct_league_id(match.league)
     if match.source != "apif" or not fixture or league_id is None:
@@ -136,21 +141,29 @@ def direct_context(session, match, *, teams=None, linked_finished=None):
         )
     ):
         return None
-    return _context(match, fixture, league_id, direct_teams(session) if teams is None else teams)
+    if seasons is None:
+        seasons = session_seasons(session)
+    return _context(
+        match,
+        fixture,
+        league_id,
+        direct_teams(session) if teams is None else teams,
+        seasons.get(match.match_id),
+    )
 
 
-def pregame_context(match, teams):
+def pregame_context(match, teams, recorded=None):
     """Only a retained APIF row can identify an unindexed pregame lineup."""
     fixture = _DIRECT_FIXTURE.fullmatch(match.match_id)
     league_id = direct_league_id(match.league)
     if match.source != "apif" or not fixture or league_id is None:
         return None
-    return _context(match, fixture, league_id, teams)
+    return _context(match, fixture, league_id, teams, recorded)
 
 
-def _context(match, fixture, league_id, teams):
+def _context(match, fixture, league_id, teams, recorded):
     kickoff = instant(match.kickoff_utc)
-    season = technical_season(kickoff, league_id)
+    season = technical_season(kickoff, league_id, recorded)
     if season is None:
         return None
     sides = teams.sides(match.home_team_id, match.away_team_id, match.league)
@@ -231,7 +244,8 @@ def validate_pregame_context(session, fixture_id, receipt, captured):
     kickoff = instant(match.kickoff_utc)
     if instant(receipt["kickoff_utc"]) != kickoff or instant(captured) >= kickoff:
         raise ValueError("开球时间不符或不是赛前采集")
-    if technical_season(kickoff, league) != scope["season"]:
+    recorded = session_seasons(session).get(key)
+    if technical_season(kickoff, league, recorded) != scope["season"]:
         raise ValueError("接口赛季不符")
     teams = direct_teams(session)
     if teams.sides(match.home_team_id, match.away_team_id, match.league) != (
@@ -239,7 +253,7 @@ def validate_pregame_context(session, fixture_id, receipt, captured):
         scope["away_id"],
     ):
         raise ValueError("主客球队编号不符")
-    return match, pregame_context(match, teams)
+    return match, pregame_context(match, teams, recorded)
 
 
 def _pregame_row(row, match):
@@ -250,8 +264,8 @@ def _pregame_row(row, match):
         and row.get("captured_before_kickoff")
         and instant(row["captured_utc"]) < instant(match.kickoff_utc)
         and match.status == "scheduled"
-        and (league := direct_league_id(match.league)) is not None
-        and direct_row_season(row) == technical_season(instant(match.kickoff_utc), league)
+        and direct_league_id(match.league) is not None
+        and direct_row_season(row) is not None
     )
 
 
@@ -287,6 +301,7 @@ class DirectArchiveIdentity:
 
     def __init__(self, database):
         self.database = database
+        self.seasons = stored_seasons(database)
         self.teams = stored_teams(database.execute("SELECT id,name,aliases FROM teams"))
         self.matches = {}
         self.indexes = {}
@@ -312,7 +327,11 @@ class DirectArchiveIdentity:
         match = self._match(f"apif:{fixture_id}")
         return (
             direct_context(
-                None, match, teams=self.teams, linked_finished=self._linked_finished(match)
+                None,
+                match,
+                teams=self.teams,
+                linked_finished=self._linked_finished(match),
+                seasons=self.seasons,
             )
             if match is not None
             else None

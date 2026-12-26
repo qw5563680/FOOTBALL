@@ -3,7 +3,7 @@
 import logging
 import os
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from itertools import groupby, zip_longest
@@ -13,6 +13,7 @@ from sqlalchemy import func, select, tuple_
 
 from zucai.db import get_engine, session_scope
 from zucai.league_registry import provider_entries
+from zucai.match_rounds import session_seasons
 from zucai.models import ApifFixtureIndex, Match, Odds
 from zucai.sources.api_football import APIF_INDEX_LEAGUE_IDS, LEAGUES
 from zucai.sources.apif_stats import instant
@@ -42,6 +43,7 @@ from zucai.stats_scope import (
     TECHNICAL_LEAGUES,
     catalogue_same_calendar_year,
     catalogue_season_started,
+    in_newest_started_season,
     unsupported_reason,
 )
 
@@ -585,7 +587,8 @@ def _detail_fixtures(session, games, selection, linked_finished):
             linked_finished=row.match_id in linked_finished,
         )
     teams = None
-    ambiguous_season = 0
+    ambiguous_season = Counter()
+    seasons = session_seasons(session)
     for game in games.values():
         linked = game.match_id in linked_finished
         if game.source != "apif" or (game.status != "finished" and not linked):
@@ -602,9 +605,9 @@ def _detail_fixtures(session, games, selection, linked_finished):
         league_id = direct_league_id(game.league)
         if league_id not in allowed:
             continue
-        season = _technical_season(instant(game.kickoff_utc), league_id)
+        season = _technical_season(instant(game.kickoff_utc), league_id, seasons.get(game.match_id))
         if season is None:
-            ambiguous_season += 1
+            ambiguous_season[game.league] += 1
             continue
         if season not in _seasons(selection, league_id):
             continue
@@ -621,7 +624,11 @@ def _detail_fixtures(session, games, selection, linked_finished):
             linked_finished=linked,
         )
     if ambiguous_season:
-        LOG.info("直连技术赛程有 %s 场未能从已存证据唯一确定供应商赛季", ambiguous_season)
+        LOG.info(
+            "直连技术赛程有 %s 场未能从已存证据唯一确定供应商赛季，涉及 %s",
+            ambiguous_season.total(),
+            dict(sorted(ambiguous_season.items())),
+        )
 
 
 def pregame_links(games, sales, groups, indexes):
@@ -670,6 +677,8 @@ def _pregame_matches(session, games, fixtures, now):
 
 
 def fixture_season_region(kickoff, now, league_id, season):
+    if in_newest_started_season(league_id, season, kickoff, now):
+        return "current"
     is_calendar = league_id in CALENDAR_LEAGUES or (
         league_id is not None and catalogue_same_calendar_year(league_id, season)
     )

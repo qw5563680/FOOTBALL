@@ -217,7 +217,9 @@ def collect_editions(now, state, common, *, fetch):
         if previous:
             age = (now.date() - date.fromisoformat(previous["day"])).days
             retry_conflicts = previous["conflicts"] and age >= 7
-            if age == 0 or (season != seasons[0] and not retry_conflicts):
+            historical = season in (2018, 2020, 2022, 2024)
+            needs_page = historical and not previous.get("season_recorded")
+            if age == 0 or (season != seasons[0] and not retry_conflicts and not needs_page):
                 continue
         result = fetch(
             league_id="5",
@@ -231,6 +233,7 @@ def collect_editions(now, state, common, *, fetch):
             raise ValueError(f"欧国联 {season} 没有通过核验的比赛")
         receipts[str(season)] = dict(
             day=today,
+            season_recorded=True,
             raw_sha256=capture["raw_sha256"],
             accepted=len(capture["outcomes"]),
             rejected=result["rejected_rows"],
