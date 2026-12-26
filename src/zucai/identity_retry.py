@@ -138,6 +138,8 @@ def _additions(before, after):
 
 
 def _retry(database, page, members):
+    from zucai.identity_clubs import UNAPPROVED
+
     root = database.parent
     path = _safe_path(root, page["raw_path"])
     raw = path.read_bytes()
@@ -152,6 +154,12 @@ def _retry(database, page, members):
             assume=timedelta(hours=3),
             db=database,
             raw_file=path,
+            binding_replays={
+                f"apif:{row['provider_match_id']}"
+                for row in audit(root, "rejected_rows")
+                if row["raw_sha256"] == page["raw_sha256"]
+                and row["reason"].startswith(UNAPPROVED + "：")
+            },
             raw_root=temp,
             audit_dir=root / "state/audit",
             quota_path=root / "state/api_football_quota.json",

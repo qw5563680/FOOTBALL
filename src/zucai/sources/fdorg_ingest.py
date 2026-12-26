@@ -63,6 +63,7 @@ class _Teams:
 
     def __init__(self, session, aliases):
         self.automatic = {}
+        self.geography = None
         self.owners = defaultdict(dict)
         for team in session.scalars(select(Team)):
             self.remember(team)
@@ -116,11 +117,10 @@ class _Teams:
             raise ValueError(f"来源保留队名已被用作别名：{provisional}")
         automatic = False
         if canonical is None:
-            from zucai.identity_clubs import automatic_marker
-
             if previous:
-                if automatic_marker(binding) not in previous.aliases:
-                    raise ValueError(f"已有生效的球队ID关联，新别名未获核准：{binding}")
+                from zucai.identity_clubs import check_stored_binding
+
+                check_stored_binding(self, "fdorg", league, str(provider_id), previous, binding)
                 canonical = previous.name
             elif decision := self.automatic.get((league, str(provider_id))):
                 canonical = decision["canonical"]
@@ -533,7 +533,7 @@ def import_fdorg_games(
     imported = imported_utc if imported_utc is not None else datetime.now(UTC)
     index = _Teams(session, aliases)
     rows, per_team = _check_capture(games, seen)
-    from zucai.identity_clubs import capture_rules
+    from zucai.identity_clubs import capture_rules, remember_stored_bindings
 
     index.automatic = capture_rules(session, "fdorg", index, rows, STORED_STATUS)
     counts = dict.fromkeys(COUNT_KEYS, 0)
@@ -600,6 +600,8 @@ def import_fdorg_games(
                             raw_sha256=origin_sha256,
                             raw_location=origin_location,
                         )
+                if not teams and outcome != "skipped":
+                    remember_stored_bindings(sides)
                 session.flush()
                 if actual:
                     from zucai.result_source_identity import record_result_identity
