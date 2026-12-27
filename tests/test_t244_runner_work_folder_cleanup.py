@@ -171,6 +171,9 @@ def test_never_follow_links_and_retry_partial_deletion(tmp_path, run_step):
     other = folder(tmp_path, "unrelated")
     link = tmp_path / "work-sporttery-2-1"
     link.symlink_to(other, target_is_directory=True)
+    if os.utime in os.supports_follow_symlinks:
+        old = time.time() - 9 * 86400
+        os.utime(link, (old, old), follow_symlinks=False)
     recent = folder(tmp_path, "work-sporttery-6-1", 0)
     recent.with_suffix(".uploaded").symlink_to(other / "row")
     real = folder(tmp_path, "work-sporttery-3-1", 0)
