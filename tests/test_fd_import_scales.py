@@ -1,10 +1,12 @@
 """A weekly football-data file reads the team and match tables once, however many rows it has."""
 
+import csv
 import json
 import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from sqlalchemy import event, select
@@ -76,6 +78,10 @@ def test_new_team_and_alias_only_match_do_not_rescan_teams(fd_db):
         assert {(m.home_team_id, m.away_team_id) for m in session.scalars(select(Match))} == {
             (home.id, away.id)
         }
+    with Path("data/unmatched_teams.csv").open(encoding="utf-8", newline="") as audit:
+        assert [(row["source"], row["raw_name"]) for row in csv.DictReader(audit)] == [
+            ("fd", "新客方")
+        ]
 
 
 @pytest.mark.parametrize("first_row", ["kept", "rejected", "conflict"])
