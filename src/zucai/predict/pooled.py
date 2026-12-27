@@ -150,7 +150,8 @@ def _linked_groups(frame, *, as_of=None):
             key = parent[key]
         return key
 
-    indexed = frame.set_index("match_id")
+    # Plain rows: pandas copies the frame's whole attrs (every link) on each lookup.
+    by_id = {row.match_id: row for row in frame.itertuples()}
     edges = list(frame.attrs.get("verified_result_links", []))
     timed_pairs = {frozenset(edge[:2]) for edge in edges if len(edge) == 3}
     legacy = frame.attrs.get("legacy_source_policy", False)
@@ -172,14 +173,14 @@ def _linked_groups(frame, *, as_of=None):
             edges.extend(attached)
             reached.update(key for edge in attached for key in edge)
             pending = [edge for edge in pending if edge not in attached]
-    for row in () if legacy else frame.itertuples():
-        if row.counterpart_id not in indexed.index:
+    for row in () if legacy else by_id.values():
+        if row.counterpart_id not in by_id:
             continue
         if frozenset((row.match_id, row.counterpart_id)) in timed_pairs:
             # Complete T63 proofs are validated by their own loader and obey
             # their recorded cutoff below; a legacy pointer adds no authority.
             continue
-        other = indexed.loc[row.counterpart_id]
+        other = by_id[row.counterpart_id]
         if row.source == "apif" and other.source == "fd":
             if (row.match_id, row.counterpart_id) not in frame.attrs.get(
                 "verified_apif_fd_links", ()
@@ -204,10 +205,7 @@ def _linked_groups(frame, *, as_of=None):
         # Its existing endpoint supplies the league, never historical link timing.
         added_anchor = any(
             key.split(":", 1)[0] in {"apif", "fdorg"} for key in (left, right)
-        ) and any(
-            key in indexed.index and indexed.at[key, "league"] in strict_leagues
-            for key in (left, right)
-        )
+        ) and any(key in by_id and by_id[key].league in strict_leagues for key in (left, right))
         if (
             len(edge) == 2
             and not legacy
@@ -369,14 +367,14 @@ def select_training_history(frame, as_of):
     if linked:
         withheld = set()
         entities = eligible.match_id.map(groups)
-        repeated = eligible.loc[entities.duplicated(keep=False)]
-        for _, rows in repeated.groupby(entities, sort=False):
-            if (
-                not frame.attrs.get("legacy_source_policy")
-                and len(rows[["home_goals", "away_goals"]].drop_duplicates()) > 1
-                and not (rows.source.isin(("jc", "fd")).any())
-            ):
-                withheld.update(rows.match_id)
+        if not frame.attrs.get("legacy_source_policy"):
+            scores, official = defaultdict(set), set()
+            for entity, row in zip(entities, eligible.itertuples(), strict=True):
+                scores[entity].add((row.home_goals, row.away_goals))
+                if row.source in ("jc", "fd"):
+                    official.add(entity)
+            split = {entity for entity, found in scores.items() if len(found) > 1} - official
+            withheld.update(eligible.loc[entities.isin(split), "match_id"])
         eligible = eligible.loc[~eligible.match_id.isin(withheld)].copy()
         eligible.attrs["unresolved_score_conflict_rows"] = sorted(withheld)
         if not frame.attrs.get("legacy_source_policy"):
