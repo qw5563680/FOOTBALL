@@ -139,6 +139,8 @@ T185 离线体检用 `python -m zucai.predict.goal_pricing.health_check --databa
 
 T191-2、T191-3 断网核对胜负游戏往期开奖用 `python -m zucai.sfc_draws report --archive <数据分支目录>`。完整归档只读核对，按年列出官方没给的半场比分、已补场数及来源、还差的场次及原因、没认出的队名和比分差异。复核时半场比分相同的仍算「已补」，另列「比赛编号或来源变化」。只有开奖文件的旧归档仍将原报告写入 `sfc/draws-state.json`。
 
+T242-1 断网回算十四场、任九复式用 `python -m zucai.sfc_backcalc --archive <数据分支目录> --data-commit <数据提交号> --out <归档外的输出目录>`，可加 `--from-issue 26160 --to-issue 26188 --caps 64 864`。只做纸面核算，BET 禁用。
+
 T142 进球定价离线回放使用 `python -m zucai.predict.goal_pricing.replay --db <静态库> --out <新目录> --as-of <UTC截点>`。
 
 T236 离线测量联赛水平分层用 `python -m zucai.predict.goal_pricing.level_trial --db <静态库副本> --out <新目录> --as-of <带时区的截点> [--params-file <参数文件>] [--fixture] [--workers <进程数>]`。
