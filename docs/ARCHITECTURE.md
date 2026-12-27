@@ -950,7 +950,7 @@ fetch-first / non-fast-forward 下一轮先 fetch/rebase 再推；权限错误�
 sporttery 发布步骤指定 `PUBLISH_RECOVERY_DIR`，本地提交后、首次网络操作前，以远端跟踪提交为 base 创建
 `unpublished.bundle`（`HEAD ^base`）、`recovery.txt`（run/base/head/feed SHA）、`SHA256SUMS`。
 包只含本次待发布 Git 对象，不含 `.git/config`、认证头、key 或数据库；包含本次导出的比赛、赔率、结果、审计及清单原字节。
-`always()` 上传独立90天恢复 artifact，T217 另存到长期附件库。runner 工作目录另留本地副本；持续网络故障时附件上传不能保证成功。
+`always()` 上传独立90天恢复 artifact，T217 另存到长期附件库。持续网络故障时附件上传可能失败，采集机保留本地副本，详见[磁盘](RUNNER.md#磁盘)。
 恢复以 base 为前提校验 bundle；远端已前进时重放增量提交，冲突停下，不能用旧快照覆盖后续账本。
 恢复和重复发布不运行评分/记账，只发布相同字节；已有冻结预测与账本不倒写。
 
@@ -1663,6 +1663,7 @@ T06 真实预测路径不应用这项转换，仍使用库中的可知时间。
 `FOOTBALL_FEEDS_RUNNER` 是单标签字符串（`football-local`），直接传给 sporttery 的 runs-on，变量为空时跳过。每次写回先提交，再
 `git fetch origin data/football-feeds`、`git rebase FETCH_HEAD`、普通 push；冲突保留原件及竞彩增量恢复包 artifact 并失败。
 运行目录按 run ID/attempt 隔离，Windows 步骤用 Git Bash 和 setup-python 3.12。
+`sporttery` 和 `jc-catalogue` 在检出前用 PowerShell 清旧目录、检查磁盘余量，收尾时按附件上传和数据发布结果[删除或保留本班目录](RUNNER.md#磁盘)。
 API 模块按需导入，竞彩与 verify 不加载 Unix-only API 配额锁。
 
 `state/{teams,matches,results,closing_odds}.jsonl` 与 `state/odds/YYYY-MM.jsonl`
