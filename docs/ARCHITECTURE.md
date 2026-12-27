@@ -3295,7 +3295,8 @@ T109 联网文件按比赛分别冻结，目录编号 `jc-<数字>` 对应文件
   「来源未提及」「未取得：<状态码>」。
 - 逐人字段为 `match_id`、`side`、`player_name`、`player_id`、`status`、`reason`、`source`、`evidence`、
   `source_date`、`collected_utc`、`run_id`。状态是「确定缺阵」「存疑」「复出可用」，来源为 `apif` 或 `web`。
-  接口出处为原件哈希和位置，联网出处为网址列表。球员编号和来源日期可为空。
+  接口出处 `evidence` 先写原件位置 `raw_location`，再写哈希 `raw_sha256`。校验字段时仍按键集合比较，顺序不影响校验。
+  联网出处为网址列表。球员编号和来源日期可为空。
 - 联网逐人记录另有 `quote`、`provenance`（`annotation`、`snippet_name`、`none`）、
   `freshness`（`ok`、`unverified`）。有出处且时效合格的记录计入人数。联网 `lineups` 单列主客、类别、
   来源原句、出处、来源日期、出处方式和时效。输出使用字段白名单，拒收含非白名单字段的文件。
