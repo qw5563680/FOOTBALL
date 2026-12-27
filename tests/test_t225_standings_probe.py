@@ -102,11 +102,11 @@ def env(tmp_path, monkeypatch):
 def test_fixed_plan_is_exactly_configured_league_seasons():
     rows = probe.season_plan()
     zones = json.loads(probe.ZONES.read_bytes())["leagues"]
-    assert len(rows) == 178 and len(probe.LEAGUES) == 30
+    assert len(rows) == sum(map(len, zones.values())) and len(probe.LEAGUES) == 30
     assert {(r["league"], r["season"]) for r in rows} == {
         (name, season) for name, seasons in zones.items() for season in seasons
     }
-    assert len({(r["league_id"], r["year"]) for r in rows}) == 178
+    assert len({(r["league_id"], r["year"]) for r in rows}) == len(rows)
     assert {r["league_id"] for r in rows} == {
         39,
         40,
@@ -147,7 +147,10 @@ def test_fixed_plan_is_exactly_configured_league_seasons():
 def test_every_requested_year_covers_the_season_and_offers_standings():
     catalogue = json.loads((FIXTURES / "t225/catalogue-seasons.json").read_bytes())
     assert catalogue["columns"] == ["year", "start", "end", "coverage.standings"]
-    rows = probe.season_plan()
+    # 目录样本是 2026 年 11 月的原件，没有 2027 年起的季。
+    rows = [
+        r for r in probe.season_plan() if season_bounds(r["season"], r["league"])[0].year < 2027
+    ]
     assert len(rows) == 178
     assert set(catalogue["leagues"]) == {str(r["league_id"]) for r in rows}
     for row in rows:
@@ -167,7 +170,7 @@ def test_readback_resume_and_restore(env, tmp_path):
         http.get(FIRST, body=body("single"))
         report = env.run("one", "--max-requests", "1")
         assert report["requests"] == len(http.calls) == 1
-        assert report["counts"] == {"complete": 1, "pending": 177}
+        assert report["counts"] == {"complete": 1, "pending": len(probe.season_plan()) - 1}
         first = report["seasons"][0]
         assert all("max_requests" in r["reason"] for r in report["seasons"][1:])
         assert first["table_count"] == 1
@@ -391,6 +394,7 @@ def test_no_overrides(env, args):
 
 def test_whole_plan_and_second_run_without_another_sports_request(env):
     leagues = {code: (country, name) for code, country, name in probe.LEAGUES.values()}
+    total = len(probe.season_plan())
     requested = []
 
     def reply(request):
@@ -414,15 +418,15 @@ def test_whole_plan_and_second_run_without_another_sports_request(env):
             "GET", re.compile(r"^https://v3\.football\.api-sports\.io/standings\?"), callback=reply
         )
         report = env.run("all")
-        assert report["requests"] == len(set(requested)) == 178
+        assert report["requests"] == len(set(requested)) == total
         assert (98, 2027) in requested and (98, 2026) not in requested
         assert (99, 2026) in requested
-        assert report["counts"] == {"complete": 178}
+        assert report["counts"] == {"complete": total}
         assert env.summary.stat().st_size < 1024 * 1024
         assert "美职 2026 253 USA Major League Soccer" in env.summary.read_text()
         again = env.run("allagain")
-        assert again["requests"] == 0 and again["counts"] == {"reused": 178}
-        assert len(http.calls) == 178 and len(env.release.downloads) == 2
+        assert again["requests"] == 0 and again["counts"] == {"reused": total}
+        assert len(http.calls) == total and len(env.release.downloads) == 2
 
 
 def test_recheck_each_member_and_rebuild_from_originals(env):

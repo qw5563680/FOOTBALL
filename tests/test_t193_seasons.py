@@ -104,8 +104,14 @@ def test_round_classification(labels, expected):
 
 def test_all_configured_seasons_have_valid_rules_and_sources():
     zones = read_league_zones()
-    assert len(zones) == 15 + 127 + 36
-    assert sum(z.format is None for z in zones.values()) == 15 + 127
+    # 2027 年起的季由 T239 的出处表和它自己的测试管。
+    before_2027 = [
+        zone
+        for (league, season), zone in zones.items()
+        if seasons.season_bounds(season, league)[0].year < 2027
+    ]
+    assert len(before_2027) == 15 + 127 + 36
+    assert sum(z.format is None for z in before_2027) == 15 + 127
     for (league, season), zone in zones.items():
         low, high = seasons.season_bounds(season, league)
         assert low < high and seasons.season_for(low, league) == season
