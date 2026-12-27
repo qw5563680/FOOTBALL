@@ -329,16 +329,10 @@ class DirectArchiveIdentity:
     def validate(self, row):
         match_id = row["match_id"]
         match = self._match(match_id)
-        if (
-            match is None
-            or match.source != "apif"
-            or not (
-                match.status == "finished"
-                or _pregame_row(row, match)
-                or self._linked_finished(match)
-            )
-        ):
-            raise ValueError("直连技术数据分片缺少接口来源的已完赛比赛")
+        # Status is checked once, when a row enters the database (validate_direct_row).
+        # A saved row stays true after its match is voided, moved or loses its linked score.
+        if match is None or match.source != "apif":
+            raise ValueError("直连技术数据分片缺少接口来源的比赛")
         team_ids = match.home_team_id, match.away_team_id
         sides = self.teams.sides(*team_ids, match.league)
         _check_row(
