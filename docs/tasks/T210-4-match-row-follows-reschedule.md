@@ -42,7 +42,7 @@
 - **开工**：T215-1、T210-2、T210-3 都合并以后开工，以那时的主干为准。为什么等：
   - T215-1 改 `sources/apif_ingest.py`、`sources/fdorg_ingest.py`（存点球胜负）、`match_rounds.py`，本单也要改这几个文件；
   - T210-2 给清单行加了 `kickoff_history`；T210-3 加了改期记录那张表和改开球的那条路，也改 `apif_ingest.py`、`fdorg_ingest.py`、`result_source_links.py`。本单在它们上面接着做。
-- **要改的文件**：`sources/apif_ingest.py`、`sources/fdorg_ingest.py`、`result_source_links.py`、`match_rounds.py`、`stats_fixture_repair.py`（读原件那一段，见范围第 7 条）、`cloud_stats.py`（加一步）、新文件 `reschedule_replay.py` 和 `data/reschedule_replay.json`、`docs/ARCHITECTURE.md`、`docs/DATA_SOURCES.md`、测试。`fd_stats_links.py` 第 177–178 行、`identity_gate_evidence.py` 第 343–344 行（调 `_validate_rows` 的那两处，要带上改期记录，见范围第 5 条）。
+- **要改的文件**（补充二又加了几个）：`sources/apif_ingest.py`、`sources/fdorg_ingest.py`、`result_source_links.py`、`match_rounds.py`、`stats_fixture_repair.py`（读原件那一段，见范围第 7 条）、`cloud_stats.py`（加一步）、新文件 `reschedule_replay.py` 和 `data/reschedule_replay.json`、`docs/ARCHITECTURE.md`、`docs/DATA_SOURCES.md`、测试。`fd_stats_links.py` 第 177–178 行、`identity_gate_evidence.py` 第 343–344 行（调 `_validate_rows` 的那两处，要带上改期记录，见范围第 5 条）。
 - **和开着的 PR**（Claude 12-22 16:2x 对各 PR 实际改动的文件查过）：
   - #388（T170，草稿）改 `docs/ARCHITECTURE.md`、`README.md`；#491（T201）、#498（T212）也改 `docs/ARCHITECTURE.md`，段不同。谁后合并，谁先合并主干再交。
   - 程序文件都不撞：#501（T210-1）只改 `predict/goal_pricing/absence_history.py`；#498 改新模型的 `t157_model.py`、`t164_*.py` 等；#491 改技术数据没存上时日报那几个文件；#388 改转会那几个文件和 `cloud_feeds.py`（本单不改它）。
@@ -175,8 +175,8 @@
 - 不改「差 3 小时以内」那些（例如 `fdorg:560673`／1557503，英超 12-05 15:00 和接口 16:35）：现在本来就认，T210-2 管清单那边、T210-3 管挂着的认得。
 - 不动现状第 1 条里归别人的 100 行：亚洲杯 36 行（挡得对）、开球已过没有别的观察的 62 行、1638206、1649672。
 - 不改 `results.py` 第 319–327 行；不改竞彩、500 网那条路。
-- 不删旧的身份快照、过时的赛果关联、旧轮次、旧伤停行；不改已发布的技术数据行；不改冻结文件的格式；不改已冻结的预测和名单。
-- 不改改开球那条路、改期记录那张表、清单跟着改和伤停认得的规矩（都是 T210-3 的）；不改 `predict/goal_pricing/absence_history.py`（T210-1 管）。
+- 不删旧的身份快照、过时的赛果关联、旧轮次、旧伤停行；不改已发布的技术数据行（补充二第 15 条那两列例外）；不改冻结文件的格式；不改已冻结的预测和名单。
+- 不改改开球那条路、改期记录那张表（不加列；校验放开三样，见补充二「补正」）、清单跟着改和伤停认得的规矩（都是 T210-3 的）；不改 `predict/goal_pricing/absence_history.py`（T210-1 管）。
 - 竞彩行只清空那两行已取消的认领，别的不改。
 - 不加表，不加命令，不改工作流文件。
 - 不改模型、不改正式指针、不重新选参；最后一次回放不归本单。
@@ -330,3 +330,719 @@
 - **不许变的**：竞彩那 7 行一个字不变；其余 17 对只有「上次核对」会随着以后的新页变；体检里训练场次、重复数不变；存档检查通过。
 - **预先说明**：正式模型用的旧读法，会把「国际赛／国际友谊赛」同一场算两次，现在 17 对，补完是 23 对；新模型不会算两次。这是旧毛病，换上新模型就没有了，这里不修；变化多大，量进本单验收第 2 条「每天的正式预测会变多少」。
 - 合并以后头一场竞彩在售的国际友谊赛踢完，看接口行收到比分、技术数据问到。
+
+## 补充二：接口事后改了一场比赛的球队或主客——每天照旧拒，照人核过的清单改；再把本单和已合并的 T210-3 程序对上（Claude 2026-12-27）
+
+审查窗口 12-27 翻原件查出来的（小毛病清单 C111），和本单同一个根：比赛那一行该跟着接口走——只是这一种程序不自己跟，照人核过的清单改。文件大半和本单一样，所以并进本单，不另开。另有一处补正（下面「补正」一节）：本单原来要写的三种改期记录，已合并的 T210-3 程序的校验都不收，不改就会做到一半返工。
+
+### 补正：本单要写的三种改期记录，现在的校验都拒（主干 `c4d8997a`，Claude 读程序得出的，没试过）
+
+- 范围第 2、4 条要把清空的竞彩认领写进 `released_claims` → `kickoff_moves.py` 第 169 行 `row["released_claims"] != []` 就报「改期记录字段无效」。
+- 范围第 3 条「延期标取消」要写一行开球前后一样、只改状态的记录（T210-3 单子第 94 行写了「也许写」）→ `_validate` 第 181 行 `old == new` 就报「改期记录原因或执行结果无效」；`move_kickoff` 第 34–35 行开球没变直接返回，根本不记。
+- 范围第 1、2、4 条要写 `applied=0`、写明别的原因的行 → 第 183 行 `reason` 只许是「已完场的比赛开球改动超过三小时，不自动改」或空。
+- 所以：
+  - 「要改的文件」（第 45 行）加 `kickoff_moves.py` 和 `tests/test_t210_kickoff_moves.py`、`tests/test_t210_kickoff_writers.py`。
+  - 「不做」第 179 行改成：不改改开球那条路、清单跟着改和伤停认得的规矩；改期记录那张表**不加列、不改版本号**，只把校验放开下面三样。
+  - 放开的三样（导出、还原、`archived_kickoffs` 三处用的是同一个 `_validate`，一起放开）：① `released_claims` 许是不重复的竞彩比赛编号列表（`jc:` 开头），只在 `applied=1` 的行里许非空；② 开球前后一样的行许写，条件是前后状态不一样、`applied=1`、`reason` 空；③ `applied=0` 的 `reason` 许是本单写明的那几句（范围第 1 条「不留用联赛、新时间那里有 fd 或 fdorg 那一行」、第 2 条「认领的竞彩不是那两种」，各定一句固定的话，和原来那一句一起列成常量），别的话照旧拒。
+  - 只改状态的那种要有地方记：`move_kickoff` 现在开球没变就返回。给它加一个入口（或者加参数），写法由 Codex 定；`tests/test_t210_kickoff_writers.py` 第 101 行钉着调用处个数，跟着改。
+  - 这是放宽：旧存档里的记录照样过。旧程序读不了带这三样的新存档——本单本来就写了合并以后不能整个退。
+  - 测试：三样各一个「许写、导出还原都过」；各一个「写坏了照样拒」（`released_claims` 里有不是竞彩编号的、重复的；开球一样状态也一样；`applied=0` 写别的话）。
+- 另一处：本单自己写的改期记录，`raw_location` 写原件归档的位置（哪个包、哪个成员），不写运行器上的临时路径（小毛病清单 C115）。本单第 155 行找原件是按页的 SHA-256 从 `raw_archives` 找，不受这个影响（审查窗口读的）。
+
+### 现状（主干 `c4d8997a`；库和原件是审查窗口读的、试的，数据 `da7b288d`，到 `0b4e3e62` 这几样没变；Claude 没法重对库，只对了程序行号）
+
+1. **接口改了一场比赛的两队，库里那一行不跟着改，以后每次都拒**。
+   - `apif_ingest.py` 第 513–520 行 `_persist`：库里已有这一行，来源、联赛、`(home_team_id, away_team_id)` 有一样和这一页不同，就报「既有比赛的来源、联赛或主客身份冲突，须人工复核」，进 `state/audit/apif_rejected_rows.csv`。`fdorg_ingest.py` 第 387–394 行同一句（今天这一路 0 行）。
+   - 还有两处也比两队：`apif_ingest.py` 第 435–440 行（留用赛果的联赛，赛事、两队、开球有一样不同就报「既有付费行的身份或开球与观察不符」）；`sources/results.py` 第 361–362 行 `apply_result`（写比分时再比一次，「原有场次与新赛果的球队身份或主客不一致」）。
+   - 身份重试（T202）帮不上：`identity_retry_plan.py` 第 29 行把这一句列进了要重试的原因，可重放时照样撞 `_persist`，结果一直是「挡下」。**换完队它也不会重读**：每一页的摘要（第 233–254 行 `version`）只看这一场接口两个编号的绑定和前后三小时里**别的**比赛（第 250 行把自己这一场排除在外），自己这一场换了队，摘要不变，照旧记「身份没变」跳过（审查窗口拿真的比赛表、球队表和存着的整页走 `identity_retry.collect_retry` 试的：换完队 0 页）。
+2. **现在一共 8 场**（审查窗口把存着的全部原件翻了一遍，它的数：160,312 场里两队变过的 22 场，在我们库里的就是这 8 场；赛事、赛季变过的 0 场）：
+
+   | 比赛 | 库里 主 – 客（接口队号） | 库里开球、状态 | 接口现在 |
+   | --- | --- | --- | --- |
+   | `apif:1569333` 亚冠乙 | **21137** – 3532 | 08-12 13:30，踢完 1:1 | **3463** – 3532，AET，90 分钟 1:1 |
+   | `apif:1630348` 亚冠乙 | 4532 – **21137** | 09-16 16:00，踢完 2:2 | 4532 – **3463**，FT 2:2 |
+   | `apif:1630360` 亚冠乙 | **21137** – 28571 | 10-13 13:45，踢完 2:3 | **3463** – 28571，FT 2:3 |
+   | `apif:1630375` 亚冠乙 | 7504 – **21137** | 10-27 16:00，踢完 0:0 | 7504 – **3463**，FT 0:0 |
+   | `apif:1630390` 亚冠乙 | **21137** – 7504 | 11-03 13:45，踢完 0:2 | **3463** – 7504，FT 0:2 |
+   | `apif:1630405` 亚冠乙 | **21137** – 4532 | 11-24 13:45，没踢 | **3463** – 4532，FT 1:0（0:0） |
+   | `apif:1630428` 亚冠乙 | 28571 – **21137** | 12-08 16:00，没踢 | 28571 – **3463**，FT 3:0（0:0） |
+   | `apif:1660735` 法国杯 | **3196 – 97** | 2027-01-09 13:00，没踢 | **97 – 3196**，NS，01-10 14:00 |
+
+   - 前 7 场：接口 11-14 那几页把东孟加拉记成了预备队（21137），后来改成了一队（3463）：`apif:1630405` 在 11-25 17:51 采的那页已经改了，其余几场下一次采到是 12-06 以后。开球没变。库里 21137＝第 2822 行（`apif:team:21137`，就这 7 场），3463＝第 2812 行（`apif:team:3463`，另有 1 场 2024 年的），都是临时身份。21137 是真的预备队，在另一项赛事（接口编号 323）还有 6 场，所以这两行球队不是同一支、不能并。
+   - 法国杯：小球队 Les Ulis 的球场接不了，改到洛里昂主场、晚 25 小时（当地报道 Claude 读过）；两队对调和开球是同一页一起变的。两队都是临时身份（第 4470、4079 行）。竞彩 12 月卖过 2 场法国杯，这一场也可能卖。**要赶在竞彩开卖同一时段的法国杯以前补上**：开卖以后接口这一行会卡在第 442–450 行「jc 候选身份不全、主客冲突或存在重复比赛」（01-10 14:00 UTC 同时开球的有 4 场——审查窗口的数），那就得等 T237-1 杯赛那一件。
+   - 8 场上面都是 0 的：竞彩认领、别的来源的同一场、赛果关联、身份快照、伤停、清单行、点球、改期记录。都有的：轮次各 1 行。
+3. **前 5 场存着的技术数据半边是空的，换完队以后要重问一遍**。
+   - 都是直连的行，都标「时段不明」（`state/stats_coverage.json` 的 `direct_unknown_period` 现在是 statistics 5、events 5，T164 单子第 227 行要求最后一次回放前四样都是 0）。
+   - 统计各 36 行，东孟加拉那一边 18 行全是空的、写「接口没给」——12-04、12-05 的原件里接口给了，写在 3463 名下，程序只认 21137。事件 13、8、11、6、8 行，东孟加拉那一边的没存全。首发、球员 0 行。
+   - 补采进度四样都是「出错」，每 7 天重问一次（下一次 12-28 22:04、01-01 06:47），每次撞 `stats_finished_fixtures.py` 第 46–57 行「批量回答的比赛编号、状态、开球或主客联赛季与已存记录不符」。
+4. **已发布的技术数据行不许变，存档那边挡着的有三道**（审查窗口试出来的；行号 Claude 对过）：
+   - `stats_rows.py` 第 314–330 行 `_verify_existing`：已发布的行内容变了就报「技术数据行 ID 冲突；先在仅恢复索引的数据库恢复全部历史 snapshot」，例外只有伤停后挂、时段改标两样；
+   - 第 427–430 行：老行少了就报「技术数据历史 snapshot 不完整；必须先恢复全部历史分片后再发布」；
+   - 第 422 行 `_redirect` → `stats_scoped_identity.py` 第 322–370 行 `ScopedRedirects.team_for`：行上的队和比赛现在的队不一样、又没有批过的并队记录，就报错（原因码 `SCOPED_IDENTITY_REDIRECT_REQUIRED`，程序里这个码的说法是「并队后技术数据存档未跟上」，`stats_failures.py` 第 20 行），比前两道先报；
+   - `stats_archive.py` 第 273–287 行每一版的行都拿比赛那一行对。
+   - 并队那条现成的路（`apif_move.move_technical`）用不上：它要行里的接口队号等于对照那一行的队号，而 21137 和 3463 进同一个赛事的同一支队，就是清单 C108 那个毛病。
+5. 技术数据的键：统计是「主客:项目」，事件是「event:序号」（`apif_stats.py` 第 183、261 行）。同一个键再存，加的是新版本。
+6. **为什么不让每天那一步自己跟**（审查窗口试的、它的数）：
+   - 太少见：160,312 场里 22 场。
+   - 采比赛那一步的库里没有技术数据行，它看不见这一场上挂没挂技术数据；改了两队，存档照样通过，下一步还原才报错，以后每一班都停。
+   - 接口自己也会改错：女足友谊赛 `apif:1640031`，接口把 San Marino W 换成了 Dinamo Bucureşti U19，是接口弄错的；赛后主客来回对调过的也有（`apif:1579299`，先记 3:0，当天又对调回来记成 0:3）。这两场都不在我们库里。
+7. **有技术数据的 5 场怎么改得动**（审查窗口在小库和真数据上试的，Claude 没跑）：
+   - 走不通的：只改比赛那一行 →「直连技术数据的主客身份或统计时段未核实」；把旧行删掉 →「技术数据历史 snapshot 不完整…」；把旧行的编号改掉 →「技术数据行 ID 冲突…」。
+   - **放在 `collect_batch` 前面改比赛那一行也不行**：那时库里没有技术数据行，改了照样存得进去，下一趟还原技术数据就报错，以后每一班都停——和 T246 那处毛病一样的后果。
+   - 走得通的两条：甲、删老行重存（要给「行不许少」开口子，老行没了，删掉的行号还会被新行接着用——小库上 72 个老行号里 48 个被新内容占了）；乙、**就地改两列**（`team_id`、`provider_team_id`），老行的编号、版本、原始值都不动，「行不许少」不用松。**本补充用乙。**
+   - 乙在小库上（断网，走程序自己的 `collect_batch`，每天那一趟和补采那一趟各一遍）：换队 → 同一趟再问这几场 → 新答案记在新编号下 → 「结束方式不明」归 0 → 还原通过 → 再跑一趟不再问、一行不变。
+   - 乙在真数据上（数据 `0b4e3e62`，亚冠乙四季 63,499 行，照程序的发布、还原各走一遍）：不给清单 → 发布照旧拒；给清单 → 过，只多 1 个新分片，还原出来只有 94 行变了（球队统计 90、事件 4），变的只有那两列，行数、行号都不变；下一次发布不带清单也过。8 场在真的球队表上各只对上一支队（3463 → 第 2812 行）。整库、整套测试、线上没试。
+
+### 范围（加在本单范围后面）
+
+要改的文件（加在本单第 45 行后面；补正里那三个照旧）：`sources/apif_ingest.py`、`sources/fdorg_ingest.py`、`identity_retry_plan.py`（原因表和摘要两处）、`stats_batch.py`、`stats_rows.py`、`cloud_stats.py`、新的换队模块和换队清单文件，测试 `tests/test_t202_identity_retry.py`、`tests/test_t210_kickoff_writers.py` 和新的换队测试，文档见第 18 条。
+
+14. **每天入库照旧拒，原因换一句认得出的话**（`apif_ingest.py`、`fdorg_ingest.py`）：库里已有这一行、来源和赛事都一样、只有两队和这一页不同的，原因写成固定的一句（例如「接口改了这一场的球队或主客，等清单核对」），照旧进被拒清单；`identity_retry_plan.py` 第 22–31 行那张原因表跟着加。来源或赛事不同的，照旧是原来那一句。接口要是又改回旧编号，也是这一句、只拒那一场。**程序不自己改两队。**
+15. **照人核过的清单改**（新文件，名字由 Codex 定，下面叫「换队清单」；格式写进 `docs/ARCHITECTURE.md`）：
+    - 清单每条：比赛编号、改前两边的接口队号 `old`、改后的 `new`，再加给人看的凭据（凭哪一页：位置、SHA-256、采到时间；一句话原因）。程序只用前三样；凭据由核对窗口在合并前对着原件核。
+    - **放在哪**：`collect_batch` 里面、技术数据已经还原出来以后（参考补丁放在赛前首发附件入库之后、时段改标之前，主干 `stats_batch.py` 第 1532 行后面）；`cloud_stats.py` 第 224 行那一处调用读清单、传进去。每天那一趟和补采那一趟都带。**不许放在 `collect_batch` 前面**（现状第 7 条）。
+    - **每一场一个保存点，核不过只跳过这一场、写明原因，整趟不停**。核的是：
+      - 是接口自己的比赛；库里现在两边的接口队号等于 `old`（已经等于 `new` 的算做过了，跳过、不算错）；
+      - 只许两种改法：换一边的球队，或者主客对调；
+      - 这一场在清单行（`apif_fixture_index`）、伤停、赛果关联、身份快照里一行都没有，有就不改；
+      - 主客对调的，三张技术数据表（统计、事件、首发）里一行都没有才许；
+      - 换一边的，这一边现有的技术数据行必须全是「这个旧编号存的直连行」；
+      - 换一边的，新编号在这个赛事里正好对上库里一支队（按库里登记的接口编号，不按名字；临时身份没有别名的，编号就写在球队名里，`apif:team:3463` 这种，认的也是这个编号，不是非要有别名——审查窗口补的）；对调的两支队就是库里现在那两支。
+    - **改什么**：比赛那一行的两队；三张技术数据表里这一场这一边的 `team_id`、`provider_team_id` 两列；这几场的补采记号改回「待问」（原因 `TEAM_CORRECTED`）。老行的编号、版本、原始值和别的列一个不动。
+    - **同一次存档存进去**：这一趟发布技术数据时，把「这一趟改了哪几场哪一边」带给 `publish_rows`；核老分片时先照它把那两列换成新的再比（`stats_rows.py` 第 422 行那里，这种行不走 `_redirect`）。只有改的那一趟要带，以后的发布不带也过。
+    - 改完以后的事：补采重问这几场，新答案记成新版本（现成的路，不另写顺序）。没比分的两场（第 6、7 场）和法国杯要靠「重读原件」那一步（T202 的身份重试）收比分、改开球——这一步现在不会重读（现状第 1 条末尾），所以加范围第 20 条。
+    - 结果写进补采报告（改了哪几场、跳过哪几场和原因）；审计文件加一行（哪一趟、哪一场、改前改后），不进能还原的表。
+    - 这一步自己 0 个接口请求。重复跑不出新东西：库里已经是「改后」就跳过。
+16. **换队清单先放 8 场**：现状第 2 条的 8 场。东孟加拉 7 场把 21137 那一边换成 3463；法国杯主客对调（旧 `[3196, 97]` → 新 `[97, 3196]`）。参考清单见附。Codex 交审时把每场凭的那一页的位置和 SHA-256 写进清单，核对窗口对。
+17. **球队行不删、不并**：第 2822 行（21137）补完以后没有比赛了，留着。
+18. **文档**：`docs/ARCHITECTURE.md` apif、fdorg 入库那几段（写明接口事后改两队的照旧拒、靠换队清单改）、技术数据存档那一段（已发布的行多一种许变的：凭换队清单改 `team_id`、`provider_team_id` 两列，只在改的那一趟）；`docs/DATA_SOURCES.md` 写明接口会事后改一场比赛的球队和主客，也会改错。
+19. **测试**（只用离线样本）：
+    - 每天入库：两队对调、一边换号、两边都换 → 都照旧拒，原因是新的那一句；来源或赛事不同 → 原来那一句。现在钉着拒收的 `tests/test_apif_ingest.py` 第 392、462 行、`tests/test_fdorg_ingest.py` 第 501、571 行不许变成「跟着改」。
+    - 换队（小库、断网、走程序自己的 `collect_batch`，每天那一趟和补采那一趟各一遍）：换队 → 同一趟再问这几场 → 新答案记在新编号下 → 「结束方式不明」归 0 → 存档、还原通过 → 再跑一趟：不再问、一行不变。
+    - 不给清单：发布照旧拒，存档原样。
+    - 清单格式（只看格式，不核凭据那一页的内容）：SHA-256 是 64 位十六进制、比赛不重复、`old` 和 `new` 不一样。凭据由核对窗口合并前对原件；程序核的是「库里现在是 `old`」，清单写反了接口下一次的页照旧报那一句，藏不住。
+    - 清单写错只跳过那一场、写明原因，别的照改，整趟不停：旧编号不对；新编号库里没有或者对上不止一支；一次换两边；有技术数据的要对调；不是接口的比赛；这一场有清单行、伤停、赛果关联或身份快照。
+    - 换完以后每天采比赛那一步：这一场照收、比分照改；接口要是又改回旧编号，只拒那一场。
+    - 重读原件那一步（范围第 20 条；参考补丁第二段里的 `test_corrected_sides_reopen_only_their_page`）：换队以前照旧挡下、再跑 0 页；换了队只重读这一场所在的那一页；再跑 0 页。没踢、对调又晚 25 小时的（法国杯那种）：重读以后开球跟着改、改期记录一行；没踢而页上已踢完、一边换号的：重读以后收比分。之后竞彩那一行后到 → 连得上。
+    - `tests/test_t210_kickoff_writers.py` 的 `test_known_writers_only`（那张「谁写 `matches`」的表）加一行换队这一处。审查窗口跑整套时就这一条不过（主干 `c4d8997a` 加 T246 的改法加换队补丁：9,290 过、1 跳过、1 不过，它的数），这是它该拦的；加上以后过。
+    - 参考测试见附（审查窗口写的、跑过的）。
+    - `tests/test_t164_batch_backfill.py` 第 155 行、`tests/test_stats_direct_period.py` 第 160 行、`tests/test_t167_tail_collection.py` 第 127 行钉的「批量回答对不上就拒」不许变。
+20. **重读原件那一步要认得「这一场换了队」**（`identity_retry_plan.py` 的 `Neighborhood`，参考补丁第二段，程序 3 行）：算每一页的摘要时，把「这一场自己现在的两支队」也算进去。
+    - 审查窗口拿真数据试过（同现状第 1 条那一次）：换队以前照旧全挡下、库一行不变、再跑一次 0 页；换队以后只重读这两页——`apif:1630405` 收到 1:0、`apif:1630428` 收到 3:0，法国杯 `apif:1660735` 开球 01-09 13:00Z → 01-10 14:00Z、自己记一笔改期（`apif_schedule`、`applied=1`）；再跑一次 0 页。法国杯不是留用赛果的联赛，这一步用今天主干的入库就过，不靠本单范围第 1 条。
+    - 合并后头一趟补采：每一页的摘要都会变，全部重读一遍，只多这一次、0 个接口请求（#545 的验收里 23 页是 164 秒，核对窗口的数）。Codex 写进 PR，核对窗口量这一趟多了多少秒。
+    - 什么时候变：重读原件那一步只在补采那一趟跑、排在 `collect_batch` 前面（`cloud_stats.py` 第 204–223 行），换队那一趟自己不重读，一般是**紧接着的下一趟补采**变（换队以前这两页是「身份没变」跳过的，没记当天试过）。两种情况往后顺：① 合并当天——那天摘要的算法变了，全部页已经读过一遍，而一页一个北京日只试一次（第 298–299 行「北京当天已试」），要等下一个北京日的第一趟补采；② 那一趟在重读这一步就被停下的（每读一页以前看三样：这一步已用满 20 分钟、有别的写入在排队、离下一班不到 20 分钟，`identity_retry.py` 第 193–197 行、`stats_tail.py` 第 60–83 行），往后顺一趟。（审查窗口读的、试的；行号 Claude 对过。）
+    - 另一条路（把这三场加进本单范围第 7 条「一次补」的清单）不做：以后每换一场没比分的，人都要再记着加一条。
+
+### 不做（加在本单不做后面）
+
+- **不让每天那一步自己改两队**（现状第 6 条的三个理由）。以后再冒出来的：Claude 每天看被拒清单里这一句，核一场、加一条清单、走数据 PR。这是故意不自动改，和 T210-3「已踢完的不自动改大的」一个道理。
+- 不做「一支队两个接口编号」（清单 C108，并不并等所有者定）；不并 21137 和 3463 两行球队。
+- 竞彩那一行的主客不动；`sporttery.py` 第 489–513 行不改。
+- 不改技术数据的解析、键和版本规矩；除了换队清单里的比赛那两列，已发布的行照旧不许变。不删老的技术数据行，不给「行不许少」开口子（现状第 7 条的甲不做）。
+- 这一场已经有清单行、伤停、赛果关联或身份快照的，这一步不改（跳过、写原因）；主客对调而已经有技术数据的也不改。今天这 8 场都不是；以后碰上了另出单。
+- 不凭队名认球队；不发新种类的接口请求（前 5 场的技术数据由补采照原来的路重问一遍，见现状第 3 条）；不手改数据分支。
+
+### 验收（加在本单验收后面）
+
+- **该变的**（Codex 在数据 `da7b288d` 之后的库副本上跑，贴改前改后；核对窗口重跑）：
+  - 8 场的两队变成现状第 2 条「接口现在」那一列（换的那一趟）；换队以后的下一趟补采重读原件以后（合并当天装上就换的，是下一个北京日的第一趟；重读那一步被停下的往后顺一趟，见范围第 20 条），法国杯开球变成 01-10 14:00Z（原来 01-09 13:00Z）、改期记录一行，第 6、7 场变成踢完 1:0、3:0。
+  - 被拒清单里这 8 场不再新增；重试清单里后 3 场不再是「挡下」。
+  - 前 5 场：换的那一趟，还原出来的技术数据只有 `team_id`、`provider_team_id` 两列变，行数、行号都不变，只多这几场的新分片（审查窗口在数据 `0b4e3e62` 上数的是 94 行：球队统计 90、事件 4；核对窗口用核的时候最新的库重数，不一样照实写）。补采重问以后统计两边都有数、事件齐；`direct_unknown_period` 的 statistics、events 应当各少 5、变成 0（体检命令和 `state/stats_coverage.json` 两处都看）；小库上试的是这样，真的这 5 场还没重问过接口，没变成 0 的照实写、逐场写原因。重问要等合并后的补采，这一项合并后验收。
+- **不许变的**：别的比赛的两队、比分、技术数据行一个字不变（改前改后逐表对指纹，只多这 8 场的差）；换完以后接着做一遍存档、还原，都通过，下一次发布不带清单也通过（就是现状第 7 条那个坑）；每天的正式预测变化量进本单验收第 2 条那个数里。
+- 合并以后：头一趟补采「重读原件」那一步把每一页都重读一遍（范围第 20 条），看它跑完、量多了多少秒，第二趟起回到平常；头一班补采后看前 5 场四样进度不再是「出错」；竞彩开卖法国杯 01-10 那一轮以前，看那一场在库里是洛里昂主场。
+
+### 以后要补
+
+- 接口事后改两队的，程序不自己跟（不做第 1 条）：Claude 每天看被拒清单，核一场、往换队清单里加一场。日报里把这一句单独写出来，并进 T237-4 第 1 条；装上以前靠人看。记进任务表。
+- 已经有清单行、伤停、赛果关联、身份快照的比赛，或者对调而已有技术数据的，这一步改不了（今天 0 场）。碰上了另出单。
+
+### 和别的单子的先后（补充二）
+
+- **T246 先合并**：参考补丁是照「主干 `c4d8997a` 加 T246 的改法」写的。
+- **#548（T238）先合并**：两边都改 `stats_batch.py` 的 `collect_batch`，参考补丁和 #548 撞行，换队那几行以 #548 合并以后的主干为准。和 #542、#545、#550 不撞（审查窗口试合并过）。`identity_retry_plan.py` 和 #545 是同一个文件、不是同一处（#545 改第 31–52 行一带，本补充改第 207–253 行的 `Neighborhood`；审查窗口试并过）。
+- 本单范围第 7 条的「一次补」（改开球）放在 `collect_batch` 之前，本补充的换队放在 `collect_batch` 里面，是两处，别并成一处。
+- T237-1（杯赛球队）：那 19 场卡在「jc 候选身份不全、主客冲突或存在重复比赛」的法国杯不用进换队清单，它们在重试清单里、每趟补采都从存着的原件重读；T237-1 的验收加一句「这 19 场装上以后进来几场，没进来的逐场写原因」（下一次推单时补进 T237）。
+
+### 附（补充二）：参考补丁（两段）、参考清单、参考测试（审查窗口写的、试过的；Claude 只读、对过指纹，没跑）
+
+- 参考补丁：照主干 `c4d8997a` 加 T246 的改法；11,153 字节，SHA-256 `eb2cc7da563d6ff1a51efabc19b7dc9a63b4c8e717a380751e736fe50afb4e59`（文件末尾带一个换行）。`cloud_stats.py` 读清单、传给 `collect_batch` 那几行没写。新文件的名字 `team_corrections.py` 只是它试的时候起的，Codex 可以改。
+
+```diff
+diff --git a/src/zucai/stats_batch.py b/src/zucai/stats_batch.py
+index 9dc497d..25f182c 100644
+--- a/src/zucai/stats_batch.py
++++ b/src/zucai/stats_batch.py
+@@ -312,6 +312,7 @@ def collect_batch(
+     max_requests=7000,
+     fixture_batch_charge=None,
+     publish_checkpoint=None,
++    team_corrections=(),
+     client_factory=StatsClient,
+     fd_factory=FootballDataCoUk,
+ ):
+@@ -446,7 +447,7 @@ def collect_batch(
+         restored_scoped_snapshot = {}
+         saved_observations = {}
+         lineup_state = None
+-        period_relabel = None
++        period_relabel = corrections = None
+         period_rechecks = {}
+         period_receipts = {}
+         injury_relink_dirty = False
+@@ -1266,7 +1267,7 @@ def collect_batch(
+             nonlocal destination, stage, current_archive
+             nonlocal checkpoint_number, checkpoint_started, need_admission
+             nonlocal saved_requests, saved_fixtures, saved_people_requests, saved_batches
+-            nonlocal injury_relink_dirty, period_relabel
++            nonlocal injury_relink_dirty, period_relabel, corrections
+             started_at = monotonic()
+             report["requests"] = source.request_count
+             if fixture_batch_charge is not None:
+@@ -1348,6 +1349,7 @@ def collect_batch(
+             people_total = report.get("people", {}).get("requests", 0)
+             people_requests = people_total - saved_people_requests
+             relabeled = period_relabel is not None and bool(period_relabel.changes)
++            corrected = corrections is not None and bool(corrections.changes)
+             match_or_fd = (
+                 requests > people_requests
+                 or report["downloaded_files"]
+@@ -1355,6 +1357,7 @@ def collect_batch(
+                 or report["context_updates"]
+                 or identity_changed
+                 or relabeled
++                or corrected
+                 or injury_relink_dirty
+                 or (checkpoint_number == 1 and report.get("pregame_import", {}).get("inserted"))
+             )
+@@ -1382,6 +1385,7 @@ def collect_batch(
+                         raw_archives=raw_archives if match_or_fd else (),
+                         shard_cache=shard_cache,
+                         **({"period_relabel": period_relabel} if relabeled else {}),
++                        **({"team_corrections": corrections} if corrected else {}),
+                     )
+                 if people_requests:
+                     publish_people_rows(
+@@ -1472,7 +1476,7 @@ def collect_batch(
+                     checkpoint_started = source.now()
+                     need_admission = True
+                     destination = None
+-                    period_relabel = None
++                    period_relabel = corrections = None
+                     injury_relink_dirty = False
+                     restored_scoped_snapshot.clear()
+             report["coverage"] = summary
+@@ -1530,6 +1534,16 @@ def collect_batch(
+                 report["pregame_import"] = intake
+                 report["inserted"] += intake["inserted"]
+                 LOG.info("赛前首发附件入库 %s", intake)
++            if team_corrections:
++                from zucai.team_corrections import correct_teams
++
++                corrections = correct_teams(
++                    staged, team_corrections, cursor=cursor, now=source.now()
++                )
++                report["team_corrections"] = dict(
++                    changed=sorted({match for match, _ in corrections.changes}),
++                    skipped=dict(corrections.skipped),
++                )
+             if tail:
+                 from zucai.stats_period_relabel import relabel_periods
+ 
+diff --git a/src/zucai/stats_rows.py b/src/zucai/stats_rows.py
+index 68009b8..a5c236f 100644
+--- a/src/zucai/stats_rows.py
++++ b/src/zucai/stats_rows.py
+@@ -368,6 +368,7 @@ def _apply(
+     redirects=None,
+     diagnostics=None,
+     period_relabel=None,
++    team_corrections=None,
+     fd_seasons=None,
+ ):
+     failures = RowFailures(diagnostics)
+@@ -419,7 +420,10 @@ def _apply(
+                         _mark_seen(seen[table], row_id)
+                         if _scope(db, table, values, fd_seasons, cache) != scope:
+                             raise ValueError("技术数据分片联赛、供应商赛季或身份校验失败")
+-                        _redirect(table, row, values, shard, scoped, redirects, diagnostics)
++                        if team_corrections and (new := team_corrections.corrected(table, row)):
++                            row[:] = new
++                        else:
++                            _redirect(table, row, values, shard, scoped, redirects, diagnostics)
+                         if row_id in existing:
+                             _verify_existing(
+                                 table, row, existing[row_id], verify_only, period_relabel
+@@ -549,6 +553,7 @@ def publish_rows(
+     raw_archives=(),
+     shard_cache=None,
+     period_relabel=None,
++    team_corrections=None,
+ ):
+     """Publish a full-history snapshot; no prior row may disappear or change its ID."""
+     database, out = Path(database), Path(out)
+@@ -603,6 +608,7 @@ def publish_rows(
+                 verify_only=True,
+                 redirects=redirects,
+                 period_relabel=period_relabel,
++                team_corrections=team_corrections,
+                 fd_seasons=fd_seasons,
+             )
+             for shard in previous["row_shards"]:
+diff --git a/src/zucai/team_corrections.py b/src/zucai/team_corrections.py
+new file mode 100644
+index 0000000..e50306c
+--- /dev/null
++++ b/src/zucai/team_corrections.py
+@@ -0,0 +1,126 @@
++"""Follow a provider's corrected team in matches that already carry direct technical rows.
++
++Only reviewed decisions are applied. Raw answers, raw values, row IDs and versions stay.
++"""
++
++import sqlite3
++from collections.abc import Mapping
++from dataclasses import dataclass
++
++from zucai.stats_direct import DIRECT_PARSER_SUFFIX, stored_teams
++from zucai.stats_schedule import record
++from zucai.stats_schema import STATS_COLUMNS
++
++SIDES = ("home", "away")
++TABLES = ("match_stats", "match_events", "match_lineups")
++_COLUMNS = ("team_id", "provider_team_id")
++_POSITIONS = {
++    table: {
++        key: STATS_COLUMNS[table].index(key) for key in ("provider", "match_id", "side", *_COLUMNS)
++    }
++    for table in TABLES
++}
++
++
++@dataclass(frozen=True)
++class TeamCorrections:
++    """The two-column changes this run made to rows of earlier snapshots."""
++
++    changes: Mapping[tuple[str, str], tuple[tuple[int, int], tuple[int, int]]]
++    skipped: Mapping[str, str]
++
++    def corrected(self, table, row):
++        pos = _POSITIONS.get(table)
++        if not pos or row[pos["provider"]] != "apif":
++            return None
++        old, new = self.changes.get((row[pos["match_id"]], row[pos["side"]]), (None, None))
++        if tuple(row[pos[key]] for key in _COLUMNS) != old:
++            return None
++        row = list(row)
++        for key, value in zip(_COLUMNS, new, strict=True):
++            row[pos[key]] = value
++        return row
++
++
++def _owner(teams, league, number):
++    """The one stored team that already owns this provider number in this competition."""
++    owners = [team for team in teams.teams if teams.provider_id(team, league) == number]
++    if len(owners) != 1:
++        raise ValueError(f"接口编号 {number} 在库里对上 {len(owners)} 支队")
++    return owners[0]
++
++
++def _correct(db, teams, decision):
++    match, old, new = decision["match_id"], tuple(decision["old"]), tuple(decision["new"])
++    found = db.execute(
++        "SELECT source,league,home_team_id,away_team_id FROM matches WHERE match_id=?", (match,)
++    ).fetchone()
++    if found is None or found[0] != "apif":
++        raise ValueError(f"{match} 不是接口自己的比赛")
++    _, league, *rows = found
++    numbers = teams.sides(*rows, league)
++    if numbers == new:
++        return {}  # Applied by an earlier run.
++    if numbers != old:
++        raise ValueError(f"{match} 库里现在的编号是 {numbers}，和清单不符")
++    swap, sides = new == old[::-1], [pos for pos in (0, 1) if old[pos] != new[pos]]
++    if not swap and len(sides) != 1:
++        raise ValueError(f"{match} 只支持换一边的球队，或者主客对调")
++    fixture = match.removeprefix("apif:")
++    for table, where, key in (
++        ("apif_fixture_index", "provider_fixture_id=?", (fixture,)),
++        ("match_injuries", "provider_fixture_id=?", (fixture,)),
++        ("result_source_links", "provider_match_id=? OR counterpart_id=?", (match, match)),
++        ("result_source_identities", "match_id=?", (match,)),
++        *((table, "?1=?2 AND match_id=?3", (swap, True, match)) for table in TABLES),
++    ):
++        if db.execute(f"SELECT 1 FROM {table} WHERE {where} LIMIT 1", key).fetchone():
++            raise ValueError(f"{match} 在 {table} 里还有行，这一步不改")
++    changes, teams_now = {}, list(rows)
++    for pos in sides:
++        side = SIDES[pos]
++        target = rows[1 - pos] if swap else _owner(teams, league, new[pos])
++        before, after = (rows[pos], old[pos]), (target, new[pos])
++        for table in TABLES:
++            other = db.execute(
++                f"SELECT count(*) FROM {table} WHERE match_id=? AND side=? AND NOT ("
++                "provider='apif' AND team_id=? AND provider_team_id=? "
++                f"AND instr(parser_version,'{DIRECT_PARSER_SUFFIX}:')>0)",
++                (match, side, *before),
++            ).fetchone()[0]
++            if other:
++                raise ValueError(f"{match} 的 {table} 有 {other} 行不是这个编号存的")
++            db.execute(
++                f"UPDATE {table} SET team_id=?,provider_team_id=? WHERE match_id=? AND side=?",
++                (*after, match, side),
++            )
++        teams_now[pos] = target
++        changes[match, side] = before, after
++    db.execute(
++        "UPDATE matches SET home_team_id=?,away_team_id=? WHERE match_id=?", (*teams_now, match)
++    )
++    return changes
++
++
++def correct_teams(database, decisions, *, cursor, now):
++    """Change the match, its rows and its queue together; the caller saves them together.
++
++    A decision that no longer fits is reported and leaves its match alone.
++    """
++    changes, skipped = {}, {}
++    with sqlite3.connect(database) as db:
++        db.execute("PRAGMA foreign_keys=ON")
++        teams = stored_teams(db.execute("SELECT id,name,aliases FROM teams"))
++        for decision in decisions:
++            db.execute("SAVEPOINT decision")
++            try:
++                changes.update(_correct(db, teams, decision))
++            except ValueError as exc:
++                db.execute("ROLLBACK TO decision")
++                skipped[decision["match_id"]] = str(exc)
++            db.execute("RELEASE decision")
++    fixtures = {match.removeprefix("apif:") for match, _ in changes}
++    for entry in list(cursor["records"].values()):
++        if entry["unit"].get("fixture_id") in fixtures:
++            record(cursor, entry["unit"], "pending", now, reason="TEAM_CORRECTED")
++    return TeamCorrections(changes, skipped)
+```
+
+- 参考补丁第二段（接在上一段后面打；范围第 20 条的 3 行、它的测试、`test_known_writers_only` 那张表加的一行）：94 行、4,164 字节，SHA-256 `a6508206b83e0c55719fbbce33fa59fcadcb060dd537cbe522bf8bfc5fb89a60`（末尾一个换行）。审查窗口的话：新测试不改程序不过、改了过；相关的 34 项过，`ruff` 两样过；加上这一段以后的整套测试（主干 `c4d8997a` 加 T246 的修法和测试、换队补丁两段和它们的测试）：9,292 过、1 跳过、0 不过（它在断网机器上分四份跑的）。
+
+```diff
+diff --git a/src/zucai/identity_retry_plan.py b/src/zucai/identity_retry_plan.py
+index 33b1622..6368a6e 100644
+--- a/src/zucai/identity_retry_plan.py
++++ b/src/zucai/identity_retry_plan.py
+@@ -212,6 +212,7 @@ class Neighborhood:
+         self.teams = {}
+         self.matches = defaultdict(list)
+         self.links = defaultdict(list)
++        self.sides = {}
+         with connect(database) as db:
+             for key, name, aliases in db.execute("SELECT id,name,aliases FROM teams ORDER BY id"):
+                 names = sorted(json.loads(aliases))
+@@ -222,6 +223,7 @@ class Neighborhood:
+             for league, at, *match in db.execute("""SELECT league,kickoff_utc,match_id,source,
+                 home_team_id,away_team_id,counterpart_id FROM matches"""):
+                 self.matches[league].append((datetime.fromisoformat(at).timestamp(), *match))
++                self.sides[match[0]] = match[2:4]
+             for fixtures in self.matches.values():
+                 fixtures.sort()
+             for link in db.execute(
+@@ -250,7 +252,7 @@ class Neighborhood:
+                 if key != f"apif:{fid}":
+                     teams.update((home, away))
+                     neighbors.append((key, source, home, away, other, self.links[key]))
+-            identities[fid] = bindings, sorted(neighbors)
++            identities[fid] = bindings, sorted(neighbors), self.sides.get(f"apif:{fid}")
+         return digest([identities, [(key, self.teams[key]) for key in sorted(teams)]])
+ 
+ 
+diff --git a/tests/test_t202_identity_retry.py b/tests/test_t202_identity_retry.py
+index 497f495..90af3a4 100644
+--- a/tests/test_t202_identity_retry.py
++++ b/tests/test_t202_identity_retry.py
+@@ -19,7 +19,7 @@ from zucai import identity_retry as retry
+ from zucai import identity_retry_plan as planning
+ from zucai.cloud_feeds import restore_feeds
+ from zucai.db import get_engine, session_scope
+-from zucai.models import Team
++from zucai.models import Match, Team
+ from zucai.predict.goal_pricing.history import load_corpus
+ from zucai.sources.apif_audit import audit_apif
+ from zucai.stats_tail import TailBudget
+@@ -317,6 +317,38 @@ def test_post_import_neighborhood_and_global_digest(database, monkeypatch):
+     assert run(database, 4)["attempted"] == 2
+ 
+ 
++def test_corrected_sides_reopen_only_their_page(database):
++    pair(database)
++    engine = get_engine(database)
++    with session_scope(engine) as session:
++        teams = [Team(name=f"apif:team:{number}", aliases=[]) for number in (552, 551)]
++        session.add_all(teams)
++        session.flush()
++        session.add(
++            Match(
++                match_id="apif:9901",
++                source="apif",
++                league="英甲",
++                home_team_id=teams[0].id,
++                away_team_id=teams[1].id,
++                kickoff_utc=KICK,
++                status="scheduled",
++            )
++        )
++    engine.dispose()
++    assert run(database)["finished"] == 2
++    assert details(database)["9901"]["outcome"] == "挡下"
++    assert run(database, 1)["attempted"] == 0
++    with sqlite3.connect(database) as db:
++        db.execute(
++            "UPDATE matches SET home_team_id=away_team_id,away_team_id=home_team_id "
++            "WHERE match_id='apif:9901'"
++        )
++    assert run(database, 2)["attempted"] == 1
++    assert details(database)["9901"]["outcome"] == "在库里，没比分"
++    assert run(database, 3)["attempted"] == 0
++
++
+ def test_retry_budget_resume_and_three_failures(database, monkeypatch):
+     pair(database)
+     checks = iter((False, False, True))
+diff --git a/tests/test_t210_kickoff_writers.py b/tests/test_t210_kickoff_writers.py
+index a954d51..58b5943 100644
+--- a/tests/test_t210_kickoff_writers.py
++++ b/tests/test_t210_kickoff_writers.py
+@@ -26,6 +26,8 @@ WRITERS = Counter(
+         ("stats_link.py", "link_fixtures", "index_row.kickoff_utc"): 1,
+         ("sources/sfc.py", "_map_fixture", "Match"): 2,
+         ("sale_first_fixtures.py", "add_sale_first_fixtures", "Match"): 1,
++        # Two team columns only; the kickoff never changes there.
++        ("team_corrections.py", "_correct", "UPDATE matches"): 1,
+     }
+ )
+ 
+```
+
+- 参考清单（东孟加拉 7 场，照数据 `0b4e3e62` 库里的样子；法国杯另加一条：`apif:1660735`，旧 `[3196, 97]`，新 `[97, 3196]`）：
+
+```json
+{"match_id": "apif:1569333", "old": [21137, 3532], "new": [3463, 3532]}
+{"match_id": "apif:1630348", "old": [4532, 21137], "new": [4532, 3463]}
+{"match_id": "apif:1630360", "old": [21137, 28571], "new": [3463, 28571]}
+{"match_id": "apif:1630375", "old": [7504, 21137], "new": [7504, 3463]}
+{"match_id": "apif:1630390", "old": [21137, 7504], "new": [3463, 7504]}
+{"match_id": "apif:1630405", "old": [21137, 4532], "new": [3463, 4532]}
+{"match_id": "apif:1630428", "old": [28571, 21137], "new": [28571, 3463]}
+```
+
+- 参考测试（审查窗口试的时候叫 `tests/test_team_corrections.py`，名字 Codex 可以改）：209 行、8,742 字节，SHA-256 `8b09366ca0a16243500a57d30acdeb654b7816496bf4bf5351d5362fe237d81e`（末尾一个换行）。跑法（审查窗口的）：主干加 T246 的改法加上面那份补丁，`PYTHONPATH=src:tests python -m pytest -q tests/test_team_corrections.py`，断网，9 项过。
+
+```python
+"""The provider corrected one team of matches that already carry direct technical rows."""
+
+import json
+import sqlite3
+from copy import deepcopy
+from datetime import timedelta
+
+import pytest
+import responses
+
+from test_stats_batch import NOW
+from test_stats_batch import batch as batch
+from test_stats_direct_period import direct_batch as direct_batch
+from zucai import stats_rows
+from zucai.cloud_feeds import export_feeds, restore_feeds
+from zucai.db import get_engine, session_scope
+from zucai.models import Match, Team
+from zucai.sources.api_football import API
+from zucai.stats_batch import collect_batch
+from zucai.stats_period_queue import unknown_direct_periods
+from zucai.stats_rows import restore_rows
+from zucai.stats_schedule import plan
+from zucai.stats_scope import DETAILS
+from zucai.stats_tail import TailBudget
+
+OLD, NEW = 21137, 3463
+LIST = [dict(match_id=f"apif:{n}", old=[1, OLD], new=[1, NEW]) for n in (201, 204, 205)]
+TABLES = ("match_stats", "match_events", "match_lineups")
+
+
+def _answer(sample, ids, away, details, status):
+    data = deepcopy(sample)
+    data["response"] = [row for row in data["response"] if str(row["fixture"]["id"]) in ids]
+    for row in data["response"]:
+        row["teams"]["away"]["id"] = away
+        row["fixture"]["status"]["short"] = status or row["fixture"]["status"]["short"]
+        for item in (x for key in DETAILS for x in row[key]):
+            if item["team"]["id"] == 2:
+                item["team"]["id"] = details
+    data.update(parameters={"ids": "-".join(ids)}, results=len(data["response"]))
+    return data
+
+
+def _collect(database, box, now, *, away, details, status=None, corrections=(), **mode):
+    archive, release, client, sample = box
+    asked = []
+
+    def reply(request):
+        ids = request.params["ids"].split("-")
+        asked.extend(ids)
+        return 200, {}, json.dumps(_answer(sample, ids, away, details, status))
+
+    client.clock[0] = now
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as http:
+        http.add_callback(responses.GET, API + "/fixtures", callback=reply)
+        report = collect_batch(
+            database,
+            archive,
+            plan("2", "2025", ",".join(DETAILS), now),
+            release=release,
+            run_id=now.strftime("run-%H"),
+            now=now,
+            daily=True,
+            client_factory=client,
+            fixture_batch_charge=1,
+            team_corrections=corrections,
+            **mode,
+        )
+    return report, sorted(asked)
+
+
+@pytest.fixture
+def renumbered(direct_batch, tmp_path):
+    """December: the fixture named the old number while its details used the new one."""
+    (database, archive, release, client), sample = direct_batch
+    engine = get_engine(database)
+    with session_scope(engine) as session:
+        team = session.get(Team, 2)
+        team.name, team.aliases = f"apif:team:{OLD}", []
+        session.add(Team(name=f"apif:team:{NEW}", aliases=[]))
+        session.add(  # Not played yet: nothing but the match itself names the old team.
+            Match(
+                match_id="apif:205",
+                source="apif",
+                league="欧冠",
+                home_team_id=1,
+                away_team_id=2,
+                kickoff_utc=NOW + timedelta(days=9),
+                status="scheduled",
+            )
+        )
+    engine.dispose()
+    export_feeds(database, archive, NOW.date(), "temporary")
+    box = archive, release, client, sample
+    _collect(database, box, NOW, away=OLD, details=NEW)
+    stored = _rows(box, tmp_path / "before/feeds.db")
+    assert {row[2:4] for row in stored["match_stats"] if row[1] == "away"} == {(2, OLD)}
+    assert not any(row[1] == "away" for row in stored["match_events"])
+    return box
+
+
+def _rows(box, path):
+    archive, release, *_ = box
+    restore_feeds(archive, path)
+    restore_rows(path, archive, release=release)
+    with sqlite3.connect(path) as db:
+        return {
+            table: db.execute(
+                "SELECT match_id,side,team_id,provider_team_id,record_key,version,raw_value,id "
+                f"FROM {table} WHERE match_id IN ('apif:201','apif:204') ORDER BY id"
+            ).fetchall()
+            for table in TABLES
+        }
+
+
+@pytest.mark.parametrize("tail", [False, True])
+def test_match_rows_and_queue_follow_the_corrected_team(renumbered, tmp_path, tail):
+    def mode(now):
+        budget = TailBudget(now, lambda: False)
+        return dict(phase="tail", tail_budget=budget) if tail else {}
+
+    before = _rows(renumbered, tmp_path / "a/feeds.db")
+    assert unknown_direct_periods(tmp_path / "a/feeds.db")["statistics"] == 1
+    path, now = tmp_path / "tail/feeds.db", NOW + timedelta(hours=5)
+    restore_feeds(renumbered[0], path)
+    answers = dict(away=NEW, details=NEW, status="FT", corrections=LIST)
+    report, asked = _collect(path, renumbered, now, **answers, **mode(now))
+    assert not report.get("archive_failed"), report
+    assert {"201", "204"} <= set(asked)
+    after = _rows(renumbered, tmp_path / "b/feeds.db")
+    for table in TABLES:
+        new = {row[-1]: row for row in after[table]}
+        for row in before[table]:  # Every earlier row keeps its ID, version and raw value.
+            team = (3, NEW) if row[1] == "away" else row[2:4]
+            assert new[row[-1]] == (*row[:2], *team, *row[4:])
+        assert {row[2:4] for row in after[table] if row[1] == "away"} == {(3, NEW)}
+    assert unknown_direct_periods(tmp_path / "b/feeds.db")["statistics"] == 0
+    with sqlite3.connect(tmp_path / "b/feeds.db") as db:
+        teams = "SELECT match_id,home_team_id,away_team_id FROM matches WHERE source='apif'"
+        assert db.execute(teams + " ORDER BY match_id").fetchall() == [
+            ("apif:201", 1, 3),
+            ("apif:202", 1, 2),
+            ("apif:203", 1, 2),
+            ("apif:204", 1, 3),
+            ("apif:205", 1, 3),
+        ]
+
+    path, now = tmp_path / "again/feeds.db", NOW + timedelta(hours=9)
+    restore_feeds(renumbered[0], path)
+    _, asked = _collect(path, renumbered, now, **answers, **mode(now))
+    assert not {"201", "204"} & set(asked)
+    assert _rows(renumbered, tmp_path / "c/feeds.db") == after
+
+
+def test_publication_still_refuses_a_change_without_the_list(renumbered, tmp_path, monkeypatch):
+    publish = stats_rows.publish_rows
+    monkeypatch.setattr(
+        "zucai.stats_batch.publish_rows",
+        lambda *args, team_corrections=None, **kwargs: publish(*args, **kwargs),
+    )
+    tail = tmp_path / "tail/feeds.db"
+    restore_feeds(renumbered[0], tail)
+    before = _rows(renumbered, tmp_path / "a/feeds.db")
+    now = NOW + timedelta(hours=5)
+    report, _ = _collect(tail, renumbered, now, away=NEW, details=NEW, corrections=LIST)
+    assert report["archive_failed"]
+    assert _rows(renumbered, tmp_path / "b/feeds.db") == before
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (dict(old=[1, 99]), "和清单不符"),
+        (dict(new=[1, 99]), "对上 0 支队"),
+        (dict(new=[NEW, 1]), "只支持换一边"),
+        (dict(new=[OLD, 1]), "match_stats 里还有行"),
+        (dict(match_id="jc:1"), "不是接口自己的比赛"),
+    ],
+)
+def test_a_decision_that_does_not_fit_leaves_only_its_match(renumbered, tmp_path, change, message):
+    tail = tmp_path / "tail/feeds.db"
+    restore_feeds(renumbered[0], tail)
+    decision = dict(LIST[1], **change)
+    now = NOW + timedelta(hours=5)
+    report, _ = _collect(
+        tail, renumbered, now, away=NEW, details=NEW, corrections=[LIST[0], decision]
+    )
+    assert not report.get("archive_failed"), report
+    assert report["team_corrections"]["changed"] == ["apif:201"]
+    assert message in report["team_corrections"]["skipped"].pop(decision["match_id"])
+    assert not report["team_corrections"]["skipped"]
+    away = {row[:4] for row in _rows(renumbered, tmp_path / "b/feeds.db")["match_stats"]}
+    assert {row for row in away if row[1] == "away"} == {
+        ("apif:201", "away", 3, NEW),
+        ("apif:204", "away", 2, OLD),
+    }
+
+
+def test_sides_swap_only_while_no_technical_rows_are_stored(renumbered, tmp_path):
+    path, now = tmp_path / "tail/feeds.db", NOW + timedelta(hours=5)
+    restore_feeds(renumbered[0], path)
+    swap = [dict(match_id="apif:205", old=[1, OLD], new=[OLD, 1])]
+    report, _ = _collect(path, renumbered, now, away=OLD, details=NEW, corrections=swap)
+    assert not report.get("archive_failed"), report
+    assert report["team_corrections"] == dict(changed=["apif:205"], skipped={})
+    _rows(renumbered, tmp_path / "b/feeds.db")
+    with sqlite3.connect(tmp_path / "b/feeds.db") as db:
+        sides = "SELECT home_team_id,away_team_id FROM matches WHERE match_id='apif:205'"
+        assert db.execute(sides).fetchone() == (2, 1)
+```

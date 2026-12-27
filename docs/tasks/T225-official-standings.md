@@ -229,9 +229,9 @@
 **甲、离线体检**（`python -m zucai.predict.goal_pricing.health_check`）
 
 - 加一个可以不带的参数 `--standings <文件> [<文件>…]`：官方表文件（探路的 `standings_probe.json`、每周的 `weekly.json`）。同一季两份里都有的，用更新日子晚的那份。
-- 第 9 节「手写名单与积分榜」加一小节「对官方积分榜」：各种结论各多少季；不是「一样」的逐季列出抵不掉的行。`health.json` 的 `hand_lists` 里加一项。
+- 第 9 节「手写名单与积分榜」加一小节「对官方积分榜」：各种结论各多少季；不是「一样」的逐季列出抵不掉的行。`health.json` 里加一项（加在体检这一边，不放进 `inspect_hand_lists` 交回来的 `hand_lists` 里；见补正三第 1 条）。
 - 不带这个参数：这一小节写「没给官方表，没对」，不算要处理的条数。**体检原有各节的数一个都不许变。**
-- 带了参数：「只差积分」「进失球也差」「官方表不是这一季的」里没被 3.4 名单盖住的季，算进第 9 节「要处理」的条数。
+- 带了参数：「只差积分」「进失球也差」「官方表不是这一季的」里没被 3.4 名单盖住的季，算进第 9 节「要处理」的条数（在体检这一边加，`inspect_hand_lists` 的 `problems`、`problem_counts` 不动；见补正三第 1 条）。
 
 **乙、每周自动取、自动对**（每天那条链里，不加新的定时，不往队列里多塞运行；两处都是工作流里新加的小步，出错不挡、各自限时）
 
@@ -273,7 +273,7 @@
 - 文件 `data/model/standings_exceptions.json`。一条写：联赛、季、种类、涉及的接口球队编号、说明、出处。种类两种：「官方的表自己有错」（盖住这一季剩下的行里它写的那几支队）；「官方给的不是这一季的表」（整季盖住——沙职 21/22 停在那道关，没有「剩下的行」可盖）。
 - 用处：官方自己算错的季（现在知道 3 季），查清以后记一条，这一季剩下的行如果都在这一条写的球队里（第二种是这一季停在那道关），结论改成「已查清」，不再报。
 - 谁能加：和官方调整清单一样，Claude 备出处，所有者批了才提交（T225-2）。T225-1 只交空名单和读它的程序。
-- 体检第 9 节照现有三张名单的办法查它：条目用不上了（那一季已经对得上，或者剩下的行不在它写的球队里）报出来。
+- 体检第 9 节查它：条目用不上了（那一季已经对得上，或者剩下的行不在它写的球队里）报出来。查法照现有三张名单的，但加在体检这一边，不给 `inspect_hand_lists` 加第五组（见补正三第 1 条）。
 - 扣分、改判不进这张名单：它们写进官方调整清单以后，咱们的表自己就对上了。库里比赛有错的也不进：修了数据自己就对上。
 
 #### 3.5 测试（离线样本，合成的标「合成」）
@@ -305,7 +305,7 @@
 - 本单要改：`.github/workflows/football-feeds.yml`（`apis` 作业加一步、`scoreboard` 作业加一步）、`src/zucai/cloud_standings_probe.py`、`src/zucai/daily_digest.py`（加一行）、`src/zucai/predict/goal_pricing/health_check.py`、`health_report.py`、`manual_lists.py`，新加对数的模块和 `data/model/standings_exceptions.json`；取那一步要是在 `cloud_feeds.py` 里加一个子命令入口，也算。
 - **动工作流文件，所有者自己点合并。**
 - 和别的单子：
-  - `football-feeds.yml`：开着的 PR 和写好没开工的单子现在都不改它。T218-1 改的是另一个工作流文件（`football-pregame-lineups.yml`），T197 补正一写明不改工作流。
+  - `football-feeds.yml`：T244 也改它（`sporttery`、`jc-catalogue` 两个作业；本单改 `apis`、`scoreboard`），不是同一段，后交审的先把主干并进来（补正三第 5 条）。T218-1 改的是另一个工作流文件（`football-pregame-lineups.yml`），T197 补正一写明不改工作流。
   - `cloud_feeds.py`：T237-2、#388 也改它。本单最多加一个子命令入口，同一个文件不同段，后交审的先把主干并进来（T237 第 250 行已经这么写了）。
   - T218-1：改采比赛、存轮次那一批文件，不碰本单要改的。它合并以后轮次文件换成第 2 版，体检和本单读轮次走的是同一个函数，跟着就对了，不用等它。
   - T197 补正一：改 `cloud_season_pages_probe.py`；`cloud_standings_probe.py` 从它引 `QUOTA`、`RESERVE`、`_publish` 三个名字，补正一写明这三个名字不动。互不影响。
@@ -354,3 +354,14 @@
 - 「已经查清」名单的格式是 Claude 定的，没拿真条目试过；T225-2 的头一批条目就是在试它。
 
 脚本（Claude 写单时用的，交核对窗口）：`verify_raw.py`（原件对报告）、`shape.py`、`sample_facts.py`（第 1 小节的数）、`gate_measure.py`（那道关）、`zone_vs_tables.py`（摆法对表数、现在这一季）、`wrong_season.py`、`adj_list.py`；审查窗口的 `standings_check.py`、`standings_own.py`、`standings_rows.py`（3.1 的参照脚本，4,338 字节，SHA256 `0b01e1fd81a23cd46ef4c3ad563066d334575831ad3630fede97a23aaeab6f1a`；跑法 `PYTHONPATH=<程序树>/src python standings_rows.py <库> <standings_probe.json> 2026-12-26T00:50:00Z [只用这一刻以前知道的比分]`）——都标明是它的，Claude 没运行。在分支 `claude/trial-scripts-vu4wzz` 的 `trial-scripts/T225-1/`。
+
+## 补正三（2026-12-27）：新加的那一项放在体检这一边，`inspect_hand_lists` 交回来的东西不动
+
+审查窗口 12-27 04:37 核 #546（T214）时查出来的，Claude 对过程序（#546 头 `50743f72` 的 `predict/goal_pricing/t164_daily.py` 第 112–165 行；主干 `c4d8997a` 的 `forecast_archive.py` 第 394–396、572–583 行）。T214 装上以后，新模型每天每一批的附件里都存一份 `manual_lists.inspect_hand_lists` 交回来的结果（键名 `hand_lists`），存之前核一遍，以后每次读归档再照原样核：只认六个键（四组加 `problems`、`problem_counts`）；四组的条数加起来要等于 `problems`；每条的结论名要在 `manual_lists.OUTCOMES` 里，归的类要和当时表里的一样。本单正文第 232、234、276 行原来的写法会撞上它，改成下面的（那三行同时就地改了）。
+
+1. **第 232、234 行那一项、第 276 行新名单的检查，加在哪儿**：都加在体检这一边（`health_check.py` 拿到 `inspect_hand_lists` 的结果以后再加），不加进 `inspect_hand_lists`。第 276 行「照现有三张名单的办法查它」（`standings_exceptions.json` 的条目用不上了报出来）照字面做就是给 `inspect_hand_lists` 加第五组，一样会撞；查法照旧，只是放在体检那一边。`inspect_hand_lists` 交回来的六个键、`problems`、`problem_counts` 的四组，一个不动、一个不多；带不带官方表都一样。不这样做会怎样（审查窗口拿一份真附件加一个键试过）：新模型每天每一批的「手写名单与积分榜」那一节都写成「未生成」，预测照出。体检报告第 9 节「要处理」那个数怎么把官方榜的季加进去、`health.json` 里新的一项叫什么放哪儿，Codex 定，写进文档；只有一条：第 9 节的「要处理 N 条」和报告开头那一句「手写名单和积分榜要处理 N 条」读的是同一个 `problems`（`health_report.py` 第 394 行起的 `_hand_lists`，和第 509–513 行），两处要一起加，不许一处加一处不加。第 233 行「体检原有各节的数一个都不许变」照旧。
+2. **`manual_lists.OUTCOMES`（主干第 20–46 行，25 个结论名）只能加**：现有的名字不改名、不删、不换类（`ok`／`listed`／`problem`）；后面那句说明文字可以改，新名字可以加（审查窗口拿一份真附件试过：四个用到的结论名逐个换类，都核不过；只改说明文字、多加一个新名字，旧附件照过）。原因：新模型上线、归档里存进头一份带这一节的附件以后，每一步开头都把归档里每一班的附件重核一遍；名字改了、删了、换了类，旧附件就核不过，每天那条链头一步就停（审查窗口删掉 `points_applied` 试过，附件核不过；「整条链停」是照程序读的，没造整个归档跑过）。本单对官方榜的那些结论（「一样」「只差积分」这些）进不进这张表，Codex 定；进就只加。在 `OUTCOMES` 上面加一句注释写明这条规矩。以后真要改这一节的样子（加键、加组、改名），照附件别处的老办法：升 `schema_version`、旧版本的核法留着（`predict/goal_pricing/daily.py` 第 692–704 行就是这样分 1、2、3 版的），另出单，不在本单做。
+3. **加两条测试**（并进 3.5）：① `inspect_hand_lists` 交回来的键正好是那六个，`problem_counts` 的键正好是四组，`problems` 等于四组之和；② 把今天 25 个结论名和各自的类原样抄进测试里钉住——表里可以比它多，抄下来的每一个都得在、类不变。
+4. **合并前核对加一步**（并进验收乙，第 7 步）：#546 合并以后才有这一节。它合并了：拿一批真的目标在 PR 头上跑新模型每天那一步，附件里这一节不是「未生成」，内容和主干跑出来的逐字节相同；它还没合并：写明「没试，等 #546」。
+5. **撞文件**（并进第 5 小节；第 308 行同时就地改了）：`.github/workflows/football-feeds.yml` 现在有别的单子也改——T244 改 `sporttery`、`jc-catalogue` 两个作业，本单改 `apis`、`scoreboard`，不是同一段，后交审的先把主干并进来；两张都要所有者自己点合并。#546 改 `t164_daily.py`、它的测试、`docs/ARCHITECTURE.md`、`docs/LEAGUE_TABLES.md`，不碰本单要改的程序文件；两边都动 `docs/ARCHITECTURE.md`，后交审的先把主干并进来。开工不用等它。
+6. **这两条测试要在新模型上线以前进主干**：本单拖到上线以后才合并的话，上线那天主干上就没有东西看着这张表。任务表「上线那天要查的」里记一句「T225 补正三第 3 条的两条测试在主干上」。
