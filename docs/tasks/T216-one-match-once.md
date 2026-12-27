@@ -30,7 +30,7 @@
 
 1. **会不会改到同一个文件**（12-27 晚对着各 PR 的文件清单和没开工的单子查的）：
    - `known_schedule.py`：开着的 PR、写好没开工的单子都不改。
-   - `history.py`：开着的 PR 都不改。没开工的 T226（第 24、176–187、225–237、555–572、641 行起、935、969、1045 行）、T215-2（第 128–176 行，主要在第 152 行）、T248（第 286–293 行）都改；本单改第 110–121 行，再在第 147 行后面加一行。段落不一样，谁后交审谁先把主干合进来。
+   - `history.py`：开着的 PR 都不改。没开工的 T226（第 24、176–187、225–237、555–572、641 行起、935、969、1045 行）、T215-2（第 128–176 行，主要在第 152 行）、T248（第 286–293 行）都改；本单改第 110–121 行，再在第 147 行后面加一行。段落不一样，谁后交审谁先把主干合进来。审查窗口在附一上面逐个试贴了 T226、T248、T254、T228、T249、T247、T245、T243、T239 的参考补丁，都贴得上。
    - `docs/ARCHITECTURE.md`：好几张都改，本单只改第 3400 行那一句。
 2. **数法**：附三数的是每一个训练边（一场球两边各一个）的「下一场」，截点取这一场自己的开球，和体检「下一场」那一行同一个取法（`health_inputs.py` 第 294–295 行）。附三多做一件事：把「有下一场」再分成「别的比赛、同一场的另一份、取消了的」，体检分不出来。
 3. **实现者拿不拿得到数据**：测试只用现造的小赛程，不联网。整库的数归核对窗口。
@@ -54,8 +54,9 @@
    - 「同一场的另一份」66 个：22 个差 3 小时以内（美职 16，日职、挪超、瑞超各 2；T215 数到的就是这 22 个），44 个差 23 到 24 小时，全是美职（football-data 那一份和接口那一份差了一天，比分一样）。
    - 「同一时刻存了两份」27 个，按存了两份的那一场在哪个赛事数：美职 16、挪超 6、瑞超 4、日职 1。
    - 一共 360 个边变：取消了的 → 别的比赛 163，空 → 别的比赛 75，另一份 → 别的比赛 38，取消了的 → 空 32，同一时刻两份的空 → 别的比赛 27，另一份 → 空 16，别的比赛 → 另一场别的比赛 9。
+   - 审查窗口拿新两天的一份库也数了一遍（159,004 场，截点 2026-12-24T00:00Z，训练行 144,131 场、288,262 个边）：别的比赛 156,069 → 156,353，同一场的另一份 92 → 0，取消了的 390 → 139，同一时刻存了两份 0 → 0，空 131,711 → 131,770；一共 346 个边变，三个指纹改前改后一样。「另一份 → 空」的 29 个它逐个查过，都该空：下一场在 8 天以后、三十天内没有比赛，或者美职附加赛的对阵当时还没定。
 6. **改完还剩的**，都说得出原因：
-   - 12 个「同一场的另一份」：全是美职 2021 到 2024，差 23 到 24 小时，接口那一份的对手还是临时身份（堪萨斯城、华盛顿、亚特兰大、蒙特利尔、奥斯汀、夏洛特）。T237-3 把名字并上以后，本单的规矩自己就认得出。
+   - 12 个「同一场的另一份」：全是美职 2021 到 2024，差 23 到 24 小时，接口那一份的对手还是临时身份（堪萨斯城、华盛顿、亚特兰大、蒙特利尔、奥斯汀、夏洛特）。名字并上以后，本单的规矩自己就认得出：审查窗口那份新两天的库里，这几支已经有正式名字，剩 0 个。
    - 134 个「取消了的」：没有别的场次替它的（英甲 2019-20 赛季 56、荷乙 17、葡甲 15，都是疫情停赛那一季；英甲 2026-27 赛季 12；别的零散）。照 T157 的意思留着：当时确实排在那里。
 7. **不许变的**（Claude 用主干和补丁各跑一遍比过，全部一样）：训练行（指纹 `2cb7154b891dc5ca`）、积分表每一格（`a566f8a8cdd3247e`）、杯赛进度每一格（`3a5f57d3222ce5fd`）。
 8. **谁会读到**：新模型的日历在四个文件里建：`t164_replay.py` 第 1088–1090 行、`t164_daily.py` 第 260 行、`health_check.py` 第 205、219、344 行、`t157_replay.py` 第 631 行。正式模型 `t148-v1` 不读；试算用的 `t164-pre` 选中的战意档是 0（`data/model/goal_pricing_t164-pre.json` 的 `selected_configuration.motivation`），几率用不上，只在附件里列出来。
@@ -77,7 +78,7 @@
 4. **读比赛状态**：`history.py` `_read_fixtures` 多读一列 `Match.status`，只给上面第 3 条用。`_read_results` 建出表来马上去掉这一列，训练行、正式模型读到的一列不多。
    - 新模型读球员也用这个函数（`t164_players.py` 第 665 行），只按编号取球队、开球，多一列不影响；交给预测的那一份（`history.py` 第 954–957 行 `fixture`）只挑固定的几样，状态带不出去。
 5. **文档**：`docs/ARCHITECTURE.md` 第 3400 行「下一场只看本场后 8 天以内。」后面加三句：「同一场存了几份的只算一场：同一赛事、主客相同、来源不同、开球相差不超过 1 天、轮次不矛盾。同一时刻同一赛事的两份是同一场。联赛里取消了的场次，已有别的场次替它的不算。」
-6. **测试**：新文件 `tests/test_t216_one_match_once.py`（附二，14 条）。现成的测试一条不改。
+6. **测试**：新文件 `tests/test_t216_one_match_once.py`（附二，18 条）。现成的测试一条不改。
 
 ## 不做
 
@@ -90,7 +91,7 @@
 
 **甲、交审时（Codex）**
 
-1. 新测试贴改前、改后各一遍：没改的主干上 14 条里 11 条不过、3 条过（过的是「两份该算两场」那一组），改完 14 条全过（Claude 试过，就是这个结果）。
+1. 新测试贴改前、改后各一遍：没改的主干上 18 条里 14 条不过、4 条过（过的里头三条是「两份该算两场」那一组），改完 18 条全过。前 14 条 Claude 试过，后 4 条是审查窗口补的，18 条合起来是它跑的。它把附一故意改坏 22 种，18 条合起来都抓得住。
 2. 下面这些现成的测试一条不改、全过（Claude 用附一试过，都过）：`test_t157_motivation.py`、`test_t196_standings.py`、`test_t196_rules.py`、`test_t182_selection_audit.py`、`test_t182_full_features.py`、`test_t164_daily.py`、`test_t164_model.py`、`test_t164_players.py`、`test_t164_replay.py`、`test_t192_round_labels.py`、`test_t193_league_audit.py`、`test_t184_full_history.py`、`test_t185_health_check.py`、`test_t212_cache_order.py`、`test_t189_cache_bytes.py`、`test_t142_history.py`、`test_t147_goal_pricing_daily.py`、`test_t150_expected.py`、`test_t150_lineup_speed.py`、`test_t179_team_blanks.py`、`test_t181_fixture_links.py`。
 3. 整套测试看 CI；`ruff check src tests`、`ruff format --check src tests` 不报错。
 
@@ -109,7 +110,7 @@
 ## 以后要补（记进任务表）
 
 - **T216-2**（见下一节），新模型上线前做完。
-- 改完还剩的 12 个美职的：T237-3 并完名字，再跑一遍附三，应当变成 0。写进 T237-5 整库验收。
+- 改完还剩的 12 个美职的：新两天的库里已经是 0；T237-3 并完名字再跑一遍附三，还应当是 0。写进 T237-5 整库验收。
 - 库里还有 `apif:128190` 这一场认错了身份（T237 单子第 430 行记着的那一例），它的「下一场」差了 27 小时，归那边拆。
 
 ## T216-2 要做的（等 #542 合并以后另写，这里先记全）
@@ -133,7 +134,7 @@
 ## 附一：参考改法
 
 - 对着主干 `4b6175523efba82afb43e333163fd8615d1458b8` 出的补丁，在 `8e3a4964` 上照样贴得上，211 行、9,643 字节，SHA-256 `c3e8a61377d5f38a849b2b7662243164060ee14e92bccb04453ccab8dcb18076`（文件末尾带一个换行）。`ruff format`、`ruff check` 都过。
-- Claude 写的、试过的；整套测试没跑。
+- Claude 写的、试过的。整套测试是审查窗口跑的（主干 `8e3a4964` 加附一和附二的前 14 条）：9,340 过，0 没过，1 跳过。
 
 ```diff
 diff --git a/src/zucai/predict/goal_pricing/history.py b/src/zucai/predict/goal_pricing/history.py
@@ -351,7 +352,7 @@ index dced6c7..2eefabb 100644
 
 ## 附二：参考测试 `tests/test_t216_one_match_once.py`
 
-- 140 行、5,943 字节，SHA-256 `979d246059e6542be3c9b7d4ef150f700d872b355059601b5adabcaab0949752`（文件末尾带一个换行）。
+- 183 行、7,840 字节，SHA-256 `3af6f313666a353c7d5a7a6f43740e86cb92b9f29c88a8d70eb55f1e84a71a90`（文件末尾带一个换行）。前 14 条 Claude 写的，后 4 条审查窗口补的。
 - 怎么跑：存成上面那个文件名，在仓库根目录 `PYTHONPATH=src:tests python -m pytest -q tests/test_t216_one_match_once.py`，断网。
 
 ```python
@@ -495,6 +496,49 @@ def test_only_the_calendar_sees_the_status(db_session):  # noqa: F811
     }
     assert "status" not in corpus._results
     assert "status" not in corpus.fixture("fd:1")
+
+
+def test_two_copies_of_a_cup_draw_do_not_hide_it():
+    row = game("fd:1", 1, 1, 2, source="fd")
+    copies = [
+        game("apif:2", 5, 1, 3, league="德国杯"),
+        game("apif:3", 5, 1, UNNAMED, league="德国杯"),
+    ]
+    assert upcoming([row, *copies], row) == "apif:2"
+
+
+def test_the_day_is_counted_from_the_earliest_copy():
+    copies = [game(f"{s}:1", day, 1, 2, source=s) for day, s in enumerate(("fd", "apif", "jc"), 1)]
+    copies = [dict(row, round_name="Regular Season - 1") for row in copies]
+    assert upcoming(copies, copies[0]) == "jc:1"
+
+
+def test_a_cancelled_entry_never_fills_the_season():
+    rows = season()
+    first = game("old1", 2, UNNAMED, 1, 6, status="cancelled")
+    second = game("old2", 7, UNNAMED, 1, 6, status="cancelled")
+    assert upcoming([*rows[:-1], first, second], rows[1], "away") == "old2"
+
+
+def test_cup_results_after_the_earliest_copy_stay_unknown():
+    row, copy = game("fd:1", 1, 1, 2, 1, source="fd"), game("apif:1", 2, 1, 2, 1)
+
+    def known(key, day, sides, stage):
+        cup = game(key, day, *sides, league="德国杯", hour=6)
+        seen = f"2026-09-{day:02}T18:00Z"
+        return dict(
+            cup, round_name=stage, available_utc=seen, kickoff_utc=f"2026-09-{day:02}T06:00Z"
+        )
+
+    out = dict(known("cup:1", 1, (1, 5), "Round of 16"), kickoff_utc="2026-08-20T12:00Z")
+    out["available_utc"] = "2026-08-20T20:00Z"
+    later = known("cup:2", 1, (3, 4), "Quarter-finals")
+    schedule = MotivationSchedule([row, copy, out, later], {KEY: ONCE}, full_profile=True)
+    cups = CupResultHistory([out, later], schedule)
+    assert cups.context(copy, "home", "2026-09-02T12:00Z")["domestic_cup"] is None
+    alone = MotivationSchedule([copy, out, later], {KEY: ONCE}, full_profile=True)
+    status = CupResultHistory([out, later], alone).context(copy, "home", "2026-09-02T12:00Z")
+    assert status["domestic_cup"] == 0
 ```
 
 ## 附三：数数的程序（只给核对用，不放进仓库）
