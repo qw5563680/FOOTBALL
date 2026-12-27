@@ -2,10 +2,11 @@
 
 import csv
 import json
+import logging
 import os
 import re
 from collections import Counter, defaultdict
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,6 +32,7 @@ QUOTA = "state/api_football_quota.json"
 ASSETS = "state/audit/apif_season_pages_assets.csv"
 ASSET_FIELDS = ("run_id", "tag", "name", "sha256", "size", "checksums_name", "checksums_sha256")
 LATEST = "state/catalogue/latest.json"
+LOG = logging.getLogger(__name__)
 
 
 def _skip(code, country, year, registered):
@@ -43,6 +45,26 @@ def _skip(code, country, year, registered):
     if year < FIRST_SEASON:
         return "当季太老"
     return None
+
+
+def _pick_season(seasons, current, catalogue_day):
+    if not current:
+        return None
+    # Duplicate rows may supply the current flag and the start date separately.
+    started = set()
+    for season in seasons:
+        if season["year"] not in current:
+            continue
+        try:
+            start = date.fromisoformat(season["start"])
+        except (TypeError, ValueError):
+            continue
+        if start <= catalogue_day:
+            started.add(season["year"])
+    if started:
+        return max(started)
+    earliest = min(current)
+    return max((s["year"] for s in seasons if s["year"] < earliest), default=earliest)
 
 
 def season_plan(archive, files):
@@ -61,23 +83,35 @@ def season_plan(archive, files):
     if key not in files:
         raise ValueError("清单缺少接口目录原件")
     raw = (archive / key).read_bytes()
-    if sha256(raw).hexdigest() != pointer["raw_sha256"]:
+    digest = sha256(raw).hexdigest()
+    if digest != pointer["raw_sha256"]:
         raise ValueError("接口赛事目录原件 SHA256 不符")
+    meta_key = Path(key).with_name("apif-meta.json").as_posix()
+    if meta_key not in files or not (archive / meta_key).is_file():
+        raise ValueError("归档缺少接口目录原件元数据")
+    meta = json.loads((archive / meta_key).read_bytes())
+    if not isinstance(meta, dict) or meta.get("sha256") != digest:
+        raise ValueError("接口赛事目录元数据与原件 SHA256 不符")
+    try:
+        catalogue_day = instant(meta.get("fetched_at_utc")).date()
+    except (ValueError, OverflowError) as exc:
+        raise ValueError("接口赛事目录采集时间无效") from exc
     # The catalogue parser checks duplicate IDs and completeness. Only the
     # original retains the provider's current flag, including future seasons.
     leagues = parse_apif_catalogue(raw)["leagues"]
-    current = {}
-    for row in json.loads(raw)["response"]:
-        years = {s["year"] for s in row["seasons"] if s.get("current") is True}
-        if len(years) > 1:
-            raise ValueError("同一赛事有多个当季年份")
-        current[str(row["league"]["id"])] = next(iter(years), None)
+    originals = {str(r["league"]["id"]): r["seasons"] for r in json.loads(raw)["response"]}
     registered = load_registry()["providers"]["apif"]
     plan = []
+    previous = multiple = 0
     for league in leagues:
         code = league["id"]
-        year = current[code]
+        seasons = originals[code]
+        current = {s["year"] for s in seasons if s.get("current") is True}
+        year = _pick_season(seasons, current, catalogue_day)
         skip = _skip(code, league["country"], year, registered)
+        if not skip:
+            previous += year not in current
+            multiple += len(current) > 1
         plan.append(
             dict(
                 league_id=int(code),
@@ -99,6 +133,7 @@ def season_plan(archive, files):
                 last_date=None,
             )
         )
+    LOG.info("取上一季的 %d 个、几季都标当季的 %d 个", previous, multiple)
     return dict(catalogue=key, raw_sha256=pointer["raw_sha256"], leagues=plan)
 
 
