@@ -1,0 +1,319 @@
+name: Football T164 offline replay
+
+on:
+  workflow_dispatch:
+    inputs:
+      code_commit:
+        description: 回放程序完整提交号
+        required: true
+        type: string
+      data_commit:
+        description: 数据归档完整提交号
+        required: true
+        type: string
+      as_of:
+        description: 回放截止时刻（带时区）
+        required: true
+        type: string
+      version:
+        description: 回放版本，试跑固定 t164-v99
+        type: string
+        required: true
+        default: t164-v99
+      source_pr:
+        description: 选参出处
+        type: string
+        required: true
+      readiness:
+        description: 数据前提回执（JSON 原文，试跑留空）
+        type: string
+      trial_weeks:
+        description: 试跑两段的起始周和周数（选参,对比），真跑清空
+        type: string
+        default: '1:3,9:3'
+      sizes:
+        description: 每份周数（选参明细,去掉一样,留出），中间的 0 表示整段
+        type: string
+        default: '4,0,2'
+        required: true
+      leg_minutes:
+        description: 选参每棒限时（分钟，1 到 330）
+        type: number
+        default: 315
+        required: true
+      stop_first:
+        description: 只在试跑首次尝试时故意停下的分片，如 holdout-1
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: t164-offline-replay
+  cancel-in-progress: false
+
+env:
+  REPLAY_INPUTS: ${{ toJSON(inputs) }}
+  PYTHONHASHSEED: '0'
+  OPENBLAS_NUM_THREADS: '1'
+  OMP_NUM_THREADS: '1'
+  MKL_NUM_THREADS: '1'
+  OPENBLAS_CORETYPE: Haswell
+  NPY_DISABLE_CPU_FEATURES: X86_V4 AVX512_ICL AVX512_SPR
+
+jobs:
+  select1:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 355
+    outputs: &relay-outputs
+      done: ${{ steps.work.outputs.done }}
+      artifact: ${{ steps.clock.outputs.artifact }}
+    steps: &relay
+      - &clock
+        id: clock
+        name: Count setup and quota waits against this job
+        env:
+          PREVIOUS: ${{ toJSON(needs) }}
+          CODE: ${{ inputs.code_commit }}
+          DATA: ${{ inputs.data_commit }}
+        run: |
+          echo "T245_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+          [[ "$CODE" =~ ^[a-f0-9]{40}$ && "$DATA" =~ ^[a-f0-9]{40}$ ]]
+          jq -e '(.trial_weeks // "") as $trial |
+                 ($trial != "" or (.stop_first // "") == "") and
+                 ($trial == "" or .version == "t164-v99")' <<< "$REPLAY_INPUTS"
+          prior=$(jq -r '[(. // {})[] | .outputs.artifact | select(length > 0)] | sort | last // ""' <<< "$PREVIOUS")
+          echo "previous=$prior" >> "$GITHUB_OUTPUT"
+          echo "artifact=t245-$GITHUB_JOB-try-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - &code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.code_commit }}
+          path: app
+          persist-credentials: false
+      - &data
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.data_commit }}
+          path: archive
+          persist-credentials: false
+      - &python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.16'
+      - &install
+        name: Check revisions and pin the numeric environment
+        run: |
+          git -C app rev-parse HEAD
+          git -C archive rev-parse HEAD
+          test "$(git -C app rev-parse HEAD)" = "$(jq -r .code_commit <<< "$REPLAY_INPUTS")"
+          test "$(git -C archive rev-parse HEAD)" = "$(jq -r .data_commit <<< "$REPLAY_INPUTS")"
+          python -m pip install -e './app[model]' numpy==2.5.5 scipy==1.18.1 pandas==3.1.2 SQLAlchemy==2.1.10
+      - if: github.job == 'select1'
+        uses: actions/checkout@v4
+        with:
+          ref: data/t157-offline-acceptance-20261206
+          sparse-checkout: acceptance/2026-12-06-t157
+          path: old
+          persist-credentials: false
+      - &before
+        name: Quota before artifact downloads
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -c 'import logging; logging.basicConfig(level=logging.INFO); from zucai.predict.goal_pricing.t245_restore import quota; quota("下附件前")'
+      - &previous
+        if: steps.clock.outputs.previous != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.clock.outputs.previous }}
+          path: transfer
+      - &after
+        name: Quota after artifact downloads
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -c 'import logging; logging.basicConfig(level=logging.INFO); from zucai.predict.goal_pricing.t245_restore import quota; quota("下附件后")'
+      - &work
+        id: work
+        name: Run against the pinned archive within the remaining job budget
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -m zucai.predict.goal_pricing.t245_restore --job
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.clock.outputs.artifact }}
+          path: transfer/
+          retention-days: ${{ inputs.trial_weeks && 1 || 3 }}
+          if-no-files-found: error
+
+  select2:
+    needs: select1
+    if: needs.select1.outputs.done == 'false'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 355
+    outputs: *relay-outputs
+    steps: *relay
+
+  select3:
+    needs: select2
+    if: needs.select2.outputs.done == 'false'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 355
+    outputs: *relay-outputs
+    steps: *relay
+
+  select4:
+    needs: select3
+    if: needs.select3.outputs.done == 'false'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 355
+    outputs: *relay-outputs
+    steps: *relay
+
+  select5:
+    needs: select4
+    if: needs.select4.outputs.done == 'false'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 355
+    outputs: *relay-outputs
+    steps: *relay
+
+  select6:
+    needs: select5
+    if: needs.select5.outputs.done == 'false'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 355
+    outputs: *relay-outputs
+    steps: *relay
+
+  select7:
+    needs: select6
+    if: needs.select6.outputs.done == 'false'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 355
+    outputs: *relay-outputs
+    steps: *relay
+
+  select8:
+    needs: select7
+    if: needs.select7.outputs.done == 'false'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 355
+    outputs: *relay-outputs
+    steps: *relay
+
+  select9:
+    needs: select8
+    if: needs.select8.outputs.done == 'false'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 355
+    outputs: *relay-outputs
+    steps: *relay
+
+  restore:
+    needs: [select1, select2, select3, select4, select5, select6, select7, select8, select9]
+    if: ${{ !cancelled() && !failure() && contains(needs.*.outputs.done, 'true') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 355
+    outputs:
+      matrix: ${{ steps.work.outputs.matrix }}
+      artifact: ${{ steps.clock.outputs.artifact }}
+      bundle: ${{ steps.pack.outputs.name }}
+    steps:
+      - *clock
+      - *code
+      - *data
+      - *python
+      - *install
+      - *before
+      - *previous
+      - *after
+      - *work
+      - id: pack
+        run: echo "name=t245-database-try-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: bundle/database.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.clock.outputs.artifact }}
+          path: transfer/
+          retention-days: ${{ inputs.trial_weeks && 1 || 3 }}
+          if-no-files-found: error
+
+  shard:
+    needs: restore
+    if: ${{ !cancelled() && needs.restore.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      # A retry can outlive the DB artifact. Serialize all retries before any cold restore.
+      max-parallel: ${{ github.run_attempt == 1 && 10 || 1 }}
+      matrix: ${{ fromJSON(needs.restore.outputs.matrix) }}
+    env:
+      REPLAY_PART: ${{ toJSON(matrix) }}
+    steps:
+      - *clock
+      - *code
+      - *data
+      - *python
+      - *install
+      - *before
+      - *previous
+      - &database
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ needs.restore.outputs.bundle }}
+          path: bundle
+          merge-multiple: true
+      - if: github.run_attempt != 1
+        uses: actions/download-artifact@v4
+        with:
+          pattern: t245-part-${{ matrix.id }}-try-*
+          path: prior
+      - *after
+      - *work
+      - if: ${{ !cancelled() && steps.work.outputs.partial == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: t245-part-${{ matrix.id }}-try-${{ github.run_attempt }}
+          path: part/
+          retention-days: ${{ inputs.trial_weeks && 1 || 3 }}
+          if-no-files-found: error
+
+  finish:
+    needs: [restore, shard]
+    if: ${{ !cancelled() && needs.shard.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 355
+    steps:
+      - *clock
+      - *code
+      - *data
+      - *python
+      - *install
+      - *before
+      - *previous
+      - *database
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: t245-part-*
+          path: prior
+      - *after
+      - *work
+      - uses: actions/upload-artifact@v4
+        with:
+          name: t245-report-try-${{ github.run_attempt }}
+          path: report/
+          retention-days: ${{ inputs.trial_weeks && 1 || 90 }}
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: t245-checkpoint-try-${{ github.run_attempt }}
+          path: transfer/checkpoint/
+          retention-days: ${{ inputs.trial_weeks && 1 || 90 }}
+          if-no-files-found: error

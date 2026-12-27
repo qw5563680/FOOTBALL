@@ -1,11 +1,14 @@
 """Freeze T164 selection and replay both variants without writing the formal model."""
 
 import argparse
+import gc
 import hashlib
 import json
 import logging
 import os
+import platform
 import re
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ProcessPoolExecutor
@@ -18,6 +21,7 @@ from multiprocessing import get_context
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
+from uuid import uuid4
 
 import numpy as np
 import pandas as pd
@@ -84,7 +88,7 @@ from zucai.predict.goal_pricing.t182_selection_audit import (
     measure_arms,
     paired_rows,
 )
-from zucai.stats_audit import audit_files
+from zucai.predict.goal_pricing.t245_restore import check_injuries, sidecars
 
 LOG = logging.getLogger(__name__)
 T157_SELECTION_SHA = "867e9503ac019029ebee67b8334bed313dab1747e054f06e62d124bace094f33"
@@ -124,11 +128,209 @@ def _job_key(value):
     return value
 
 
+STAGES = {
+    "_base_week": "基准",
+    "_candidate_week": "候选",
+    "_selection_data_week": "选参明细",
+    "_ablation_week": "去掉一样",
+    "_holdout_week": "留出",
+}
+LOCK_FILES = ("selection.json", "t164-base.json", "selection.sha256")
+
+
+def read_lock(directory):
+    """Never refit or reserialize the machine-dependent part of the sealed choice."""
+    path = directory / "selection.json"
+    digest = _digest(path)
+    if (directory / "selection.sha256").read_bytes() != f"{digest}  selection.json\n".encode():
+        raise ValueError("锁定的 selection.json SHA256 不符")
+    choice = json.loads(path.read_bytes())
+    profile = {"metric_profile": choice["metric_profile"]} if "metric_profile" in choice else {}
+    base = dict(
+        model_version="t164-base",
+        parameters=choice["parameters"],
+        selection_sha256=digest,
+        **profile,
+    )
+    if (directory / "t164-base.json").read_bytes() != _json(base):
+        raise ValueError("t164-base.json 与锁定参数不符")
+    return choice, digest
+
+
+def _visible(worker, cutoff):
+    # Count only the common, time-filtered input. Do not open or score an evaluation fold.
+    from zucai.predict.goal_pricing.history import _full_training_rows
+
+    rows = worker.corpus._known_results(cutoff)
+    if worker.metric_profile == FULL_METRIC_PROFILE:
+        rows = _full_training_rows(rows)
+    archive = worker.corpus._absence_reader(worker.metric_profile)
+    known = sum(
+        cells[side + "_absence"]["missing_n"] is not None
+        for row in rows
+        for cells in (archive.cells(row, cutoff, mode="training"),)
+        for side in ("home", "away")
+    )
+    players = sum(
+        item.appearance is not None and item.effective is not None and item.effective < cutoff
+        for group in worker._player_history()._records.values()
+        for item in group
+    )
+    return dict(matches=len(rows), absence_sides=known, player_rows=players)
+
+
+def machine():
+    cpu = Path("/proc/cpuinfo")
+    model = platform.processor()
+    if cpu.exists():
+        model = next(
+            (
+                x.split(":", 1)[1].strip()
+                for x in cpu.read_text(encoding="utf-8").splitlines()
+                if x.startswith("model name")
+            ),
+            model,
+        )
+    return dict(
+        cpu=model,
+        **{key: os.getenv(key) for key in ("OPENBLAS_CORETYPE", "NPY_DISABLE_CPU_FEATURES")},
+    )
+
+
+def resources(folder):
+    import resource
+
+    ram = Path("/proc/meminfo")
+    used = None
+    if ram.is_file():
+        fields = {
+            k: int(v.split()[0])
+            for k, v in (line.split(":") for line in ram.read_text(encoding="utf-8").splitlines())
+        }
+        used = (fields["MemTotal"] - fields["MemAvailable"]) * 1024
+    disk = shutil.disk_usage(folder)
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return dict(
+        process_peak_bytes=peak * (1 if sys.platform == "darwin" else 1024),
+        machine_peak_bytes=used or 0,
+        disk_min_free_bytes=disk.free,
+        disk_peak_bytes=disk.used,
+    )
+
+
+def update_resources(report, current):
+    for key, value in current.items():
+        combine = min if key == "disk_min_free_bytes" else max
+        report[key] = combine(report.get(key, value), value)
+
+
 class Checkpoint:
     """Resume the same frozen job with completed weeks retained across interruptions."""
 
-    def __init__(self, directory, source):
+    def __init__(self, directory, source, *, strict=False):
         self.directory, self.source = directory, source
+        self.strict = strict
+        self.report = None
+        self.totals = {stage: [0, 0] for stage in STAGES.values()}
+
+    def start(self, worker, end, phase, digest, job_id, parts):
+        ident = job_id or uuid4().hex
+        if not re.fullmatch("[a-zA-Z0-9_-]+", ident):
+            raise ValueError("回执编号无效")
+        folder = self.directory / "receipts"
+        folder.mkdir(exist_ok=True)
+        self.receipt = folder / f"{ident}.json"
+        self.report = dict(
+            **machine(),
+            phase=phase,
+            input_sha256=_digest(self.directory / "input.json"),
+            selection_sha256=digest,
+            visible=_visible(worker, end),
+            weeks=[],
+            **{key: self.source[key] for key in ("python_version", "packages", "code_commit")},
+        )
+        LOG.info("本机回执 %s", self.report)
+        for part in parts:
+            self.merge(Path(part))
+        previous = sorted(folder.glob("*.json"))
+        if self.strict and not previous:
+            raise ValueError("严格收尾缺少各份小回执")
+        for path in previous:
+            self._check(path)
+        if self.receipt.exists():
+            raise ValueError(f"机器回执编号重复 {ident}")
+        self.record()
+
+    def _check(self, path):
+        record = json.loads(path.read_bytes())
+        for key in ("input_sha256", "visible", "selection_sha256"):
+            if key == "selection_sha256" and self.report[key] is None:
+                continue
+            if record[key] != self.report[key]:
+                raise ValueError(f"小回执 {path.name} 的 {key} 不符")
+
+    def merge(self, part):
+        if (part / "input.json").read_bytes() != _json(self.source):
+            raise ValueError(f"{part} 续跑的输入、代码或回放设定已改变")
+        receipts = list((part / "receipts").glob("*.json"))
+        if not receipts:
+            raise ValueError(f"{part} 缺少小回执")
+        dates = {}
+        for path in receipts:
+            self._check(path)
+            for entry in json.loads(path.read_bytes()).get("weeks", []):
+                dates[entry["file"]] = entry["cutoff"]
+        for method in STAGES:
+            for path in (part / method).glob("*/*.json"):
+                relative = path.relative_to(part)
+                dest = self.directory / relative
+                if dest.exists() and _digest(dest) != _digest(path):
+                    cutoff = dates.get(relative.as_posix(), "")
+                    raise ValueError(f"{STAGES[method]} 同一周 {cutoff} 两份字节不一致 {relative}")
+                if not dest.exists():
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(path, dest)
+        for path in receipts:
+            dest = self.receipt.parent / path.name
+            if dest.exists() and dest.read_bytes() != path.read_bytes():
+                raise ValueError(f"小回执重复且不同 {path.name}")
+            if not dest.exists():
+                shutil.copyfile(path, dest)
+
+    def record(self):
+        update_resources(self.report, resources(self.directory))
+        self.save(self.receipt, self.report)
+
+    def sealed(self, digest):
+        # Earlier relays could not know the eventual SHA. Bind their verified input to it once.
+        if self.report["phase"] in ("select", "all"):
+            for path in self.receipt.parent.glob("*.json"):
+                item = json.loads(path.read_bytes())
+                if item["selection_sha256"] not in (None, digest):
+                    raise ValueError(f"小回执 {path.name} 的 selection_sha256 不符")
+                if item["selection_sha256"] is None:
+                    item["selection_sha256"] = digest
+                    self.save(path, item)
+        self.report["selection_sha256"] = digest
+        self.record()
+
+    def week(self, method, path, cutoff, cached, seconds):
+        if self.report is None:
+            return
+        stage = STAGES[method]
+        self.totals[stage][int(not cached)] += 1
+        LOG.info("%s %s %s %.2f 秒 %s", stage, cutoff, "续上" if cached else "现算", seconds, path)
+        self.report["weeks"].append(
+            dict(
+                stage=stage,
+                cutoff=cutoff.isoformat(),
+                file=path.relative_to(self.directory).as_posix(),
+                cached=cached,
+                seconds=round(seconds, 3),
+            )
+        )
+        if not cached:
+            self.record()
 
     def __enter__(self):
         import fcntl
@@ -141,6 +343,8 @@ class Checkpoint:
             if receipt.exists():
                 if receipt.read_bytes() != _json(self.source):
                     raise ValueError("T164 续跑的输入、代码或回放设定已改变")
+            elif self.strict:
+                raise ValueError("严格收尾缺少 input.json")
             else:
                 self.save(receipt, self.source)
         except BaseException:
@@ -151,6 +355,8 @@ class Checkpoint:
 
     def __exit__(self, *_):
         self.lock.close()
+        for stage, (cached, new) in self.totals.items():
+            LOG.info("%s 续上 %d 周次，现算 %d 周次", stage, cached, new)
 
     def paths(self, method, args, folds):
         folder = self.directory / method / hashlib.sha256(_json(_job_key(args))).hexdigest()
@@ -167,12 +373,25 @@ class Checkpoint:
             tmp.rename(path)
 
 
-def freeze_then_replay(replay, directory, end, *, publish_version=None, verify_strength=None):
+def freeze_then_replay(
+    replay,
+    directory,
+    end,
+    *,
+    publish_version=None,
+    verify_strength=None,
+    select_only=False,
+    locked=None,
+):
     """Publish the choice and its digest before opening either evaluation window."""
     end = utc(end)
     if end <= utc(HOLDOUT_START):
         raise ValueError("T164 回放截止须晚于留出窗的开始")
-    technical = replay.prepare_technical()
+    if locked is not None:
+        frozen, digest = read_lock(locked)
+        technical = frozen["team_earned_goals"]
+    else:
+        technical = replay.prepare_technical()
     matches = replay.fixtures(SELECTION_START, HOLDOUT_START)
     assert_window(matches, SELECTION_START, HOLDOUT_START)
     if not matches:
@@ -220,28 +439,41 @@ def freeze_then_replay(replay, directory, end, *, publish_version=None, verify_s
         choice["selection_edges"] = selection_edges(parameters)
     choice.update(profile)
     path = directory / "selection.json"
-    # Lock the winner privately before checking its strength. A rejected fit
-    # leaves neither a public selection nor a version, and never tries a runner-up.
-    with TemporaryDirectory(dir=directory) as temporary:
-        locked = Path(temporary) / "locked.json"
-        _save(locked, choice)
-        digest = _digest(locked)
+    if locked is not None:
+        # Compare the full search trace as well as the three decisions.
+        if json.loads(_json(choice)) != frozen:
+            raise ValueError("续跑得分重选的参数、候选、主候选或得分与锁定选择不同")
         if verify_strength is not None:
             verify_strength(parameters, selected[primary])
-        locked.rename(path)
-    _save(
-        directory / "t164-base.json",
-        dict(
-            model_version="t164-base",
-            parameters=asdict(parameters),
-            selection_sha256=digest,
-            **profile,
-        ),
-    )
-    with (directory / "selection.sha256").open("x", encoding="utf-8", newline="\n") as f:
-        f.write(f"{digest}  selection.json\n")
-        f.flush()
-        os.fsync(f.fileno())
+        for name in LOCK_FILES:
+            shutil.copyfile(locked / name, directory / name)
+        if read_lock(directory)[1] != digest:
+            raise ValueError("收尾期间选参文件已改变")
+    else:
+        # Lock the winner privately before checking its strength. A rejected fit
+        # leaves neither a public selection nor a version, and never tries a runner-up.
+        with TemporaryDirectory(dir=directory) as temporary:
+            locked = Path(temporary) / "locked.json"
+            _save(locked, choice)
+            digest = _digest(locked)
+            if verify_strength is not None:
+                verify_strength(parameters, selected[primary])
+            locked.rename(path)
+        _save(
+            directory / "t164-base.json",
+            dict(
+                model_version="t164-base",
+                parameters=asdict(parameters),
+                selection_sha256=digest,
+                **profile,
+            ),
+        )
+        with (directory / "selection.sha256").open("x", encoding="utf-8", newline="\n") as f:
+            f.write(f"{digest}  selection.json\n")
+            f.flush()
+            os.fsync(f.fileno())
+    if select_only:
+        return choice, digest, None
     if publish_version is not None:
         publish_version(choice, digest)
     LOG.info("T164 选参已冻结，SHA256 %s，主候选 %s，开始留出和全新窗口", digest, primary)
@@ -400,9 +632,15 @@ class Replay:
         self.executor = None
         self.checkpoint = None
         self._players = None
+        self.trial_weeks = None
 
     def fixtures(self, start, end):
-        return self.corpus.matches(start, end)
+        rows = self.corpus.matches(start, end)
+        if self.trial_weeks:
+            window = 0 if start == SELECTION_START else 1
+            weeks = _slice(_folds(rows), *self.trial_weeks[window])
+            rows = [row for _, batch in weeks for row in batch]
+        return rows
 
     def _technical_history(self):
         from zucai.predict.goal_pricing.technical_form import TechnicalFormHistory
@@ -472,7 +710,7 @@ class Replay:
         from zucai.predict.goal_pricing.t164_context import prepare_fold
 
         features = None
-        if corpus is None and not excluded_team_features:
+        if corpus is None:
             features = self.feature_cache
             if sum(map(len, features.values())) >= MAX_FEATURE_CACHE_ENTRIES:
                 if self.metric_profile == FULL_METRIC_PROFILE:
@@ -507,15 +745,23 @@ class Replay:
         )
         cached = [path is not None and path.is_file() for path in paths]
         pending = [fold for fold, saved in zip(folds, cached, strict=True) if not saved]
-        measured = iter(self._measure_weeks(method, pending, args))
-        for path, saved in zip(paths, cached, strict=True):
-            if saved:
-                yield json.loads(path.read_bytes())
-            else:
+        if self.checkpoint is not None and self.checkpoint.strict and pending:
+            detail = args[-1] if method == "_ablation_week" else ""
+            raise ValueError(
+                f"严格收尾缺少{STAGES[method]} {detail} 周 {pending[0][0].isoformat()}"
+            )
+        measured = iter(self._measure_weeks(method, pending, args)) if pending else None
+        for path, saved, fold in zip(paths, cached, folds, strict=True):
+            started = monotonic()
+            if not saved:
                 value = next(measured)
                 if path is not None:
                     self.checkpoint.save(path, value)
-                yield value
+            if path is not None:
+                # Fresh and resumed weeks must have identical JSON key types.
+                value = json.loads(path.read_bytes())
+                self.checkpoint.week(method, path, fold[0], saved, monotonic() - started)
+            yield value
 
     def _measure_weeks(self, method, folds, args):
         if self.executor is None:
@@ -626,16 +872,22 @@ class Replay:
             captured_only=counts[comparison.without],
         )
 
-    def selection_data(self, parameters, selected, base_trials):
+    def _selection_weeks(self, parameters, selected, base_trials, window=None):
         chosen = Arm(parameters, selected)
         neutral_empty = not (self.neutral_venues.editions or self.neutral_venues.fixtures)
         plan = comparison_plan(parameters, selected, base_trials, neutral_empty=neutral_empty)
         matches = self.fixtures(SELECTION_START, HOLDOUT_START)
         assert_window(matches, SELECTION_START, HOLDOUT_START)
+        folds = _folds(matches)
+        if window:
+            folds = _slice(folds, *window)
+        return self._weeks("_selection_data_week", folds, plan, chosen)
+
+    def selection_data(self, parameters, selected, base_trials):
         training_absence_counts = []
 
         def rows():
-            for week, counts in self._weeks("_selection_data_week", _folds(matches), plan, chosen):
+            for week, counts in self._selection_weeks(parameters, selected, base_trials):
                 training_absence_counts.append(counts)
                 yield from week
 
@@ -647,35 +899,36 @@ class Replay:
         visibility = (
             {"inclusive_absences": True} if self.metric_profile == FULL_METRIC_PROFILE else {}
         )
-        cropped = self.corpus.truncated(cutoff, **visibility)
-        known_schedule = self.schedule.truncated(cutoff)
-        changed = _changed_truth(self.corpus, cutoff)
         subset = [batch[i] for i in sample]
-        cut = self._new_fold(
-            cutoff,
-            params,
-            corpus=cropped,
-            schedule=known_schedule,
-            cache={},
+
+        def rebuild(fixtures, view, mismatches, **options):
+            context = self._new_fold(cutoff, params, cache={}, **options)
+            targets = context.targets(fixtures)
+            audit["used_after_cutoff"] += future_rows_used(context.history, cutoff)
+            audit["used_after_cutoff"] += self._target_future_use(targets, cutoff)
+            for name, trial in variants.items():
+                rebuilt = context.fold.predict(trial, targets)
+                for index, row in zip(sample, rebuilt, strict=True):
+                    if _json(view(row)) != _json(view(observed[name][index])):
+                        audit[mismatches].append([batch[index]["match_id"], name])
+
+        # Each copy carries a whole fold with its own monthly fits. Two at once do not fit.
+        rebuild(
+            subset,
+            lambda row: row,
+            "truncation_mismatches",
+            corpus=self.corpus.truncated(cutoff, **visibility),
+            schedule=self.schedule.truncated(cutoff),
             players=self._player_history().truncated(cutoff, **visibility),
         )
-        regenerated_targets = cut.targets(subset)
-        jobs = self._new_fold(cutoff, params, corpus=changed, cache={})
-        outcome_changed = [dict(row, **dict.fromkeys(ACTUAL_FIELDS, 7)) for row in subset]
-        changed_targets = jobs.targets(outcome_changed)
-        audit["used_after_cutoff"] += future_rows_used(cut.history, cutoff)
-        audit["used_after_cutoff"] += self._target_future_use(regenerated_targets, cutoff)
-        audit["used_after_cutoff"] += future_rows_used(jobs.history, cutoff)
-        audit["used_after_cutoff"] += self._target_future_use(changed_targets, cutoff)
-        for name, trial in variants.items():
-            regenerated = cut.fold.predict(trial, regenerated_targets)
-            outputs = jobs.fold.predict(trial, changed_targets)
-            for index, rebuilt, changed_row in zip(sample, regenerated, outputs, strict=True):
-                key = [batch[index]["match_id"], name]
-                if _json(rebuilt) != _json(observed[name][index]):
-                    audit["truncation_mismatches"].append(key)
-                if _json(_inputs(changed_row)) != _json(_inputs(observed[name][index])):
-                    audit["outcome_mismatches"].append(key)
+        gc.collect()
+        rebuild(
+            [dict(row, **dict.fromkeys(ACTUAL_FIELDS, 7)) for row in subset],
+            _inputs,
+            "outcome_mismatches",
+            corpus=_changed_truth(self.corpus, cutoff),
+        )
+        gc.collect()
         audit["sample"].extend(batch[i]["match_id"] for i in sample)
 
     def version_weights(self, parameters, trial):
@@ -689,8 +942,8 @@ class Replay:
             weights["monthly_cutoff_utc"] = context.receipts["monthly_cutoff_utc"]
         return weights
 
-    def _holdout_week(self, week, parameters, variants, primary):
-        cutoff, batch, checked = week
+    def _former_predictions(self, cutoff, batch, parameters):
+        """Predict with the former models. Nothing of their folds outlives this call."""
         rows, targets, prepared = self._old_fold(cutoff, batch)
         _, old = fit_pair(prepared, cutoff, BASELINE)
         t157 = T157Fold(
@@ -705,14 +958,34 @@ class Replay:
             "t148-v1": [old.predict(t) for t in targets],
             "t157-b": t157.predict(self.t157_trial, targets),
         }
-        context = self._new_fold(cutoff, parameters)
-        current_targets = context.targets(batch)
-        if self.metric_profile == FULL_METRIC_PROFILE:
-            predictions["t164-base"] = [context.baseline.predict(t) for t in current_targets]
-        else:
+        if self.metric_profile != FULL_METRIC_PROFILE:
             _, base = fit_pair(prepared, cutoff, parameters)
             predictions["t164-base"] = [base.predict(t) for t in targets]
-        targets = current_targets
+        return predictions
+
+    def _keep_caches(self, excluded):
+        """Hold the monthly fits and training features of one set of metrics at a time."""
+        for cache in (self.component_cache, self.feature_cache):
+            for key in [key for key in cache if key[2] != excluded]:
+                del cache[key]
+        # Folds sit in reference cycles through their own lru_caches.
+        gc.collect()
+
+    def _ablation_week(self, week, parameters, trial, feature):
+        """Score one week without one team metric. The other weeks reuse its fits."""
+        cutoff, batch = week
+        self._keep_caches((feature,))
+        masked = self._new_fold(cutoff, parameters, excluded_team_features=(feature,))
+        return masked.fold.probabilities(trial, masked.targets(batch))
+
+    def _holdout_week(self, week, parameters, variants, primary):
+        cutoff, batch, checked = week
+        predictions = self._former_predictions(cutoff, batch, parameters)
+        self._keep_caches(())
+        context = self._new_fold(cutoff, parameters)
+        targets = context.targets(batch)
+        if self.metric_profile == FULL_METRIC_PROFILE:
+            predictions["t164-base"] = [context.baseline.predict(t) for t in targets]
         coefficients = []
         for name, trial in variants.items():
             predictions[name] = context.fold.predict(trial, targets)
@@ -743,15 +1016,6 @@ class Replay:
             receipt = next(entry for entry in coefficients if entry["variant"] == primary)
             receipt["expected_lineup_models"] = context.personnel.expected.receipts()
         same_team_inputs = _same_team_ablation(self.corpus.first_team_technical_utc, cutoff, trial)
-        for feature in TEAM_ABLATIONS:
-            if same_team_inputs:
-                probabilities = [prediction["probabilities"] for prediction in predictions[primary]]
-            else:
-                masked = self._new_fold(cutoff, parameters, excluded_team_features=(feature,))
-                probabilities = masked.fold.probabilities(trial, masked.targets(batch))
-            predictions[f"team_without_{feature}"] = [
-                {"probabilities": item} for item in probabilities
-            ]
         audit = dict(
             sample=[],
             truncation_mismatches=[],
@@ -803,13 +1067,51 @@ class Replay:
                 evidence[-1]["identity_receipt"] = identities[index]
         return evidence, coefficients, audit
 
-    def compare(self, folds, parameters, variants, primary, directory):
+    @staticmethod
+    def _audit_jobs(folds):
         fixtures = [row for _, batch in folds for row in batch]
         samples = set(
             np.random.default_rng(AUDIT_SEED)
             .choice(len(fixtures), size=min(AUDIT_SIZE, len(fixtures)), replace=False)
             .tolist()
         )
+        offset = 0
+        jobs = []
+        for cutoff, batch in folds:
+            jobs.append((cutoff, batch, [i for i in range(len(batch)) if offset + i in samples]))
+            offset += len(batch)
+        return jobs
+
+    def _ablation_folds(self, folds, trial):
+        first = self.corpus.first_team_technical_utc
+        return [week for week in folds if not _same_team_ablation(first, week[0], trial)]
+
+    def shard(self, phase, choice, end, window, feature):
+        parameters = Parameters(**choice["parameters"])
+        variants = {key: self.trial_type(**item) for key, item in choice["candidates"].items()}
+        primary = choice["primary"]
+        trial = variants[primary]
+        if phase == "selection-data":
+            result = self._selection_weeks(parameters, trial, choice["base_trials"], window)
+        else:
+            matches = self.fixtures(HOLDOUT_START, end)
+            assert_window(matches, HOLDOUT_START, end)
+            folds = _folds(matches)
+            if phase == "plan":
+                earlier = _folds(self.fixtures(SELECTION_START, HOLDOUT_START))
+                return [[cutoff.isoformat() for cutoff, _ in group] for group in (earlier, folds)]
+            if phase == "holdout":
+                jobs = _slice(self._audit_jobs(folds), *window)
+                result = self._weeks("_holdout_week", jobs, parameters, variants, primary)
+            else:
+                weeks = self._ablation_folds(_slice(folds, *window), trial)
+                result = self._weeks("_ablation_week", weeks, parameters, trial, feature)
+        for _ in result:
+            pass
+
+    def compare(self, folds, parameters, variants, primary, directory):
+        fixtures = [row for _, batch in folds for row in batch]
+        jobs = self._audit_jobs(folds)
         audit = dict(
             sample=[],
             truncation_mismatches=[],
@@ -817,11 +1119,6 @@ class Replay:
             used_after_cutoff=0,
             team_ablation_reused_cutoffs_utc=[],
         )
-        offset = 0
-        jobs = []
-        for cutoff, batch in folds:
-            jobs.append((cutoff, batch, [i for i in range(len(batch)) if offset + i in samples]))
-            offset += len(batch)
         engine = _read_session(self.database)
         try:
             with (
@@ -832,12 +1129,30 @@ class Replay:
             ):
                 comparisons = Comparisons(session)
                 markets = comparisons.markets(fixtures)
+                # One feature through all its weeks, so only one set of monthly fits is held.
+                trial = variants[primary]
+                weeks = self._ablation_folds(folds, trial)
+                ablations = {
+                    feature: {
+                        cutoff: probabilities
+                        for (cutoff, _), probabilities in zip(
+                            weeks,
+                            self._weeks("_ablation_week", weeks, parameters, trial, feature),
+                            strict=True,
+                        )
+                    }
+                    for feature in TEAM_ABLATIONS
+                }
                 result = self._weeks("_holdout_week", jobs, parameters, variants, primary)
                 offset = 0
                 for (cutoff, _, _), (rows, terms, week_audit) in zip(jobs, result, strict=True):
                     blind = comparisons.blind(cutoff)
-                    for row in rows:
+                    for index, row in enumerate(rows):
                         key = row["match_id"]
+                        full = row["predictions"][primary]["probabilities"]
+                        for feature, scored in ablations.items():
+                            item = scored[cutoff][index] if cutoff in scored else full
+                            row["predictions"][f"team_without_{feature}"] = {"probabilities": item}
                         models.write(_json(row))
                         references.write(
                             _json(
@@ -886,17 +1201,7 @@ def _snapshot(database, archive, t157_selection, reconstruction, *, full=False, 
         data_manifest_sha256=_digest(archive / "feed_manifest.json"),
         coverage_sha256=_digest(archive / "state/stats_coverage.json"),
         database_sha256=_digest(database),
-        restored_state_sha256={
-            path.relative_to(database.parent).as_posix(): _digest(path)
-            for path in (
-                database.parent / "state/stats_rows_manifest.json",
-                database.parent / "state/audit/injuries_ingest_audit.csv",
-                *(
-                    audit_files(database.parent / "state/audit/stats_ingest_audit.csv")
-                    or [database.parent / "state/audit/stats_ingest_audit.csv"]
-                ),
-            )
-        },
+        restored_state_sha256=sidecars(database),
         reconstruction_receipt_sha256=_digest(reconstruction),
         t157_selection_sha256=_digest(t157_selection),
         code_commit=subprocess.check_output(
@@ -917,6 +1222,7 @@ def _verify_reconstruction(source, reconstruction, data_commit):
         receipt["data_commit"] != data_commit
         or receipt["manifest_sha256"] != source["data_manifest_sha256"]
         or receipt["database"]["sha256"] != source["database_sha256"]
+        or receipt["sidecars"].keys() != source["restored_state_sha256"].keys()
         or any(
             receipt["sidecars"][name]["sha256"] != digest
             for name, digest in source["restored_state_sha256"].items()
@@ -1023,6 +1329,24 @@ def _background(database, archive, manifest):
     )
 
 
+SHARDS = ("selection-data", "ablation", "holdout")
+PHASES = ("all", "select", "plan", *SHARDS)
+
+
+def _slice(folds, first, count):
+    if first < 1 or count < 1 or first + count - 1 > len(folds):
+        raise ValueError(f"第 {first} 周起 {count} 周，超出可用的 {len(folds)} 周")
+    return folds[first - 1 : first - 1 + count]
+
+
+def trial_ranges(value, version):
+    if not value:
+        return None
+    if version != "t164-v99" or not re.fullmatch(r"[1-9]\d*:[1-9]\d*,[1-9]\d*:[1-9]\d*", value):
+        raise ValueError("试跑须用 t164-v99 和两段周数，如 1:3,9:3")
+    return [list(map(int, item.split(":"))) for item in value.split(",")]
+
+
 def run(
     database,
     archive,
@@ -1037,6 +1361,15 @@ def run(
     workers=1,
     checkpoint=None,
     readiness=None,
+    phase="all",
+    locked=None,
+    first_week=None,
+    weeks=None,
+    feature=None,
+    strict=False,
+    trial_weeks=None,
+    parts=(),
+    job_id=None,
 ):
     """Use one frozen static database and publish into a new directory atomically."""
     from zucai.predict.goal_pricing.t178_coefficients import render_coefficients
@@ -1051,14 +1384,41 @@ def run(
         Path(path).resolve(strict=True)
         for path in (database, archive, t157_selection, reconstruction)
     )
-    destination = Path(destination).resolve()
-    if destination.exists():
-        raise FileExistsError("回放输出目录已存在，禁止覆盖")
+    shard = phase in (*SHARDS, "plan")
+    if phase not in PHASES or (strict and phase != "all"):
+        raise ValueError("严格收尾不能与分段计算混用")
+    if (strict or phase != "all") and checkpoint is None:
+        raise ValueError("分段回放需要续跑目录")
+    if (strict or shard) != (locked is not None):
+        raise ValueError("按周计算和严格收尾须指定锁定目录")
+    if phase in SHARDS and (first_week is None or weeks is None):
+        raise ValueError("按周计算须指定起始周和周数")
+    if phase not in SHARDS and (first_week is not None or weeks is not None):
+        raise ValueError("指定周只用于拆开的三段")
+    if (phase == "ablation") != (feature is not None) or (
+        feature is not None and feature not in TEAM_ABLATIONS
+    ):
+        raise ValueError("去掉一样须指定四样之一")
+    if parts and not (strict or phase in SHARDS):
+        raise ValueError("只有严格收尾和分片续跑能合入各份")
+    if not shard:
+        destination = Path(destination).resolve()
+        if destination.exists():
+            raise FileExistsError("回放输出目录已存在，禁止覆盖")
+    else:
+        destination = Path(checkpoint).resolve()
+    frozen = None
+    if locked is not None:
+        locked = Path(locked)
+        frozen, frozen_sha = read_lock(locked)
+    trial = trial_ranges(trial_weeks, version)
     if not re.fullmatch(r"[0-9a-f]{40}", data_commit) or not VERSION.fullmatch(version):
         raise ValueError("T164 需要数据的完整 Git 提交号及已知版本")
     if workers < 1:
         raise ValueError("并行周折数需大于零")
     full = version != "t164-pre"
+    if not full and (strict or phase != "all"):
+        raise ValueError("分段回放只用于完整版")
     if readiness is not None and not full:
         raise ValueError("数据前提回执只用于完整版回放")
     readiness = Path(readiness).resolve(strict=True) if readiness is not None else None
@@ -1066,6 +1426,8 @@ def run(
     snapshot_args = database, archive, t157_selection, reconstruction
     source = _snapshot(*snapshot_args, **snapshot_options)
     _verify_reconstruction(source, reconstruction, data_commit)
+    verified = check_injuries(database)
+    LOG.info("伤停凭证已逐份核过，共 %d 份，数据库 SHA256 %s", verified, source["database_sha256"])
     if source["t157_selection_sha256"] != T157_SELECTION_SHA:
         raise ValueError("T157 配对配置与已批准的原选参 SHA 不符")
     manifest = json.loads((archive / "feed_manifest.json").read_bytes())
@@ -1101,6 +1463,7 @@ def run(
         metric_profile=metric_profile,
         legacy_schedule=legacy_schedule,
     )
+    worker.trial_weeks = trial
     full_receipt = {}
     if full:
         neutral = worker.neutral_venues
@@ -1123,7 +1486,16 @@ def run(
     resume = (
         Checkpoint(
             Path(checkpoint),
-            dict(**source, data_commit=data_commit, as_of=end.isoformat(), model_version=version),
+            dict(
+                **source,
+                data_commit=data_commit,
+                as_of=end.isoformat(),
+                model_version=version,
+                source_pr=source_pr,
+                injury_receipts_verified=verified,
+                trial_weeks=trial,
+            ),
+            strict=strict,
         )
         if checkpoint is not None
         else nullcontext()
@@ -1140,7 +1512,9 @@ def run(
         def verify_strength(parameters, trial):
             from zucai.predict.goal_pricing.t150_absences import audit_strength, player_errors
 
+            begin = monotonic()
             absence_audit.update(audit_strength(worker, archive, end, parameters, trial))
+            LOG.info("伤停力度复核 %.2f 秒", monotonic() - begin)
             absence_audit["review"] = player_errors(archive, database, coverage)
 
         def publish(choice, digest):
@@ -1178,16 +1552,46 @@ def run(
                 else nullcontext()
             )
             with resume as worker.checkpoint, pool as worker.executor:
-                choice, digest, audit = freeze_then_replay(
-                    worker,
-                    stage,
-                    end,
-                    publish_version=publish,
-                    verify_strength=verify_strength if full else None,
-                )
+                saved = worker.checkpoint
+                if saved:
+                    saved.start(
+                        worker,
+                        end,
+                        "finish" if strict else phase,
+                        frozen_sha if frozen else None,
+                        job_id,
+                        parts,
+                    )
+                if shard:
+                    result = worker.shard(phase, frozen, end, (first_week, weeks), feature)
+                    if read_lock(locked)[1] != frozen_sha:
+                        raise ValueError("分片期间选参文件已改变")
+                    saved.record()
+                else:
+                    choice, digest, audit = freeze_then_replay(
+                        worker,
+                        stage,
+                        end,
+                        publish_version=publish,
+                        verify_strength=verify_strength if full else None,
+                        select_only=phase == "select",
+                        locked=locked,
+                    )
+                    if saved:
+                        saved.sealed(digest)
+        if shard or phase == "select":
+            if _snapshot(*snapshot_args, **snapshot_options) != source:
+                raise ValueError("T164 离线回放期间的固定输入或可执行代码发生变化")
+            if shard:
+                return result
+            stage.rename(destination)
+            return None
+        begin = monotonic()
         summary = summarize(
             stage / "predictions.jsonl", stage / "references.jsonl", primary=choice["primary"]
         )
+        LOG.info("汇总及区间计算 %.2f 秒", monotonic() - begin)
+        begin = monotonic()
         if full:
             if absence_audit["example"]["configuration"]["personnel_mode"] == "expected":
                 from zucai.predict.goal_pricing.t150_lineup_report import replay_quality
@@ -1210,7 +1614,9 @@ def run(
             version_sha256=_digest(version_file),
             holdout_start_utc=HOLDOUT_START.isoformat(),
             fresh_start_utc=FRESH_START.isoformat(),
-            status=("初步（数据没补全）" if version == "t164-pre" else "最终回放"),
+            status="试跑"
+            if trial
+            else ("初步（数据没补全）" if version == "t164-pre" else "最终回放"),
             bet_allowed=False,
             data_background=_background(database, archive, manifest),
             elapsed_seconds=monotonic() - started,
@@ -1234,6 +1640,9 @@ def run(
         )
         if _snapshot(*snapshot_args, **snapshot_options) != source:
             raise ValueError("T164 离线回放期间的固定输入或可执行代码发生变化")
+        LOG.info("出报告 %.2f 秒", monotonic() - begin)
+        if saved:
+            saved.record()
         stage.rename(destination)
     return summary
 
@@ -1242,7 +1651,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, required=True)
     parser.add_argument("--archive", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--phase", choices=("all", "select", *SHARDS), default="all")
+    parser.add_argument("--locked", type=Path)
+    parser.add_argument("--strict", action="store_true")
+    parser.add_argument("--part", type=Path, action="append", default=[])
+    parser.add_argument("--first-week", type=int)
+    parser.add_argument("--weeks", type=int)
+    parser.add_argument("--feature", choices=TEAM_ABLATIONS)
+    parser.add_argument("--trial-weeks", help="选参、对比两段的起始周:周数，如 1:3,9:3")
     parser.add_argument("--data-commit", required=True)
     parser.add_argument("--source-pr", required=True)
     parser.add_argument("--t157-selection", type=Path, required=True)
@@ -1253,6 +1670,8 @@ def main(argv=None):
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--data-readiness", type=Path, help="完整版的固定数据前提核对回执")
     args = parser.parse_args(argv)
+    if not args.out and args.phase not in SHARDS:
+        parser.error("选参和出报告须指定 --out")
     logging.basicConfig(level=logging.INFO)
     run(
         args.db,
@@ -1267,6 +1686,14 @@ def main(argv=None):
         workers=args.workers,
         checkpoint=args.checkpoint,
         readiness=args.data_readiness,
+        phase=args.phase,
+        locked=args.locked,
+        strict=args.strict,
+        parts=args.part,
+        first_week=args.first_week,
+        weeks=args.weeks,
+        feature=args.feature,
+        trial_weeks=args.trial_weeks,
     )
 
 
