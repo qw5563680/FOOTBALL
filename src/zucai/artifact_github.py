@@ -215,15 +215,26 @@ class OriginalsStore(ReleaseStore):
                 if key in rows:
                     return None
                 rows[key] = row
-            if len(batch) < 100 or len(rows) >= expected:
-                return rows.values() if len(rows) == expected else None
+            # The total can be too high, so a short page alone does not prove the end.
+            if not batch or len(rows) >= expected:
+                surplus = expected - len(rows)
+                return (rows, surplus) if 0 <= surplus < 100 else None
             page += 1
 
     def artifacts(self):
+        # Expired artifacts leave the pages at once, but GitHub's total can lag by
+        # about 20 minutes. Trust a short listing only if a second pass repeats it.
+        seen = set()
         for attempt in range(3):
-            rows = self._artifact_listing()
-            if rows is not None:
-                return [r for r in rows if not r["name"].startswith("ci-test-shard-")]
+            listing = self._artifact_listing()
+            if listing is not None:
+                rows, surplus = listing
+                ids = frozenset(rows)
+                if not surplus or ids in seen:
+                    if surplus:
+                        LOG.warning("附件总数比列出来的多 %d 个，两遍列出来的一样，照搬", surplus)
+                    return [r for r in rows.values() if not r["name"].startswith("ci-test-shard-")]
+                seen.add(ids)
             LOG.warning("第 %d 次清点 Actions 附件时分页不一致", attempt + 1)
         raise ValueError("Actions 附件列表连续三次不一致，不能封存日期")
 
