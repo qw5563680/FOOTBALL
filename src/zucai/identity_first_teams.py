@@ -35,12 +35,12 @@ def _approved(row, categories):
         or category not in ("club/men/senior/first", "club/women/senior/first")
         or categories[code]["category"] != category
         or not isinstance(name, str)
-        or not re.search(r"[\u3400-\u9fff]", name)
+        or not name
         or normalize_team(name) != name
         or ":" in name
         or _category_veto(name, category)
     ):
-        raise ValueError("一线队建档批准、类别或中文名无效")
+        raise ValueError("一线队建档批准、类别或规范名无效")
     return key, name, categories[code]["league"]
 
 
@@ -62,7 +62,7 @@ def create_first_teams(session, path, aliases):
     for row in document["decisions"]:
         key, name, league = _approved(row, categories)
         if key in ids or name.casefold() in names:
-            raise ValueError("一线队建档编号或中文名重复")
+            raise ValueError("一线队建档编号或规范名重复")
         ids.add(key)
         names.add(name.casefold())
         # A decision is for this stored provider ID only. Never recreate a retired row.
@@ -81,7 +81,7 @@ def create_first_teams(session, path, aliases):
         existing = lookup.one(name)
         bound = lookup.one(f"apif:{league}:team:{key}")
         if (existing and existing.name != name) or (bound and bound is not existing):
-            raise ValueError(f"一线队建档中文名或来源编号已被占用：{name}")
+            raise ValueError(f"一线队建档规范名或来源编号已被占用：{name}")
         if existing is None:
             pending.append(Team(name=name, aliases=[]))
     session.add_all(pending)

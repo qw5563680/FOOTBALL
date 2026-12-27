@@ -119,6 +119,23 @@ def test_one_full_reconcile_creates_before_both_providers_and_repeats_safely(
     assert _snapshot(db) == (teams, matches)
 
 
+def test_approved_english_name_creates_first_team(team_archive):
+    db, install = team_archive
+    name = "Synthetic United"
+    for path, key in ((apif_reconcile.ALIASES, "91001"), (apif_reconcile.FDORG_ALIASES, "92001")):
+        aliases = json.loads(path.read_bytes())
+        aliases["欧冠"][key]["canonical"] = name
+        _write(path, aliases)
+    install(dict(FIRST, canonical=name))
+
+    report = apif_reconcile.reconcile(db, "english")
+    teams, matches = _snapshot(db)
+    tid, canonical, _ = teams[-1]
+    assert report["created_first_teams"] == 1
+    assert canonical == name
+    assert matches == [("apif:1", tid, 1), ("apif:3", 4, 1), ("fdorg:2", tid, 1)]
+
+
 def test_empty_list_keeps_missing_canonical_guard(team_archive):
     db, install = team_archive
     install()
@@ -137,7 +154,8 @@ def test_empty_list_keeps_missing_canonical_guard(team_archive):
         {"approved_utc": "2999-01-01T00:00:00Z"},
         {"review_url": "missing"},
         {"approval_pr": ""},
-        {"canonical": "English Only"},
+        {"canonical": ""},
+        {"canonical": " 合成甲"},
         {"canonical": "apif:合成甲"},
         {"category": "club/men/senior/reserve"},
         {"provider_team_id": "91002"},

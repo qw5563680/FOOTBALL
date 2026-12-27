@@ -1832,7 +1832,8 @@ APIF 两张拒绝/疑似重复表选择**汇总表去重**方案：按
 `cloud_feeds reconcile` 是独立的手动 Actions 操作，不接收来源/联赛/年份选择，不访问体育接口或注入体育数据 key；
 只在试恢复时读取本项目 GitHub Release。
 
-T237-1b 在全量并队开头建一线队。只有所有者逐队批准中文名后，才把建队清单和对应的两份来源对照一起提交。
+T237-1b 在全量并队开头建一线队。所有者逐队批准规范名后，把建队清单和对应的来源对照一起提交。
+有来源给过中文名的用中文名，没有的用英文名。
 手动运行一次 `operation=reconcile`，留空 `leagues`，不设 `canonical_approvals` 和 `identity_evidence`。
 `canonical-apply`、按赛事并队、提案演练和每天采集都不读这份清单。预备队仍走 T68 的 `provider_only_decisions`。
 
@@ -1842,7 +1843,7 @@ T237-1b 在全量并队开头建一线队。只有所有者逐队批准中文名
 | --- | --- |
 | `action`、`provider` | `create_first_team`、`apif` |
 | `competition_id`、`provider_team_id` | API-Football 赛事编号、球队编号，用十进制正整数字符串。每支队只选一个获批赛事，不填本库行号 |
-| `category`、`canonical` | 赛事已批准的成年俱乐部一线队类别（如 `club/men/senior/first`）和所有者定的规范中文名 |
+| `category`、`canonical` | 赛事已批准的成年俱乐部一线队类别（如 `club/men/senior/first`）和所有者定的规范名 |
 | `status`、`approved_by`、`approved_utc` | `approved`、`qw5563680`、带 UTC 偏移且不在将来的批准时间 |
 | `approval_pr`、`review_url` | 本仓库记录批准和审查的 PR 链接 |
 
