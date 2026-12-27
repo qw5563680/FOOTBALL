@@ -34,6 +34,7 @@ from zucai.stats_direct import direct_row_season
 from zucai.stats_failures import SCOPED_AUDIT, ScopedIdentityRedirectError
 from zucai.stats_identity import approved_fd_merges, verify_fd_redirect
 from zucai.stats_release import (
+    keep_uploaded,
     sha256,
     upload_checksums,
     upload_verified,
@@ -630,6 +631,7 @@ def publish_rows(
                 target = out / name
                 os.replace(compressed, target)
                 asset = upload_verified(release, tag, target)
+                keep_uploaded(shard_cache, asset, target)
                 asset.update(metadata)
             shards.append(asset)
         receipts = publish_receipts(database.parent, previous, release, tag)

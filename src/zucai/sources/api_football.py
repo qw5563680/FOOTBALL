@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import logging
 import os
 import re
+import time
 from collections import Counter
 from datetime import UTC, datetime
 from datetime import date as Date
@@ -20,7 +22,10 @@ from zucai.sources.base import RateLimiter, RawStore, Source, _atomic_write
 from zucai.sources.football_data import CONFIG_ROOT
 from zucai.sources.football_data_org import _goals, _id, _team, safe_json_for_archive
 
+LOG = logging.getLogger(__name__)
 API = "https://v3.football.api-sports.io"
+# Seconds without a request after which the open connection is not trusted any more.
+IDLE_RECONNECT = 60
 LEAGUES = CONFIG_ROOT / "api_football/leagues.json"
 APIF_LEAGUE_IDS = frozenset(
     int(code)
@@ -122,6 +127,7 @@ class ApiFootball(Source[ApiGame]):
         self._drop_status_sha256 = None
         self.limiter = self.limiter if min_interval is None else RateLimiter(min_interval)
         self.request_count = 0
+        self._last_sent = None
         self.rejected = []
         self.pages = []
 
@@ -209,12 +215,19 @@ class ApiFootball(Source[ApiGame]):
             self.request_count += 1
             if recheck_run_id is not None:
                 self.drop_status_requests += 1
+            # Some runners drop an idle connection, and the next request on it is lost.
+            idle = 0 if self._last_sent is None else time.monotonic() - self._last_sent
+            if idle > IDLE_RECONNECT:
+                LOG.info("接口连接闲置 %d 秒，换新连接", idle)
+                self.session.close()
             try:
                 response = self.session.get(
                     url, headers={"x-apisports-key": token}, allow_redirects=False, timeout=30
                 )
             except (requests.RequestException, OSError):
                 raise LocalValidationError("API-Football 网络请求失败，已计入本地配额") from None
+            finally:
+                self._last_sent = time.monotonic()
             seen = datetime.now(UTC)
             safe = (
                 response.url == url
