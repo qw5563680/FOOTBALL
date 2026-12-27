@@ -3,6 +3,7 @@
 import csv
 import hashlib
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -23,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = ROOT / "data/fixtures/t197"
 LATEST = "state/catalogue/latest.json"
 RAW = "state/catalogue/seed/apif-raw.json"
+META = "state/catalogue/seed/apif-meta.json"
 API = "https://v3.football.api-sports.io/fixtures"
 FIRST = API + "?league=9004&season=2025"
 SECOND = API + "?league=9005&season=2027"
@@ -58,10 +60,15 @@ def env(tmp_path, monkeypatch):
     engine = get_engine(db)
     init_db(engine)
     engine.dispose()
-    raw = (SAMPLE / "leagues.json").read_bytes()
-    (db.parent / RAW).parent.mkdir(parents=True)
-    (db.parent / RAW).write_bytes(raw)
-    meta = dict(path="state/catalogue/seed/apif.json", raw_sha256=hashlib.sha256(raw).hexdigest())
+    catalogue = json.loads((SAMPLE / "leagues.json").read_bytes())
+    # The two archived pages in this fixture are for seasons already under way.
+    for row in catalogue["response"]:
+        if row["league"]["id"] in (9004, 9005):
+            season = row["seasons"][-1]
+            season["start"] = f"{season['year']}-02-01"
+    digest = put(db.parent / RAW, catalogue)
+    put(db.parent / META, dict(sha256=digest, fetched_at_utc="2027-02-10T12:00:00Z"))
+    meta = dict(path="state/catalogue/seed/apif.json", raw_sha256=digest)
     put(db.parent / LATEST, dict(version=1, providers=dict(apif=meta)))
     now = datetime.now(UTC)
     q = json.loads((SAMPLE.parent / "t22/quota_cases.json").read_bytes())["paid"]
@@ -109,6 +116,117 @@ def change(archive, key, update):
     meta = archive_info(archive)
     meta["files"][key] = put(archive / key, payload)
     put(archive / MANIFEST, meta)
+
+
+def season(year, start=None, current=True, end=None):
+    return dict(year=year, start=start, end=end, current=current)
+
+
+def catalogue_plan(tmp_path, seasons, *, fetched="2026-12-26T00:20:02.709594Z"):
+    doc = json.loads((SAMPLE / "leagues.json").read_bytes())
+    for row in doc["response"]:
+        if row["league"]["id"] in seasons:
+            row["seasons"] = seasons[row["league"]["id"]]
+    digest = put(tmp_path / RAW, doc)
+    put(tmp_path / META, dict(sha256=digest, fetched_at_utc=fetched))
+    pointer = dict(path="state/catalogue/seed/apif.json", raw_sha256=digest)
+    put(tmp_path / LATEST, dict(version=1, providers=dict(apif=pointer)))
+    return probe.season_plan(tmp_path, {RAW, META, LATEST})
+
+
+@pytest.mark.parametrize(
+    "seasons,expected,reason",
+    [
+        ([season(2026, "2026-03-20"), season(2027, "2027-04-03")], 2026, None),
+        ([season(2026, "2026-12-26"), season(2025, "2025-01-01")], 2026, None),
+        ([season(2027, "2027-01-01"), season(2026, "2286-11-20", False, "1970-01-01")], 2026, None),
+        ([season(2027, "2027-04-03")], 2027, None),
+        ([season(2028, "2028-03-01"), season(2027, "2027-03-01")], 2027, None),
+        (
+            [season(2026, None, False), season(2027), season(2029), season(2028, None, False)],
+            2026,
+            None,
+        ),
+        ([season(2026, "2026-02-30"), season(2025, None, False)], 2025, None),
+        ([season(2026, ""), season(2025, None, False)], 2025, None),
+        ([season(2025, "2025-01-01"), season(2026, "2026-01-01", False)], 2025, None),
+        ([season(2026, "2026-01-01", False)], None, "没有当季"),
+        ([season(2027, "2027-01-01"), season(2024, None, False)], 2024, "当季太老"),
+    ],
+)
+def test_season_choice(tmp_path, seasons, expected, reason):
+    row = rows(catalogue_plan(tmp_path, {9004: seasons}))[9004]
+    assert (row["season"], row["skip_reason"]) == (expected, reason)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "start,other_start,year",
+    [
+        ("2027-04-03", None, 2026),
+        ("2026-12-26", None, 2027),
+        (None, "2026-12-26", 2027),
+    ],
+)
+def test_duplicate_year_keeps_flag_and_start_independently(
+    tmp_path, reverse, start, other_start, year
+):
+    pair = [season(2027, start, end="2027-10-30"), season(2027, other_start, False)]
+    if reverse:
+        pair.reverse()
+    result = catalogue_plan(tmp_path, {9004: [season(2026, None, False), *pair]})
+    row = rows(result)[9004]
+    assert row["season"] == year and row["outcome"] == "pending"
+
+
+def test_utc_catalogue_day_and_log_only_count_selected_leagues(tmp_path, caplog, monkeypatch):
+    multi = [season(2026, "2026-12-26"), season(2027, "2026-12-27")]
+    previous = [season(2025, None, False), season(2026, "2026-12-27")]
+    with caplog.at_level(logging.INFO, logger=probe.__name__):
+        report = catalogue_plan(
+            tmp_path,
+            {3: multi, 40: previous, 9001: multi, 9004: multi, 9005: previous},
+            fetched="2026-12-27T00:01:00+08:00",
+        )
+    assert [rows(report)[i]["season"] for i in (9004, 9005)] == [2026, 2025]
+    assert "取上一季的 1 个、几季都标当季的 1 个" in caplog.messages
+    assert set(report) == {"catalogue", "raw_sha256", "leagues"}
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2030, 1, 1, tzinfo=tz)
+
+    monkeypatch.setattr(probe, "datetime", Later)
+    assert probe.season_plan(tmp_path, {RAW, META, LATEST}) == report
+
+
+@pytest.mark.parametrize(
+    "problem", ["missing", "unlisted", "sha256", "missing_time", "bad_time", "naive"]
+)
+def test_bad_catalogue_meta_stops_before_requests(env, problem):
+    if problem in {"missing", "unlisted"}:
+        manifest = archive_info(env.archive)
+        del manifest["files"][META]
+        put(env.archive / MANIFEST, manifest)
+        if problem == "missing":
+            (env.archive / META).unlink()
+    elif problem == "sha256":
+
+        def corrupt(meta):
+            old = meta["sha256"]
+            meta["sha256"] = ("0" if old[0] != "0" else "1") + old[1:]
+
+        change(env.archive, META, corrupt)
+    elif problem == "missing_time":
+        change(env.archive, META, lambda m: m.pop("fetched_at_utc"))
+    else:
+        stamp = "2026-12-26T12:00:00" if problem == "naive" else "invalid"
+        change(env.archive, META, lambda m: m.update(fetched_at_utc=stamp))
+    with responses.RequestsMock() as http, pytest.raises(ValueError):
+        env.run("badmeta")
+    assert not http.calls and not env.release.selections
+    assert not (env.archive / "state/catalogue/badmeta").exists()
 
 
 def test_season_pages_and_resume(env):
@@ -411,6 +529,7 @@ def test_batch_uses_one_zip_and_keeps_only_unchanged_seasons(env):
         change(env.archive, RAW, newer)
         digest = hashlib.sha256((env.archive / RAW).read_bytes()).hexdigest()
         change(env.archive, LATEST, lambda d: d["providers"]["apif"].update(raw_sha256=digest))
+        change(env.archive, META, lambda d: d.update(sha256=digest))
         doc = json.loads((SAMPLE / "9004.json").read_bytes())
         doc["parameters"]["season"] = "2026"
         for fixture in doc["response"]:
