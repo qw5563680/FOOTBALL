@@ -1,0 +1,577 @@
+diff --git a/src/zucai/cloud_identity_probe.py b/src/zucai/cloud_identity_probe.py
+index cf468c7..c669b86 100644
+--- a/src/zucai/cloud_identity_probe.py
++++ b/src/zucai/cloud_identity_probe.py
+@@ -19,8 +19,8 @@ from zucai.sources.base import RawStore
+ from zucai.sources.football_data import read_json
+ 
+ # T68 第八节第 11 项：库里有 fd 历史、但没有接口比赛的联赛，纳入历史赛季身份核验。
+-# 其中 39/140/135/78/61/88/94 本就在已核准的 identity-only 范围内；40/62/71 尚未进入
+-# provider_config，在登记之前集合不改变任何行为（identity_codes 只在显式给出且已配置时放行）。
++# 其中 39/140/135/78/61/88/94 本就在已核准的 identity-only 范围内；40/62/71 登记为只建索引
++# （T256），这里照旧不放行：队名对照用存档的赛季页离线核，不走这条手动核验。
+ HISTORICAL_IDENTITY_LEAGUE_IDS = {
+     "39",
+     "140",
+@@ -62,7 +62,11 @@ def identity_codes(codes=None):
+         configured = read_json(LEAGUES)
+         allowed = {str(code) for code in APIF_IDENTITY_LEAGUE_IDS}
+     if codes is not None:
+-        allowed = allowed | {code for code in historical if code in configured}
++        allowed = allowed | {
++            code
++            for code in historical
++            if code in configured and not configured[code].get("index_only")
++        }
+     selected = sorted(allowed) if codes is None else codes.split(",")
+     if (
+         not selected
+diff --git a/src/zucai/sources/api_football.py b/src/zucai/sources/api_football.py
+index 516d5cd..4cc748d 100644
+--- a/src/zucai/sources/api_football.py
++++ b/src/zucai/sources/api_football.py
+@@ -169,7 +169,9 @@ class ApiFootball(Source[ApiGame]):
+             or type(season) is not int
+             or not 2022 <= season <= datetime.now(UTC).year
+         ):
+-            raise LocalValidationError("索引请求仅限七个桥接联赛和欧冠，以及 2022 起的已开始赛季")
++            raise LocalValidationError(
++                "索引请求仅限登记为桥接或只建索引的联赛，以及 2022 起的已开始赛季"
++            )
+         return {"league": str(league_id), "season": str(season)}
+ 
+     def fetch_index_raw(self, *, league_id, season) -> Path:
+diff --git a/src/zucai/stats_context.py b/src/zucai/stats_context.py
+index 6c25597..b3171d1 100644
+--- a/src/zucai/stats_context.py
++++ b/src/zucai/stats_context.py
+@@ -11,8 +11,8 @@ from sqlalchemy import select
+ 
+ from zucai.fixture_batch import batch_parameters
+ from zucai.injuries_identity import KICKOFF_TOLERANCE
++from zucai.league_registry import provider_config
+ from zucai.models import ApifFixtureIndex, Match
+-from zucai.sources.api_football import LEAGUES
+ from zucai.sources.apif_stats import envelope, fixture_identity, instant
+ from zucai.sources.football_data import CONFIG_ROOT, read_json
+ from zucai.stats_client import ALLOWED_LEAGUES
+@@ -114,7 +114,7 @@ def refresh_context(
+     """Return context updates and skipped technical batch pages, in that order."""
+     batch_pages_skipped = 0
+     aliases = read_json(CONFIG_ROOT / "team_aliases/api_football.json")
+-    config = read_json(LEAGUES)
++    config = provider_config("apif")
+     paths = sorted((Path(raw_root) / "api-football").rglob("*.json"))
+     pages = []
+     for path in paths:
+diff --git a/src/zucai/stats_link.py b/src/zucai/stats_link.py
+index 48eb232..9e08bbb 100644
+--- a/src/zucai/stats_link.py
++++ b/src/zucai/stats_link.py
+@@ -6,16 +6,16 @@ from collections import Counter, defaultdict
+ 
+ from sqlalchemy import select
+ 
++from zucai.league_registry import provider_config
+ from zucai.models import ApifFixtureIndex, Match, MatchEvent, MatchLineup, MatchStat, Result
+ from zucai.predict.base import SFC_FIXTURE_SOURCE
+-from zucai.sources.api_football import APIF_INDEX_LEAGUE_IDS, LEAGUES
++from zucai.sources.api_football import APIF_INDEX_LEAGUE_IDS
+ from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
+ from zucai.sources.apif_identity_guard import load_exclusions, matching_exclusions
+ from zucai.sources.apif_ingest import _Teams
+ from zucai.sources.apif_reconcile import _formal_entry
+ from zucai.sources.apif_stats import PARSER_VERSION, envelope, fixture_identity, instant
+ from zucai.sources.fd_ingest import normalize_team
+-from zucai.sources.football_data import read_json
+ from zucai.stats_match_identity import (
+     MatchWindows,
+     has_bound_team,
+@@ -25,7 +25,7 @@ from zucai.stats_match_identity import (
+ )
+ 
+ INDEX_REQUEST_LEAGUES = APIF_INDEX_LEAGUE_IDS
+-CALENDAR_LEAGUES = {292, 113, 103, 244, 253, 169}
++CALENDAR_LEAGUES = {292, 113, 103, 244, 253, 169, 71}
+ REPOINT_REASONS = {"repointed_cancelled_target", "repointed_list_fixture"}
+ SOURCE_PRIORITY = {"jc": 0, "fd": 1, "fdorg": 2, "apif": 3}
+ 
+@@ -165,7 +165,7 @@ def link_fixtures(
+ ):
+     from zucai.injuries_identity import KICKOFF_TOLERANCE
+ 
+-    config = read_json(LEAGUES) if config is None else config
++    config = provider_config("apif") if config is None else config
+     if str(league_id) not in config:
+         raise ValueError("索引联赛未配置")
+     league = config[str(league_id)]["league"]
+diff --git a/src/zucai/stats_schedule.py b/src/zucai/stats_schedule.py
+index 72b6456..fb4868d 100644
+--- a/src/zucai/stats_schedule.py
++++ b/src/zucai/stats_schedule.py
+@@ -12,9 +12,9 @@ from pathlib import Path
+ from sqlalchemy import func, select, tuple_
+ 
+ from zucai.db import get_engine, session_scope
+-from zucai.league_registry import provider_entries
++from zucai.league_registry import provider_config, provider_entries
+ from zucai.models import ApifFixtureIndex, Match, Odds
+-from zucai.sources.api_football import APIF_INDEX_LEAGUE_IDS, LEAGUES
++from zucai.sources.api_football import APIF_INDEX_LEAGUE_IDS
+ from zucai.sources.apif_stats import instant
+ from zucai.sources.football_data import LEAGUES_PATH, read_json
+ from zucai.sources.sporttery import BEIJING
+@@ -505,7 +505,7 @@ def unsupported(row, cursor, context=None, *, permission_only=False):
+ 
+ 
+ def index_units(selection):
+-    leagues = read_json(LEAGUES)
++    leagues = provider_config("apif")
+     if "index" in selection["endpoints"]:
+         for lid in selection["leagues"]:
+             if lid in APIF_INDEX_LEAGUE_IDS:
+diff --git a/src/zucai/stats_scope.py b/src/zucai/stats_scope.py
+index 09d59b9..71af82d 100644
+--- a/src/zucai/stats_scope.py
++++ b/src/zucai/stats_scope.py
+@@ -10,6 +10,7 @@ from zucai.sources.football_data import CONFIG_ROOT, read_json
+ 
+ LEGACY_DETAIL_LEAGUES = frozenset(
+     {2, 3, 848, 98, 292, 188, 113, 103, 244, 119, 253, 169, 39, 140, 135, 78, 61, 88, 94}
++    | {40, 62, 71}  # T256: index-only leagues, scores stay with football-data
+ )
+ LEGACY_INJURY_LEAGUES = frozenset({39, 140, 135, 78, 61, 88, 119, 113, 103, 253, 188})
+ INJURY_INDEX_SEASONS = {
+diff --git a/data/league_map.json b/data/league_map.json
+index cb77ccb..51de7ed 100644
+--- a/data/league_map.json
++++ b/data/league_map.json
+@@ -2203,8 +2203,8 @@
+         ]
+       },
+       "40": {
+-        "status": "candidate",
+-        "mode": "import",
++        "status": "verified",
++        "mode": "index_only",
+         "groups": [
+           "A"
+         ],
+@@ -2234,7 +2234,9 @@
+             2024,
+             2025,
+             2026
+-          ]
++          ],
++          "index_only": true,
++          "notes": "T256：只用接口的赛程页建比赛索引，好把首发、球员、事件、技术统计和伤停挂到已有的比赛上；比分、赛程照旧用原来的来源，不从接口导入比赛。"
+         },
+         "evidence": [
+           {
+@@ -2252,13 +2254,24 @@
+             "data_commit": "e5848e5d7de83a0cd024fa3e03e08cf6db6c7ee4",
+             "pointer": "/value/leagueList/16",
+             "claim": "Project import key is the exact official abbreviation 英冠; raw API English name stays in api_name. Official row boundaries remain separately pending where stated."
++          },
++          {
++            "kind": "stored_fixture_identity",
++            "claim": "All 120 finished fixtures of league 40 on the archived date pages (kickoffs 2026-11-03 to 2026-12-26) fall on the stored 英冠 match with the same kickoff instant and the same home and away teams; every score already stored agrees.",
++            "source": "docs/tasks/T256-three-leagues-api-details.md"
++          },
++          {
++            "kind": "task_scope",
++            "claim": "T256 opens the fixture index and technical details only; scores and schedules keep their existing sources.",
++            "source": "docs/tasks/T256-three-leagues-api-details.md"
+           }
+         ],
++        "verified_scope": "index_and_technical_details_only",
+         "access_status": "unverified"
+       },
+       "62": {
+-        "status": "candidate",
+-        "mode": "import",
++        "status": "verified",
++        "mode": "index_only",
+         "groups": [
+           "A",
+           "B"
+@@ -2290,7 +2303,9 @@
+             2024,
+             2025,
+             2026
+-          ]
++          ],
++          "index_only": true,
++          "notes": "T256：只用接口的赛程页建比赛索引，好把首发、球员、事件、技术统计和伤停挂到已有的比赛上；比分、赛程照旧用原来的来源，不从接口导入比赛。"
+         },
+         "evidence": [
+           {
+@@ -2308,13 +2323,24 @@
+             "data_commit": "e5848e5d7de83a0cd024fa3e03e08cf6db6c7ee4",
+             "pointer": "/value/leagueList/70",
+             "claim": "Project import key is the exact official abbreviation 法乙; raw API English name stays in api_name. Official row boundaries remain separately pending where stated."
++          },
++          {
++            "kind": "stored_fixture_identity",
++            "claim": "All 38 finished fixtures of league 62 on the archived date pages (kickoffs 2026-11-02 to 2026-12-14) fall on the stored 法乙 match with the same kickoff instant and the same home and away teams; every score already stored agrees.",
++            "source": "docs/tasks/T256-three-leagues-api-details.md"
++          },
++          {
++            "kind": "task_scope",
++            "claim": "T256 opens the fixture index and technical details only; scores and schedules keep their existing sources.",
++            "source": "docs/tasks/T256-three-leagues-api-details.md"
+           }
+         ],
++        "verified_scope": "index_and_technical_details_only",
+         "access_status": "unverified"
+       },
+       "71": {
+-        "status": "candidate",
+-        "mode": "import",
++        "status": "verified",
++        "mode": "index_only",
+         "groups": [
+           "A"
+         ],
+@@ -2345,7 +2371,9 @@
+             2024,
+             2025,
+             2026
+-          ]
++          ],
++          "index_only": true,
++          "notes": "T256：只用接口的赛程页建比赛索引，好把首发、球员、事件、技术统计和伤停挂到已有的比赛上；比分、赛程照旧用原来的来源，不从接口导入比赛。"
+         },
+         "evidence": [
+           {
+@@ -2363,8 +2391,19 @@
+             "data_commit": "e5848e5d7de83a0cd024fa3e03e08cf6db6c7ee4",
+             "pointer": "/value/leagueList/5",
+             "claim": "Project import key is the exact official abbreviation 巴甲; raw API English name stays in api_name. Official row boundaries remain separately pending where stated."
++          },
++          {
++            "kind": "stored_fixture_identity",
++            "claim": "All 51 finished fixtures of league 71 on the archived date pages (kickoffs 2026-11-02 to 2026-12-03) fall on the stored 巴甲 match with the same kickoff instant and the same home and away teams; every score already stored agrees.",
++            "source": "docs/tasks/T256-three-leagues-api-details.md"
++          },
++          {
++            "kind": "task_scope",
++            "claim": "T256 opens the fixture index and technical details only; scores and schedules keep their existing sources.",
++            "source": "docs/tasks/T256-three-leagues-api-details.md"
+           }
+         ],
++        "verified_scope": "index_and_technical_details_only",
+         "access_status": "unverified"
+       },
+       "79": {
+@@ -8343,9 +8382,23 @@
+       "mappings": [
+         {
+           "provider": "apif",
+-          "code": null,
+-          "status": "candidate",
+-          "evidence": []
++          "code": "40",
++          "status": "verified",
++          "evidence": [
++            {
++              "kind": "apif_raw_catalogue",
++              "path": "state/catalogue/43539439430-1/apif-raw.json",
++              "sha256": "173c44cd57bc04a0df30b56105dbe9ac077cdbb123e4e1145b7f620342f5d27a",
++              "data_commit": "e5848e5d7de83a0cd024fa3e03e08cf6db6c7ee4",
++              "pointer": "/response/37",
++              "claim": "Manually selected identity; name/country/type and the complete season-year list are copied exactly from this raw entry. Catalogue visibility is not access permission."
++            },
++            {
++              "kind": "stored_fixture_identity",
++              "claim": "All 120 finished fixtures of league 40 on the archived date pages (kickoffs 2026-11-03 to 2026-12-26) fall on the stored 英冠 match with the same kickoff instant and the same home and away teams; every score already stored agrees.",
++              "source": "docs/tasks/T256-three-leagues-api-details.md"
++            }
++          ]
+         },
+         {
+           "provider": "fdorg",
+@@ -8481,13 +8534,13 @@
+         ]
+       },
+       "api_catalogue_proposal": {
+-        "status": "candidate",
+-        "review_status": "pending",
++        "status": "verified",
++        "review_status": "verified",
+         "searched_names": [
+           "英冠",
+           "Championship"
+         ],
+-        "reason": "真实目录名称、国家与赛事类型支持此人工候选；赛季年份逐项保留原件值。需审查者核对身份；目录不证明赛程/赛果下载权限。",
++        "reason": "T256：目录里的名称、国家、类型对上，存下来的每日赛程页又逐场对上库里的比赛；目录年份仍不是账号权限。",
+         "entries": [
+           {
+             "code": "40",
+@@ -9860,9 +9913,23 @@
+       "mappings": [
+         {
+           "provider": "apif",
+-          "code": null,
+-          "status": "candidate",
+-          "evidence": []
++          "code": "62",
++          "status": "verified",
++          "evidence": [
++            {
++              "kind": "apif_raw_catalogue",
++              "path": "state/catalogue/43539439430-1/apif-raw.json",
++              "sha256": "173c44cd57bc04a0df30b56105dbe9ac077cdbb123e4e1145b7f620342f5d27a",
++              "data_commit": "e5848e5d7de83a0cd024fa3e03e08cf6db6c7ee4",
++              "pointer": "/response/2",
++              "claim": "Manually selected identity; name/country/type and the complete season-year list are copied exactly from this raw entry. Catalogue visibility is not access permission."
++            },
++            {
++              "kind": "stored_fixture_identity",
++              "claim": "All 38 finished fixtures of league 62 on the archived date pages (kickoffs 2026-11-02 to 2026-12-14) fall on the stored 法乙 match with the same kickoff instant and the same home and away teams; every score already stored agrees.",
++              "source": "docs/tasks/T256-three-leagues-api-details.md"
++            }
++          ]
+         },
+         {
+           "provider": "fdorg",
+@@ -10024,14 +10091,14 @@
+         ]
+       },
+       "api_catalogue_proposal": {
+-        "status": "candidate",
+-        "review_status": "pending",
++        "status": "verified",
++        "review_status": "verified",
+         "searched_names": [
+           "法乙",
+           "法甲",
+           "Ligue 2"
+         ],
+-        "reason": "真实目录名称、国家与赛事类型支持此人工候选；赛季年份逐项保留原件值。需审查者核对身份；目录不证明赛程/赛果下载权限。",
++        "reason": "T256：目录里的名称、国家、类型对上，存下来的每日赛程页又逐场对上库里的比赛；目录年份仍不是账号权限。",
+         "entries": [
+           {
+             "code": "62",
+@@ -11141,9 +11208,23 @@
+       "mappings": [
+         {
+           "provider": "apif",
+-          "code": null,
+-          "status": "candidate",
+-          "evidence": []
++          "code": "71",
++          "status": "verified",
++          "evidence": [
++            {
++              "kind": "apif_raw_catalogue",
++              "path": "state/catalogue/43539439430-1/apif-raw.json",
++              "sha256": "173c44cd57bc04a0df30b56105dbe9ac077cdbb123e4e1145b7f620342f5d27a",
++              "data_commit": "e5848e5d7de83a0cd024fa3e03e08cf6db6c7ee4",
++              "pointer": "/response/5",
++              "claim": "Manually selected identity; name/country/type and the complete season-year list are copied exactly from this raw entry. Catalogue visibility is not access permission."
++            },
++            {
++              "kind": "stored_fixture_identity",
++              "claim": "All 51 finished fixtures of league 71 on the archived date pages (kickoffs 2026-11-02 to 2026-12-03) fall on the stored 巴甲 match with the same kickoff instant and the same home and away teams; every score already stored agrees.",
++              "source": "docs/tasks/T256-three-leagues-api-details.md"
++            }
++          ]
+         },
+         {
+           "provider": "fdorg",
+@@ -11279,13 +11360,13 @@
+         ]
+       },
+       "api_catalogue_proposal": {
+-        "status": "candidate",
+-        "review_status": "pending",
++        "status": "verified",
++        "review_status": "verified",
+         "searched_names": [
+           "巴甲",
+           "Serie A"
+         ],
+-        "reason": "真实目录名称、国家与赛事类型支持此人工候选；赛季年份逐项保留原件值。需审查者核对身份；目录不证明赛程/赛果下载权限。",
++        "reason": "T256：目录里的名称、国家、类型对上，存下来的每日赛程页又逐场对上库里的比赛；目录年份仍不是账号权限。",
+         "entries": [
+           {
+             "code": "71",
+diff --git a/tests/test_cloud_stats_probe.py b/tests/test_cloud_stats_probe.py
+index c686673..f0ccc8e 100644
+--- a/tests/test_cloud_stats_probe.py
++++ b/tests/test_cloud_stats_probe.py
+@@ -20,8 +20,8 @@ def test_complete_default_scope_fits_500_request_budget():
+     from zucai.cloud_stats_probe import DEFAULT_PER_SCOPE, stats_plan
+ 
+     plan = stats_plan(None, None, DEFAULT_PER_SCOPE, NOW)
+-    assert plan["per_scope"] == 1 and plan["request_budget"] == 344
+-    assert len(plan["leagues"]) == 19 and len(plan["scopes"]) == 54
++    assert plan["per_scope"] == 1 and plan["request_budget"] == 401
++    assert len(plan["leagues"]) == 22 and len(plan["scopes"]) == 63
+ 
+ 
+ @pytest.fixture
+diff --git a/tests/test_stats_command.py b/tests/test_stats_command.py
+index 642ca57..1ca073e 100644
+--- a/tests/test_stats_command.py
++++ b/tests/test_stats_command.py
+@@ -135,7 +135,7 @@ def test_index_fetch_blocked_locally_before_client_creation(tmp_path, monkeypatc
+ def test_index_only_never_enters_normal_or_identity_importer(tmp_path):
+     config = read_json(LEAGUES)
+     assert config["2"]["index_only"] is True
+-    assert INDEX_REQUEST_LEAGUES == {2, 39, 140, 135, 78, 61, 88, 94}
++    assert INDEX_REQUEST_LEAGUES == {2, 39, 140, 135, 78, 61, 88, 94, 40, 62, 71}
+     for identity in (False, True):
+         client = ApiFootball(
+             leagues=config, quota_path=tmp_path / "quota.json", identity_only=identity
+diff --git a/tests/test_stats_schedule.py b/tests/test_stats_schedule.py
+index d0abc7e..8fd2929 100644
+--- a/tests/test_stats_schedule.py
++++ b/tests/test_stats_schedule.py
+@@ -39,7 +39,7 @@ def test_scope_order_and_three_entry_paths():
+         ("E0", "2425"),
+     ]
+     assert len(list(fd_units(plan("E0,E1", "2024", "fd", NOW)))) == 2
+-    assert len(list(index_units(plan(None, None, "index", NOW)))) == 40
++    assert len(list(index_units(plan(None, None, "index", NOW)))) == 55
+ 
+ 
+ @pytest.mark.parametrize(
+@@ -83,7 +83,7 @@ def test_unsupported_scope_and_qualification_only():
+     assert unsupported(item, cursor) == "权限错误待人工复核"
+     items = list(injury_units(plan(None, "2024", "injuries", NOW)))
+     enabled = {row["league_id"] for row in items if unsupported(row, empty_cursor()) is None}
+-    assert enabled == INJURY_LEAGUES | {2, 3, 32, 235}
++    assert enabled == INJURY_LEAGUES | {2, 3, 32, 40, 71, 235}
+ 
+ 
+ def test_coverage_preserves_missing_and_zero_and_failed_not_valid():
+@@ -305,7 +305,7 @@ def test_started_jpn_provider_season_is_scoped_without_future_other_requests(dai
+     default = plan(None, None, "index,fd,statistics", now)
+     assert default["seasons"] == [2022, 2023, 2024, 2025, 2026]
+     assert default["league_seasons"]["98"] == [2022, 2023, 2024, 2025, 2026, 2027]
+-    assert len(list(index_units(default))) == 40
++    assert len(list(index_units(default))) == 55
+     assert len(list(fd_units(default))) == 45
+     assert all(row["season"] <= 2026 for row in index_units(default))
+     assert all(row["season"] <= 2026 for row in fd_units(default))
+@@ -346,7 +346,7 @@ def test_daily_injuries_use_each_leagues_current_provider_season_only():
+     assert len(list(injury_units(selection))) == 10
+     all_daily = list(injury_units(plan(None, None, "injuries", now), now=now))
+     enabled = {row["league_id"] for row in all_daily if unsupported(row, empty_cursor()) is None}
+-    assert enabled == INJURY_LEAGUES | {2, 3, 235}
++    assert enabled == INJURY_LEAGUES | {2, 3, 40, 235}
+     calendar = {103, 113, 253}
+     assert all(
+         row["season"] == (2027 if row["league_id"] in calendar else 2026)
+diff --git a/tests/test_t139_stats_scope.py b/tests/test_t139_stats_scope.py
+index 8073a9e..71975d4 100644
+--- a/tests/test_t139_stats_scope.py
++++ b/tests/test_t139_stats_scope.py
+@@ -30,7 +30,7 @@ def test_catalogue_false_candidate_and_unknown_routes_do_not_request(tmp_path, m
+     with responses.RequestsMock() as http:
+         with pytest.raises(ValueError, match="目录标注不提供"):
+             source.fetch("statistics", league_id=102, season=2025, fixture_id="102")
+-        for league_id in (40, 999999):
++        for league_id in (916, 999999):
+             with pytest.raises(ValueError, match="技术请求联赛季超出允许范围"):
+                 source.fetch("statistics", league_id=league_id, season=2025, fixture_id="102")
+         assert len(http.calls) == source.request_count == 0
+diff --git a/tests/test_t211_pregame_routes.py b/tests/test_t211_pregame_routes.py
+index 83de1c1..a780188 100644
+--- a/tests/test_t211_pregame_routes.py
++++ b/tests/test_t211_pregame_routes.py
+@@ -84,7 +84,7 @@ def test_index_wins_over_direct(tmp_path):
+     [
+         ([None, IDS[1]], "挪超", "身份没对上"),
+         ([IDS[0], IDS[0]], "挪超", "身份没对上"),
+-        (IDS, "英冠", "接口这一路没批准"),
++        (IDS, "麒麟杯", "接口这一路没批准"),
+     ],
+ )
+ def test_refuse_wrong_team_or_scope(tmp_path, numbers, league, reason):
+@@ -555,7 +555,7 @@ def test_unsettled_sales_use_one_rule_in_digest_and_report(tmp_path):
+ 
+ 
+ def test_unapproved_is_known_even_before_kickoff(tmp_path):
+-    feed = projection(tmp_path, link="forward", league="英冠")
++    feed = projection(tmp_path, link="forward", league="麒麟杯")
+     state = {"listed_utc": NOW.isoformat(), "asked": {FIXTURE_ID: CUTOFF.isoformat()}}
+     for key in ("jc:1", "jc:4"):
+         assert (
+diff --git a/tests/test_t61_registry.py b/tests/test_t61_registry.py
+index 4a72e8d..ed9e474 100644
+--- a/tests/test_t61_registry.py
++++ b/tests/test_t61_registry.py
+@@ -94,7 +94,7 @@ def test_legacy_provider_values_and_modes_remain_exact():
+         94,
+     }
+     assert provider_ids("apif", "identity_only") == set()
+-    assert provider_ids("apif", "index_only") == {2}
++    assert provider_ids("apif", "index_only") == {2, 40, 62, 71}
+     assert provider_ids("apif", "nations") == {5}
+     assert registry["providers"]["apif"]["2"]["access_status"] == "unverified"
+     assert registry["providers"]["apif"]["2"]["verified_scope"] == "legacy_index_route_only"
+diff --git a/tests/test_t61_technical_scope.py b/tests/test_t61_technical_scope.py
+index 2f6fd48..5f9057b 100644
+--- a/tests/test_t61_technical_scope.py
++++ b/tests/test_t61_technical_scope.py
+@@ -17,7 +17,7 @@ assert 1001 not in ALLOWED_LEAGUES
+ assert 1001 not in ALLOWED
+ selection = plan(None, '2025', 'injuries', datetime(2026, 11, 14, tzinfo=UTC))
+ list(injury_units(selection))
+-assert len(ALLOWED_LEAGUES) == 19
++assert len(ALLOWED_LEAGUES) == 22
+ """
+     result = subprocess.run(
+         [sys.executable, "-c", code],
+diff --git a/tests/test_t65_daily_scope.py b/tests/test_t65_daily_scope.py
+index bf292e7..c568151 100644
+--- a/tests/test_t65_daily_scope.py
++++ b/tests/test_t65_daily_scope.py
+@@ -26,7 +26,7 @@ NEW_CODES = (
+     "73 294 96 547 556 529 528 105 526 115 17 13 15 18 531 1168 16 32 30 34 "
+     "37 10 1 6 4 7 9 22 960 1222 23 480 532 524 490 38 897 803 965 1245 1188"
+ ).split()
+-PENDING_CODES = {"40", "62", "71", "850", "916"}
++PENDING_CODES = {"40", "62", "71", "850", "916"}  # 40, 62 and 71 are index-only (T256)
+ CAPTURED = datetime(2026, 11, 3, tzinfo=UTC)
+ 
+ 
+diff --git a/tests/test_t65_reviewed_routes.py b/tests/test_t65_reviewed_routes.py
+index 8332adb..0614f5e 100644
+--- a/tests/test_t65_reviewed_routes.py
++++ b/tests/test_t65_reviewed_routes.py
+@@ -16,7 +16,9 @@ APPROVED_IDS = frozenset(
+     "73 294 96 547 556 529 528 105 526 115 17 13 15 18 531 1168 16 32 30 34 37 "
+     "10 1 6 4 7 9 22 960 1222 23 480 532 524 490 38 897 803 965 1245 1188".split()
+ )
+-UNREVIEWED_IDS = frozenset("40 62 71 850 916".split())
++UNREVIEWED_IDS = frozenset("850 916".split())
++# T256: fixture index and technical details only, never an importer.
++INDEX_ONLY_IDS = frozenset("40 62 71".split())
+ # T68 opens reviewed routes one by one: opening check ready_for_review plus owner approval.
+ OPENED_IDS = frozenset({"79", "89", "307"})
+ 
+@@ -68,7 +70,7 @@ def test_reviewed_ids_enter_only_backfill_without_inventing_access():
+     for purpose, added in (("daily", OPENED_IDS), ("backfill", APPROVED_IDS)):
+         routes = provider_entries("apif", purpose=purpose)
+         assert routes.keys() - legacy.keys() == added
+-        assert not UNREVIEWED_IDS & routes.keys()
++        assert not (UNREVIEWED_IDS | INDEX_ONLY_IDS) & routes.keys()
+     assert APPROVED_IDS & set(daily_codes("apif")) == OPENED_IDS
+     for code in APPROVED_IDS:
+         route = registry["providers"]["apif"][code]
+@@ -83,6 +85,11 @@ def test_reviewed_ids_enter_only_backfill_without_inventing_access():
+         route = registry["providers"]["apif"][code]
+         assert route["status"] == "candidate"
+         assert route["daily"] is False and route["backfill"] is False
++    for code in INDEX_ONLY_IDS:
++        route = registry["providers"]["apif"][code]
++        assert (route["status"], route["mode"]) == ("verified", "index_only")
++        assert route["config"]["index_only"] is True
++        assert route["daily"] is False and route["backfill"] is False
+ 
+ 
+ @pytest.mark.parametrize(
