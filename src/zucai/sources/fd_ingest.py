@@ -6,6 +6,7 @@ import logging
 import math
 import re
 import unicodedata
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -30,7 +31,7 @@ from zucai.sources.football_data import (
     verified_league,
 )
 from zucai.sources.results import GameResult, apply_result
-from zucai.sources.teams import _record_unknown, normalize_team, upsert_team
+from zucai.sources.teams import _record_unknown, normalize_team
 
 LOG = logging.getLogger(__name__)
 WINDOW = timedelta(hours=3)
@@ -80,23 +81,81 @@ def _canonical(aliases, league, raw):
     return normalize_team(entry["canonical"])
 
 
-def _lookup(session, canonical):
-    if canonical is None:
-        return None
-    found = [
-        t
-        for t in session.scalars(select(Team))
-        if t.name.casefold() == canonical.casefold()
-        or canonical.casefold() in {normalize_team(a).casefold() for a in t.aliases}
-    ]
-    if len(found) > 1:
-        raise ValueError(f"规范队名存在歧义：{canonical}")
-    return found[0] if found else None
+class _TeamNames:
+    """Track names and aliases for this file, including changes from earlier rows."""
+
+    def __init__(self, session):
+        self.session = session
+        self.forget()
+
+    def forget(self):
+        """Read the table again next time: a rejected row has undone its own changes."""
+        self.names = self.aliases = None
+
+    def _read(self):
+        if self.names is None:
+            self.names, self.aliases = defaultdict(set), defaultdict(set)
+            try:
+                for row in self.session.execute(select(Team.id, Team.name, Team.aliases)):
+                    self.remember(row)
+            except (TypeError, ValueError):
+                self.forget()
+                raise
+
+    def remember(self, team):
+        """This import only ever adds teams and aliases."""
+        if self.names is not None:
+            self.names[team.name.casefold()].add(team.id)
+            for alias in team.aliases:
+                self.aliases[normalize_team(alias).casefold()].add(team.id)
+
+    def _owners(self, canonical):
+        self._read()
+        key = canonical.casefold()
+        return self.names.get(key, set()) | self.aliases.get(key, set())
+
+    def find(self, canonical):
+        if canonical is None:
+            return None
+        found = self._owners(canonical)
+        if len(found) > 1:
+            raise ValueError(f"规范队名存在歧义：{canonical}")
+        return self.session.get(Team, found.pop()) if found else None
+
+    def upsert(self, name):
+        # Same precedence as teams.upsert_team. Its alias fallback scans all teams.
+        canonical = normalize_team(name)
+        exact = select(Team).where(Team.name == canonical)
+        team = self.session.scalar(exact)
+        if team is None:
+            found = self._owners(canonical)
+            if len(found) > 1:
+                raise ValueError(f"队名别名存在歧义，请人工核对 {name!r}")
+            if found:
+                team = self.session.get(Team, found.pop())
+            else:
+                self.session.execute(
+                    insert(Team)
+                    .values(name=canonical, aliases=[])
+                    .on_conflict_do_nothing(index_elements=[Team.name])
+                )
+                team = self.session.scalars(exact).one()
+                _record_unknown("fd", name, canonical)
+        if name != team.name and name not in team.aliases:
+            team.aliases.append(name)
+        self.session.flush()
+        return team
+
+    def alias_owners(self, raw):
+        self._read()
+        return self.aliases.get(normalize_team(raw).casefold(), set())
 
 
-def _team(session, raw, canonical, league, *, borrowed=False):
+def _team(session, raw, canonical, league, *, borrowed=False, names=None):
+    if names is None:
+        names = _TeamNames(session)
     if canonical is not None:
-        team = upsert_team(session, canonical, "fd")
+        team = names.upsert(canonical)
         other = session.scalar(select(Team).where(Team.name == normalize_team(raw)))
         collision = (
             other is not None
@@ -113,13 +172,7 @@ def _team(session, raw, canonical, league, *, borrowed=False):
         )
         if collision:
             raise ValueError(f"{raw}已有独立球队身份，须先人工核对后合并")
-        owners = [
-            t
-            for t in session.scalars(select(Team))
-            if t.id != team.id
-            and normalize_team(raw).casefold() in {normalize_team(a).casefold() for a in t.aliases}
-        ]
-        if owners:
+        if names.alias_owners(raw) - {team.id}:
             raise ValueError(f"{raw}的现有全局别名指向另一球队")
         if raw != team.name and raw not in team.aliases:
             team.aliases.append(raw)
@@ -130,6 +183,7 @@ def _team(session, raw, canonical, league, *, borrowed=False):
             if marker not in team.aliases:
                 team.aliases.append(marker)
         session.flush()
+        names.remember(team)
         return team
     # Proposed/unlisted names must not activate an unrelated global alias.
     name = normalize_team(raw)
@@ -138,6 +192,7 @@ def _team(session, raw, canonical, league, *, borrowed=False):
         team = Team(name=name, aliases=[])
         session.add(team)
         session.flush()
+        names.remember(team)
     return team
 
 
@@ -187,7 +242,7 @@ def _closing(session, key, groups):
     return count
 
 
-def _capture_identities(session, games, aliases, leagues, seen):
+def _capture_identities(session, games, aliases, leagues, seen, names):
     """Read-only FD candidates, including later rows that could otherwise lose by order."""
     identities, known = {}, {}
     for game in games:
@@ -200,7 +255,7 @@ def _capture_identities(session, games, aliases, leagues, seen):
                 lookup = (canonical, normalize_team(raw))
                 if lookup not in known:
                     team = (
-                        _lookup(session, canonical)
+                        names.find(canonical)
                         if canonical is not None
                         else session.scalar(select(Team).where(Team.name == normalize_team(raw)))
                     )
@@ -222,7 +277,8 @@ def import_fd_games(session, games, *, seen, assume, aliases, leagues, raw_locat
 
     formal = aliases
     aliases = capture_aliases(session, games, aliases, leagues, seen)
-    incoming = _capture_identities(session, games, aliases, leagues, seen)
+    team_names = _TeamNames(session)
+    incoming = _capture_identities(session, games, aliases, leagues, seen, team_names)
     counts = dict.fromkeys(COUNT_KEYS, 0)
     rejected, suspected, links, outcomes, unmatched = [], [], [], [], set()
     apif_links = []
@@ -245,7 +301,7 @@ def import_fd_games(session, games, *, seen, assume, aliases, leagues, raw_locat
                     name is not None and raw not in formal.get(league, {})
                     for raw, name in zip((game.home_raw, game.away_raw), names, strict=True)
                 ]
-                known = [_lookup(session, name) for name in names]
+                known = [team_names.find(name) for name in names]
                 official = list(
                     session.scalars(
                         select(Match).where(
@@ -267,8 +323,10 @@ def import_fd_games(session, games, *, seen, assume, aliases, leagues, raw_locat
                     match = matches[0]
                     if session.get(Match, key) is not None:
                         raise ValueError("已有fd场次后来出现官方重复，须核对存量关联")
-                    _team(session, game.home_raw, names[0], league, borrowed=borrowed[0])
-                    _team(session, game.away_raw, names[1], league, borrowed=borrowed[1])
+                    for raw, name, automatic in zip(
+                        (game.home_raw, game.away_raw), names, borrowed, strict=True
+                    ):
+                        _team(session, raw, name, league, borrowed=automatic, names=team_names)
                     if match.counterpart_id is None:
                         match.counterpart_id = key
                     closing_groups = _closing(session, match.match_id, game.closing)
@@ -292,7 +350,7 @@ def import_fd_games(session, games, *, seen, assume, aliases, leagues, raw_locat
                     counts["suspected_duplicates"] += 1
                     continue
                 teams = [
-                    _team(session, raw, name, league, borrowed=automatic)
+                    _team(session, raw, name, league, borrowed=automatic, names=team_names)
                     for raw, name, automatic in zip(
                         (game.home_raw, game.away_raw), names, borrowed, strict=True
                     )
@@ -389,9 +447,11 @@ def import_fd_games(session, games, *, seen, assume, aliases, leagues, raw_locat
                     )
                 outcomes.append(dict(audit, match_id=key, outcome=outcome))
         except CounterpartConflict as exc:
+            team_names.forget()
             counts["suspected_duplicates"] += 1
             suspected.append(dict(audit, candidates=exc.candidates, reason=str(exc)))
         except (ValueError, KeyError, TypeError, IntegrityError) as exc:
+            team_names.forget()
             counts["rejected_rows"] += 1
             rejected.append(dict(audit, reason=str(exc)))
     return dict(
