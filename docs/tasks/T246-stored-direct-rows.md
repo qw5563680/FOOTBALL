@@ -4,7 +4,7 @@
 
 - 审查窗口 2026-12-27 早上（北京时间，下同）核 T210-4 时撞见，分三次报给 Claude（是数据）：07:41 报第一种踩法和一行改法；07:58 报第二种踩法、说那一行改法不够；08:12 前后把试定的改法、参考测试和试的结果发来；08:40 把本单草稿从头对了一遍，给参考测试补了两步（附二是补过的）。下面标「审查窗口试的」「它的数」的是它的，**Claude 没跑**。
 - Claude 自己做的（只读、只做不执行的试合并，没跑项目程序）：
-  - 读了主干 `c4d8997ad9ac72d2d465fdc90bfa95c4a37cb4ed` 的 `src/zucai/stats_direct.py` 第 125–139、245–271、283–365 行，`stats_archive.py` 第 196–230 行，`cloud_feeds.py` 第 310–322 行，`round_archive.py`，`sources/results.py` 第 93–110、399–402 行，`sources/apif_ingest.py` 第 53、62–64、566–574 行，`sources/fdorg_ingest.py` 第 38–44 行，`predict/goal_pricing/history.py` 第 137–141、290–293 行，`predict/goal_pricing/t164_players.py` 第 758–762、815–820、1381 行，`stats_progress.py` 第 38–44 行，`stats_people_report.py` 第 63 行。
+  - 读了主干 `c4d8997ad9ac72d2d465fdc90bfa95c4a37cb4ed` 的 `src/zucai/stats_direct.py` 第 125–139、214–271、283–365 行，`stats_storage.py` 第 500–587 行，`stats_archive.py` 第 196–230 行，`cloud_feeds.py` 第 310–322 行，`round_archive.py`，`sources/results.py` 第 93–110、399–402 行，`sources/apif_ingest.py` 第 53、62–64、566–574 行，`sources/fdorg_ingest.py` 第 38–44 行，`predict/goal_pricing/history.py` 第 137–141、290–293 行，`predict/goal_pricing/t164_players.py` 第 758–762、815–820、1381 行，`stats_progress.py` 第 38–44 行，`stats_people_report.py` 第 63 行。
   - 把本单要改的三样（「附一」的改法、「附二」的测试、范围第 3 条那两句）在本地拼成一个不推的提交，和开着的每一张 PR 的头各试合并一遍，结果见「写单时查过的三样」第 1 条。
   - 在主干和开着的每一张 PR 的头上搜了那句报错原文，只有 `stats_direct.py` 自己那一处，没有测试钉着它。
   - 参考测试只读、对了指纹，没跑；只拿 `ruff format` 照 100 字一行看过它，不用改。
@@ -59,7 +59,7 @@
    | 踢完 → 中止 → 又踢完 → 取消 → 又踢完，一步一步存、还原 | 第一步就报错 | 全过 |
    | 有取消的比赛带着数据时，下一趟补采 | 没试 | 正常收工，多问 0 次 |
 
-7. **同类的别处**（Claude 读的）：走清单的那一路不看比赛状态（`stats_archive.py` 第 205–227 行）；轮次和点球大战的存档只查比赛在不在（`round_archive.py` 第 140 行）；改期记录只查记录自己的字段；`check_db` 查的「标踢完的都有比分」靠标取消时删比分一直成立。看比赛现在状态、又会被后来的改动翻掉的，只有本单这一处。存档自检里还有一道对着比赛现在样子查的：`validate_apif_fd_links`（`cloud_feeds.py` 第 319–321 行调；审查窗口说管着 2,055 场连着 football-data 的接口比赛），它看两队和开球、不看状态，取消、作废惹不到它；开球改出 3 小时或者换了队的，读进来那一步先挡下了（这一句是审查窗口读的，没试；Claude 只对过那个文件里没有「status」这个词）。
+7. **同类的别处**（Claude 读的）：走清单的那一路不看比赛状态（`stats_archive.py` 第 205–227 行）；轮次和点球大战的存档只查比赛在不在（`round_archive.py` 第 140 行）；改期记录只查记录自己的字段；`check_db` 查的「标踢完的都有比分」靠标取消时删比分一直成立。看比赛现在状态、又会被后来的改动翻掉的，只有本单这一处。同一个文件里还有一道也看状态：存赛前首发进库时的 `validate_pregame_context`（第 214–242 行，第 220 行），它只在进库那一刻查，查不过由 `stats_storage.py` 第 536–587 行接住、记一行拒收（「赛前首发留待重读」，满 72 小时记「赛前首发满72小时拒收」），不会让整班停下（Claude 读的，没试）。存档自检里还有一道对着比赛现在样子查的：`validate_apif_fd_links`（`cloud_feeds.py` 第 319–321 行调；审查窗口说管着 2,055 场连着 football-data 的接口比赛），它看两队和开球、不看状态，取消、作废惹不到它；开球改出 3 小时或者换了队的，读进来那一步先挡下了（这一句是审查窗口读的，没试；Claude 只对过那个文件里没有「status」这个词）。
 8. **读的那一头不会多算**（前三样 Claude 对过行号，其余是审查窗口读的、试的）：训练名单只收踢完、有比分的（`predict/goal_pricing/history.py` 第 139–140 行）；日报的覆盖率只数踢完或连着比分的（`stats_progress.py` 第 40 行）；教练名单排除取消的（`stats_people_report.py` 第 63 行）；球员历史从训练名单出发找比赛。体检「库里有几场」不看状态，照旧把它数进去，不多不少。小库上：取消的时候训练里没有它，改回踢完就又有了。
 
 ## 范围
