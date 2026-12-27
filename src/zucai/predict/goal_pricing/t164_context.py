@@ -464,6 +464,7 @@ def prepare_fold(
         full_profile=full_metrics,
         captured_training_only=captured_training_only,
         disabled_features=disabled_features if full_metrics else (),
+        official=corpus.official_results(cutoff, history),
     )
     technical_count = int(
         np.isfinite(earned.targets(history, require_technical=True)).any(axis=1).sum()
