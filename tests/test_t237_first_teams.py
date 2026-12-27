@@ -1,0 +1,205 @@
+"""Synthetic first-team approvals and provider IDs. No real decisions are installed."""
+
+import json
+import sqlite3
+import sys
+from datetime import date
+
+import pytest
+import responses
+
+from zucai.cloud_feeds import export_feeds, main, restore_feeds
+from zucai.db import get_engine, init_db
+from zucai.sources import apif_reconcile
+
+PR = "https://github.com/qw5563680/FOOTBALL/pull/99"
+APPROVAL = dict(
+    status="approved", approved_by="qw5563680", approved_utc="2025-01-01T00:00:00Z", approval_pr=PR
+)
+FIRST = dict(
+    APPROVAL,
+    action="create_first_team",
+    review_url=PR,
+    provider="apif",
+    competition_id="2",
+    provider_team_id="91001",
+    category="club/men/senior/first",
+    canonical="合成甲",
+)
+
+
+def _write(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def team_archive(tmp_path, monkeypatch):
+    db = tmp_path / "seed/data/zucai.db"
+    engine = get_engine(db)
+    init_db(engine)
+    engine.dispose()
+    with sqlite3.connect(db) as con:
+        con.executemany(
+            "INSERT INTO teams VALUES(?,?, '[]')",
+            [
+                (1, "合成对手"),
+                (2, "apif:team:91001"),
+                (3, "fdorg:team:92001"),
+                (4, "apif:team:91002"),
+            ],
+        )
+        con.executemany(
+            "INSERT INTO matches(match_id,source,league,home_team_id,away_team_id,"
+            "kickoff_utc,status) VALUES(?,?,'欧冠',?,1,?,'scheduled')",
+            [
+                ("apif:1", "apif", 2, "2025-03-02T12:00:00Z"),
+                ("fdorg:2", "fdorg", 3, "2025-03-10T12:00:00Z"),
+                ("apif:3", "apif", 4, "2025-03-20T12:00:00Z"),
+            ],
+        )
+    scope = dict(leagues=["欧冠"], category=FIRST["category"])
+    entry = dict(APPROVAL, canonical="合成甲", binding_scope=scope)
+    apif = {"欧冠": {"91001": entry, "91002": dict(entry, canonical="合成乙")}}
+    monkeypatch.setattr(apif_reconcile, "ALIASES", _write(tmp_path / "apif.json", apif))
+    monkeypatch.setattr(
+        apif_reconcile, "FDORG_ALIASES", _write(tmp_path / "fdorg.json", {"欧冠": {"92001": entry}})
+    )
+
+    def install(*decisions):
+        path = _write(tmp_path / "approved.json", {"version": 1, "decisions": decisions})
+        monkeypatch.setattr(apif_reconcile, "FIRST_TEAM_APPROVALS", path)
+
+    return db, install
+
+
+def _snapshot(db):
+    with sqlite3.connect(db) as con:
+        return (
+            con.execute("SELECT * FROM teams ORDER BY id").fetchall(),
+            con.execute(
+                "SELECT match_id,home_team_id,away_team_id FROM matches ORDER BY match_id"
+            ).fetchall(),
+        )
+
+
+def test_one_full_reconcile_creates_before_both_providers_and_repeats_safely(
+    team_archive, tmp_path, monkeypatch
+):
+    db, install = team_archive
+    install(FIRST)
+    archive = tmp_path / "archive"
+    export_feeds(db, archive, date(2025, 1, 2), "seed")
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("ZUCAI_DB", str(work / "data/zucai.db"))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setattr(
+        sys, "argv", ["feeds", "reconcile", "--archive", str(archive), "--run-id", "first"]
+    )
+    with responses.RequestsMock() as http:
+        main()
+        assert not http.calls
+    db = tmp_path / "restored/data/zucai.db"
+    report = restore_feeds(archive, db)["collection"]["apif"]
+    assert report["created_first_teams"] == 1
+    teams, matches = _snapshot(db)
+    assert report["merged_teams"] == report["deleted_teams"] == 2
+    assert report["rekeyed_matches"] == 2
+    assert [(n, a) for _, n, a in teams[:-1]] == [("合成对手", "[]"), ("apif:team:91002", "[]")]
+    tid, name, aliases = teams[-1]
+    assert name == "合成甲"
+    assert set(json.loads(aliases)) == {"apif:欧冠:team:91001", "fdorg:欧冠:team:92001"}
+    assert matches == [("apif:1", tid, 1), ("apif:3", 4, 1), ("fdorg:2", tid, 1)]
+    again = apif_reconcile.reconcile(db, "again")
+    assert not again.get("created_first_teams")
+    assert again["merged_teams"] == again["rekeyed_matches"] == 0
+    assert _snapshot(db) == (teams, matches)
+
+
+def test_empty_list_keeps_missing_canonical_guard(team_archive):
+    db, install = team_archive
+    install()
+    before = db.read_bytes()
+    report = apif_reconcile.reconcile(db, "empty")
+    assert report["merged_teams"] == report["rekeyed_matches"] == 0
+    assert db.read_bytes() == before
+    assert "规范球队在库中缺失" in (db.parent / "state/audit/apif_identity_merges.csv").read_text()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"status": "proposed"},
+        {"approved_by": "other"},
+        {"approved_utc": "2999-01-01T00:00:00Z"},
+        {"review_url": "missing"},
+        {"approval_pr": ""},
+        {"canonical": "English Only"},
+        {"canonical": "apif:合成甲"},
+        {"category": "club/men/senior/reserve"},
+        {"provider_team_id": "91002"},
+        {"competition_id": "3"},
+        {"provider": "fdorg"},
+    ],
+)
+def test_invalid_or_unapproved_does_not_create_or_move(team_archive, change):
+    db, install = team_archive
+    install(dict(FIRST, **change))
+    before = db.read_bytes()
+    with pytest.raises(ValueError):
+        apif_reconcile.reconcile(db, "invalid")
+    assert db.read_bytes() == before
+
+
+def test_creation_and_merging_roll_back_together(team_archive, monkeypatch):
+    db, install = team_archive
+    install(FIRST)
+    before = _snapshot(db)
+
+    def fail(*args):
+        raise OSError("audit unavailable")
+
+    monkeypatch.setattr(apif_reconcile, "write_audit", fail)
+    with pytest.raises(OSError, match="audit unavailable"):
+        apif_reconcile.reconcile(db, "rollback")
+    assert _snapshot(db) == before
+
+
+def test_creation_alone_survives_no_merges_and_assigns_no_aliases(team_archive):
+    db, install = team_archive
+    with sqlite3.connect(db) as con:
+        con.execute("DELETE FROM matches")
+    install(FIRST)
+    report = apif_reconcile.reconcile(db, "no-games")
+    assert report["created_first_teams"] == 1
+    assert report["merged_teams"] == 0
+    assert _snapshot(db)[0][-1][1:] == ("合成甲", "[]")
+
+
+@pytest.mark.parametrize("collision", ["duplicate", "alias", "binding"])
+def test_conflict_stops_whole_list(team_archive, collision):
+    db, install = team_archive
+    if collision == "duplicate":
+        install(FIRST, FIRST)
+    else:
+        install(FIRST)
+        value = "合成甲" if collision == "alias" else "apif:欧冠:team:91001"
+        with sqlite3.connect(db) as con:
+            con.execute("UPDATE teams SET aliases=? WHERE id=1", (json.dumps([value]),))
+    before = db.read_bytes()
+    with pytest.raises(ValueError, match="重复|占用"):
+        apif_reconcile.reconcile(db, "collision")
+    assert db.read_bytes() == before
+
+
+def test_missing_approved_id_cannot_create_from_same_label_or_other_source(team_archive):
+    db, install = team_archive
+    install(FIRST)
+    with sqlite3.connect(db) as con:
+        con.execute("UPDATE teams SET name='apif:team:91003' WHERE id=2")
+    before = _snapshot(db)
+    apif_reconcile.reconcile(db, "different-id")
+    assert _snapshot(db) == before
