@@ -1181,6 +1181,13 @@ Actions 按赛事×季×端点汇总抽样数、有效响应数、有效率、�
 
 原件：artifact `apis-source-41779592141-1`（715 文件，SHA256 `b517cd58…`）、`apis-source-41783408987-1`、`apis-source-41785683100-1`（SHA256 `db30d08f…`）；审计 `state/audit/apif_stats_probes.csv`。审查记录 `docs/reviews/2026-11-04-t30-review.md`。
 
+#### 上下半场技术统计（T75-2，在采）
+
+日报后的补采在本季、球队资料和往年任务之后，向 `fixtures/statistics?fixture=<编号>&half=true` 每场问一次。
+范围为当班选中的技术赛事，从 2024 赛季起，已完赛且库内全场统计全为 90 分钟口径、至少有一项有数。
+不含加时、点球、口径未知及 T197-2 两批国内联赛。沿用补采限速和停止条件，半场这一步给其他任务留 2,500 次。
+同份回答内校验两半与全场，按开球 UTC 月份存入 `state/half_statistics/`，复问和停问规则见《架构》的 T75-2 段落。
+
 #### 审查者回填：半场统计覆盖范围（T75 第一段，2026-11-18，所有者批准上限 250 次，另批准补测 2023 赛季 40 次）
 
 `fixtures/statistics?fixture=<id>&half=true` 的覆盖范围探测。34 次 Actions 运行（`operation=probe`、`probe_kind=stats`、

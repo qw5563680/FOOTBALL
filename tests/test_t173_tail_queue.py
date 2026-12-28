@@ -187,7 +187,7 @@ def test_recent_daily_work_never_blocks_people_or_2025_history(
 @pytest.mark.parametrize("bundled", [False, True])
 @pytest.mark.parametrize("prior_errors", [0, 1])
 def test_first_and_second_current_errors_allow_this_run_forward_but_retry_next_run(
-    batch, one_team, bundled, prior_errors
+    batch, one_team, bundled, prior_errors, without_halves
 ):
     database, archive, _, _ = batch
     current, history = _seed(batch)
@@ -220,7 +220,7 @@ def test_first_and_second_current_errors_allow_this_run_forward_but_retry_next_r
 
 @pytest.mark.parametrize(("bundled", "failure"), [(False, "connection"), (True, "missing")])
 def test_non_stopping_unanswered_current_request_advances_and_is_retried(
-    batch, one_team, bundled, failure
+    batch, one_team, bundled, failure, without_halves
 ):
     _, archive, _, _ = batch
     current, history = _seed(batch)
@@ -245,7 +245,7 @@ def test_non_stopping_unanswered_current_request_advances_and_is_retried(
 
 @pytest.mark.parametrize("bundled", [False, True])
 def test_third_current_rejection_remains_pending_review_without_blocking_history(
-    batch, one_team, bundled
+    batch, one_team, bundled, without_halves
 ):
     _, archive, _, _ = batch
     current, history = _seed(batch)

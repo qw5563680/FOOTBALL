@@ -86,3 +86,11 @@ def frozen_team_aliases(request, alias_tables, monkeypatch):
         return original(path, mode, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", read_fixture)
+
+
+@pytest.fixture
+def without_halves(monkeypatch):
+    """Keep exact pre-T75-2 request and publication assertions with the new phase off."""
+    from zucai import stats_halves
+
+    monkeypatch.setattr(stats_halves, "COLLECT_HALVES", False)

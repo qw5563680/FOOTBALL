@@ -14,7 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from zucai import stats_tail
+from zucai import stats_halves, stats_tail
 from zucai.cloud_apis import failure_reason
 from zucai.cloud_feeds import MANIFEST, archive_info, daily_collection, digest, export_feeds
 from zucai.fixture_batch import MAX_FIXTURES
@@ -145,7 +145,8 @@ def _copy_evidence(source, target):
 def _adopt(database, staged, archive, feed, meta, old, backups):
     updates = {database: staged}
     staged_cursor = cursor_files(staged.parent / CURSOR_FILE)
-    managed = {*staged_cursor, *audit_files(staged.parent / AUDIT_FILE)}
+    halves = staged.parent / stats_halves.DIRECTORY
+    managed = {*staged_cursor, *audit_files(staged.parent / AUDIT_FILE), *halves.glob("*")}
     for source in (staged.parent / "state").rglob("*"):
         if source.is_file() and not source.name.endswith(".lock"):
             key = source.relative_to(staged.parent).as_posix()
@@ -159,6 +160,9 @@ def _adopt(database, staged, archive, feed, meta, old, backups):
                 continue
             updates[target] = source
     cursor_keys = {path.relative_to(staged.parent) for path in staged_cursor}
+    for path in (database.parent / stats_halves.DIRECTORY).glob("*.jsonl"):
+        if not (halves / path.name).exists():
+            updates[path] = None
     for path in cursor_files(database.parent / CURSOR_FILE):
         if path.relative_to(database.parent) not in cursor_keys:
             updates[path] = None
@@ -409,6 +413,11 @@ def collect_batch(
         people_in_progress = False
         current_archive = original
         saved_requests = saved_fixtures = saved_people_requests = saved_batches = 0
+        saved_half_requests = 0
+        half_store = None
+        include_halves = (
+            tail and stats_halves.COLLECT_HALVES and "statistics" in selection["endpoints"]
+        )
         checkpoint_number = 1
         saved_file_counts = (0, 0, 0)
         saved_records = None
@@ -1151,6 +1160,56 @@ def collect_batch(
 
             return not stopped
 
+        def half_issue(exc):
+            nonlocal half_store
+            half_store = None
+            LOG.warning("半场统计已跳过，错误类型：%s", type(exc).__name__)
+            add_issue(report, "apif", "statistics_half", "COLLECTION_FAILED")
+
+        def install_halves(changes):
+            with TemporaryDirectory(dir=root) as temporary:
+                files = Path(temporary)
+                updates = {}
+                for path, data in changes.items():
+                    source_path = None
+                    if data is not None:
+                        source_path = files / path.name
+                        source_path.write_bytes(data)
+                    updates[path] = source_path
+                _adopt_files(updates, files / "backups")
+
+        def collect_tail_halves():
+            nonlocal stopped, half_store
+            try:
+                half_store = stats_halves.HalfStore(staged.parent / stats_halves.DIRECTORY)
+                through = frozen.get("snapshot", {}).get("max_ids", {}).get("match_stats") or 0
+                fixtures = stats_halves.eligible_fixtures(
+                    staged, selection, now, through_id=through
+                )
+                work = stats_halves.collect_halves(
+                    half_store, fixtures, source, location, report, tail_requests
+                )
+            except Exception as exc:
+                half_issue(exc)
+                return
+            while half_store is not None:
+                try:
+                    if next(work, None) is None:
+                        return
+                except TailPaused as exc:
+                    stopped = report["tail_stop"] = str(exc)
+                    return
+                except (StatsStopped, QuotaExceeded) as exc:
+                    stop({"provider": "apif", "endpoint": "statistics_half"}, exc)
+                    return
+                except _ReleaseSelectionError:
+                    raise
+                except Exception as exc:
+                    half_issue(exc)
+                    return
+                # Failures publishing a shared checkpoint remain fatal.
+                save_completed()
+
         def season_group(unit):
             item, _ = unit
             return fixture_season_region(
@@ -1176,6 +1235,8 @@ def collect_batch(
             yield from ((region, pairs) for region, pairs in groups.items() if pairs)
 
         def collect_tail_queue(items):
+            if stopped:
+                return
             people_done = False
             for region, group in tail_groups(items):
                 if region == "history" and include_people:
@@ -1183,8 +1244,10 @@ def collect_batch(
                         return
                     people_done = True
                 # The tail queue already excludes the fixtures assigned to daily collection.
-                # Recheck its current-season items once, using only requests sent in this run.
-                attempted_keys = set() if region == "current" and include_people else None
+                # Check for unattempted work before moving on to people or halves.
+                attempted_keys = (
+                    set() if include_halves or (region == "current" and include_people) else None
+                )
                 units = list(group)
                 if fixture_batch_charge is not None:
                     collect_finished(units, attempted_keys=attempted_keys)
@@ -1202,8 +1265,10 @@ def collect_batch(
                     )
                 ):
                     return
-            if include_people and not people_done:
-                collect_tail_people()
+            if include_people and not people_done and not collect_tail_people():
+                return
+            if include_halves and not stopped:
+                collect_tail_halves()
 
         def collect_injuries(items):
             started = source.request_count
@@ -1325,6 +1390,7 @@ def collect_batch(
             nonlocal destination, stage, current_archive
             nonlocal checkpoint_number, checkpoint_started, need_admission
             nonlocal saved_requests, saved_fixtures, saved_people_requests, saved_batches
+            nonlocal saved_half_requests
             nonlocal injury_relink_dirty, period_relabel, saved_file_counts, saved_records
             started_at = monotonic()
             report["requests"] = source.request_count
@@ -1353,6 +1419,8 @@ def collect_batch(
             requests = source.request_count - saved_requests
             people_total = report.get("people", {}).get("requests", 0)
             people_requests = people_total - saved_people_requests
+            half_total = report.get("half_statistics", {}).get("requests", 0)
+            half_requests = half_total - saved_half_requests
             relabeled = period_relabel is not None and bool(period_relabel.changes)
             identity_changed = report["identity"]["merged_teams"] and checkpoint_number == 1
             file_counts = (
@@ -1361,7 +1429,7 @@ def collect_batch(
                 report["context_updates"],
             )
             match_or_fd = (
-                requests > people_requests
+                requests > people_requests + half_requests
                 or file_counts != saved_file_counts
                 or identity_changed
                 or relabeled
@@ -1411,6 +1479,11 @@ def collect_batch(
                     )
                     if raw is not None:
                         raw_archives.append(raw)
+                if half_requests and half_store is not None:
+                    try:
+                        half_store.write(raw_archives[0] if raw_archives else None, install_halves)
+                    except Exception as exc:
+                        half_issue(exc)
                 if match_or_fd or restored_scoped_snapshot or previous is None:
                     timed(
                         "publish_rows",
@@ -1511,6 +1584,7 @@ def collect_batch(
                 saved_file_counts = file_counts
                 saved_requests, saved_fixtures = source.request_count, fixtures
                 saved_people_requests = people_total
+                saved_half_requests = half_total
                 saved_batches += int(requests > 0)
                 report.update(
                     checkpoints_committed=saved_batches,
@@ -1709,7 +1783,7 @@ def collect_batch(
             if daily_injuries is not None and not injuries_waiting:
                 collect_injuries(injuries)
             fixture_queue = detail_queue()
-            if tail and (include_people or period_rechecks):
+            if tail and (include_people or include_halves or period_rechecks):
                 # Release the queue reader before restoring the staged SQLite sidecars.
                 collect_tail_queue(list(fixture_queue))
             elif fixture_batch_charge is not None:
