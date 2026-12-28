@@ -64,6 +64,8 @@ defaults:
     shell: bash
 
 env:
+  # Allow locally generated runner scripts even when Windows PowerShell defaults to Restricted.
+  PSExecutionPolicyPreference: RemoteSigned
   ZUCAI_OPERATION: ${{ inputs.operation }}
   ZUCAI_DAILY_GATE: ${{ inputs.gate && 'true' || 'false' }}
   FEED_MODE: ${{ (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily') && 'apis' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'relink-jc') && 'relink-jc' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'relink-fdorg') && 'relink-fdorg' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'reconcile') && 'reconcile' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'identity') && 'identity' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'probe') && 'probe' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'backfill') && 'backfill' || ((startsWith(github.ref_name, 'football-ingest-verify-') || inputs.operation == 'verify') && 'verify' || ((startsWith(github.ref_name, 'football-ingest-run-') || inputs.operation == 'sync') && 'sync' || 'apis')) }}
@@ -653,6 +655,108 @@ jobs:
     env:
       WORK_DIR: work-jc-catalogue-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
+      - name: Clean old collection folders and check disk space
+        shell: powershell
+        env:
+          KEEP_RUNS: '42950468933 44282122691 44350174789 50502997101'
+          KEEP_DAYS: '7'
+          SAY_NEXT: '暂时删不掉 {0}，留给下一班再清。'
+          CLEAN_MINUTES: '10'
+          STOP_GB: '5'
+          WARN_GB: '20'
+          SAY_LINE: 'T244 找到 {0} 个工作文件夹，删掉 {1} 个，保留 {2} 个（{3}）。清理前余量 {4} GB，清理后余量 {5} GB，cloud-data 大小 {6} GB。'
+          SAY_UNKNOWN: '量不了'
+          SAY_ERROR: '清理旧文件夹、量盘或写摘要时出错，请核对本班日志。'
+          SAY_STOP: '采集电脑的盘只剩 {0} GB，不够跑这一班（至少要 {1} GB），请清理这台电脑的盘'
+          SAY_LOW: '采集电脑的盘只剩 {0} GB，请清理这台电脑的盘。'
+        run: |
+          try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { Write-Output "::warning::$env:SAY_ERROR" }
+          try {
+            # Never recurse through a junction, including on Windows PowerShell 5.1.
+            function Remove-WorkTree([IO.DirectoryInfo]$dir) {
+              foreach ($item in $dir.EnumerateFileSystemInfos()) {
+                if ($timer.Elapsed.TotalMinutes -ge $limit) { throw 'timeout' }
+                if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'link' }
+                if ($item -is [IO.DirectoryInfo]) {
+                  Remove-WorkTree $item
+                } else {
+                  if ($item.IsReadOnly) { $item.IsReadOnly = $false }
+                  $item.Delete()
+                }
+              }
+              $dir.Delete()
+            }
+            function Format-GB($bytes) {
+              if ($null -eq $bytes) { return 'unknown' }
+              return ([math]::Floor($bytes * 10.0 / 1GB) / 10.0).ToString('F1', [cultureinfo]::InvariantCulture)
+            }
+            function Write-Report($line) {
+              Write-Output $line
+              try { $line | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append }
+              catch { Write-Output "::warning::$env:SAY_ERROR" }
+            }
+            $root = (Get-Location).Path
+            $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($root))
+            $before = $free = $size = $null
+            try { $before = $drive.AvailableFreeSpace } catch { Write-Output "::warning::$env:SAY_ERROR" }
+            $found = 0
+            $gone = 0
+            $left = @()
+            try {
+              $timer = [Diagnostics.Stopwatch]::StartNew()
+              $limit = [double]$env:CLEAN_MINUTES
+              $old = [datetime]::UtcNow.AddDays(-[double]$env:KEEP_DAYS)
+              $keep = $env:KEEP_RUNS -split ' '
+              foreach ($dir in (Get-ChildItem -LiteralPath $root -Directory -Force | Sort-Object LastWriteTimeUtc, Name)) {
+                if ($dir.Name -cnotmatch '\Awork-(?:sporttery|jc-catalogue)-([0-9]+)-[0-9]+\z') { continue }
+                if ($dir.Name -eq $env:WORK_DIR -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+                $found++
+                $path = $dir.FullName
+                try {
+                  if ($keep -notcontains $Matches[1] -and $timer.Elapsed.TotalMinutes -lt $limit -and
+                      -not (Test-Path -LiteralPath "$path.keep")) {
+                    $uploaded = Test-Path -LiteralPath "$path.uploaded" -PathType Leaf
+                    if ($uploaded -and ([IO.File]::GetAttributes("$path.uploaded") -band [IO.FileAttributes]::ReparsePoint)) {
+                      throw 'link'
+                    }
+                    if ($uploaded -or $dir.LastWriteTimeUtc -lt $old) {
+                      Remove-WorkTree $dir
+                      $gone++
+                      if ($uploaded) {
+                        try { Remove-Item -LiteralPath "$path.uploaded" -Force } catch { Write-Output "::warning::$env:SAY_ERROR" }
+                      }
+                      continue
+                    }
+                  }
+                } catch { Write-Output ('::warning::' + ($env:SAY_NEXT -f $dir.Name)) }
+                $left += $dir.Name
+              }
+            } catch { Write-Output "::warning::$env:SAY_ERROR" }
+            try { $free = $drive.AvailableFreeSpace } catch { Write-Output "::warning::$env:SAY_ERROR" }
+            try {
+              $data = Join-Path $root 'cloud-data'
+              if (Test-Path -LiteralPath $data -PathType Container) {
+                $size = (Get-ChildItem -LiteralPath $data -Recurse -File -Force | Measure-Object -Property Length -Sum).Sum
+              }
+            } catch { Write-Output "::warning::$env:SAY_ERROR" }
+            $beforeGB = Format-GB $before
+            $afterGB = Format-GB $free
+            $dataGB = Format-GB $size
+            Write-Output "T244 found=$found deleted=$gone kept=$($left.Count) free_before_gb=$beforeGB free_after_gb=$afterGB cloud_data_gb=$dataGB"
+            $line = $env:SAY_LINE -f $found, $gone, $left.Count, ($left -join ' '), $beforeGB, $afterGB, $dataGB
+            Write-Report ($line.Replace('unknown GB', $env:SAY_UNKNOWN))
+            if ($null -ne $free -and $free -lt [double]$env:STOP_GB * 1GB) {
+              $text = $env:SAY_STOP -f $afterGB, $env:STOP_GB
+              Write-Report $text
+              Write-Output "::error::$text"
+              exit 1
+            }
+            if ($null -ne $free -and $free -lt [double]$env:WARN_GB * 1GB) {
+              $text = $env:SAY_LOW -f $afterGB
+              Write-Report $text
+              Write-Output "::warning::$text"
+            }
+          } catch { Write-Output "::warning::$env:SAY_ERROR" }
       - uses: actions/checkout@v4
         with:
           path: app
@@ -738,10 +842,12 @@ jobs:
           fi
           python -m zucai.cloud_feeds probe "${args[@]}" --archive ../cloud-data --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - name: Publish verified JC catalogue evidence
+        id: publish_catalogue
         working-directory: cloud-data
         shell: bash
         run: PUBLISH_RECOVERY_DIR="../$WORK_DIR/publication-recovery" bash ../app/scripts/publish-football-feeds.sh
       - name: Keep JC catalogue originals and recovery evidence
+        id: upload_catalogue
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
@@ -753,6 +859,63 @@ jobs:
             cloud-data/feed_manifest.json
           retention-days: 90
           if-no-files-found: ignore
+      - name: Finish the current collection folder
+        if: ${{ always() }}
+        continue-on-error: true
+        shell: powershell
+        env:
+          KEEP_RUNS: '42950468933 44282122691 44350174789 50502997101'
+          KEEP_DAYS: '7'
+          SAY_NEXT: '暂时删不掉 {0}，留给下一班再清。'
+          UPLOADED: ${{ steps.upload_catalogue.outcome == 'success' }}
+          PUBLISHED: ${{ steps.publish_catalogue.outcome }}
+          SAY_KEPT: '附件未全部上传成功，保留 {0}，等人工核对。'
+          SAY_LATER: '附件上传成功，数据未发布成功，保留 {0} 共 {1} 天。'
+          SAY_DONE: '附件上传和数据发布都成功，已删掉 {0}。'
+          SAY_ERROR: '收尾出错，请人工核对 {0} 和旁边的记号。'
+        run: |
+          try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { Write-Output "::warning::$env:SAY_ERROR" }
+          try {
+            # Never recurse through a junction, including on Windows PowerShell 5.1.
+            function Remove-WorkTree([IO.DirectoryInfo]$dir) {
+              foreach ($item in $dir.EnumerateFileSystemInfos()) {
+                if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'link' }
+                if ($item -is [IO.DirectoryInfo]) {
+                  Remove-WorkTree $item
+                } else {
+                  if ($item.IsReadOnly) { $item.IsReadOnly = $false }
+                  $item.Delete()
+                }
+              }
+              $dir.Delete()
+            }
+            if ($env:WORK_DIR -cnotmatch '\Awork-(?:sporttery|jc-catalogue)-([0-9]+)-[0-9]+\z') { return }
+            if (($env:KEEP_RUNS -split ' ') -contains $Matches[1]) { return }
+            $path = Join-Path (Get-Location).Path $env:WORK_DIR
+            if (-not (Test-Path -LiteralPath $path -PathType Container)) { return }
+            $dir = Get-Item -LiteralPath $path -Force
+            if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+            if ($env:UPLOADED -ne 'true') {
+              [IO.File]::Open("$path.keep", [IO.FileMode]::CreateNew).Dispose()
+              Write-Output ('::warning::' + ($env:SAY_KEPT -f $dir.Name))
+              return
+            }
+            if (Test-Path -LiteralPath "$path.keep") { return }
+            if ($env:PUBLISHED -ne 'success') {
+              Write-Output ('::warning::' + ($env:SAY_LATER -f $dir.Name, $env:KEEP_DAYS))
+              return
+            }
+            [IO.File]::Open("$path.uploaded", [IO.FileMode]::CreateNew).Dispose()
+            foreach ($attempt in 1..3) {
+              try {
+                Remove-WorkTree $dir
+                Remove-Item -LiteralPath "$path.uploaded" -Force
+                Write-Output ($env:SAY_DONE -f $dir.Name)
+                return
+              } catch { if ($attempt -lt 3) { Start-Sleep -Seconds 2 } }
+            }
+            Write-Output ('::warning::' + ($env:SAY_NEXT -f $dir.Name))
+          } catch { Write-Output ('::warning::' + ($env:SAY_ERROR -f $env:WORK_DIR)) }
       - name: Summarize GitHub API calls
         if: ${{ always() }}
         continue-on-error: true
@@ -1564,6 +1727,108 @@ jobs:
     env:
       WORK_DIR: work-sporttery-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
+      - name: Clean old collection folders and check disk space
+        shell: powershell
+        env:
+          KEEP_RUNS: '42950468933 44282122691 44350174789 50502997101'
+          KEEP_DAYS: '7'
+          SAY_NEXT: '暂时删不掉 {0}，留给下一班再清。'
+          CLEAN_MINUTES: '10'
+          STOP_GB: '5'
+          WARN_GB: '20'
+          SAY_LINE: 'T244 找到 {0} 个工作文件夹，删掉 {1} 个，保留 {2} 个（{3}）。清理前余量 {4} GB，清理后余量 {5} GB，cloud-data 大小 {6} GB。'
+          SAY_UNKNOWN: '量不了'
+          SAY_ERROR: '清理旧文件夹、量盘或写摘要时出错，请核对本班日志。'
+          SAY_STOP: '采集电脑的盘只剩 {0} GB，不够跑这一班（至少要 {1} GB），请清理这台电脑的盘'
+          SAY_LOW: '采集电脑的盘只剩 {0} GB，请清理这台电脑的盘。'
+        run: |
+          try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { Write-Output "::warning::$env:SAY_ERROR" }
+          try {
+            # Never recurse through a junction, including on Windows PowerShell 5.1.
+            function Remove-WorkTree([IO.DirectoryInfo]$dir) {
+              foreach ($item in $dir.EnumerateFileSystemInfos()) {
+                if ($timer.Elapsed.TotalMinutes -ge $limit) { throw 'timeout' }
+                if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'link' }
+                if ($item -is [IO.DirectoryInfo]) {
+                  Remove-WorkTree $item
+                } else {
+                  if ($item.IsReadOnly) { $item.IsReadOnly = $false }
+                  $item.Delete()
+                }
+              }
+              $dir.Delete()
+            }
+            function Format-GB($bytes) {
+              if ($null -eq $bytes) { return 'unknown' }
+              return ([math]::Floor($bytes * 10.0 / 1GB) / 10.0).ToString('F1', [cultureinfo]::InvariantCulture)
+            }
+            function Write-Report($line) {
+              Write-Output $line
+              try { $line | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append }
+              catch { Write-Output "::warning::$env:SAY_ERROR" }
+            }
+            $root = (Get-Location).Path
+            $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($root))
+            $before = $free = $size = $null
+            try { $before = $drive.AvailableFreeSpace } catch { Write-Output "::warning::$env:SAY_ERROR" }
+            $found = 0
+            $gone = 0
+            $left = @()
+            try {
+              $timer = [Diagnostics.Stopwatch]::StartNew()
+              $limit = [double]$env:CLEAN_MINUTES
+              $old = [datetime]::UtcNow.AddDays(-[double]$env:KEEP_DAYS)
+              $keep = $env:KEEP_RUNS -split ' '
+              foreach ($dir in (Get-ChildItem -LiteralPath $root -Directory -Force | Sort-Object LastWriteTimeUtc, Name)) {
+                if ($dir.Name -cnotmatch '\Awork-(?:sporttery|jc-catalogue)-([0-9]+)-[0-9]+\z') { continue }
+                if ($dir.Name -eq $env:WORK_DIR -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+                $found++
+                $path = $dir.FullName
+                try {
+                  if ($keep -notcontains $Matches[1] -and $timer.Elapsed.TotalMinutes -lt $limit -and
+                      -not (Test-Path -LiteralPath "$path.keep")) {
+                    $uploaded = Test-Path -LiteralPath "$path.uploaded" -PathType Leaf
+                    if ($uploaded -and ([IO.File]::GetAttributes("$path.uploaded") -band [IO.FileAttributes]::ReparsePoint)) {
+                      throw 'link'
+                    }
+                    if ($uploaded -or $dir.LastWriteTimeUtc -lt $old) {
+                      Remove-WorkTree $dir
+                      $gone++
+                      if ($uploaded) {
+                        try { Remove-Item -LiteralPath "$path.uploaded" -Force } catch { Write-Output "::warning::$env:SAY_ERROR" }
+                      }
+                      continue
+                    }
+                  }
+                } catch { Write-Output ('::warning::' + ($env:SAY_NEXT -f $dir.Name)) }
+                $left += $dir.Name
+              }
+            } catch { Write-Output "::warning::$env:SAY_ERROR" }
+            try { $free = $drive.AvailableFreeSpace } catch { Write-Output "::warning::$env:SAY_ERROR" }
+            try {
+              $data = Join-Path $root 'cloud-data'
+              if (Test-Path -LiteralPath $data -PathType Container) {
+                $size = (Get-ChildItem -LiteralPath $data -Recurse -File -Force | Measure-Object -Property Length -Sum).Sum
+              }
+            } catch { Write-Output "::warning::$env:SAY_ERROR" }
+            $beforeGB = Format-GB $before
+            $afterGB = Format-GB $free
+            $dataGB = Format-GB $size
+            Write-Output "T244 found=$found deleted=$gone kept=$($left.Count) free_before_gb=$beforeGB free_after_gb=$afterGB cloud_data_gb=$dataGB"
+            $line = $env:SAY_LINE -f $found, $gone, $left.Count, ($left -join ' '), $beforeGB, $afterGB, $dataGB
+            Write-Report ($line.Replace('unknown GB', $env:SAY_UNKNOWN))
+            if ($null -ne $free -and $free -lt [double]$env:STOP_GB * 1GB) {
+              $text = $env:SAY_STOP -f $afterGB, $env:STOP_GB
+              Write-Report $text
+              Write-Output "::error::$text"
+              exit 1
+            }
+            if ($null -ne $free -and $free -lt [double]$env:WARN_GB * 1GB) {
+              $text = $env:SAY_LOW -f $afterGB
+              Write-Report $text
+              Write-Output "::warning::$text"
+            }
+          } catch { Write-Output "::warning::$env:SAY_ERROR" }
       - uses: actions/checkout@v4
         with:
           path: app
@@ -1606,6 +1871,7 @@ jobs:
         shell: bash
         run: PUBLISH_RECOVERY_DIR="../$WORK_DIR/publication-recovery" bash ../app/scripts/publish-football-feeds.sh
       - name: Keep committed collection recovery bundle
+        id: upload_recovery
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
@@ -1614,6 +1880,7 @@ jobs:
           retention-days: 90
           if-no-files-found: ignore
       - name: Keep official originals and audit even on rebase conflict
+        id: upload_source
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
@@ -1624,6 +1891,63 @@ jobs:
             ${{ env.WORK_DIR }}/data/rejected_results.csv
           retention-days: 90
           if-no-files-found: ignore
+      - name: Finish the current collection folder
+        if: ${{ always() }}
+        continue-on-error: true
+        shell: powershell
+        env:
+          KEEP_RUNS: '42950468933 44282122691 44350174789 50502997101'
+          KEEP_DAYS: '7'
+          SAY_NEXT: '暂时删不掉 {0}，留给下一班再清。'
+          UPLOADED: ${{ steps.upload_recovery.outcome == 'success' && steps.upload_source.outcome == 'success' }}
+          PUBLISHED: ${{ steps.publish_jc.outcome }}
+          SAY_KEPT: '附件未全部上传成功，保留 {0}，等人工核对。'
+          SAY_LATER: '附件上传成功，数据未发布成功，保留 {0} 共 {1} 天。'
+          SAY_DONE: '附件上传和数据发布都成功，已删掉 {0}。'
+          SAY_ERROR: '收尾出错，请人工核对 {0} 和旁边的记号。'
+        run: |
+          try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { Write-Output "::warning::$env:SAY_ERROR" }
+          try {
+            # Never recurse through a junction, including on Windows PowerShell 5.1.
+            function Remove-WorkTree([IO.DirectoryInfo]$dir) {
+              foreach ($item in $dir.EnumerateFileSystemInfos()) {
+                if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'link' }
+                if ($item -is [IO.DirectoryInfo]) {
+                  Remove-WorkTree $item
+                } else {
+                  if ($item.IsReadOnly) { $item.IsReadOnly = $false }
+                  $item.Delete()
+                }
+              }
+              $dir.Delete()
+            }
+            if ($env:WORK_DIR -cnotmatch '\Awork-(?:sporttery|jc-catalogue)-([0-9]+)-[0-9]+\z') { return }
+            if (($env:KEEP_RUNS -split ' ') -contains $Matches[1]) { return }
+            $path = Join-Path (Get-Location).Path $env:WORK_DIR
+            if (-not (Test-Path -LiteralPath $path -PathType Container)) { return }
+            $dir = Get-Item -LiteralPath $path -Force
+            if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+            if ($env:UPLOADED -ne 'true') {
+              [IO.File]::Open("$path.keep", [IO.FileMode]::CreateNew).Dispose()
+              Write-Output ('::warning::' + ($env:SAY_KEPT -f $dir.Name))
+              return
+            }
+            if (Test-Path -LiteralPath "$path.keep") { return }
+            if ($env:PUBLISHED -ne 'success') {
+              Write-Output ('::warning::' + ($env:SAY_LATER -f $dir.Name, $env:KEEP_DAYS))
+              return
+            }
+            [IO.File]::Open("$path.uploaded", [IO.FileMode]::CreateNew).Dispose()
+            foreach ($attempt in 1..3) {
+              try {
+                Remove-WorkTree $dir
+                Remove-Item -LiteralPath "$path.uploaded" -Force
+                Write-Output ($env:SAY_DONE -f $dir.Name)
+                return
+              } catch { if ($attempt -lt 3) { Start-Sleep -Seconds 2 } }
+            }
+            Write-Output ('::warning::' + ($env:SAY_NEXT -f $dir.Name))
+          } catch { Write-Output ('::warning::' + ($env:SAY_ERROR -f $env:WORK_DIR)) }
       - name: Summarize GitHub API calls
         if: ${{ always() }}
         continue-on-error: true

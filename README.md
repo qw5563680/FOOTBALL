@@ -568,8 +568,9 @@ Actions 摘要分别记录正式与实验阶段耗时，以及实验启动的 UT
 普通操作写回前先 fetch 再 rebase；发布最多尝试 3 轮，fetch / push 遇远端 5xx 或临时网络错误均间隔 30 秒重试。
 权限错误和 rebase 冲突立即失败，不强推、不重新采集；远端有新提交仍先 rebase。摘要记录失败阶段、次数和错误。
 竞彩在首次联网前另保存本次提交的增量 Git 恢复包，上传 `sporttery-recovery-<run>-<attempt>` artifact（90天）。T217 另将恢复包整包长期保存。
-原始响应仍在 `sporttery-source-<run>-<attempt>`。附件上传也可能失败，须核对上传步骤；自建 runner 的
-`work-sporttery-<run>-<attempt>/publication-recovery/` 仍保留本地副本，不含 Git 配置或凭据。
+原始响应仍在 `sporttery-source-<run>-<attempt>`。先核对两步附件上传。两步和数据发布都成功时，采集机当班删掉工作文件夹。
+附件都传好但发布未成功时，本地副本留 7 天。任一步上传未成功时，整个文件夹一直留到人工处理。
+本地恢复包在 `work-sporttery-<run>-<attempt>/publication-recovery/`，不含 Git 配置或凭据。详见[采集机磁盘](docs/RUNNER.md#磁盘)。
 
 恢复由审查者核对后进行：先对附件执行 `sha256sum -c SHA256SUMS`，在独立的数据分支检出中
 `git bundle verify /path/to/unpublished.bundle`，再 `git fetch /path/to/unpublished.bundle HEAD`。
