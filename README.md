@@ -169,6 +169,34 @@ T157 第一段离线回放用 `PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_T
 判定只看至少一侧有真实赛前名单的比赛。加 `--reference` 可另算使用事后名单的参考表，其结果偏乐观。
 
 T164 完整版用 `python -m zucai.predict.goal_pricing.t164_replay --help` 查看固定归档的离线回放参数。
+[在 GitHub 上派一次回放](docs/ARCHITECTURE.md#最后一次回放怎么派)前，先用同一提交试跑。
+
+已有还原库或裁小的副本，用下面第一条命令单独写还原回执。每次更换副本都要重写。
+第二条是带续跑目录的一口气回放，示例只取两个窗口各三周。拆开时，改用下表的选项。
+
+```bash
+python -m zucai.predict.goal_pricing.t245_restore --db "$DB" --archive "$ARCHIVE" \
+  --data-commit "$DATA" --out reconstruction.json
+python -m zucai.predict.goal_pricing.t164_replay --db "$DB" --archive "$ARCHIVE" \
+  --data-commit "$DATA" --reconstruction reconstruction.json --source-pr "$PR" \
+  --t157-selection "$T157" --as-of "$END" --version t164-v99 --trial-weeks 1:3,9:3 \
+  --checkpoint saved --out report
+```
+
+| 选项 | 用法 |
+| --- | --- |
+| `--trial-weeks 1:3,9:3` | 试跑从选参第 1 周和对比第 9 周各取 3 周。两段分别按有场次的周从 1 数起，版本固定为 `t164-v99`。完整回放不加此项。 |
+| `--phase select --checkpoint relay --out locked` | 只选参和验力度。被中断时原样再执行，完成后保留三份锁定文件。 |
+| `--locked locked --first-week 1 --weeks 3` | 给下面三种分片指定锁定目录、所选窗口内的起始周和周数。每份用各自的续跑目录，不用 `--out`。 |
+| `--phase selection-data --checkpoint detail` | 只算选参明细。 |
+| `--phase ablation --feature fouls --checkpoint fouls` | 去掉一项球队统计。其余三项分别用 `offsides`、`saves`、`goals_prevented`。 |
+| `--phase holdout --checkpoint hold` | 只算留出和全新窗口，抽查从整个对比窗口抽好后按周分配。 |
+| `--strict --locked locked --checkpoint relay --out report` | 从选参留下的续跑目录严格收尾。缺周即停，不现场补算。 |
+| `--part detail --part hold --part fouls` | 收尾时每份加一次 `--part`，列全所有分片，包括其余三种统计。续算同一分片时也能用它接上先前的结果。 |
+
+所有步骤共用原库、整份归档、选参依据、还原回执、数据与代码提交、截止时刻、版本、来源、试跑设置和运行环境。
+有数据前提回执时每步都传同一份 `--data-readiness`。带 `--checkpoint` 时每周写完立即读回，
+近况的键会按文字排成 20、6，不带时按数字排成 6、20，值相同。旧续跑目录没有核过伤停凭证，不能混用。
 
 T180 在已恢复技术行的数据库副本上重标统计时段可运行 `zucai stats relabel-periods --db <副本> --raw-archives <已下载的原件包目录>`。
 
