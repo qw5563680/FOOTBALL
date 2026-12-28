@@ -1,9 +1,9 @@
-# T254 三处小毛病：2020 年拖期的赛季、体检的「总射门」、日报「没存上」那句
+# T254 四处小毛病：2020 年拖期的赛季、体检的「总射门」、日报「没存上」那句、新模型有一步没算到头
 
 ## 来源
 
-- 任务表 #228 小毛病清单的 C34、C39（同一件事记了两次）、C1、C86，都标着「上线前修」。
-- 三处的改法和测试是审查窗口 12-27 写好、试过的（附一、附二、附三，给 Codex 当参考）。下面写明「审查窗口」的数是它量的；写「Claude」的，是我自己对过的。
+- 任务表 #228 小毛病清单的 C34、C39（同一件事记了两次）、C1、C86、C131，都标着「上线前修」。第 4 处（C131）是 12-28 加的，那时本单还没开工。
+- 四处的改法和测试都是审查窗口写好、试过的（附一、附二、附三，12-27；附四，12-28；给 Codex 当参考）。下面写明「审查窗口」的数是它量的；写「Claude」的，是我自己对过的。
 - **开工要等所有者说「做 T254」。**
 
 ## 大白话
@@ -11,15 +11,16 @@
 1. **赛季切错。** 2020 年疫情，七个联赛把 2019-20 赛季拖到 7 月以后才踢完。程序一律按 7 月 1 日换季，把这 200 场算进了下一季，新模型看「本季踢了几场、是不是刚开季」就数错了。给这七个联赛加一季的例外，写法照中超 2021。
 2. **体检的尺子错了。** 体检拿「每个球员的射门加起来」去对「球队总射门」，十次有九次对不上。不是数据错：接口给球员的射门不算被封堵的，球队的算。改成拿「总射门减去被封堵的」去对。
 3. **日报的话不消。** 日报写「…那班技术数据一行没存上，下一班重试」，下一班明明存上了，这句还挂一整天。原因是存进去的行数加好以后又被 0 盖掉了。改成加起来，只动一行。
+4. **有一步没算到头。** 新模型最后一步像拧水龙头，要拧到头。十几回里有一回没到头就停了，那一周的预测会偏半个多点。改成拧不动了才停。每天在用的正式版不走这一步。
 
 ## 怎么交
 
-- 做的人：Codex。分支 `codex/T254-season-shots-notice`，一个 PR，标题 `【AI交接】T254: 2020 年拖期的赛季、体检的总射门、日报「没存上」那句`。
+- 做的人：Codex。分支 `codex/T254-season-shots-notice`，一个 PR，标题 `【AI交接】T254: 2020 年拖期的赛季、体检的总射门、日报「没存上」那句、新模型算到头`。
 - 审查：DeepSeek。合并前核对：核对窗口（验收丙）。
-- 要改的文件：`src/zucai/predict/seasons.py`、`src/zucai/predict/goal_pricing/health_inputs.py`、`src/zucai/predict/goal_pricing/health_report.py`、`src/zucai/stats_batch.py`、`docs/LEAGUE_TABLES.md`；新测试两份，旧测试两份各动一处。不改工作流文件，DeepSeek 可以合并。
-- 合并后派一班整条链确认（`operation=daily`，核对窗口派，派之前、派之后都看队列）：第 3 处在每天采集那一步里。第 1、2 处不碰每天出预测那条路。
+- 要改的文件：`src/zucai/predict/seasons.py`、`src/zucai/predict/goal_pricing/health_inputs.py`、`src/zucai/predict/goal_pricing/health_report.py`、`src/zucai/stats_batch.py`、`src/zucai/predict/goal_pricing/t157_model.py`、`docs/LEAGUE_TABLES.md`；新测试三份，旧测试两份各动一处。不改工作流文件，DeepSeek 可以合并。
+- 合并后派一班整条链确认（`operation=daily`，核对窗口派，派之前、派之后都看队列）：第 3 处在每天采集那一步里。第 1、2、4 处不碰每天出预测那条路。
 - 能整个退回：存档的格式一样没变。
-- 期限：最后一次回放（T245）以前装好，第 1 处会改新模型练的数。
+- 期限：最后一次回放（T245）以前装好，第 1、4 处会改新模型练的数。第 4 处越早越好：不装，后面每一次拿新模型「改前改后比一比」（T261-1、T256、T237-3、T197-2）都可能冒出半个多点的假差别。
 
 ## 写单时查过的三样（`AGENTS.md`）
 
@@ -27,6 +28,7 @@
    - `stats_batch.py`：T210-4 补充二、T248、T228 也改，都不在这一行。谁后合并谁先把主干并进来。审查窗口在主干加七张开着的程序 PR 合在一起的树上试过，三份都装得上。
    - `health_report.py`：T226、T225-1、T237-1 也改，不在同一处。`health_inputs.py`：没有别的单子改。
    - `seasons.py`：开着的和写好的单子都不改；以后美职改跨年那张会改（T239 单子里写了）。
+   - `t157_model.py`：T226（#563，第 283–404 行里的五小处）、T215-2（第 37–47、127–136、400 行）也改，都不在本单这一段（第 201–265 行的 `_fit_correction`）。附四在主干和 #563 上都打得上（审查窗口试的）。
    - `docs/LEAGUE_TABLES.md`：T215-2、T239 也改，不在第 9–12 行那张表里。本单在表里加一行，后面的行号都往下挪一行。
 2. **数法**：200 场＝这七个联赛、开球在 2020-07-01 到下面表里「换季线」之间的行。体检改前的数是核对窗口用体检命令跑出来的，见「现状」第二节第 5 条。
 3. **实现者拿不拿得到同一份数据**：测试全用现造的小样本。整库上的数归核对窗口（验收丙）。
@@ -81,19 +83,31 @@
 2. 原因（Claude 读的程序）：下一班先把开赛前的首发存进库，行数加进「新增」（`stats_batch.py` 第 1589 行）；往下走到第 1635 行 `report.update(cached)`，`ingest_captured_files` 回来的结果里总带着自己的「新增」（`stats_captured_fd.py` 第 27 行，这一班是 0），把前面加好的数盖掉了。第 228 行看「新增」是 0，就判成没补上，日报照旧写那句（`daily_digest.py` 第 614–637 行）。
 3. 「拒收行数」也在那一行更新，可在它前面没有地方加过这个数，所以没有丢。
 
+**四、新模型有一步没算到头（C131，审查窗口 12-28 查清；下面没写别人的数都是它量的）**
+
+1. 新模型在正式版的底子上再加一层修正，联赛、杯赛各拟合一次：`t157_model.py` 的 `_fit_correction`（第 201–265 行），新模型在 `t164_model.py` 第 572 行调它。这一步用的是 scipy 默认的停法（第 258 行）。A 型（`t164-a`）的联赛那一份，倍数是「比例 × 各窗口比率之和」（第 239 行），两个数相乘，有平的地方，走到那里就当成到底了，其实还差得远。
+2. 多久碰上一回：拿真数据截成 160 份，A 型联赛停早 9 回，进球率最多差 0.09；数据量和现在差不多的那几份差 0.016 到 0.030。12-07 那一周就碰上了，胜平负最多偏 0.66 个百分点。A 型的杯赛、B 型的两份各 160 回，一回没有。
+3. 光把停法收紧（照正式版的 1e-12、1e-8）还漏一回。收紧、停下来以后从那里再走一趟，走不动了才算完，就都到底了：1,280 份真数据，离真正的底最多差 0.00016，没有一份报错。
+4. 正式版 `t148-v1` 不走这一步，每天的预测一个数不变。它自己有五处小拟合也用默认停法，没有相乘的项，最多差 0.00003，不改。新模型上线以前只在试跑和回放里算，每天那条链不算它（Claude 读的程序：`formal.py` 第 231–235 行）。
+5. 已经骗过一回人：审查窗口量 T261 那两条规矩时，12-07 那一周里欧冠维拉对巴黎圣日耳曼差了 0.53 个百分点，查下来是它停早了，同一份数拟合到底，差别就没了。
+6. 多花的时间：每周三十种设置加起来十几秒，整个选参多十来分钟（审查窗口估的）。
+7. Claude 12-28 断网重跑：附四的 5 条测试，没改过的主干上 4 条不过、1 条过，改完全过；碰到这一块的 14 份旧测试（115 条）全过。假样本上一趟最多走 154 步，离 3,000 步的上限很远。整套没跑。
+
 ## 范围
 
 1. `seasons.py`：给上面七个联赛加 2019-20 这一季的例外（附一）。旧版本用的旧表 `_LEGACY_LEAGUE_SEASON_RULES` 一个字不动：`t142-v1`、`t148-v1`、`t164-pre` 数「本季已踢场数」照旧。
 2. `docs/LEAGUE_TABLES.md` 第 9–12 行那张表加一行：俄超、丹超、德乙、德丙、英甲的 2019-20 季到 2020-08-01 00:00，沙职、澳超的到 2020-10-01 00:00；别的季照「其余联赛」那一行。
 3. `health_inputs.py`、`health_report.py`：拿「总射门减被封堵」去对；两样缺一样就不比；报告里这一行叫「射门（不算被封堵的）」（附二）。
 4. `stats_batch.py` 第 1635 行：「新增」改成相加（附三；那份参考是 #548 合并以前写的，行号小 58）。
-5. 测试照附一、附二、附三：新的两份 `tests/test_delayed_2020_season.py`、`tests/test_health_player_totals.py`；旧的两份 `tests/test_t185_health_check.py` 改一处（那个小样本没有被封堵的数，现在不比了）、`tests/test_t143_pregame.py` 加一条。
+5. `t157_model.py` 的 `_fit_correction`：停法收紧，停下来以后从停的地方再走一趟，再走也降不下去才算完（附四）。头一趟就失败的照样报错。要算的式子、上下限一个字不动。
+6. 测试照附一到附四：新的三份 `tests/test_delayed_2020_season.py`、`tests/test_health_player_totals.py`、`tests/test_t157_fit_reaches_the_bottom.py`；旧的两份 `tests/test_t185_health_check.py` 改一处（那个小样本没有被封堵的数，现在不比了）、`tests/test_t143_pregame.py` 加一条。
 
 ## 不做
 
 - 不动杯赛、洲际赛事按日期切赛季的写法（见「以后要补」）。
 - 不动积分表的配置、正式模型、旧版本的赛季表。
 - 不改日报那句话的字，也不改「哪一班算补上」的规矩。
+- 第 4 处不换算法，不动正式版自己的拟合，不重选参数（`goal_pricing_t164-pre.json` 不动，最后一次回放会重选）。
 - 不发接口请求，不用赔率。
 
 ## 验收标准
@@ -106,6 +120,7 @@
 | 体检射门 | `test_health_player_totals.py` 全过；`test_t185_health_check.py` 只改附二那一处，全过 |
 | 日报那句 | `test_t143_pregame.py` 新加那一条：没改过的主干上不过（39 行变成 0），改完过；别的一条不改、全过 |
 | 旧表没动 | 七个联赛用 `legacy=True` 问，答案和改前一样（附一的测试里有） |
+| 算到头 | `test_t157_fit_reaches_the_bottom.py` 5 条：没改过的主干上 4 条不过、1 条过（头一趟就失败照样报错那条），改完全过 |
 | 整套测试 | 没过的 0 |
 
 **乙、DeepSeek 审查**：照 Claude 贴在 PR 上的清单。
@@ -115,9 +130,10 @@
 1. 库里每一行比赛，拿改前、改后的 `season_for` 各问一遍（用新规则）：变了的只有上面那张表里的七个联赛，场数对得上；别的一行不变。
 2. 正式版 `t148-v1` 拿同一批比赛改前改后各出一遍预测：逐字节相同。顶班的 `dixon-coles` 也比一遍（12-28 加）：它也读赛季规则（`command.py` 第 216 行、`parameters.py` 第 297 行），只是问得到的都是 24-25 赛季往后，应当也逐字节相同（审查窗口读程序得的，没跑过）。
 3. 体检改前、改后各跑一遍（同一份库，写明数据提交）：「总射门」那一行没了，换成「射门（不算被封堵的）」，差异从九成上下降到一成以内，两边的可比、差异都贴出来；现状第二节第 5 条那张表里另外五行不变；「下一场」和它下面几行可能动一点（日历照赛季数两队踢满没有，2020 年夏天那 200 场算回上一季了）；别的不变，变了的逐个写明原因。
-4. 整套测试没过的 0。
+4. 第 4 处：拿 12-07 那一周的比赛，新模型的 `t164-a`、`t164-b` 改前改后各算一遍。写明各最多动几个百分点、动的是哪几场、多花几秒，没有一份报错。再照附四测试里 `to_the_end` 的写法换掉 `minimize`，从头拟合到底一遍，和改后的比，进球率最多差 0.001。只写差多少，不看哪个更准。
+5. 整套测试没过的 0。
 
-**丁、合并以后**：派一班 `daily`。整条链照常走完、预测的正式模型还是 `t148-v1`，Claude 发验收回执。第 3 处要等哪一天真有一班没存上，才看得到那句话消掉；没碰上不挡回执，写明「没碰上」。
+**丁、合并以后**：派一班 `daily`。整条链照常走完、预测的正式模型还是 `t148-v1`，Claude 发验收回执。第 4 处每天的链里用不到，看丙第 4 条就够，T245 的试跑还会再走一遍。第 3 处要等哪一天真有一班没存上，才看得到那句话消掉；没碰上不挡回执，写明「没碰上」。
 
 ## 以后要补（记进任务表）
 
@@ -452,4 +468,136 @@ index 3a96828..b994606 100644
  def test_real_cap_and_conservative_accounting_for_interrupted_uploads(observe):
      tag = probe.day_tag(KICK)
      directory = observe.release.root / tag
+```
+
+## 附四：新模型算到头的改法和测试（审查窗口写的，给 Codex 当参考，不用照抄）
+
+改法 45 行，SHA256 `4c31d02dcb79b1a09529e0c2fa983d7b8b1e76f1229f23c1aa971d701a31fe87`：
+
+```diff
+--- a/src/zucai/predict/goal_pricing/t157_model.py
++++ b/src/zucai/predict/goal_pricing/t157_model.py
+@@ -198,6 +198,25 @@ class _Fit:
+         }
+ 
+ 
++def _minimize_to_rest(objective, bounds):
++    """A's share times its ratio sum is flat in places, and one descent can stop there too early."""
++
++    def descend(start):
++        options = {"maxiter": 3000, "ftol": 1e-12, "gtol": 1e-8}
++        return minimize(
++            objective, start, method="L-BFGS-B", jac=True, bounds=bounds, options=options
++        )
++
++    result = descend(np.zeros(len(bounds)))
++    while result.success:
++        # At rest a fresh descent gains nothing. It may even report that it cannot move.
++        further = descend(result.x)
++        if not result.fun - further.fun > 1e-10:
++            break
++        result.x, result.fun = further.x, further.fun
++    return result
++
++
+ def _fit_correction(
+     features,
+     truth,
+@@ -220,7 +239,6 @@ def _fit_correction(
+     scaled = features / scales
+     ratio_scale = 1 / scales[:ratio_columns]
+     ratios = scaled.shape[1]
+-    zero = np.zeros(ratios + 3)
+     # The last coordinates are intercept, reference multiplier and shortage slope.
+     # A's league multiplier is a share of the window ratios' total raw slope.
+     if variant == "t157-b":
+@@ -255,7 +273,7 @@ def _fit_correction(
+             (strength * shortage) @ residual + regularization * bonus,
+         ]
+ 
+-    result = minimize(objective, zero, method="L-BFGS-B", jac=True, bounds=[*bounds, *extra_bounds])
++    result = _minimize_to_rest(objective, [*bounds, *extra_bounds])
+     if not result.success or not np.isfinite(result.fun):
+         raise ValueError(f"T157 {variant} 泊松修正拟合失败：{result.message}")
+     slopes = result.x[:ratios] / scales
+```
+
+新测试 `tests/test_t157_fit_reaches_the_bottom.py`，75 行，SHA256 `ba98c063a9c097be5cbc6f4de80a7a06de0e766b99f57fad4ebec207a219a332`：
+
+```python
+"""A's correction must not depend on where the optimizer happens to stop."""
+
+import numpy as np
+import pytest
+from scipy.optimize import minimize
+
+from zucai.predict.goal_pricing import t157_model
+
+
+def _sample(seed, rows=1500, windows=16):
+    rng = np.random.default_rng(seed)
+    common = rng.normal(size=(rows, 1))
+    ratios = 0.12 * (0.95 * common + 0.31 * rng.normal(size=(rows, windows)))
+    counts = 0.12 * (0.9 * common + 0.44 * rng.normal(size=(rows, windows)))
+    other = rng.normal(size=(rows, 5))
+    personnel = abs(rng.normal(size=(rows, 2))) * 0.1
+    strength = 0.25 * (0.8 * common[:, 0] + 0.6 * rng.normal(size=rows))
+    shortage = rng.uniform(0, 1, rows)
+    offset = np.log(1.35) + rng.normal(0, 0.25, rows)
+    truth = rng.poisson(np.exp(offset + 0.5 * ratios.mean(axis=1) + 0.35 * strength)).astype(float)
+    weights = rng.uniform(0.2, 1, rows)
+    # The real window ratios vary far less than the other columns.
+    features = np.c_[np.c_[ratios, counts] / 6, other, personnel]
+    return features, truth, weights, offset, strength, shortage
+
+
+def _changes(sample, variant="t157-a"):
+    layout = dict(ratio_columns=16, form_columns=32, positive_tail=2)
+    fit = t157_model._fit_correction(*sample, variant=variant, league=True, **layout)
+    features, _, _, _, strength, shortage = sample
+    return fit.changes(features, strength, shortage)
+
+
+@pytest.mark.parametrize("seed", [4, 25, 59])
+def test_the_fit_does_not_stop_on_a_flat_stretch(seed, monkeypatch):
+    sample = _sample(seed)
+    fitted = _changes(sample)
+
+    def to_the_end(objective, start, options=None, **kwargs):
+        options = {"maxiter": 20_000, "maxfun": 60_000, "ftol": 1e-16, "gtol": 1e-11}
+        result = minimize(objective, start, options=options, **kwargs)
+        for _ in range(4):
+            result = minimize(objective, result.x, options=options, **kwargs)
+        result.success = True
+        return result
+
+    monkeypatch.setattr(t157_model, "minimize", to_the_end)
+    assert abs(fitted - _changes(sample)).max() < 0.001
+
+
+def test_a_second_descent_that_cannot_move_keeps_the_first(monkeypatch):
+    calls = []
+
+    def stuck(objective, start, **kwargs):
+        calls.append(start)
+        result = minimize(objective, start, **kwargs)
+        if len(calls) > 1:
+            result.success, result.fun = False, np.nan
+        return result
+
+    expected = _changes(_sample(1), "t157-b")
+    monkeypatch.setattr(t157_model, "minimize", stuck)
+    np.testing.assert_allclose(_changes(_sample(1), "t157-b"), expected, atol=1e-5)
+    assert len(calls) == 2
+
+
+def test_a_failed_first_descent_is_an_error(monkeypatch):
+    def failed(objective, start, **kwargs):
+        result = minimize(objective, start, **kwargs)
+        result.success = False
+        return result
+
+    monkeypatch.setattr(t157_model, "minimize", failed)
+    with pytest.raises(ValueError, match="拟合失败"):
+        _changes(_sample(1))
 ```
