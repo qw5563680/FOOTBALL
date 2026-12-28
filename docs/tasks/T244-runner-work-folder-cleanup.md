@@ -69,7 +69,7 @@
    - 5、20、7、10 这四个数 Codex 觉得不合适，在 PR 里说明。
 4. 文档：`README.md` 第 568–570 行那一句改成现在的做法；`docs/ARCHITECTURE.md` 第 1662 行后面加一句；`docs/RUNNER.md` 第 101 行「待核对现场留存到审查完成」改成现在的留法（附件传好的留 7 天，没传上去的一直留），并加一节「磁盘」：盘上有哪三样（`app`、`cloud-data`、`work-…`）、哪些会自己清、哪几班留着、两种记号各是什么意思、盘不够时日志怎么说、手动清的时候哪些能删哪些不能删。
 5. 测试：
-   - 流程文件的样子：两个任务的第一步都是清旧的，排在所有 `uses: actions/checkout` 前面；收尾那一步在上传步骤后面，带 `if: always()` 和 `continue-on-error: true`；上传、发布步骤有 `id`。别的任务一行没动。四段新脚本（两个任务各两段）的正文各查一次，全是 ASCII，按任务取，不按步骤名取。**不能靠现有的 `test_powershell_step_scripts_are_ascii_only`**（`tests/test_t91_github_api_workflow.py` 第 137–141 行）：它把脚本按步骤名放进字典（第 139 行），两个任务的步骤同名时只留文件里靠后的那一个。主干上 12 段 PowerShell 脚本只有 7 个名字，它实际只查到 7 段（Claude 照它的取法数的，12 段现在都是 ASCII）；审查窗口试过：中文塞进 `jc-catalogue` 那一段，那个文件 11 条全过、没拦住，塞进 `sporttery` 那一段才拦住。那条旧测试本单不改（记进小毛病清单）；新步骤照 `run: |` 的写法写。
+   - 流程文件的样子：两个任务的第一步都是清旧的，排在所有 `uses: actions/checkout` 前面；收尾那一步在上传步骤后面，带 `if: always()` 和 `continue-on-error: true`；上传、发布步骤有 `id`。别的任务一行没动（最上面 `env:` 多一行，见补正一）。四段新脚本（两个任务各两段）的正文各查一次，全是 ASCII，按任务取，不按步骤名取。**不能靠现有的 `test_powershell_step_scripts_are_ascii_only`**（`tests/test_t91_github_api_workflow.py` 第 137–141 行）：它把脚本按步骤名放进字典（第 139 行），两个任务的步骤同名时只留文件里靠后的那一个。主干上 12 段 PowerShell 脚本只有 7 个名字，它实际只查到 7 段（Claude 照它的取法数的，12 段现在都是 ASCII）；审查窗口试过：中文塞进 `jc-catalogue` 那一段，那个文件 11 条全过、没拦住，塞进 `sporttery` 那一段才拦住。那条旧测试本单不改（记进小毛病清单）；新步骤照 `run: |` 的写法写。
    - 两段脚本真的跑一遍（临时目录里造文件夹）。那台电脑用的是 Windows 自带的 PowerShell（`shell: powershell`；Win10、Win11 自带的是 5.1 版，这台是哪一版没看过）；自动检查跑在 `ubuntu-latest`（`ci.yml` 第 8、19、78 行），审查窗口查的机器清单里有 PowerShell 7（`pwsh`），Codex 先确认。写法要两边都认，不用 7 才有的语法。要有的例子：第 1 条的每一种各一例；链接不碰；名字不合规的四样（`work-other-1-1`、`work-sporttery-abc-1`、`app`、`cloud-data`）不碰；里面有只读文件的文件夹也删得掉；限时设成 0 分钟时一个不删；不到 5 GB 时退出码不是 0、有那两行；中途出错只打警告、退出码是 0；收尾的四种各一例。
    - 本机没有 `pwsh` 时这一类测试怎么办，Codex 在 PR 里写明，不许整个跳过不说。Windows 自带的那一版没法在自动检查里测，装上以后头一班看日志（验收第 3 条）。
    - 现有测试一条不改。
@@ -86,8 +86,8 @@
 
 ## 验收标准
 
-1. **测试（Codex）**：范围第 5 条都在；`pytest -q` 全绿；`ruff check src tests`、`ruff format --check src tests` 通过。PR 里贴 `git diff --stat`，并写明流程文件只动了 `jc-catalogue`、`sporttery` 两段。
-2. **合并前核对（核对窗口，所有者说「核」）**：整套测试；逐行看流程文件的 diff 只在这两个任务里；能跑 `pwsh` 就把两段脚本那一类测试跑一遍，跑不了写明；流程文件里新加的脚本正文全是 ASCII 字符。
+1. **测试（Codex）**：范围第 5 条都在；`pytest -q` 全绿；`ruff check src tests`、`ruff format --check src tests` 通过。PR 里贴 `git diff --stat`，并写明流程文件只动了 `jc-catalogue`、`sporttery` 两段，加上最上面 `env:` 的一行（补正一）。
+2. **合并前核对（核对窗口，所有者说「核」）**：整套测试；逐行看流程文件的 diff 只在这两个任务里，加上最上面 `env:` 的一行；能跑 `pwsh` 就把两段脚本那一类测试跑一遍，跑不了写明；流程文件里新加的脚本正文全是 ASCII 字符。
 3. **合并后（Claude 看真机器的日志，连看三班）**：
    - 头一班：清旧的那一步有那一行英文数字的，写着找到几个、删了几个、留了几个、前后各剩多少 GB（中文那一行读得出来最好；是乱码就记进小毛病清单另修，不算没过）；这一班竞彩那一步成功、数据发布成功；收尾那一步删了自己的文件夹。所有者要是没先手动清，头一班 10 分钟可能清不完：看的是「删了几个」大于 0、剩余空间变多，往后几班接着清，清到只剩该留的。
    - 第二、第三班：开头那一行里，上一班没有留下文件夹（或者只剩 7 天以内的旧文件夹，数目只减不增）；剩余空间不再一班比一班少 1 GB 上下。
@@ -170,3 +170,11 @@ foreach ($try in 1..3) {
 }
 Write-Output ('::warning::' + ($env:SAY_NEXT -f $env:WORK_DIR))
 ```
+
+## 补正一（2026-12-28，Claude）：流程文件最上面多写一行，让步骤脚本不靠电脑上的设置也跑得起来
+
+1. **为什么**。第 588 班（运行 `52138532649`）竞彩那一步停在第 5 步，日志写着 `running scripts is disabled on this system`：那台电脑自带的 PowerShell 不许跑脚本文件，步骤一个都起不来。所有者 12-28 01:37 在电脑上改了设置；可那是跟着 Windows 账号走的，换账号、重装、换机器都会丢。
+2. **改什么**。`football-feeds.yml` 最上面的 `env:` 加一行 `PSExecutionPolicyPreference: RemoteSigned`，配一句英文注释。它只管流程里起的 PowerShell，不改电脑上的设置；GitHub 自己的机器上没有影响。
+3. **测试**：跑脚本的测试从流程文件里读出这一行、带着它跑，再加一条断言它等于 `RemoteSigned`。`docs/RUNNER.md`「软件与首次注册」第 1 条后面加一句。
+4. 给 Codex 的原话在 [#561 的评论](https://github.com/qw5563680/FOOTBALL/pull/561#issuecomment-8126575893)。
+5. 验收第 1、2 条里「只动两段」的说法已经就地改了。验收第 3 条照旧：连看三班。
