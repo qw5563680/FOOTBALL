@@ -1436,10 +1436,12 @@ Den Haag → 海牙 保留 PR #49 的批准；[PR #56 审批评论](https://gith
 
 ### T139 技术目录、首发原件与续采边界
 
-T139 使用已存档的 API-Football `/leagues` 全量目录，原件路径为
+T139 的原有 82 个赛事沿用 11 月 14 日存档的 API-Football `/leagues` 全量目录
+`state/catalogue/43562856462-1/apif-raw.json`，SHA256 为 `173c44cd57bc04a0df30b56105dbe9ac077cdbb123e4e1145b7f620342f5d27a`。
+只有 T197-2 新增的 241 个 `history_only` 赛事使用 12 月 26 日存档的目录
 `state/catalogue/51867779286-1/apif-raw.json`，SHA256 为 `3394199a4a1b37f41a0031464ee1f18b82f7371f305f0ed395896af1dfe79b3f`。
 仓库的 `data/api_football/season_coverage.json` 是登记赛事各供应商赛季的裁剪结果，本版 SHA256 为
-`50419ce5db39814a70d09c407bb7d88ed9dc089a9e290914b3c6bc788ae88574`。重建命令及原始证据见[覆盖表说明](../data/api_football/README.md)。
+`6aca15b48a28d575387b95d7845033aa691fca3a5f24b3d16c9a60416bd7d9bf`。重建命令及原始证据见[覆盖表说明](../data/api_football/README.md)。
 逐场请求须先通过赛事范围检查，`technical=false` 的赛事即使有覆盖也先不问。
 T219 每日采集和日报后补采按场批量请求时，同场四项只看实际权限拒绝。独立作业和每日班的赛前首发也一样。
 T30 实测名单、目录标「不提供」、同赛事同季同端点连续 10 场「实测为空」只拦手动逐项补采。伤停仍单独按原名单和目录筛选。

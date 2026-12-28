@@ -346,8 +346,7 @@ def test_daily_injuries_use_each_leagues_current_provider_season_only():
     assert len(list(injury_units(selection))) == 10
     all_daily = list(injury_units(plan(None, None, "injuries", now), now=now))
     enabled = {row["league_id"] for row in all_daily if unsupported(row, empty_cursor()) is None}
-    # The 2026-12-26 catalogue also lists injuries for League One in 2026.
-    assert enabled == INJURY_LEAGUES | {2, 3, 41, 235}
+    assert enabled == INJURY_LEAGUES | {2, 3, 235}
     calendar = {103, 113, 253}
     assert all(
         row["season"] == (2027 if row["league_id"] in calendar else 2026)
