@@ -173,6 +173,7 @@ LABELS = {
     "missing_fraction": "空值比例",
     "count": "总数",
     "reconciliation": "对账",
+    "unblocked_shots": "射门（不算被封堵的）",
     "goals": "进球",
     "checked": "可比数",
     "different": "差异数",
