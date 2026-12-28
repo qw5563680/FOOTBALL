@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from zucai.cloud_feeds import digest, restore_feeds
+from zucai.daily_picks import update as update_daily_picks
 from zucai.forecast_archive import _path, verify_forecasts
 from zucai.forecast_publication import publication_times
 from zucai.formal_model import DIXON_COLES, GOAL_PRICING, frozen_formal_model
@@ -451,6 +452,15 @@ def run(archive: Path, *, as_of=None, replay_days=None):
         baseline_raw=baseline_raw if has_baselines else None,
         blend_raw=blend_raw,
         history=history_updates,
+    )
+    update_daily_picks(
+        archive,
+        feed,
+        forecasts,
+        results,
+        at,
+        pick=as_of is None and replay_days is None,
+        latest_run=latest_run,
     )
     try:
         from zucai.web_research_score import update as update_web_research
