@@ -8,10 +8,11 @@
 
 数据分支目录里要有：feed_manifest.json、forecast_manifest.json、
 forecasts/ 下的 forecast.json 和 coverage.json、state/audit/（jc_catalog*、jc_skipped*）、
-state/publication/、state/sfc/。
-PR 要是没照搬参考补丁，下面标「新函数」的两处换成 PR 里的名字。
+state/publication/、state/sfc/；reports、one 还要 state/matches.jsonl、teams.jsonl、results.jsonl。
+第二版：日报那一段照 PR #586 的写法走（按发布时间取最后一份；开球没开球按覆盖清单写成的时刻算）。
 """
 
+import inspect
 import json
 import sys
 from collections import Counter, defaultdict
@@ -21,6 +22,7 @@ from pathlib import Path
 from zucai import digest_context, forecast_coverage
 from zucai.daily_digest import audit_rows
 from zucai.digest_context import (
+    archived_matches,
     formal_report_context,
     frozen_exclusions,
     frozen_rows,
@@ -42,6 +44,7 @@ from zucai.formal_model import (
 
 EARLIER = getattr(forecast_coverage, "_earlier_model", None)  # 新函数；主干没有
 FILL = getattr(digest_context, "earlier_model_rows", None)  # 新函数；主干没有
+SENT = "published_jc" in inspect.signature(frozen_rows).parameters  # #586 多出来的参数
 
 
 def read(path):
@@ -106,7 +109,20 @@ def lists(archive):
     print(dict(count))
 
 
-def section(archive, feed, runs, batches, published, at):
+def frozen_clock(archive, runs, batch, published, at):
+    """日报拿来判断「开球没开球」的那个时刻：同一班的覆盖清单写成的时刻；没有清单就用批次自己的。"""
+    model, found = frozen_formal_model(batch), None
+    for run in runs:
+        path = run.get("coverage_path")
+        stamp = published.get(path, {}).get("published_utc")
+        if path and stamp and _instant(stamp) <= at and frozen_formal_model(run) == model:
+            sheet = read(archive / path)
+            key = (_instant(sheet["generated_utc"]), _instant(stamp), path)
+            found = max(found or (key, sheet), (key, sheet), key=lambda item: item[0])
+    return found[1] if found and found[1]["as_of_utc"] == batch.get("as_of_utc") else batch
+
+
+def section(archive, feed, runs, batches, published, at, matches):
     """某一刻的日报里「竞彩销售日」那一段（照 daily_digest.generate 的先后）。"""
     formal, shown = [], []
     for path, (run, day, batch) in batches.items():
@@ -135,10 +151,14 @@ def section(archive, feed, runs, batches, published, at):
             and _instant(stamp) <= at
         ]
     exclusions = frozen_exclusions(current, at, kickoffs=kickoffs)
-    view = dict(publications=published, kickoffs=kickoffs)
-    latest, _ = frozen_rows(shown, {}, at, **view)
-    mine = latest if current is shown else frozen_rows(current, {}, at, **view)[0]
-    if FILL:
+    view, sent = dict(publications=published, kickoffs=kickoffs), {}
+    extra = {"published_jc": sent} if SENT and current is not shown else {}
+    latest, _ = frozen_rows(shown, matches, at, **view, **extra)
+    mine = latest if current is shown else frozen_rows(current, matches, at, **view)[0]
+    if SENT:
+        clock = frozen_clock(archive, runs, latest_batch, published, at) if latest_batch else None
+        mine = mine | FILL(sent, mine, exclusions, clock)
+    elif FILL:
         mine = mine | FILL(latest, mine, exclusions, latest_batch)
     window = prediction_window(current, at, scoped_catalog(catalog, at))
     return "\n".join(
@@ -154,16 +174,22 @@ def section(archive, feed, runs, batches, published, at):
     ).strip()
 
 
+def jc_matches(archive, feed):
+    rows = archived_matches(archive, feed)
+    return {key: row for key, row in rows.items() if row["source"] == "jc"}
+
+
 def reports(archive, out):
     """每一班发出去 10 分钟后的那一段，一班一个文件；两棵树各出一份再 diff -r。"""
     runs, batches, published = load(archive)
     feed = read(archive / "feed_manifest.json")
+    matches = jc_matches(archive, feed)
     out.mkdir(parents=True)
     for run in runs:
         paths = [entry["path"] + "/forecast.json" for entry in run["forecasts"].values()]
         stamps = [published.get(p, {}).get("published_utc") or run["generated_utc"] for p in paths]
         at = _instant(max(stamps, default=run["generated_utc"])) + timedelta(minutes=10)
-        text = section(archive, feed, runs, batches, published, at)
+        text = section(archive, feed, runs, batches, published, at, matches)
         (out / f"{run['run_id']}.md").write_text(text + "\n", encoding="utf-8")
     print("班", len(runs))
 
@@ -174,7 +200,8 @@ def one(archive, stored, moment):
     real = "## 竞彩销售日" + text.split("## 竞彩销售日", 1)[1].split("\n## ", 1)[0]
     runs, batches, published = load(archive)
     feed = read(archive / "feed_manifest.json")
-    mine = section(archive, feed, runs, batches, published, _instant(moment))
+    matches = jc_matches(archive, feed)
+    mine = section(archive, feed, runs, batches, published, _instant(moment), matches)
     print("和当时发的一字不差：", mine == real.strip())
     old, new = real.strip().splitlines(), mine.splitlines()
     print(*["当时 " + line for line in old if line not in new], sep="\n")
