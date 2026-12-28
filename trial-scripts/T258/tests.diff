@@ -1,9 +1,9 @@
 diff --git a/tests/test_t258_daily_picks.py b/tests/test_t258_daily_picks.py
 new file mode 100644
-index 0000000..3d4835f
+index 0000000..a45e422
 --- /dev/null
 +++ b/tests/test_t258_daily_picks.py
-@@ -0,0 +1,347 @@
+@@ -0,0 +1,360 @@
 +"""One single and one two-leg parlay a day: when they are made, settled and shown."""
 +
 +import json
@@ -263,8 +263,18 @@ index 0000000..3d4835f
 +    models = daily_picks.summarize(settled)
 +    double = models["goal-pricing"]["t164-v1"]["double"]
 +    assert (double["picked"], double["settled"], double["won"]) == (1, 1, 1)
++    assert (double["expected_model"], double["expected_price"]) == (0.43, 0.27)  # 0.70×0.62
 +    other = SimpleNamespace(name="goal-pricing", version="t164-v2")
 +    assert daily_picks._ledger_line(models, other) == "- 记账：现在这个模型还没有记录。"
++
++
++@pytest.mark.parametrize(("first", "hits"), [(result(1, 0), 0.62), (CANCELLED, 0)])
++def test_a_void_leg_is_not_counted_as_expected(first, hits):
++    ledger, _ = advance(ROWS, sale(1, 2, 3, 4))
++    late, results = NOON + timedelta(hours=60), {"jc:1": first, "jc:2": CANCELLED}
++    settled, _ = advance([], [], at=late, ledger=ledger, results=results)
++    row = daily_picks.summarize(settled)["goal-pricing"]["t164-v1"]["double"]
++    assert row["expected_model"] == hits
 +
 +
 +def test_a_failure_keeps_the_last_good_files(tmp_path, monkeypatch):
@@ -305,7 +315,10 @@ index 0000000..3d4835f
 +    text = "\n".join(daily_picks.section(archive, morning, MODEL))
 +    assert "- 今天的：11 点开卖以后再挑。" in text
 +    assert "- 昨天的：单关 主1–客1 主胜，中了；二串一 主2–客2 主胜＋主1–客1 主胜，没中。" in text
-+    assert "单关出了结果的 1 次，中 1 次，每投 100 块收回 190 块（闭着眼买大约 88）" in text
++    assert (
++        "单关出了结果的 1 次，我们以为能中 0.6 次，赔率觉得能中 0.5 次，真中 1 次，"
++        "每投 100 块收回 190 块（闭着眼买大约 88）" in text
++    )
 +
 +
 +def test_an_empty_place_says_why(tmp_path, monkeypatch):

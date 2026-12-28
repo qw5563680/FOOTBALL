@@ -20,10 +20,10 @@ index 46d90c5..1f2db86 100644
          *jc_sales_day_section(
 diff --git a/src/zucai/daily_picks.py b/src/zucai/daily_picks.py
 new file mode 100644
-index 0000000..a1ae1df
+index 0000000..da3e88a
 --- /dev/null
 +++ b/src/zucai/daily_picks.py
-@@ -0,0 +1,377 @@
+@@ -0,0 +1,397 @@
 +"""One single and one two-leg parlay a day where we rate our favourite above the price.
 +
 +A ledger only: picked once, settled, listed. Prices choose which matches are listed;
@@ -33,6 +33,7 @@ index 0000000..a1ae1df
 +import hashlib
 +import json
 +import logging
++import math
 +from collections import defaultdict
 +from datetime import timedelta
 +from decimal import Decimal
@@ -234,6 +235,22 @@ index 0000000..a1ae1df
 +    return ledger, {"sale_day": day.isoformat(), "candidates": len(legs), "why": why}
 +
 +
++def _expected(rows, side):
++    """How many of these settled picks our model, or the price, expected to hit."""
++    return round(
++        sum(
++            math.prod(
++                leg[f"{side}_probability"]
++                for leg, state in zip(row["legs"], row["settlement"]["legs"], strict=True)
++                if state != "void"
++            )
++            for row in rows
++            if row["settlement"] and row["settlement"]["status"] != "void"
++        ),
++        2,
++    )
++
++
 +def summarize(ledger):
 +    """Counts per model version, so a new model starts its own line."""
 +    groups = defaultdict(list)
@@ -248,6 +265,7 @@ index 0000000..a1ae1df
 +            "picked": len(rows),
 +            "settled": len(states),
 +            **{state: states.count(state) for state in ("won", "lost", "void")},
++            **{f"expected_{side}": _expected(rows, side) for side in ("model", "price")},
 +            "return_per_100": money(sum(paid) / len(paid)) if paid else None,
 +        }
 +    return summary
@@ -365,7 +383,9 @@ index 0000000..a1ae1df
 +            parts.append(f"{label}挑了 {row['picked']} 次，还没出结果")
 +        else:
 +            parts.append(
-+                f"{label}出了结果的 {row['settled']} 次，中 {row['won']} 次，"
++                f"{label}出了结果的 {row['settled']} 次，"
++                f"我们以为能中 {row['expected_model']:.1f} 次，"
++                f"赔率觉得能中 {row['expected_price']:.1f} 次，真中 {row['won']} 次，"
 +                f"每投 100 块收回 {row['return_per_100']:.0f} 块（闭着眼买大约 {BLIND[kind]}）"
 +            )
 +    since = min(row["since"] for row in kinds.values())

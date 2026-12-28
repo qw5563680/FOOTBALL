@@ -13,14 +13,18 @@ def legs(day, line, sure, sides=("h", "d", "a")):
             if line(r, x): L.append((sure(r, x), r, x)); break
     return sorted(L, key=lambda v: (-v[0], v[1]["id"]))
 def run(name, line, sure):
-    S, D, so, do, n = [], [], [], [], 0
+    S, D, so, do, n, eS, eD = [], [], [], [], 0, [0, 0], [0, 0]
     for d in sorted(days):
         L = legs(d, line, sure); n += len(L); one = next((v for v in L if v[1]["one"]), None)
-        if one: S.append((d, back(*one[1:]))); so.append(one[1]["sp"][one[2]])
+        if one:
+            S.append((d, back(*one[1:]))); so.append(one[1]["sp"][one[2]])
+            for i, f in enumerate((M, P)): eS[i] += f(*one[1:])
         pair = next(((a, b) for i, a in enumerate(L) for b in L[i + 1:] if not a[1]["teams"] & b[1]["teams"]), None)
-        if pair: D.append((d, back(*pair[0][1:]) * back(*pair[1][1:]))); do.append(pair[0][1]["sp"][pair[0][2]] * pair[1][1]["sp"][pair[1][2]])
+        if pair:
+            D.append((d, back(*pair[0][1:]) * back(*pair[1][1:]))); do.append(pair[0][1]["sp"][pair[0][2]] * pair[1][1]["sp"][pair[1][2]])
+            for i, f in enumerate((M, P)): eD[i] += f(*pair[0][1:]) * f(*pair[1][1:])
     avg = lambda v: sum(v) / len(v) if v else 0
-    print(f"\n{name}：够格 {n} 场"); show("单关", S); show("二串一", D); print(f"    平均赔率 单关 {avg(so):.2f}，二串一 {avg(do):.2f}；空着 单关 {len(days) - len(S)} 天，二串一 {len(days) - len(D)} 天")
+    print(f"\n{name}：够格 {n} 场"); show("单关", S); show("二串一", D); print(f"    平均赔率 单关 {avg(so):.2f}，二串一 {avg(do):.2f}；空着 单关 {len(days) - len(S)} 天，二串一 {len(days) - len(D)} 天；该中几次（我们／赔率） 单关 {eS[0]:.1f}／{eS[1]:.1f}，二串一 {eD[0]:.1f}／{eD[1]:.1f}")
 M, P = (lambda r, x: r["model"][x]), (lambda r, x: r["price"][x])
 fav = lambda r, x: x == top(r["model"])
 ahead = lambda g: (lambda r, x: fav(r, x) and round(M(r, x) - P(r, x), 9) >= g)
