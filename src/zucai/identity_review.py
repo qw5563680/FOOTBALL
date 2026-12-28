@@ -75,6 +75,31 @@ def write_fd_review(database, decisions, today):
     )
 
 
+def _rejected_bindings(database, clubs):
+    """A rejected capture can leave no match or temporary team in the database."""
+    from zucai.identity_clubs import UNAPPROVED
+
+    provider = clubs.provider
+    path = database.parent / f"state/audit/{provider}_rejected_rows.csv"
+    if not path.exists():
+        return
+    # Recheck only actual rejections, not every untested historical label.
+    by_reason = {
+        f"{UNAPPROVED}：{provider}:{league}:team:{pid}": (league, pid)
+        for league, pid in clubs.unmarked.keys() - clubs.decisions.keys()
+    }
+    groups = {}
+    for record in _read(path):
+        key = by_reason.get(record["reason"])
+        if key:
+            groups.setdefault(key, set()).add(record["provider_match_id"])
+    for (league, pid), matches in groups.items():
+        examples = [dict(match_id=f"{provider}:{mid}") for mid in sorted(matches)]
+        row = clubs.authority(league, pid, examples)
+        if row["section"] == "manual":
+            yield row
+
+
 def write_review(database, today, *, apif_aliases=None, fdorg_aliases=None, fd_aliases=None):
     from zucai.identity_clubs import ClubIndex
     from zucai.identity_fd import fd_decisions
@@ -92,7 +117,10 @@ def write_review(database, today, *, apif_aliases=None, fdorg_aliases=None, fd_a
         if fd_aliases is None:
             fd_aliases = read_json(ALIASES_PATH)
         fd = fd_decisions(db, fd_aliases)
-        api = [*snapshot.clubs.review_rows(), *fdorg.review_rows()]
+        api = []
+        for clubs in (snapshot.clubs, fdorg):
+            api.extend(clubs.review_rows())
+            api.extend(_rejected_bindings(database, clubs))
     rows = _write(database.parent / REVIEW_FILE, api, today)
     rows.extend(write_fd_review(database, fd.values(), today))
     return {"rows": rows}

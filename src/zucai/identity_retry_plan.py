@@ -31,6 +31,8 @@ REASONS = (
     "既有付费行的身份或开球与观察不符",
     TEAM_CHANGED,
 )
+# Bump when an import can resolve identities differently with unchanged evidence.
+RULE_VERSION = 1
 IDENTITY_FILES = (
     "team_aliases/api_football.json",
     "team_aliases/football_data_co_uk.json",
@@ -48,9 +50,8 @@ def digest(value):
 
 
 def global_version():
-    return digest(
-        [hashlib.sha256((CONFIG_ROOT / p).read_bytes()).hexdigest() for p in IDENTITY_FILES]
-    )
+    files = [hashlib.sha256((CONFIG_ROOT / p).read_bytes()).hexdigest() for p in IDENTITY_FILES]
+    return digest([RULE_VERSION, *files])
 
 
 def rows(root, relative):

@@ -674,7 +674,11 @@ API-Football 和 football-data.org 各自按来源和球队编号认队，平台
 
 自动认出的绑定与 `t209:` 标记保存在球队行的 `aliases`，并队审计记录来源条目、查过的比赛数和最近两场的间隔。
 不改仓库对照表。新比赛沿用已认的绑定。原身份仍有本赛事存量时先拒收入库，整组并完再收。
-本赛事获批后按正式对照处理，撤回批准不凭旧绑定继续入库。旧的跨赛事沿用开关和手工传播工具均不提供捷径。
+本赛事有条目时仍按本赛事对照处理。撤回本赛事的一条批准时须保留条目，把状态改为不生效（如 `proposed`），
+整条删除不算撤回，其他赛事仍有同编号的生效对照时按老绑定规矩核验。
+俱乐部老绑定既无本赛事条目又无记号时，入库照并队规矩复核同一来源的同编号，
+其他赛事的生效对照（含带范围的）须一致指向绑定所在的正式球队、来源无撞号、至少一条不带范围且国别核验通过，
+不另用撞车或淘汰记录拦截，收下后补记号，未通过则拒收并把原因列入「要人看」。旧的跨赛事沿用开关和手工传播工具均不提供捷径。
 每次并队、每日入库后复查已认出的组，新增撞车列出两场比赛，不自动拆队。
 待核清单 `state/audit/apif_identity_review.csv`（含 football-data.org）和
 `state/audit/fd_identity_review.csv` 记每组原因和首次出现日期。日报按球队去重，只列总数和当天新增数。
@@ -699,6 +703,10 @@ T185 体检第 5 项、提案清单和补采进度共用 `identity_inventory.inv
 并队时核实的同场关系记在 verified_groups，试恢复的 _technical_audit 只补实测 technical_rows，不在另一份凭据重算同场关系。
 T154 在暂存区恢复通过才能发布，磁盘写入失败即中止发布。核对机曾用 510 秒、峰值约 13.3 GB 暂存空间，
 此外还需容纳输入库、归档和工作副本。提案演练单独在系统临时目录复制 SQLite 库，在副本内统一回滚，不动正式数据。
+
+补采用已存整季原件重试认队时，`identity_retry_plan.global_version` 合并八份文件的指纹和 `RULE_VERSION`，
+认队规矩改变就递增版本，让仍有目标的页按原来的北京日和时限再试一次，不发接口请求。
+同一份原件里曾因老绑定拒收的比赛，重试只核实身份时保留原赛果核对时刻，改期、状态和比分变化照常处理。
 
 补采阶段用 `identity_recheck` 记录对照与球队身份摘要。版本改变后，只对仍未登记的「身份临时」
 比赛重读带哈希与采集时刻的赛程原件，复用登记检查，成功后续接伤停重挂和现有技术补采队列。
@@ -1883,6 +1891,27 @@ APIF 两张拒绝/疑似重复表选择**汇总表去重**方案：按
 
 `cloud_feeds reconcile` 是独立的手动 Actions 操作，不接收来源/联赛/年份选择，不访问体育接口或注入体育数据 key；
 只在试恢复时读取本项目 GitHub Release。
+
+T237-1b 在全量并队开头建一线队。所有者逐队批准规范名后，把建队清单和对应的来源对照一起提交。
+有来源给过中文名的用中文名，没有的用英文名。
+手动运行一次 `operation=reconcile`，留空 `leagues`，不设 `canonical_approvals` 和 `identity_evidence`。
+`canonical-apply`、按赛事并队、提案演练和每天采集都不读这份清单。预备队仍走 T68 的 `provider_only_decisions`。
+
+`data/identity_reviews/t237-first-team-approvals.json` 的 `version` 为 1，`decisions` 为空时不建队。每支球队一条，字段如下。
+
+| 字段 | 填法 |
+| --- | --- |
+| `action`、`provider` | `create_first_team`、`apif` |
+| `competition_id`、`provider_team_id` | API-Football 赛事编号、球队编号，用十进制正整数字符串。每支队只选一个获批赛事，不填本库行号 |
+| `category`、`canonical` | 赛事已批准的成年俱乐部一线队类别（如 `club/men/senior/first`）和所有者定的规范名 |
+| `status`、`approved_by`、`approved_utc` | `approved`、`qw5563680`、带 UTC 偏移且不在将来的批准时间 |
+| `approval_pr`、`review_url` | 本仓库记录批准和审查的 PR 链接 |
+
+只为库里仍有该 `apif:team:<编号>` 临时行的球队补建。该赛事、编号的正式对照须已批准，规范名与清单一致。
+同名正式行不重建。批准无效、清单重号或重名、别名或本赛事绑定被其他球队占用时，整次回滚。
+在同一事务中先插入空别名的球队行，再建查询索引。建队不绑定编号、不搬比赛，两个来源仍各按原有对照和并队检查处理。
+本次有新建时，`collection.apif.created_first_teams` 记录支数。
+
 `apif_reconcile` 遍历 `apif:team:<正整数>` 和 `fdorg:team:<正整数>` 临时行及其有比赛的每个联赛。
 T29 的合并授权只来自各自正式文件 api_football.json / football_data_org.json 中的 active 别名：
 同一来源数字 ID 在任意联赛为 `auto_verified/approved`，便对它在所有联赛的存量历史生效，
