@@ -41,7 +41,7 @@ from zucai.source_result_quarantine import exclude_pending_fd_overlaps, pending_
 from zucai.sources.fd_apif_counterpart import read_archive_training_claims
 from zucai.stats_audit import AUDIT_FILE, iter_audit
 from zucai.stats_link import SOURCE_PRIORITY
-from zucai.stats_match_identity import matches_provider_fixture
+from zucai.stats_match_identity import earlier_edition, matches_provider_fixture
 
 CONSERVATIVE = "conservative"
 THREE_HOURS = "three_hours"
@@ -288,8 +288,10 @@ def _read_observations(
         if row.team_id != match[f"{row.side}_id"]:
             continue
         kickoff, captured = match["kickoff_utc"], utc(row.captured_utc)
-        # Team lineups may genuinely have been observed before kickoff.
-        if model is not MatchLineup and captured <= kickoff:
+        if model is MatchLineup:
+            if earlier_edition(captured, kickoff, include_boundary=True):
+                continue
+        elif captured <= kickoff:
             continue
         value = decode(row)
         if value is None:

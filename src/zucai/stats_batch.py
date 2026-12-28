@@ -7,7 +7,7 @@ import os
 import shutil
 import sqlite3
 from collections import Counter
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from datetime import UTC, date
 from itertools import groupby
 from pathlib import Path
@@ -63,6 +63,7 @@ from zucai.stats_schedule import (
     migrate_review_errors,
     record,
     requeue_batch_exclusions,
+    requeue_moved_fixtures,
     requeue_rejected_rows,
     resume_units,
     unsupported,
@@ -1608,6 +1609,12 @@ def collect_batch(
                     audit_path, now, rejected_rows=rejected_rows
                 )
                 requeue_rejected_rows(cursor, rejected_rows)
+            with closing(sqlite3.connect(staged)) as db:
+                moved = requeue_moved_fixtures(
+                    cursor, dict(db.execute("SELECT match_id,kickoff_utc FROM matches"))
+                )
+            if moved:
+                report["moved_fixture_units"] = moved
             if xg_leagues:
                 complete_xg = _complete_xg(staged)
                 # Reopen old `ok` statistics before queue ordering, so missing

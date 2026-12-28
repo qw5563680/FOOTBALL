@@ -62,7 +62,7 @@ from zucai.stats_direct import (
     validate_direct_row,
     validate_pregame_context,
 )
-from zucai.stats_match_identity import has_current_linked_score
+from zucai.stats_match_identity import earlier_edition, has_current_linked_score
 from zucai.stats_schema import migrate_stats
 from zucai.stats_scope import DETAILS
 
@@ -288,9 +288,9 @@ def store_rows(session, rows, metadata, *, clocks=None, daily=False):
         ):
             continue
         old = session.scalar(select(model).where(*scope).order_by(model.version.desc()).limit(1))
-        if old is not None:
-            if instant(metadata["captured_utc"]) < instant(old.captured_utc):
-                continue  # An older previously unseen snapshot cannot supersede a later capture.
+        if old is not None and instant(metadata["captured_utc"]) < instant(old.captured_utc):
+            continue  # An older previously unseen snapshot cannot supersede a later capture.
+        if old is not None and not earlier_edition(old.captured_utc, match.kickoff_utc):
             same_entity = row["team_id"] == old.team_id
             if model is MatchEvent:
                 same_entity = same_entity and all(

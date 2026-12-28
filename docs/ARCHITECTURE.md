@@ -897,6 +897,14 @@ capture 时钟回执，不重复入表；再次回放同一抓取连审计字节
 本阶段不提供事件集合特征，消费时的快照选择由 T33 实现。
 数据库写入、拒绝审计和回执在一次事务边界内完成，异常或提交失败恢复审计原字节并回滚所有新行。
 
+比赛改期重踢时，`stats_match_identity.earlier_edition` 用当前开球时间往前推 3 小时（沿用 `WINDOW`），
+更早采到的数据只算上一回。每趟 `collect_batch` 在被拒行重排后、排队前调用 `requeue_moved_fixtures`，
+把上次请求在界外的技术明细重置为待问（`KICKOFF_MOVED`），按原限额重问，报告用 `moved_fixture_units` 记重排数。
+日班错过窗口的赛前首发不重问。`store_rows` 收到新回答就另存一版，即使数值相同也不沿用旧时间，
+空格不拿上次的值补，仍拦住更早的回答，保留全部旧行。`complete_lineups` 判齐时同时剔除上一回的首发行和回执。
+读球队的 `history._read_observations` 只认界线之后的首发（恰好提前 3 小时也不读），统计和事件仍须在开球后采到。
+读球员的 `t164_players._decode` 排除上一回的首发和球员数据，恰好在界线上的保留。
+
 T31 旧归档采用 feeds manifest v2 的可选 `technical_data={version:1, columns, counts}`，配套四个文件：
 `state/match_stats.jsonl`、`state/match_events.jsonl`、`state/match_lineups.jsonl`、`state/apif_fixture_index.jsonl`。
 每行沿用按 columns 排序的 JSON 数组；文件 SHA256 进入原 manifest.files，stats 审计 CSV 一并归档。
