@@ -384,9 +384,9 @@
 - 脚本（`multi_current.py`、`plan_rules.py`、`odd_cases.py`、`plan_rule_c.py`、`picks_dump.py`、`run_season_plan.py`、`bad_dates.py`、`dup_years.py`、`parsed_114.py`）和两份清单交核对窗口；脚本另放 `claude/trial-scripts-vu4wzz` 分支的 `trial-scripts/T197-b1/`。
 - Claude 没试的：改完以后的程序没跑过（还没写）；线上探路没跑过；「整季刷新」「并队取证据」两处只读了程序。
 
-## 补正二（2026-12-28，Claude）：探路的结果和三种下法，等所有者定先下哪些
+## 补正二（2026-12-28，Claude）：探路的结果和三种下法（所有者定了：两批都补）
 
-这是第 3 步的报告（范围第 3 条）。**所有者还没定**；定了以后 Claude 把准数写进 T197-2，这一节只有数和建议。
+这是第 3 步的报告（范围第 3 条）。**所有者 2026-12-28 21:44 定了：建议的两批都补，剩下的 550 个先不补**（原话见 [T197-2](T197-2-domestic-leagues-backfill.md)「来源」）；准数写在 T197-2，这一节留作报告。
 
 ### 一、探路跑完了
 
