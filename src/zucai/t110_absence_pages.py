@@ -168,6 +168,10 @@ def _fixture_roster(page, injuries, fixture, basis, verify_identity, *, with_pla
         return unavailable
     indexed_kickoff = instant(fixture["kickoff_utc"]) if verify_identity else None
     previous = getattr(injuries, "previous", {}).get(fixture["match_id"], ())
+    seasons = getattr(injuries, "seasons", {})
+    recorded = seasons.get(
+        f"apif:{fixture['provider_fixture_id']}", seasons.get(fixture["match_id"])
+    )
     if (
         indexed_kickoff is not None
         and page.detail["daily"]
@@ -198,6 +202,7 @@ def _fixture_roster(page, injuries, fixture, basis, verify_identity, *, with_pla
                 previous,
                 league_id=fixture.get("provider_league_id"),
                 season=row["provider_season"],
+                recorded_season=recorded,
             ) or (page.detail["daily"] and page.stamp >= kickoff):
                 return unavailable
         if basis is not None and row["availability_basis"] != basis:

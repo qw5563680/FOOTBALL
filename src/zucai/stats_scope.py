@@ -110,6 +110,18 @@ def catalogue_season_started(league_id, season, as_of):
     return interval is not None and interval[0] <= as_of.date().isoformat()
 
 
+def in_newest_started_season(league_id, season, kickoff, as_of):
+    """Incomplete calendars can list only the first half of a cross-year cup."""
+    windows = _catalogue(CATALOGUE_PATH)["season_windows"].get(str(league_id), {})
+    if str(season) not in windows:
+        return False
+    start = date.fromisoformat(windows[str(season)][0])
+    today = as_of.date()
+    if not 0 <= (today - start).days < 365 or kickoff.date() < start:
+        return False
+    return not any(start.isoformat() < first <= today.isoformat() for first, _ in windows.values())
+
+
 def catalogue_same_calendar_year(league_id, season):
     interval = _catalogue(CATALOGUE_PATH)["season_windows"].get(str(league_id), {}).get(str(season))
     if interval is None:

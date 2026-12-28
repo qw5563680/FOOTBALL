@@ -371,12 +371,15 @@ def _check_direct_injuries(db, failures, previous):
             OR (r.side='away' AND r.provider_team_id=i.away_provider_id
                 AND r.team_id=i.away_team_id))
     """)
-    teams, checked = None, {}
+    identity, checked = None, {}
     for values in direct:
         match = dict(zip(MATCH_FIELDS, values[: len(MATCH_FIELDS)], strict=True))
         row_id, fixture, season, kickoff, team, side, raw = values[len(MATCH_FIELDS) :]
         match_id = match["match_id"]
         try:
+            if identity is None:
+                identity = DirectArchiveIdentity(db)
+            recorded = identity.seasons.get(f"apif:{fixture}", identity.seasons.get(match_id))
             league_id = retained_injury_league_id(json.loads(raw), fixture, season, kickoff, team)
             if not injury_kickoff(
                 match["kickoff_utc"],
@@ -384,6 +387,7 @@ def _check_direct_injuries(db, failures, previous):
                 previous.get(match_id, ()),
                 league_id=league_id,
                 season=season,
+                recorded_season=recorded,
             ):
                 raise ValueError("伤停身份、版本或可知时间校验失败")
             key = match_id, fixture
@@ -404,9 +408,7 @@ def _check_direct_injuries(db, failures, previous):
                         raise ValueError("改期伤停与比赛赛事或主客不符")
                     binding = index
                 if binding is None:
-                    if teams is None:
-                        teams = DirectArchiveIdentity(db).teams
-                    binding = direct_injury_binding(match, teams)
+                    binding = direct_injury_binding(match, identity.teams, recorded)
                     if binding is None or (
                         index is not None and not compatible_injury_bindings(binding, index)
                     ):
@@ -418,6 +420,7 @@ def _check_direct_injuries(db, failures, previous):
                 league=match["league"],
                 league_id=league_id,
                 season=season,
+                recorded_season=recorded,
                 kickoff=kickoff,
                 team=team,
                 previous=previous.get(match_id, ()),

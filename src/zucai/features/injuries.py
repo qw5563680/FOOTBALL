@@ -26,6 +26,7 @@ from zucai.injuries_storage import (
 )
 from zucai.kickoff_moves import session_kickoffs
 from zucai.league_registry import provider_config
+from zucai.match_rounds import session_seasons
 from zucai.models import ApifFixtureIndex, Match, MatchInjury, MatchLineup
 from zucai.result_source_groups import merge_known_result_groups
 from zucai.result_source_links import load_result_links
@@ -34,8 +35,8 @@ from zucai.sources.apif_injuries import unusable_injury_player
 from zucai.sources.apif_stats import instant
 from zucai.sources.football_data import read_json
 from zucai.stats_client import INJURY_LEAGUES
-from zucai.stats_link import provider_season
-from zucai.stats_scope import TECHNICAL_LEAGUES, catalogue_season, unsupported_reason
+from zucai.stats_direct import technical_season
+from zucai.stats_scope import TECHNICAL_LEAGUES, unsupported_reason
 from zucai.stats_storage import read_audit
 
 VERSION = "t38-injury-features-v1"
@@ -68,6 +69,7 @@ class InjuryLookup:
 
     def __init__(self, session, fields=None):
         self.previous = session_kickoffs(session)
+        self.seasons = session_seasons(session)
         table = MatchInjury.__table__
         columns = [table.c[name] for name in fields] if fields else list(table.c)
         self.present = inspect(session.connection()).has_table(table.name)
@@ -159,6 +161,7 @@ class InjuryPages:
         self.indices = indices
         self.injuries = injuries
         self.previous = getattr(injuries, "previous", {})
+        self.seasons = getattr(injuries, "seasons", {})
         self.groups = {}
         self.page_scopes = defaultdict(list)
         self.injury_leagues = {
@@ -294,7 +297,14 @@ class InjuryPages:
 
     @staticmethod
     def _read_time_candidates(
-        fixtures, target_teams, kickoff, bindings, indexed_id, previous=(), scope=None
+        fixtures,
+        target_teams,
+        kickoff,
+        bindings,
+        indexed_id,
+        previous=(),
+        scope=None,
+        recorded=None,
     ):
         candidates, failures = [], set()
         for fixture_id, rows in fixtures.items():
@@ -312,6 +322,7 @@ class InjuryPages:
                     previous,
                     league_id=scope[0] if scope else None,
                     season=row["provider_season"],
+                    recorded_season=recorded,
                 )
                 for row in rows
             ]
@@ -365,6 +376,7 @@ class InjuryPages:
             indexed_id,
             self.previous.get(game["match_id"], ()),
             scope,
+            self._recorded_season(game),
         )
         if len(candidates) > 1:
             return [], indexed_id, None, "read_time_fixture_ambiguous"
@@ -422,6 +434,7 @@ class InjuryPages:
                 self.previous.get(game["match_id"], ()),
                 league_id=league_id,
                 season=row["provider_season"],
+                recorded_season=self._recorded_season(game),
             ):
                 return [], "read_time_kickoff_mismatch"
             mapping = bindings.get(row["provider_team_id"], set())
@@ -444,14 +457,30 @@ class InjuryPages:
                 rows.append(dict(row, match_id=game["match_id"], team_id=team_id, side=side))
         return rows, None if rows else "incomplete_capture"
 
+    def _recorded_season(self, game):
+        key = game["match_id"]
+        season = self.seasons.get(key)
+        if season is not None or key.startswith("apif:"):
+            return season
+        # Non-APIF targets can be linked after the round was imported.
+        peers = (game.get("counterpart_id"), self._group(key), *game.get("member_ids", ()))
+        found = {
+            self.seasons[peer]
+            for peer in peers
+            if peer and peer.startswith("apif:") and peer in self.seasons
+        }
+        return found.pop() if len(found) == 1 else None
+
     def _strict_scope(self, game, *, catalogue_scope):
         league = game["league"]
         kickoff = instant(game["kickoff_utc"])
         if league in self.injury_leagues:
             code = self.injury_leagues[league]
-            return code, provider_season(kickoff, code)
+            return code, technical_season(kickoff, code, self._recorded_season(game))
         if catalogue_scope and (code := _catalogue_injury_routes().get(league)) is not None:
-            season = catalogue_season(code, kickoff)
+            season = technical_season(
+                kickoff, code, self._recorded_season(game), catalogue_only=True
+            )
             if season is not None and unsupported_reason(code, season, "injuries") is None:
                 return code, season
         return None
@@ -652,6 +681,8 @@ class InjuryFeatures(InjuryPages):
 
     def _strict_snapshot(self, game, cutoff, kickoff, *, catalogue_scope=False):
         index, index_reason = self._index(game, cutoff)
+        if index:
+            game = dict(game, member_ids=(f"apif:{index['provider_fixture_id']}",))
         scope = self._strict_scope(game, catalogue_scope=catalogue_scope)
         if scope is None and catalogue_scope and index:
             captured_scope = index["provider_league_id"], index["season"]

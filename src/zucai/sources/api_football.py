@@ -524,6 +524,7 @@ class ApiFootball(Source[ApiGame]):
                         "regular" if full else "missing",
                         round_label=round_text(league.get("round")),
                         penalties=penalty_score(score.get("penalty")) if state == "PEN" else None,
+                        season=league["season"] if type(league.get("season")) is int else None,
                     )
                 )
             except (ValueError, TypeError, KeyError, OverflowError, AttributeError, OSError) as exc:

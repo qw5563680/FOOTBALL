@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from sqlalchemy import select
 
+from zucai.match_rounds import session_seasons
 from zucai.models import Match, MatchInjury
 from zucai.sources.apif_stats import identifier, instant
 from zucai.stats_direct import direct_league_id, direct_teams, technical_season
@@ -25,7 +26,7 @@ INDEX_FIELDS = (
 )
 
 
-def direct_injury_binding(match, teams):
+def direct_injury_binding(match, teams, recorded=None):
     """Resolve the exact APIF match and both approved teams, including scheduled games."""
     fixture = match["match_id"].removeprefix("apif:")
     league = match["league"]
@@ -39,7 +40,7 @@ def direct_injury_binding(match, teams):
     ):
         return None
     kickoff = instant(match["kickoff_utc"])
-    season = technical_season(kickoff, league_id)
+    season = technical_season(kickoff, league_id, recorded)
     home, away = match["home_team_id"], match["away_team_id"]
     sides = teams.sides(home, away, league)
     if season is None or sides is None:
@@ -72,24 +73,36 @@ def compatible_injury_bindings(left, right):
 
 def direct_injury_bindings(session):
     """Find bound injury fixtures the official index may not cover."""
+    seasons = session_seasons(session)
     query = select(*(getattr(Match, key) for key in MATCH_FIELDS)).where(
         Match.source == "apif", Match.match_id.in_(select(MatchInjury.match_id))
     )
     return {
         row["match_id"]: binding
         for row in session.execute(query).mappings()
-        if (binding := direct_injury_binding(row, direct_teams(session))) is not None
+        if (
+            binding := direct_injury_binding(
+                row, direct_teams(session), seasons.get(row["match_id"])
+            )
+        )
+        is not None
     }
 
 
-def injury_kickoff(current, recorded, previous, *, league_id=None, season=None):
+def injury_kickoff(
+    current, recorded, previous, *, league_id=None, season=None, recorded_season=None
+):
     """A provider page may still show a kickoff close to a proven earlier value."""
     recorded = instant(recorded)
     if abs(instant(current) - recorded) <= KICKOFF_TOLERANCE:
         return True
+    if league_id is not None and recorded_season is not None:
+        return recorded_season == season and any(
+            abs(old - recorded) <= KICKOFF_TOLERANCE for old in previous
+        )
     return any(
         abs(old - recorded) <= KICKOFF_TOLERANCE
-        and (league_id is None or technical_season(old, league_id) == season)
+        and (league_id is None or technical_season(old, league_id, recorded_season) == season)
         for old in previous
     )
 
@@ -101,7 +114,9 @@ def after_earlier_kickoff(current, previous, captured):
     return any(current < old for old in previous) and instant(captured) >= current
 
 
-def binding_side(binding, *, league, league_id, season, kickoff, team, previous=()):
+def binding_side(
+    binding, *, league, league_id, season, kickoff, team, previous=(), recorded_season=None
+):
     if (
         (binding["league"], binding["provider_league_id"]) != (league, league_id)
         or (
@@ -112,7 +127,12 @@ def binding_side(binding, *, league, league_id, season, kickoff, team, previous=
             )
         )
         or not injury_kickoff(
-            binding["kickoff_utc"], kickoff, previous, league_id=league_id, season=season
+            binding["kickoff_utc"],
+            kickoff,
+            previous,
+            league_id=league_id,
+            season=season,
+            recorded_season=recorded_season,
         )
     ):
         return None, "direct_fixture_mismatch" if binding.get(

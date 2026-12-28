@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from zucai.db import get_engine
 from zucai.injuries_identity import KICKOFF_TOLERANCE
 from zucai.league_registry import provider_entries
+from zucai.match_rounds import session_seasons
 from zucai.models import ApifFixtureIndex, Match
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
 from zucai.sources.apif_ingest import _Teams
@@ -89,6 +90,7 @@ def people_teams(session, now, *, aliases=None):
         .execution_options(yield_per=512)
     )
     observations = defaultdict(set)
+    seasons = session_seasons(session)
     for game, index in session.execute(query):
         if game.status == "cancelled":
             continue
@@ -108,7 +110,11 @@ def people_teams(session, now, *, aliases=None):
             )
             routes = league_ids[game.league]
             league_id = next(iter(routes)) if len(routes) == 1 else None
-            season = technical_season(kickoff, league_id) if league_id is not None else None
+            season = (
+                technical_season(kickoff, league_id, seasons.get(game.match_id))
+                if league_id is not None
+                else None
+            )
         else:
             continue
         if fixture_season_region(kickoff, now, league_id, season) != "current":
