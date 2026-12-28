@@ -3,7 +3,7 @@
 单子：`docs/tasks/T258-daily-two-picks.md`。挑法：只看模型自己最看好的那个结果，概率比赔率换算的（先去掉竞彩抽的那一份）高 10 个百分点以上才挑；够格的按模型的概率从高往低。
 
 - 底子：主干 `b8ae2be37ae91b2fbcfe5b95bbc2cf4620856b1a`（`78403941121073dfb8e7ffbf01b0c264e002bd4f` 上也打得上）。Python 3.12.3，断网。
-- `src.diff`（SHA-256 `5f5b5024723a5e7c0b63d29b4bf4f52e798c186ae4aa94d99587765a2e2f8ef3`）、`tests.diff`（`3afaebb084618e0dd58e3c6611a6cd1ed2d3606c4f8095f90ac341e6c5c7a36d`）：就是单子附二、附三。
+- `src.diff`（SHA-256 `0f9da0e39f38debcce4a5ddb8ffdd9d31d03f8258c4cdbc186cb25f78f50447e`）、`tests.diff`（`3afaebb084618e0dd58e3c6611a6cd1ed2d3606c4f8095f90ac341e6c5c7a36d`）：就是单子附二、附三。
 - **真出过的预测一班一班走**：数据提交 `e0a42a948d70056fd7750f8159f0dc7512acdfd4`。
   一个目录里放好：`fc/forecasts/2026-12-*/*/forecast.json`（516 份）；`data/jc_catalog_11.csv`、`data/jc_catalog_12.csv`（`state/audit/jc_catalog/` 两个月的清单）；
   `data/matches_jc.jsonl`、`data/results_jc.jsonl`（`state/matches.jsonl`、`state/results.jsonl` 里 `jc:` 开头的行）；`data/teams.jsonl`（`state/teams.jsonl`）。
@@ -16,4 +16,4 @@
 - `single_flag.py`：清单的 `bettingSingle` 和官方赛果页对，141 场，对不上的 0 场。
 
 跑过的：新用例 49 条、16 个老测试文件（记分板、日报、T151 那些）全过；`ruff` 过。没跑：全量测试；数据分支整份副本上的 `scoreboard run`、`daily_digest`（验收乙第 1 条）。
-审查窗口另数（它的数）：单关 48 天挑得出，比这里多 1 天。贴着线的是 2026 年的 `apif:1567309`：高 9.997 个点，这里不算够格。
+审查窗口另数（它的数）：它手上多 16 场比赛，其中一场挑中了、没中，所以单关它数 48 次收回 97，这里 47 次收回 99，是同一笔账。贴着线的 `apif:1567309` 高 9.997 个点，两边都不算够格。
