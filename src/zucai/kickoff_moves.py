@@ -207,8 +207,12 @@ def schedule_observation(
     pair = validate_schedule_identity(match, game, sides, source)
     new = game.kickoff_utc
     large = abs(new - old) > WINDOW
-    if large and (match.counterpart_id or "").startswith("fd:"):
-        # Leave an existing FD link to the importer's original conflict checks.
+    if large and (
+        (match.counterpart_id or "").startswith("fd:")
+        or (match.status == "finished" and not cancelled)
+    ):
+        # Leave an existing FD link to the importer's original conflict checks. A finished match
+        # keeps its clock there, and move_kickoff records the refusal for the owner (T210-3).
         return game, None
     if not large and not link_only and (not cancelled or match.status == "finished"):
         return game, None
