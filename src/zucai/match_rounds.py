@@ -55,17 +55,55 @@ def append_changes(path, changes, fields=CHANGE_FIELDS, *, deduplicate=False):
         write_csv(path, fields, previous + changes)
 
 
+def season_index(rows):
+    """Both the APIF key and a retained counterpart can be the only stored row."""
+    seasons, latest = {}, {}
+    for match, key, season, captured in rows:
+        if type(season) is not int:
+            continue
+        # A newly linked counterpart can hold an older observation of the same fixture.
+        # SQLite and the pregame file need the same answer regardless of read order.
+        if match != key:
+            seasons[match] = season
+        if key not in latest or (captured, match) > latest[key]:
+            latest[key] = (captured, match)
+            seasons[key] = season
+    return seasons
+
+
+def stored_seasons(db):
+    # Frozen training databases can predate either the table or the column.
+    if not any(row[1] == "season" for row in db.execute("PRAGMA table_info(match_rounds)")):
+        return {}
+    return season_index(
+        db.execute(
+            "SELECT match_id,provider_match_id,season,captured_utc FROM match_rounds "
+            "WHERE provider='apif' AND season IS NOT NULL"
+        )
+    )
+
+
+def session_seasons(session):
+    if "apif_round_seasons" not in session.info:
+        session.flush()
+        db = session.connection().connection.driver_connection
+        session.info["apif_round_seasons"] = stored_seasons(db)
+    return session.info["apif_round_seasons"]
+
+
 class RoundTargets:
     """Index one capture at a time, or the whole archive for offline backfill."""
 
     def __init__(self, db, keys=None):
-        sql = "SELECT match_id,counterpart_id FROM matches"
+        sql = "SELECT match_id,counterpart_id,league FROM matches"
         params = ()
         if keys is not None and len(keys) <= 400:
             marks = ",".join("?" for _ in keys)
             sql += f" WHERE match_id IN ({marks}) OR counterpart_id IN ({marks})"
             params = (*keys, *keys)
-        self.matches = dict(db.execute(sql, params))
+        self.matches, self.leagues = {}, {}
+        for key, other, league in db.execute(sql, params):
+            self.matches[key], self.leagues[key] = other, league
         self.reverse = defaultdict(list)
         self.links = defaultdict(set)
         for key, other in self.matches.items():
@@ -82,16 +120,14 @@ class RoundTargets:
             related = set(self.matches.values()) - {None}
             for key in keys:
                 related.update(self.links.get(key, ()))
-            self.matches.update(
-                (row[0], None)
-                for row in db.execute(
-                    "SELECT match_id FROM matches WHERE match_id IN ("
-                    + ",".join("?" for _ in related)
-                    + ")",
-                    tuple(related),
-                )
-                if row[0] not in self.matches
-            )
+            for key, league in db.execute(
+                "SELECT match_id,league FROM matches WHERE match_id IN ("
+                + ",".join("?" for _ in related)
+                + ")",
+                tuple(related),
+            ):
+                self.matches.setdefault(key, None)
+                self.leagues[key] = league
 
     def resolve(self, key, target=None):
         found = {}
@@ -120,7 +156,7 @@ def store_rounds(session, observations, seen, sha, audit_dir):
     updates = {}
     for game, key, target in observations:
         for match, via in index.resolve(key, target).items():
-            updates.setdefault(match, []).append((key, via, game.round_label, game.matchday))
+            updates.setdefault(match, []).append((key, via, game))
     changes = []
     existing = {
         row.match_id: row
@@ -131,8 +167,14 @@ def store_rounds(session, observations, seen, sha, audit_dir):
         )
     }
     for match, values in updates.items():
-        for key, via, label, day in values:
+        for key, via, game in values:
+            label, day = game.round_label, game.matchday
+            season = game.season if provider == "apif" else None
+            mismatch = season is not None and game.league != index.leagues[match]
+            if mismatch:
+                season = None
             old = existing.get(match)
+            conflict = old is not None and old.provider_match_id != key
             if old is None:
                 row = MatchRound(
                     match_id=match,
@@ -140,36 +182,57 @@ def store_rounds(session, observations, seen, sha, audit_dir):
                     provider_match_id=key,
                     round_label=label,
                     matchday=day,
+                    season=season,
                     via=via,
                     captured_utc=seen,
                     origin_sha256=sha,
                 )
                 session.add(row)
                 existing[match] = row
+                if not mismatch:
+                    continue
+            if old and not conflict and old.season is None:
+                # Filling a missing fact does not re-date the original round.
+                old.season = season
+            round_change = old and (old.round_label, old.matchday) != (label, day)
+            season_change = old and season is not None and old.season != season
+            # Backfill audits existing mismatches. A repeat capture alone is not a change.
+            if not (conflict or (mismatch and old is None) or round_change or season_change):
                 continue
-            conflict = old.provider_match_id != key
-            if not conflict and (old.round_label, old.matchday) == (label, day):
-                continue
-            prior = old.captured_utc
+            prior = old.captured_utc if old else seen
             stale = seen < (datetime.fromisoformat(prior) if isinstance(prior, str) else prior)
+            reasons = []
+            if conflict:
+                reasons.append("同一行两个编号")
+            elif stale:
+                reasons.append("较早观察")
+            elif round_change:
+                reasons.append("轮次变更")
+            if mismatch:
+                reasons.append("赛事不符，不存赛季")
+            elif season_change and not conflict:
+                reasons.append(f"赛季变更 {old.season}→{season}")
             changes.append(
                 dict(
                     match_id=match,
                     provider_match_id=key,
-                    previous_id=old.provider_match_id,
-                    old_round=old.round_label,
-                    old_matchday=old.matchday,
+                    previous_id=old.provider_match_id if old else None,
+                    old_round=old.round_label if old else None,
+                    old_matchday=old.matchday if old else None,
                     round_label=label,
                     matchday=day,
                     captured_utc=seen.astimezone(UTC).isoformat(),
                     origin_sha256=sha,
-                    reason="同一行两个编号" if conflict else "较早观察" if stale else "轮次变更",
+                    reason="，".join(reasons),
                 )
             )
-            if not conflict and not stale:
+            if not conflict and not stale and (round_change or season_change):
+                if season_change:
+                    old.season = season
                 old.round_label, old.matchday, old.via = label, day, via
                 old.captured_utc, old.origin_sha256 = seen, sha
     session.flush()
+    session.info.pop("apif_round_seasons", None)
     if changes:
         queue_audit(session, audit_dir, f"{provider}_round_changes.csv", CHANGE_FIELDS, changes)
 

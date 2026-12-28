@@ -18,6 +18,7 @@ from zucai.injuries_identity import (
     retained_injury_league_id,
 )
 from zucai.kickoff_moves import session_kickoffs
+from zucai.match_rounds import session_seasons
 from zucai.models import ApifFixtureIndex, Match, MatchInjury
 from zucai.sources.apif_injuries import INJURY_TYPES, parse_injuries
 from zucai.sources.apif_stats import identifier, instant
@@ -152,6 +153,7 @@ class _InjuryLinker:
         self.session = session
         self.fixtures = {}
         self.previous = session_kickoffs(session)
+        self.seasons = session_seasons(session)
 
     def _fixture(self, fixture_id):
         if fixture_id not in self.fixtures:
@@ -168,7 +170,9 @@ class _InjuryLinker:
             elif match is not None:
                 reason = "direct_fixture_identity_unverified"
                 binding = direct_injury_binding(
-                    {key: getattr(match, key) for key in MATCH_FIELDS}, direct_teams(self.session)
+                    {key: getattr(match, key) for key in MATCH_FIELDS},
+                    direct_teams(self.session),
+                    self.seasons.get(match.match_id),
                 )
             self.fixtures[fixture_id] = binding, reason, match
         return self.fixtures[fixture_id]
@@ -178,12 +182,16 @@ class _InjuryLinker:
         if binding is None:
             return EMPTY_IDENTITY, reason
         previous = self.previous.get(binding["match_id"], ())
+        recorded = self.seasons.get(
+            f"apif:{injury.provider_fixture_id}", self.seasons.get(binding["match_id"])
+        )
         side, reason = binding_side(
             binding,
             previous=previous,
             league=league,
             league_id=league_id,
             season=injury.provider_season,
+            recorded_season=recorded,
             kickoff=injury.fixture_kickoff_utc,
             team=injury.provider_team_id,
         )
@@ -195,6 +203,7 @@ class _InjuryLinker:
             previous,
             league_id=league_id,
             season=injury.provider_season,
+            recorded_season=recorded,
         ):
             return EMPTY_IDENTITY, "fixture_index_mismatch"
         return dict(

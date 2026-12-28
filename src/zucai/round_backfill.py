@@ -1,4 +1,4 @@
-"""Offline-only, append-only backfill of schedule rounds from stored APIF fixtures."""
+"""Offline backfill of missing rounds and seasons from saved APIF observations."""
 
 import argparse
 import csv
@@ -9,8 +9,10 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from zucai.db import get_engine
+from zucai.league_registry import provider_config
 from zucai.match_rounds import RoundTargets, append_changes, write_csv
 from zucai.models import MatchRound
 from zucai.sources.api_common import round_text
@@ -120,7 +122,7 @@ def retained(prior):
             )
 
 
-def capture(root, row):
+def _metadata(root, row):
     path = root / (row["path"] + ".meta.json")
     if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
         raise ValueError("采集记录路径不安全")
@@ -128,36 +130,62 @@ def capture(root, row):
         doc = json.loads(path.read_text(encoding="utf-8"))
         time = datetime.fromisoformat(doc["fetched_at_utc"])
         if time.tzinfo is not None:
-            return time.astimezone(UTC).isoformat(timespec="microseconds").replace(
-                "+00:00", "Z"
-            ), doc.get("sha256")
+            stamp = time.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+            return stamp, doc.get("sha256"), doc.get("url")
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
         pass
+    return None, None, None
+
+
+def capture(root, row):
+    return _metadata(root, row)[:2]
+
+
+def _page_scope(url, leagues):
+    if isinstance(url, str):
+        try:
+            page = urlsplit(url)
+            query = parse_qs(page.query, keep_blank_values=True)
+            (league,) = query["league"]
+            (year,) = query["season"]
+            if page.path.endswith("/fixtures") and year.isdecimal() and len(year) == 4:
+                return leagues[league]["league"], int(year)
+        except (KeyError, ValueError):
+            pass
     return None, None
 
 
 def _insert(db, labels, metadata):
     index = RoundTargets(db)
+    leagues = provider_config("apif")
     existing = {
-        key: (fid, label, day)
-        for key, fid, label, day in db.execute(
-            "SELECT match_id,provider_match_id,round_label,matchday FROM match_rounds "
+        key: (fid, label, day, season)
+        for key, fid, label, day, season in db.execute(
+            "SELECT match_id,provider_match_id,round_label,matchday,season FROM match_rounds "
             "WHERE provider='apif'"
         )
     }
     changes = []
-    additions = []
+    additions, fills = [], []
+    scopes = {key: _page_scope(meta[2], leagues) for key, meta in metadata.items()}
     for fid, values in labels.items():
-        if len({label for label, _ in values}) > 1:
-            for _, r in values:
-                r["reasons"][f"原件写法冲突 {fid}"] += 1
-            continue
+        conflict = len({label for label, _ in values}) > 1
+        if conflict:
+            stamps = [metadata[r["path"]][0] for _, r in values]
+            # Processing order is not evidence when capture clocks are absent or tied.
+            if (
+                None in stamps
+                or len({v[0] for v, t in zip(values, stamps, strict=True) if t == max(stamps)}) != 1
+            ):
+                for _, r in values:
+                    r["reasons"][f"原件写法冲突 {fid}"] += 1
+                continue
 
         def captured(item):
             r = item[1]
             return metadata[r["path"]][0] or r["processed_utc"]
 
-        values.sort(key=captured)
+        values.sort(key=captured, reverse=conflict)
         label, report = values[0]
         for _, duplicate in values[1:]:
             duplicate["reasons"]["重复原件"] += 1
@@ -167,37 +195,53 @@ def _insert(db, labels, metadata):
             report["reasons"]["原件哈希不符"] += 1
             continue
         found = index.resolve(fid)
+        league, year = scopes[report["path"]]
         inserted = False
         for match, via in found.items():
-            if match in existing:
-                old, previous, day = existing[match]
-                if old != fid:
-                    changes.append(
-                        dict(
-                            match_id=match,
-                            provider_match_id=fid,
-                            previous_id=old,
-                            old_round=previous,
-                            old_matchday=day,
-                            round_label=label,
-                            matchday=None,
-                            captured_utc=at,
-                            origin_sha256=sha,
-                            reason="同一行两个编号",
-                        )
+            old, previous, day, saved = existing.get(match, (None, None, None, None))
+            reason = None
+            season = year
+            if old and old != fid:
+                reason = "同一行两个编号"
+            elif year is not None and league != index.leagues[match]:
+                season = None
+                reason = "赛事不符，不存赛季"
+            elif not old and conflict:
+                reason = "原件写法不同，取采得晚的一份"
+            if reason:
+                changes.append(
+                    dict(
+                        match_id=match,
+                        provider_match_id=fid,
+                        previous_id=old if old != fid else None,
+                        old_round=previous if old != fid else None,
+                        old_matchday=day if old != fid else None,
+                        round_label=label,
+                        matchday=None,
+                        captured_utc=at,
+                        origin_sha256=sha,
+                        reason=reason,
                     )
+                )
+            if old:
+                if old == fid and saved is None and season is not None:
+                    fills.append((season, match))
                 continue
-            additions.append((match, fid, label, via, at, sha))
-            existing[match] = (fid, label, None)
+            additions.append((match, fid, label, via, at, sha, season))
+            existing[match] = (fid, label, None, season)
             inserted = True
             report["inserted"] += 1
         if not inserted:
             report["reasons"]["已有轮次" if found else "无已记录关联"] += 1
     db.executemany(
         """INSERT INTO match_rounds
-         (match_id,provider,provider_match_id,round_label,via,captured_utc,origin_sha256)
-         VALUES (?,'apif',?,?,?,?,?)""",
+         (match_id,provider,provider_match_id,round_label,via,captured_utc,origin_sha256,season)
+         VALUES (?,'apif',?,?,?,?,?,?)""",
         additions,
+    )
+    db.executemany(
+        "UPDATE match_rounds SET season=? WHERE match_id=? AND provider='apif' AND season IS NULL",
+        fills,
     )
     return changes, len(additions)
 
@@ -240,7 +284,7 @@ def backfill_rounds(database, *, known=None, processed_at=None):
     if not reports and not labels:
         return dict(files=0, inserted=0)
     metadata = {
-        row["path"]: capture(root, row)
+        row["path"]: _metadata(root, row)
         for row in prior + reports
         if not row["path"].endswith(".meta.json")
     }
@@ -251,6 +295,8 @@ def backfill_rounds(database, *, known=None, processed_at=None):
         engine.dispose()
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("PRAGMA foreign_keys=ON")
+        if not any(col[1] == "season" for col in db.execute("PRAGMA table_info(match_rounds)")):
+            db.execute("ALTER TABLE match_rounds ADD COLUMN season INTEGER")
         changes, inserted = _insert(db, labels, metadata)
     append_changes(root / "state/audit/apif_round_changes.csv", changes, deduplicate=True)
     if not reports and not inserted:
