@@ -16,7 +16,9 @@ APPROVED_IDS = frozenset(
     "73 294 96 547 556 529 528 105 526 115 17 13 15 18 531 1168 16 32 30 34 37 "
     "10 1 6 4 7 9 22 960 1222 23 480 532 524 490 38 897 803 965 1245 1188".split()
 )
-UNREVIEWED_IDS = frozenset("40 62 71 850 916".split())
+UNREVIEWED_IDS = frozenset("850 916".split())
+# T256: fixture index and technical details only, never an importer.
+INDEX_ONLY_IDS = frozenset("40 62 71".split())
 # T68 opens reviewed routes one by one: opening check ready_for_review plus owner approval.
 OPENED_IDS = frozenset({"79", "89", "307"})
 
@@ -68,7 +70,7 @@ def test_reviewed_ids_enter_only_backfill_without_inventing_access():
     for purpose, added in (("daily", OPENED_IDS), ("backfill", APPROVED_IDS)):
         routes = provider_entries("apif", purpose=purpose)
         assert routes.keys() - legacy.keys() == added
-        assert not UNREVIEWED_IDS & routes.keys()
+        assert not (UNREVIEWED_IDS | INDEX_ONLY_IDS) & routes.keys()
     assert APPROVED_IDS & set(daily_codes("apif")) == OPENED_IDS
     for code in APPROVED_IDS:
         route = registry["providers"]["apif"][code]
@@ -82,6 +84,11 @@ def test_reviewed_ids_enter_only_backfill_without_inventing_access():
     for code in UNREVIEWED_IDS:
         route = registry["providers"]["apif"][code]
         assert route["status"] == "candidate"
+        assert route["daily"] is False and route["backfill"] is False
+    for code in INDEX_ONLY_IDS:
+        route = registry["providers"]["apif"][code]
+        assert (route["status"], route["mode"]) == ("verified", "index_only")
+        assert route["config"]["index_only"] is True
         assert route["daily"] is False and route["backfill"] is False
 
 

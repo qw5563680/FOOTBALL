@@ -6,16 +6,16 @@ from collections import Counter, defaultdict
 
 from sqlalchemy import select
 
+from zucai.league_registry import provider_config
 from zucai.models import ApifFixtureIndex, Match, MatchEvent, MatchLineup, MatchStat, Result
 from zucai.predict.base import SFC_FIXTURE_SOURCE
-from zucai.sources.api_football import APIF_INDEX_LEAGUE_IDS, LEAGUES
+from zucai.sources.api_football import APIF_INDEX_LEAGUE_IDS
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
 from zucai.sources.apif_identity_guard import load_exclusions, matching_exclusions
 from zucai.sources.apif_ingest import _Teams
 from zucai.sources.apif_reconcile import _formal_entry
 from zucai.sources.apif_stats import PARSER_VERSION, envelope, fixture_identity, instant
 from zucai.sources.fd_ingest import normalize_team
-from zucai.sources.football_data import read_json
 from zucai.stats_match_identity import (
     MatchWindows,
     has_bound_team,
@@ -25,7 +25,7 @@ from zucai.stats_match_identity import (
 )
 
 INDEX_REQUEST_LEAGUES = APIF_INDEX_LEAGUE_IDS
-CALENDAR_LEAGUES = {292, 113, 103, 244, 253, 169}
+CALENDAR_LEAGUES = {292, 113, 103, 244, 253, 169, 71}
 REPOINT_REASONS = {"repointed_cancelled_target", "repointed_list_fixture"}
 SOURCE_PRIORITY = {"jc": 0, "fd": 1, "fdorg": 2, "apif": 3}
 
@@ -165,7 +165,7 @@ def link_fixtures(
 ):
     from zucai.injuries_identity import KICKOFF_TOLERANCE
 
-    config = read_json(LEAGUES) if config is None else config
+    config = provider_config("apif") if config is None else config
     if str(league_id) not in config:
         raise ValueError("索引联赛未配置")
     league = config[str(league_id)]["league"]

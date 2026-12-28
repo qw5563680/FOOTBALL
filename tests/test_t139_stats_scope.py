@@ -30,7 +30,7 @@ def test_catalogue_false_candidate_and_unknown_routes_do_not_request(tmp_path, m
     with responses.RequestsMock() as http:
         with pytest.raises(ValueError, match="目录标注不提供"):
             source.fetch("statistics", league_id=102, season=2025, fixture_id="102")
-        for league_id in (40, 999999):
+        for league_id in (916, 999999):
             with pytest.raises(ValueError, match="技术请求联赛季超出允许范围"):
                 source.fetch("statistics", league_id=league_id, season=2025, fixture_id="102")
         assert len(http.calls) == source.request_count == 0
