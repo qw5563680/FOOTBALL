@@ -5,7 +5,7 @@ import json
 import os
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
@@ -20,7 +20,8 @@ class FormalModel:
     name: str
     version: str | None
     configuration_error: str | None = None
-    previous_version: str | None = None
+    # Naming or dropping a standby does not make this another model.
+    previous_version: str | None = field(default=None, compare=False)
     parameter_documents: dict | None = None
 
     def fields(self):
