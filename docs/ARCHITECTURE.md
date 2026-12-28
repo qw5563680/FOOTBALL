@@ -1862,6 +1862,27 @@ APIF 两张拒绝/疑似重复表选择**汇总表去重**方案：按
 
 `cloud_feeds reconcile` 是独立的手动 Actions 操作，不接收来源/联赛/年份选择，不访问体育接口或注入体育数据 key；
 只在试恢复时读取本项目 GitHub Release。
+
+T237-1b 在全量并队开头建一线队。所有者逐队批准规范名后，把建队清单和对应的来源对照一起提交。
+有来源给过中文名的用中文名，没有的用英文名。
+手动运行一次 `operation=reconcile`，留空 `leagues`，不设 `canonical_approvals` 和 `identity_evidence`。
+`canonical-apply`、按赛事并队、提案演练和每天采集都不读这份清单。预备队仍走 T68 的 `provider_only_decisions`。
+
+`data/identity_reviews/t237-first-team-approvals.json` 的 `version` 为 1，`decisions` 为空时不建队。每支球队一条，字段如下。
+
+| 字段 | 填法 |
+| --- | --- |
+| `action`、`provider` | `create_first_team`、`apif` |
+| `competition_id`、`provider_team_id` | API-Football 赛事编号、球队编号，用十进制正整数字符串。每支队只选一个获批赛事，不填本库行号 |
+| `category`、`canonical` | 赛事已批准的成年俱乐部一线队类别（如 `club/men/senior/first`）和所有者定的规范名 |
+| `status`、`approved_by`、`approved_utc` | `approved`、`qw5563680`、带 UTC 偏移且不在将来的批准时间 |
+| `approval_pr`、`review_url` | 本仓库记录批准和审查的 PR 链接 |
+
+只为库里仍有该 `apif:team:<编号>` 临时行的球队补建。该赛事、编号的正式对照须已批准，规范名与清单一致。
+同名正式行不重建。批准无效、清单重号或重名、别名或本赛事绑定被其他球队占用时，整次回滚。
+在同一事务中先插入空别名的球队行，再建查询索引。建队不绑定编号、不搬比赛，两个来源仍各按原有对照和并队检查处理。
+本次有新建时，`collection.apif.created_first_teams` 记录支数。
+
 `apif_reconcile` 遍历 `apif:team:<正整数>` 和 `fdorg:team:<正整数>` 临时行及其有比赛的每个联赛。
 T29 的合并授权只来自各自正式文件 api_football.json / football_data_org.json 中的 active 别名：
 同一来源数字 ID 在任意联赛为 `auto_verified/approved`，便对它在所有联赛的存量历史生效，

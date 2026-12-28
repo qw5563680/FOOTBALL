@@ -16,6 +16,7 @@ from sqlalchemy import or_, select, text
 from zucai.cup_history import PROVISIONAL, coverage_lines, history_metrics
 from zucai.db import get_engine, session_scope
 from zucai.identity_clubs import AUTO, ClubIndex, remember_auto
+from zucai.identity_first_teams import create_first_teams
 from zucai.league_registry import daily_codes, provider_config, provider_entries
 from zucai.models import Match, Result, SfcIssue, SfcIssueMatch, Team
 from zucai.result_source_links import record_result_link
@@ -40,10 +41,11 @@ from zucai.sources.fd_ingest import WINDOW, _canonical
 from zucai.sources.fd_verify import _utc
 from zucai.sources.fdorg_verify import DEFAULT_ALIASES as FDORG_ALIASES
 from zucai.sources.fdorg_verify import _active
-from zucai.sources.football_data import read_json
+from zucai.sources.football_data import CONFIG_ROOT, read_json
 from zucai.sources.football_data_org import COMPETITIONS_PATH
 
 LOG = logging.getLogger(__name__)
+FIRST_TEAM_APPROVALS = CONFIG_ROOT / "identity_reviews/t237-first-team-approvals.json"
 _DEFAULT_CONFIG_PATHS = {"apif": APIF_LEAGUES, "fdorg": COMPETITIONS_PATH}
 FIELDS = (
     "run_id",
@@ -467,6 +469,10 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
             session.execute(text("BEGIN IMMEDIATE"))
             if _preview is None:
                 report["coverage_before"] = _coverage(session)
+                # Flush before the provider lookups and the raw SQLite club index take snapshots.
+                created = create_first_teams(session, FIRST_TEAM_APPROVALS, formal["apif"])
+                if created:
+                    report["created_first_teams"] = created
             excluded = excluded_database_matches(session, exclusions)
             provisional = [
                 t
@@ -840,7 +846,7 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                 session.rollback()
                 return report
             report["coverage_after"] = _coverage(session)
-            if not merged:
+            if not merged and not report.get("created_first_teams"):
                 # A rejected savepoint must not increment SQLite's change counter.
                 session.rollback()
             for provider, rows in audits.items():
