@@ -29,6 +29,11 @@ R = [
     ('法国杯', '196', '526824', '接口编号 196 在法国杯名下的 1 场是留尼汪的 AS Excelsior（圣约瑟夫），不是荷兰鹿特丹的 SBV精英', '3174 Excelsior St-Joseph',
      [src('2014–15_Coupe_de_France', '第七轮 AS Excelsior (Réunion) 0–2 US Concarneau (4)', [276])],
      '国别那一关本来就挡着，登记下来是让清单上有结论。T119 第 19–21 行已经查出这一个。'),
+    ('国际友谊赛', '10177', '1642997,1643012', '接口编号 10177（韩国 U23，竞彩叫「韩国亚」）在国际友谊赛名下混进了 2 场韩国 U21（备战 2028 年奥运的另一支队）客场对澳大利亚的比赛；同一天亚运队在日本踢亚运会决赛', '23540 Korea Republic U21',
+     [src('isp_0911.html', '日刊体育 2026-09-11：U-21 国家队（金恩中带队，备战 2028 年洛杉矶奥运）10 月去澳大利亚高斯福德的 Polytec 球场和澳大利亚 U-21 踢两场'),
+      src('topstar_16279297.html', '金恩中带的 U-21 上个月澳大利亚客场两连战 1 胜 1 平，这个月又和墨西哥踢了两场 0-0'),
+      src('fa_olyroos_g2.html', '澳大利亚足协：第一场（星期六，2026-10-03）韩国 2-1 赢，第二场也在高斯福德')],
+     '亚运会男足决赛 apif:1643349（韩国 U23 1–0 日本 U23）是 2026-10-03T10:30Z，和 apif:1642997 只隔 5.5 小时，两支队在两个国家。接口 11 月那两场对墨西哥记在 23540（韩国 U21）名下。'),
 ]
 FR = [('64', '1189529', 'Hull City（赫尔城）'), ('1605', '1583636', 'Los Angeles Galaxy（洛城银河）'), ('1612', '1550834', 'Minnesota United FC（明尼苏达）'), ('1615', '1546510', 'DC United（华盛顿）'),
       ('1616', '1583641', 'Los Angeles FC（洛杉矶）'), ('2523', '1035601', 'Johor Darul Takzim FC（柔佛）'), ('2746', '1583651', 'Gangwon FC（江原）'), ('4220', '1514457,1514458', 'Pakhtakor（棉农）')]
@@ -51,7 +56,7 @@ for lg, pid, ms, reason, own, sources, note in R:
     ev += [dict(kind='public_source', **s) for s in sources]
     if own: ev.append(dict(kind='provider_separate_id', team=own, note='接口另有这个编号，是真正踢这几场的那支队。'))
     ev.append(dict(kind='reviewer_note', note=note))
-    if lg != '国际友谊赛': ev.append(dict(kind='known_gap_and_follow_up', note=FOLLOW))
+    if own or lg != '国际友谊赛': ev.append(dict(kind='known_gap_and_follow_up', note=FOLLOW))
     out.append(dict(league=lg, team_id=pid, match_ids=sorted(ids, key=lambda x: int(x[5:])), reason=reason, evidence=ev))
 body = json.dumps(out, ensure_ascii=False, indent=2) + '\n'
 open(outp, 'w', encoding='utf-8').write(body)

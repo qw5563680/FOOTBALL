@@ -8,6 +8,10 @@ PAGES = {
     'jl6781.html': 'https://www.jleague.jp/sp/news/article/6781/',
     'sk485929.html': 'https://www.soccer-king.jp/news/japan/emperorcup/20160828/485929.html',
     'mls_tor_leon.html': 'https://www.mlssoccer.com/news/recap-toronto-fc-2-club-leon-1',
+    'fa_olyroos_g2.html': 'https://footballaustralia.com.au/news/match-preview-commbank-olyroos-v-korea-republic-u23-international-friendly-game-two',
+    'isp_0911.html': 'https://isplus.com/article/view/isp202609110029',
+    'topstar_16279297.html': 'https://www.topstarnews.net/news/articleView.html?idxno=16279297',
+    'vnp_1148335.html': 'https://www.vietnamplus.vn/u23-viet-nam-dang-quang-giai-bong-da-quoc-te-u23-gia-lai-vtv-cup-2026-post1148335.vnp',
 }
 
 
