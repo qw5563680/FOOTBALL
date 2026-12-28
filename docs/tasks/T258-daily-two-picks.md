@@ -14,7 +14,9 @@
 - 17:36:52：「一点四五以下的都不要。」随后取消，17:39:38：「就按照它的规律走，」；17:40:14：「行，按照这个改呗。」（频道转达：照布莱顿老板的做法，不设赔率下限，只挑我们算的赢面明显高过赔率的。）
 - 17:46:41：「然后就按照审查的想法走呗。」（答的是频道 17:43 问的「用哪一条？」。频道转达：两条里他选了审查窗口那条，就是下面「范围」第 1 条；另一条是「过半、够本」，不用了。）
 
-这张单子讲给他听、点头开工的原话：【待所有者点头】
+点头开工：
+
+- 18:10:36：「同意，让 Codex 开工」（答的是频道 18:10 讲完挑法以后问的「同意让 Codex 照这张单子开工吗？」。频道讲了三样：先算自己的，算完才拿赔率来比；高出 10 个点以上才挑；**看长账——「每天记下我们以为能中几次、赔率觉得能中几次、真中了几次。」** 第三样照着写进了「范围」第 3、5 条。这句话只说开工，没说合并程序。）
 
 以前的老功能是 T45 的「二串一候选（单选＋双选，纸面）」，2026-12-05 起按 T151「范围」第 6 条停了：新模型的标签是「实验」，不产生新的注单和候选。
 **本单是那一条的例外**：只列出来、只记账，不进虚拟账户，不算进转正规程的场次，BET 保持禁用；老的那几本账和那一行提示都不动。
@@ -54,7 +56,7 @@
    停售以后不挑，过了当天不补挑；`--as-of`、`--replay-days` 的回放只结账、不挑。正式模型没算出来、用旧模型顶班的那一班（`formal_fallback_reason`）不挑。
 3. **记账。** `scoreboard/daily_picks.jsonl` 一行一次：竞彩日、单关还是二串一、挑法的名字 `own_favourite_10_points_above_price_v1`、几点挑的、哪个模型哪一版、
    每一场的对阵、开球时间、买哪边、赔率、模型和赔率各自的概率、赔率采集时间、是哪一份冻结预测（路径和 SHA256），以及结果。定下来的内容带 `decision_sha256`（照 `scoreboard/paper.py` 的 `decision_digest`），以后被改过就报错。
-   `scoreboard/daily_picks.json` 是汇总：账本的 SHA256、今天挑没挑出来和为什么、每个模型版本各自的次数和收回多少。
+   `scoreboard/daily_picks.json` 是汇总：账本的 SHA256、今天挑没挑出来和为什么、每个模型版本各自挑了几次、出结果几次、中几次、**照我们的概率该中几次、照赔率的概率该中几次**（二串一按两场概率相乘；作废的那一场不算进去）、收回多少。
    两个文件自己存、自己校验，**不进** `scoreboard/summary.json` 的 `files`；这一步出任何错，只写运行日志，两个文件留上一次的，不影响记分板和日报（照 `web_research_score.update` 的做法）。
 4. **结账。** 按比赛编号认，不要求开球时间没变过。踢完、比分在记分截点以前已知才算；两场里有一场没中就可以先结。
    取消的，等原定开球 36 小时以后才算作废；实际开球比原定晚 36 小时以上的也算作废。作废的那一场按赔率 1 算，两场都作废（或单关作废）退回 100。结过的不再改。
@@ -62,7 +64,7 @@
    - 单关一行、二串一一行：场次编号、对阵、买哪边、开球时间、赢面我们算几成、赔率算几成、赔率多少；二串一再写我们算两场都中有几成、合起来的赔率。几成用「六成三」这种写法，不用百分数。
      没挑出来的写原因：赔率还没采到、没有开单关的、开了单关的里头没有一场够格、够格又能串的不到两场、顶班的旧模型出的预测。11 点以前只写「11 点开卖以后再挑」。
    - 昨天的两样中了没有。
-   - 记账一行：现在这个模型从哪天起，单关、二串一各出了几次结果、中了几次、每投 100 块收回多少，后面写明闭着眼买大约收回多少（单关 88、二串一 78）。换了模型版本就从头记，老的留在汇总文件里。
+   - 记账一行：现在这个模型从哪天起，单关、二串一各出了几次结果、**我们以为能中几次、赔率觉得能中几次、真中了几次**、每投 100 块收回多少，后面写明闭着眼买大约收回多少（单关 88、二串一 78）。换了模型版本就从头记，老的留在汇总文件里。
    - 挑法一行。
    账本还不存在时整节不出现；账本读不出来只写一行，不挡日报。全节不出现「推荐」「建议购买」。
 6. **文档。** `docs/ARCHITECTURE.md` 的记分板一节（第 2312 行附近）和日报一节（第 2534 行附近）、`README.md` 的记分板一节各补一小段。没有表结构变化，没有新的子命令。
@@ -82,7 +84,7 @@
 1. 挑：只看模型最看好的那个结果，比赔率换算的高 10 个百分点以上才挑，正好 10 个点可以、9 个点不要；和赔率看好的相反、最看好的是平局，都可以；按模型的概率从高往低。赔率 1.08 那种（赔率算八成五），模型要算到九成五才够格。并列第一的、不认识的队、备用来源的、已开球的、赔率是前一天的、没发布的、顶班的旧模型出的，各有一条用例，都不挑。北京时间后半夜 3 点开球、头一天开卖的，算在头一天（一条用例；按开球日期分的写法必须不过）。
 2. 单关只取 `bettingSingle` 是 1 的；二串一两场四支队各不相同；清单最新一条不再是在售的比赛不挑。
 3. 挑好以后，后面的班换了概率、换了赔率，那一行一个字不变；先只挑得出一样的，后面的班能把空着的另一样补上；11:00 以前、22:00 以后、回放（`--as-of`）都不挑。
-4. 结账：两场都中、一场没中（另一场还没踢完也先结）、一场作废另一场中、两场都作废、推迟 24 小时照算、推迟 48 小时作废、取消了但还没到 36 小时先等着，各一条，钱数对得上手算；结过的再跑一遍不变。
+4. 结账：两场都中、一场没中（另一场还没踢完也先结）、一场作废另一场中、两场都作废、推迟 24 小时照算、推迟 48 小时作废、取消了但还没到 36 小时先等着，各一条，钱数对得上手算；结过的再跑一遍不变。该中几次：两边各按自己的概率加起来，对得上手算；作废的那一场不算。
 5. 账本被改过、文件坏了：记分板照常出，两个文件留原样，日报只多一行「账本读不出来」。
 6. 日报：这一节是第一个大标题；去掉这一节，其余和主干逐字节相同；没有账本文件时整份日报和主干逐字节相同（老的 `expected_*.md` 不改）。
 7. 记分那一步别的文件不变：`scoreboard/summary.json`、`scoreboard.md`、各本账里不出现这两个新文件的名字。
@@ -115,7 +117,7 @@
 
 ## 附一：写单时试过的
 
-脚本在试做脚本分支 `claude/trial-scripts-vu4wzz` 的 `trial-scripts/T258/`（提交 28087de7a684f4e6716e972d1960aad17d1abf28）。数据分支 `e0a42a94`，主干 `b8ae2be3`，全部断网。
+脚本在试做脚本分支 `claude/trial-scripts-vu4wzz` 的 `trial-scripts/T258/`（提交 4c21217040fc1dd4200748cc3a70be6da5a989de）。数据分支 `e0a42a94`，主干 `b8ae2be3`，全部断网。
 
 **旧比赛**：2026-07-01 到 11-18，1,468 场、131 个竞彩日；概率是现在的模型 `t148-v1` 的 12-06 回放，赔率是官方赛果页上停售前最后一个；没排掉不认识的队。后半夜开球的场次算前一天的竞彩日（官方页上只写比赛日，竞彩日按场次编号的「周几」推，和竞彩清单对过 711 场，全一样）。
 
@@ -132,7 +134,7 @@
 
 括号里是按天重抽样 2,000 次的范围。几条线的差别都在运气里，所以**没有照结果去调线**：10 个点是所有者在两条线里选的。本单的挑法在这 131 天里，单关空 84 天，二串一空 66 天；挑中的赔率平均单关 2.85、二串一 8.32。
 
-**照直说：现在这个模型还没有这个本事。** 够格的 236 场（主胜 176、平 1、客胜 59），我们说赢面平均 50.6%，赔率说 33.9%，真赢的是 35.2%：对的是赔率，不是我们。每场各买一注，每投 100 收回 94。所以这一节眼下只是记账，换上新模型以后，才看得出它说的「高出十个点」算不算数。
+**照直说：现在这个模型还没有这个本事。** 够格的 236 场（主胜 176、平 1、客胜 59），我们说赢面平均 50.6%，赔率说 33.9%，真赢的是 35.2%：对的是赔率，不是我们。每场各买一注，每投 100 收回 94。挑出来的那些也一样：单关 47 次，我们以为能中 24 次，赔率觉得能中 16 次，真中 16 次；二串一 65 次，我们以为 19 次，赔率觉得 9 次，真中 13 次。所以这一节眼下只是记账，换上新模型以后，才看得出它说的「高出十个点」算不算数。
 
 **真出过的预测（2026-12-06 起，`t148-v1`，照本单的规矩一班一班走）**：单关挑出 2 场中 1 场，每投 100 收回 84；二串一 7 组中 1 组，收回 66。场数少，只说明这杆秤能用，说明不了模型好坏。挑出来的 9 行（赢面：我们算的／赔率算的）：
 
@@ -148,11 +150,11 @@
 | 12-19 13:02 | 二串一 | 利物浦–热刺 主胜 0.631／0.526 1.67 ＋ 川崎前锋–柏太阳神 主胜 0.443／0.316 2.78 |
 | 12-22 13:01 | 单关 | 国际米兰–拉齐奥 主胜 0.674／0.538 1.63 |
 
-**参考改法跑过的**：新用例 47 条全过；碰到记分板和日报的 16 个老测试文件全过。上一稿的挑法跑过 105 个有关的老测试文件，也全过；这一稿只换了挑法那几行，没再跑那么多。没跑全量测试，没在数据分支整份副本上跑过。
+**参考改法跑过的**：新用例 49 条全过；碰到记分板和日报的 16 个老测试文件全过。上一稿的挑法跑过 105 个有关的老测试文件，也全过；这一稿只换了挑法那几行，没再跑那么多。没跑全量测试，没在数据分支整份副本上跑过。
 
 ## 附二：参考改法（程序）
 
-从主干 `b8ae2be3` 起，`git apply` 打得上（`78403941` 上也打得上）。照它做、改得更简单都行，验收看行为。SHA256 `b273212054737a59bc4d1b8c2dd3d2f927d267b6a045d86e0e0d76c3798999f0`，423 行。
+从主干 `b8ae2be3` 起，`git apply` 打得上（`78403941` 上也打得上）。照它做、改得更简单都行，验收看行为。SHA256 `5f5b5024723a5e7c0b63d29b4bf4f52e798c186ae4aa94d99587765a2e2f8ef3`，443 行。
 
 ```diff
 diff --git a/src/zucai/daily_digest.py b/src/zucai/daily_digest.py
@@ -177,10 +179,10 @@ index 46d90c5..1f2db86 100644
          *jc_sales_day_section(
 diff --git a/src/zucai/daily_picks.py b/src/zucai/daily_picks.py
 new file mode 100644
-index 0000000..a1ae1df
+index 0000000..da3e88a
 --- /dev/null
 +++ b/src/zucai/daily_picks.py
-@@ -0,0 +1,377 @@
+@@ -0,0 +1,397 @@
 +"""One single and one two-leg parlay a day where we rate our favourite above the price.
 +
 +A ledger only: picked once, settled, listed. Prices choose which matches are listed;
@@ -190,6 +192,7 @@ index 0000000..a1ae1df
 +import hashlib
 +import json
 +import logging
++import math
 +from collections import defaultdict
 +from datetime import timedelta
 +from decimal import Decimal
@@ -391,6 +394,22 @@ index 0000000..a1ae1df
 +    return ledger, {"sale_day": day.isoformat(), "candidates": len(legs), "why": why}
 +
 +
++def _expected(rows, side):
++    """How many of these settled picks our model, or the price, expected to hit."""
++    return round(
++        sum(
++            math.prod(
++                leg[f"{side}_probability"]
++                for leg, state in zip(row["legs"], row["settlement"]["legs"], strict=True)
++                if state != "void"
++            )
++            for row in rows
++            if row["settlement"] and row["settlement"]["status"] != "void"
++        ),
++        2,
++    )
++
++
 +def summarize(ledger):
 +    """Counts per model version, so a new model starts its own line."""
 +    groups = defaultdict(list)
@@ -405,6 +424,7 @@ index 0000000..a1ae1df
 +            "picked": len(rows),
 +            "settled": len(states),
 +            **{state: states.count(state) for state in ("won", "lost", "void")},
++            **{f"expected_{side}": _expected(rows, side) for side in ("model", "price")},
 +            "return_per_100": money(sum(paid) / len(paid)) if paid else None,
 +        }
 +    return summary
@@ -522,7 +542,9 @@ index 0000000..a1ae1df
 +            parts.append(f"{label}挑了 {row['picked']} 次，还没出结果")
 +        else:
 +            parts.append(
-+                f"{label}出了结果的 {row['settled']} 次，中 {row['won']} 次，"
++                f"{label}出了结果的 {row['settled']} 次，"
++                f"我们以为能中 {row['expected_model']:.1f} 次，"
++                f"赔率觉得能中 {row['expected_price']:.1f} 次，真中 {row['won']} 次，"
 +                f"每投 100 块收回 {row['return_per_100']:.0f} 块（闭着眼买大约 {BLIND[kind]}）"
 +            )
 +    since = min(row["since"] for row in kinds.values())
@@ -582,15 +604,15 @@ index f561a73..0dde0c2 100644
 
 ## 附三：参考用例
 
-SHA256 `032fc4859c65bf012b61fe38c658dd266bbd0fae98d02f214e5234b81ba86910`，353 行。
+SHA256 `3afaebb084618e0dd58e3c6611a6cd1ed2d3606c4f8095f90ac341e6c5c7a36d`，366 行。
 
 ```diff
 diff --git a/tests/test_t258_daily_picks.py b/tests/test_t258_daily_picks.py
 new file mode 100644
-index 0000000..3d4835f
+index 0000000..a45e422
 --- /dev/null
 +++ b/tests/test_t258_daily_picks.py
-@@ -0,0 +1,347 @@
+@@ -0,0 +1,360 @@
 +"""One single and one two-leg parlay a day: when they are made, settled and shown."""
 +
 +import json
@@ -850,8 +872,18 @@ index 0000000..3d4835f
 +    models = daily_picks.summarize(settled)
 +    double = models["goal-pricing"]["t164-v1"]["double"]
 +    assert (double["picked"], double["settled"], double["won"]) == (1, 1, 1)
++    assert (double["expected_model"], double["expected_price"]) == (0.43, 0.27)  # 0.70×0.62
 +    other = SimpleNamespace(name="goal-pricing", version="t164-v2")
 +    assert daily_picks._ledger_line(models, other) == "- 记账：现在这个模型还没有记录。"
++
++
++@pytest.mark.parametrize(("first", "hits"), [(result(1, 0), 0.62), (CANCELLED, 0)])
++def test_a_void_leg_is_not_counted_as_expected(first, hits):
++    ledger, _ = advance(ROWS, sale(1, 2, 3, 4))
++    late, results = NOON + timedelta(hours=60), {"jc:1": first, "jc:2": CANCELLED}
++    settled, _ = advance([], [], at=late, ledger=ledger, results=results)
++    row = daily_picks.summarize(settled)["goal-pricing"]["t164-v1"]["double"]
++    assert row["expected_model"] == hits
 +
 +
 +def test_a_failure_keeps_the_last_good_files(tmp_path, monkeypatch):
@@ -892,7 +924,10 @@ index 0000000..3d4835f
 +    text = "\n".join(daily_picks.section(archive, morning, MODEL))
 +    assert "- 今天的：11 点开卖以后再挑。" in text
 +    assert "- 昨天的：单关 主1–客1 主胜，中了；二串一 主2–客2 主胜＋主1–客1 主胜，没中。" in text
-+    assert "单关出了结果的 1 次，中 1 次，每投 100 块收回 190 块（闭着眼买大约 88）" in text
++    assert (
++        "单关出了结果的 1 次，我们以为能中 0.6 次，赔率觉得能中 0.5 次，真中 1 次，"
++        "每投 100 块收回 190 块（闭着眼买大约 88）" in text
++    )
 +
 +
 +def test_an_empty_place_says_why(tmp_path, monkeypatch):
