@@ -15,6 +15,8 @@
    运行器压缩包自带 Node；工作流的 `actions/setup-python@v5` 安装 **Python 3.12**，
    不假设电脑已安装 Python。运行账号须能写运行器目录、Python 工具缓存，并访问 GitHub、PyPI 和体彩域名。
    sporttery 的采集和发布步骤用 Git Bash，清理文件夹和检查磁盘用 Windows 自带的 PowerShell。
+   Windows 自带的 PowerShell 默认不允许运行脚本文件。工作流顶层的 `PSExecutionPolicyPreference: RemoteSigned`
+   允许执行运行器在本机生成的脚本，换启动方式或换电脑都无需另改账号或整机设置。
 2. 只有新电脑或已移除的运行器才需注册。在仓库 **Settings → Actions → Runners → New self-hosted runner**
    选择 Windows / x64，按页面给出的最新下载命令和校验说明下载、解压，再进入运行器目录。
 3. 从同一页面取得短期注册令牌。非管理员方式在普通 PowerShell 中执行：

@@ -11,7 +11,8 @@ import pytest
 import yaml
 
 WORKFLOW = Path(__file__).parents[1] / ".github/workflows/football-feeds.yml"
-JOBS = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+CONFIG = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+JOBS = CONFIG["jobs"]
 RUNNERS = ("jc-catalogue", "sporttery")
 KEEP = ("42950468933", "44282122691", "44350174789", "50502997101")
 START = "Clean old collection folders and check disk space"
@@ -23,6 +24,7 @@ def steps(job):
 
 
 def test_only_both_collection_jobs_have_the_same_inline_cleanup():
+    assert CONFIG["env"]["PSExecutionPolicyPreference"] == "RemoteSigned"
     for name in (START, FINISH):
         assert {job for job in JOBS if name in steps(job)} == set(RUNNERS)
         a, b = (steps(job)[name] for job in RUNNERS)
@@ -91,6 +93,7 @@ def run_step(tmp_path, powershell):
         )
         env = {
             **os.environ,
+            "PSExecutionPolicyPreference": CONFIG["env"]["PSExecutionPolicyPreference"],
             **step["env"],
             "WORK_DIR": f"work-{job}-100-1",
             "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),

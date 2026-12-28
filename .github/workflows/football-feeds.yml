@@ -64,6 +64,8 @@ defaults:
     shell: bash
 
 env:
+  # Allow locally generated runner scripts even when Windows PowerShell defaults to Restricted.
+  PSExecutionPolicyPreference: RemoteSigned
   ZUCAI_OPERATION: ${{ inputs.operation }}
   ZUCAI_DAILY_GATE: ${{ inputs.gate && 'true' || 'false' }}
   FEED_MODE: ${{ (github.event_name == 'workflow_dispatch' && inputs.operation == 'daily') && 'apis' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'relink-jc') && 'relink-jc' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'relink-fdorg') && 'relink-fdorg' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'reconcile') && 'reconcile' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'identity') && 'identity' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'probe') && 'probe' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'backfill') && 'backfill' || ((startsWith(github.ref_name, 'football-ingest-verify-') || inputs.operation == 'verify') && 'verify' || ((startsWith(github.ref_name, 'football-ingest-run-') || inputs.operation == 'sync') && 'sync' || 'apis')) }}
