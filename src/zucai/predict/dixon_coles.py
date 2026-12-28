@@ -1,6 +1,7 @@
 """Dixon–Coles wrapper for penaltyblog 1.13.1 (MIT)."""
 
 import pickle
+from collections import Counter
 from collections.abc import Mapping
 from copy import deepcopy
 from datetime import datetime
@@ -205,20 +206,14 @@ class DixonColes(Model):
             self.training_league_scope = sorted(
                 set(history.attrs.get("training_leagues", self.training_leagues))
             )
-            appearances = pd.concat(
-                [
-                    eligible[["league", "home"]].rename(columns={"home": "team"}),
-                    eligible[["league", "away"]].rename(columns={"away": "team"}),
-                ],
-                ignore_index=True,
-            )
-            self.team_training_leagues = {
-                team: {
-                    league: int(count)
-                    for league, count in group.league.value_counts().sort_index().items()
-                }
-                for team, group in appearances.groupby("team", sort=True)
-            }
+            # Count plain pairs: pandas copies the frame's whole attrs for every team's piece.
+            appearances = Counter()
+            for side in ("home", "away"):
+                appearances.update(zip(eligible[side], eligible.league, strict=True))
+            self.team_training_leagues = {}
+            for team, league in sorted(appearances):
+                leagues = self.team_training_leagues.setdefault(team, {})
+                leagues[league] = appearances[team, league]
         # sources is the selected corpus, including sources without eligible rows.
         self.sources = sources
         self.training_source_counts = {
