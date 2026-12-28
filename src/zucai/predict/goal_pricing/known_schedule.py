@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from functools import cache
+from itertools import groupby
 
 import pandas as pd
 from sqlalchemy import inspect, select
@@ -18,6 +19,7 @@ from zucai.predict.goal_pricing.league_standings import league_round
 from zucai.predict.seasons import season_for
 
 _EIGHT_DAYS = pd.Timedelta(days=8)
+_ONE_DAY = pd.Timedelta(days=1)
 _UEFA = {"欧冠", "欧罗巴", "欧协联", "欧超杯", "欧洲超级杯"}
 _DRAW_KINDS = {"uefa", "cup", "tournament"}
 _PHASE_ROUND = re.compile(
@@ -222,6 +224,9 @@ class _Fixture:
     home: int
     away: int
     round_name: str | None
+    source: str | None = None
+    cancelled: bool = False
+    superseded: bool = False
     proof: str | None = None
 
     @property
@@ -237,16 +242,48 @@ def _schedule_groups(fixtures, rounds, names):
     for row in fixtures.values() if isinstance(fixtures, Mapping) else fixtures:
         label = row.get("round_name") or rounds.get(row["match_id"])
         kickoff = utc(row["kickoff_utc"])
-        f = _Fixture(row["match_id"], kickoff, row["league"], row["home_id"], row["away_id"], label)
-        pairs[(names.get(f.league, f.league), f.kickoff, f.home, f.away)].append(f)
+        f = _Fixture(
+            row["match_id"],
+            kickoff,
+            row["league"],
+            row["home_id"],
+            row["away_id"],
+            label,
+            source=row.get("source"),
+            cancelled=row.get("status") == "cancelled",
+        )
+        pairs[(names.get(f.league, f.league), f.home, f.away)].append(f)
     canonical, aliases = [], {}
-    for members in pairs.values():
+    for members in _games(pairs.values()):
         labels = {f.round_name for f in members if f.round_name}
         label = "conflicting archived rounds" if len(labels) > 1 else next(iter(labels), None)
-        first = replace(min(members, key=_Fixture.key), round_name=label)
+        first = replace(members[0], round_name=label, cancelled=all(f.cancelled for f in members))
         canonical.append(first)
         aliases.update({f.match_id: first.match_id for f in members})
     return sorted(canonical, key=_Fixture.key), aliases
+
+
+def _same_game(game, copies):
+    """Different kickoffs can describe one game only across sources and compatible rounds."""
+    if copies[0].kickoff - game[0].kickoff > _ONE_DAY:
+        return False
+    rows = (*game, *copies)
+    labels = {f.round_name for f in rows if f.round_name}
+    return len(labels) <= 1 and len({f.source for f in rows}) == len(rows)
+
+
+def _games(pairs):
+    for rows in pairs:
+        rows.sort(key=_Fixture.key)
+        game = []
+        # A source or round conflict must never split copies at the very same kickoff.
+        for _, simultaneous in groupby(rows, key=lambda f: f.kickoff):
+            copies = list(simultaneous)
+            if game and not _same_game(game, copies):
+                yield game
+                game = []
+            game.extend(copies)
+        yield game
 
 
 def _season_members(fixtures, zones):
@@ -270,7 +307,10 @@ def _season_members(fixtures, zones):
 
 
 class MotivationSchedule:
-    """Schedule identities only, intentionally ignoring results, prices and status fields."""
+    """Schedule identities only, intentionally ignoring results and prices.
+
+    The status is read for one thing: a cancelled league entry that another one replaced.
+    """
 
     def __init__(self, fixtures, zones, rounds=None, *, full_profile=False):
         self._zones = zones
@@ -282,15 +322,25 @@ class MotivationSchedule:
         self._unknown_kind = "unknown" if full_profile else "other"
         canonical, self._aliases = _schedule_groups(fixtures, rounds or {}, self._competition_names)
         members = _season_members(canonical, zones)
-        seen = defaultdict(int)
+        seen, paired = defaultdict(set), set()
         approved = []
-        for fixture in canonical:
+        # Cancelled entries last: by then the games that count are all known.
+        for fixture in sorted(canonical, key=lambda f: f.cancelled):
             if self.kind(fixture.league) == "league":
                 league = fixture.league
                 season = season_for(fixture.kickoff, league)
                 zone = zones.get((league, season))
-                round_ok = league_round(fixture.round_name, zone.round_limit if zone else None)
                 club_keys = tuple((league, season, team) for team in fixture.sides)
+                pairing = league, season, *fixture.sides
+                if not fixture.cancelled:
+                    paired.add(pairing)
+                elif zone and (
+                    any(len(seen[key]) >= zone.rounds for key in club_keys)
+                    or (pairing in paired and zone.rounds == 2 * (zone.teams - 1))
+                ):
+                    approved.append(replace(fixture, superseded=True))
+                    continue
+                round_ok = league_round(fixture.round_name, zone.round_limit if zone else None)
                 if round_ok is True:
                     fixture = replace(fixture, proof="regular_round")
                 elif (
@@ -298,14 +348,14 @@ class MotivationSchedule:
                     and zone
                     and zone.regular_only
                     and members.get((league, season), frozenset()).issuperset(fixture.sides)
-                    and all(seen[key] < (zone.after or zone.rounds) for key in club_keys)
+                    and all(len(seen[key]) < (zone.after or zone.rounds) for key in club_keys)
                 ):
                     fixture = replace(fixture, proof="fixed_round_robin")
-                if fixture.proof is not None:
-                    for key in club_keys:
-                        seen[key] += 1
+                if fixture.proof is not None and not fixture.cancelled:
+                    for key in club_keys:  # Two rows at one instant are one game.
+                        seen[key].add(fixture.kickoff)
             approved.append(fixture)
-        self._index(approved)
+        self._index(sorted(approved, key=_Fixture.key))
 
     def kind(self, league):
         if league in self._zone_leagues:
@@ -369,11 +419,7 @@ class MotivationSchedule:
     def _first_of_cup(self, fixture, cutoff, team):
         stamps, rows = self._draws[team, self.competition(fixture.league)]
         index = bisect_left(stamps, cutoff)
-        return (
-            index < len(rows)
-            and rows[index] == fixture
-            and (index + 1 == len(rows) or rows[index + 1].kickoff != fixture.kickoff)
-        )
+        return index < len(rows) and rows[index].kickoff == fixture.kickoff
 
     def _proof(self, fixture, cutoff):
         kind = self.kind(fixture.league)
@@ -385,9 +431,15 @@ class MotivationSchedule:
             return "no_intervening_same_competition"
         return None
 
+    def clock(self, row, cutoff):
+        """The cutoff, never later than the earliest kickoff stored for the row's own game."""
+        at = min(utc(cutoff), utc(row["kickoff_utc"]))
+        own = self._row_fixture(row["match_id"])
+        return min(at, own.kickoff) if own else at
+
     def next_match(self, row, side, cutoff, *, domestic_league=None):
         kickoff = utc(row["kickoff_utc"])
-        at = min(utc(cutoff), kickoff)
+        at = self.clock(row, cutoff)
         stamps, fixtures = self._teams.get(row[f"{side}_id"], ((), ()))
         lower, upper = bisect_right(stamps, kickoff), bisect_right(stamps, kickoff + _EIGHT_DAYS)
         home_league = domestic_league or row["league"]
@@ -395,8 +447,12 @@ class MotivationSchedule:
         for fixture in fixtures[lower:upper]:
             if earliest is not None and fixture.kickoff > earliest.kickoff:
                 break
+            if fixture.superseded:  # Even a frozen daily schedule cannot reinstate it.
+                continue
             if proof := self._proof(fixture, at):
                 if earliest is not None:
+                    if self.competition(earliest.league) == self.competition(fixture.league):
+                        continue  # One game stored twice, once with an unnamed opponent.
                     return None  # Ambiguous simultaneously scheduled matches.
                 earliest = fixture
                 kind = self.kind(fixture.league)
@@ -511,7 +567,7 @@ class CupResultHistory:
 
     def context(self, row, side, cutoff):
         kickoff = utc(row["kickoff_utc"])
-        at = min(kickoff, utc(cutoff))
+        at = self.schedule.clock(row, cutoff)
         team = row[f"{side}_id"]
         leagues = set(self._leagues.get(team, ())) | set(self.schedule._cup_leagues.get(team, ()))
         statuses = defaultdict(list)
