@@ -7,6 +7,7 @@ import time
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlparse
 from zipfile import ZipFile
 
@@ -505,6 +506,13 @@ def test_cli_bad_public_copy_exits_red(monkeypatch):
     assert service.uploads == [MONDAY, SUMS]
 
 
+@pytest.fixture(autouse=True)
+def listing_waits(monkeypatch):
+    waits = []
+    monkeypatch.setattr(github, "time", SimpleNamespace(sleep=waits.append))
+    return waits
+
+
 def relist(service, *passes):
     """Serve one (total, visible ids) pair per listing pass."""
     original, left, current = service.request, list(passes), []
@@ -546,6 +554,26 @@ def test_expired_artifacts_still_in_the_total_do_not_stop_the_sweep(caplog):
     assert not report.errors and report.moved == 2 and not left
     assert [a["id"] for a in service.index()["artifacts"]] == [1, 2]
     assert "附件总数比列出来的多 2 个" in caplog.text
+
+
+def test_total_on_its_way_down_is_waited_out(listing_waits):
+    # Each page takes a second, and so does each expired artifact leaving the total.
+    service = Service(*(artifact(i, "ci-test-shard-1") for i in range(100)), artifact(101))
+    original, pages = service.request, []
+
+    def request(method, url, **kwargs):
+        response = original(method, url, **kwargs)
+        if url.endswith("/actions/artifacts"):
+            doc = response.json()
+            doc["total_count"] += max(0, 20 - len(pages) - sum(listing_waits))
+            pages.append(kwargs["params"]["page"])
+            response._content = json.dumps(doc).encode()
+        return response
+
+    service.request = request
+    report = service.sweep()
+    assert not report.errors and report.moved == 1
+    assert pages == [1, 2, 1, 2] and listing_waits == [30]
 
 
 def test_first_and_third_listings_agree_with_a_surplus_of_99(caplog):

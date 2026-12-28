@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import subprocess
+import time
 from datetime import UTC, datetime
 from tempfile import TemporaryDirectory
 
@@ -23,6 +24,8 @@ from zucai.watchdog import ACTIVE, GATE_RUN_TITLE
 
 LOG = logging.getLogger(__name__)
 RUN_SUFFIX = re.compile(r"-(\d+)-(\d+)$")
+# GitHub takes a batch of expired artifacts off its total one by one, about one a second.
+LISTING_WAIT = 30
 
 
 def data_snapshot(repository):
@@ -226,6 +229,8 @@ class OriginalsStore(ReleaseStore):
         # about 20 minutes. Trust a short listing only if a second pass repeats it.
         seen = set()
         for attempt in range(3):
+            if attempt:
+                time.sleep(LISTING_WAIT)
             listing = self._artifact_listing()
             if listing is not None:
                 rows, surplus = listing
