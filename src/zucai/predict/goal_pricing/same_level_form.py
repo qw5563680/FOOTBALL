@@ -9,6 +9,7 @@ from itertools import accumulate
 
 import pandas as pd
 
+from zucai.identity_categories import load_categories
 from zucai.league_registry import load_registry
 from zucai.national_team_scope import classified_senior_leagues
 from zucai.predict.base import utc
@@ -58,6 +59,15 @@ def _competition_kinds():
             entry = registry["providers"][mapping["provider"]][mapping["code"]]
             if entry["status"] == "verified":
                 kinds.setdefault(entry["config"]["league"], kinds[league])
+    # Classification alone cannot approve team bindings. ClubIndex still requires approval.
+    categories = load_categories(registry)
+    for code, entry in registry["providers"]["apif"].items():
+        if not entry.get("history_only") or entry["status"] != "verified":
+            continue
+        if categories.get(code, {}).get("category") == "club/men/senior/first":
+            config = entry["config"]
+            if config["api_type"] in {"League", "Cup"}:
+                kinds.setdefault(config["league"], config["api_type"].lower())
     return kinds
 
 

@@ -26,6 +26,7 @@ from zucai.sources.fd_audit import append_unique
 from zucai.stats_release import ReleaseStore, publish_raw, write_release_summary
 from zucai.stats_release import sha256 as file_sha256
 
+HISTORY_START = 2023
 FIRST_SEASON = 2025
 RESERVE = 1000
 QUOTA = "state/api_football_quota.json"
@@ -106,35 +107,44 @@ def season_plan(archive, files):
     for league in leagues:
         code = league["id"]
         seasons = originals[code]
+        entry = registered.get(code)
+        if entry and entry.get("history_only") and entry["status"] == "verified":
+            years = sorted({s["year"] for s in seasons if s["year"] >= HISTORY_START})
+            for year in years:
+                plan.append(_planned_page(league, year, None))
+            continue
+        # Keep the prior catalogue diagnostics. An unregistered route no longer grants a request.
         current = {s["year"] for s in seasons if s.get("current") is True}
         year = _pick_season(seasons, current, catalogue_day)
         skip = _skip(code, league["country"], year, registered)
         if not skip:
             previous += year not in current
             multiple += len(current) > 1
-        plan.append(
-            dict(
-                league_id=int(code),
-                name=league["name"],
-                country=league["country"],
-                type=league["type"],
-                season=year,
-                skip_reason=skip,
-                outcome="skipped" if skip else "pending",
-                reason=None,
-                http=None,
-                api_errors=None,
-                results=None,
-                raw_sha256=None,
-                fixtures=None,
-                finished=None,
-                teams=None,
-                first_date=None,
-                last_date=None,
-            )
-        )
+        plan.append(_planned_page(league, year, skip or "未登记"))
     LOG.info("取上一季的 %d 个、几季都标当季的 %d 个", previous, multiple)
     return dict(catalogue=key, raw_sha256=pointer["raw_sha256"], leagues=plan)
+
+
+def _planned_page(league, year, skip):
+    return dict(
+        league_id=int(league["id"]),
+        name=league["name"],
+        country=league["country"],
+        type=league["type"],
+        season=year,
+        skip_reason=skip,
+        outcome="skipped" if skip else "pending",
+        reason=None,
+        http=None,
+        api_errors=None,
+        results=None,
+        raw_sha256=None,
+        fixtures=None,
+        finished=None,
+        teams=None,
+        first_date=None,
+        last_date=None,
+    )
 
 
 def _scope(row):
@@ -396,7 +406,7 @@ def archive_season_pages_probe(archive, target, run_id, *, max_requests=300):
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(summary).open("a", encoding="utf-8") as output:
             output.write(
-                f"### 本赛季赛程探路\n\n请求 {report['requests']} 次，"
+                f"### 国内赛事整季页探测\n\n请求 {report['requests']} 次，"
                 f"剩余额度 {report['remaining_quota']} 次。\n\n"
             )
             counts = report["counts"]

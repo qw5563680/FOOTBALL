@@ -1047,20 +1047,20 @@ T20 已随 main `171f41a` 合入本分支；`backfill --source apif` 复用其�
 本次开发也未重新访问 robots；沿用第 6 节与 T14 的既有访问记录，真实复核留给审查者的 Actions 验证。
 正式凭据只保存在 Actions Secrets，任何开发环境不得用正式 key 发请求。
 
-### 未登记赛事的本赛季赛程探路（T197-1）
+### 已登记历史赛事的整季赛程探测（T197-2）
 
-所有者同意跑探路后，审查者先更新接口目录，再在主干 GitHub 托管运行器手动选择
-`workflow_dispatch`、`operation=probe`、`options={"probe_kind":"season-pages","max_requests":300}`。
+T218-2 装上前不要派 `probe_kind=catalogue`。目录改名会影响整批校验，巴拉圭 250 按 12 月 26 日原件登记为 Division Profesional。
+获准做第二步探测后，核对窗口在主干 GitHub 托管运行器手动选择
+`workflow_dispatch`、`operation=probe`、`options={"probe_kind":"season-pages","max_requests":670}`。
 只接受这两个选项，单次上限取自选项里的 `max_requests`，默认 300，范围 1–1,000。
 每次发送前按共用额度文件预占，发完会少于 1,000 次就停。沿用 6.1 秒间隔，失败的请求也计数。
 
 读取 `state/catalogue/latest.json` 指向的同目录 `apif-raw.json`，先核对 `providers.apif.raw_sha256`。
 同目录的 `apif-meta.json` 必须在清单里，`sha256` 须与原件相符，`fetched_at_utc` 须能读出带时区的时间，否则停止请求。
-以采集目录那天的 UTC 日期为准，取标着 `current` 且已经开踢的最大年份。开踢指 `start` 是不晚于当天的有效日期，
-空值或坏日期算未开踢。同年多条记录中，任一条标当季就算当季，任一条已开踢就算已开踢。
-标当季的都未开踢时，取早于所有当季的最大年份，不查上一季的日期。没有更早的季时取最早的当季。
-按已登记（含候选）、World、无当季、所选赛季早于 2025 的顺序排除。其余按所选年份各请求一次
-`/fixtures?league=<赛事编号>&season=<年份>`，不按名称筛青年或女子赛事。只取整季一页，不建球队、不写库，不改每天采集范围。
+只排已核实、标为 `history_only` 的赛事，按编号和目录中的不同年份，从 2023 季起每季请求一页
+`/fixtures?league=<赛事编号>&season=<年份>`。未登记赛事只保留探路诊断，不请求。
+按 12 月 26 日目录，两批共 908 季。核验第 589 班的原件后可复用 238 季，剩 670 季。
+本步不建球队、不写库、不改每天采集范围。正式回填另待类别和编号批准，分两班各 454 季，须重新取页。
 
 每班把安全原件及元数据合成一个 ZIP，附校验文件，存入按月选择的 `stats-raw-YYYYMM` Release，
 回执追加到 `state/audit/apif_season_pages_assets.csv`。数据分支的 `state/catalogue/<运行号>/season-pages/` 仅保留
@@ -1437,9 +1437,10 @@ Den Haag → 海牙 保留 PR #49 的批准；[PR #56 审批评论](https://gith
 ### T139 技术目录、首发原件与续采边界
 
 T139 使用已存档的 API-Football `/leagues` 全量目录，原件路径为
-`state/catalogue/43562856462-1/apif-raw.json`，SHA256 为 `173c44cd57bc04a0df30b56105dbe9ac077cdbb123e4e1145b7f620342f5d27a`。
+`state/catalogue/51867779286-1/apif-raw.json`，SHA256 为 `3394199a4a1b37f41a0031464ee1f18b82f7371f305f0ed395896af1dfe79b3f`。
 仓库的 `data/api_football/season_coverage.json` 是登记赛事各供应商赛季的裁剪结果，本版 SHA256 为
-`c9df7a7f96b023a3861b8b3f659533dd3de31596f973a61134b55d94456bcb35`。重建命令及原始证据见[覆盖表说明](../data/api_football/README.md)。
+`50419ce5db39814a70d09c407bb7d88ed9dc089a9e290914b3c6bc788ae88574`。重建命令及原始证据见[覆盖表说明](../data/api_football/README.md)。
+逐场请求须先通过赛事范围检查，`technical=false` 的赛事即使有覆盖也先不问。
 T219 每日采集和日报后补采按场批量请求时，同场四项只看实际权限拒绝。独立作业和每日班的赛前首发也一样。
 T30 实测名单、目录标「不提供」、同赛事同季同端点连续 10 场「实测为空」只拦手动逐项补采。伤停仍单独按原名单和目录筛选。
 首发中只有球队信息、没有首发和替补两栏表示没给阵容。有首发而无替补栏时按替补 0 人读取。

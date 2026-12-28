@@ -61,9 +61,14 @@ def env(tmp_path, monkeypatch):
     init_db(engine)
     engine.dispose()
     catalogue = json.loads((SAMPLE / "leagues.json").read_bytes())
-    # The two archived pages in this fixture are for seasons already under way.
+    # The two selected routes now require an explicit history registration.
+    registry = probe.load_registry()
+    for code in ("9004", "9005"):
+        registry["providers"]["apif"][code] = dict(status="verified", history_only=True)
+    monkeypatch.setattr(probe, "load_registry", lambda: registry)
     for row in catalogue["response"]:
         if row["league"]["id"] in (9004, 9005):
+            row["seasons"] = row["seasons"][-1:]
             season = row["seasons"][-1]
             season["start"] = f"{season['year']}-02-01"
     digest = put(db.parent / RAW, catalogue)
@@ -156,7 +161,8 @@ def catalogue_plan(tmp_path, seasons, *, fetched="2026-12-26T00:20:02.709594Z"):
 )
 def test_season_choice(tmp_path, seasons, expected, reason):
     row = rows(catalogue_plan(tmp_path, {9004: seasons}))[9004]
-    assert (row["season"], row["skip_reason"]) == (expected, reason)
+    assert (row["season"], row["skip_reason"]) == (expected, reason or "未登记")
+    assert row["outcome"] == "skipped"
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -176,7 +182,7 @@ def test_duplicate_year_keeps_flag_and_start_independently(
         pair.reverse()
     result = catalogue_plan(tmp_path, {9004: [season(2026, None, False), *pair]})
     row = rows(result)[9004]
-    assert row["season"] == year and row["outcome"] == "pending"
+    assert row["season"] == year and row["outcome"] == "skipped"
 
 
 def test_utc_catalogue_day_and_log_only_count_selected_leagues(tmp_path, caplog, monkeypatch):
@@ -540,3 +546,26 @@ def test_batch_uses_one_zip_and_keeps_only_unchanged_seasons(env):
         assert rows(later)[9004]["outcome"] == "complete"
         assert rows(later)[9005]["outcome"] == "reused"
         assert len(env.release.downloads) == 1
+
+
+def test_only_registered_history_routes_and_distinct_years_since_2023(tmp_path, monkeypatch):
+    registry = probe.load_registry()
+    registry["providers"]["apif"]["9004"] = dict(status="verified", history_only=True)
+    monkeypatch.setattr(probe, "load_registry", lambda: registry)
+    report = catalogue_plan(
+        tmp_path,
+        {
+            9004: [
+                season(2022, current=False),
+                season(2023, current=False),
+                season(2023, current=False),
+                season(2025),
+                season(2027, "2027-02-01"),
+            ],
+            9005: [season(2026, "2026-02-01")],
+        },
+    )
+    assert [
+        (r["league_id"], r["season"]) for r in report["leagues"] if r["outcome"] == "pending"
+    ] == [(9004, 2023), (9004, 2025), (9004, 2027)]
+    assert rows(report)[9005]["skip_reason"] == "未登记"

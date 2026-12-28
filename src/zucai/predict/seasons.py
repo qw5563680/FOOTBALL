@@ -1,7 +1,10 @@
 """UTC season boundaries for evaluation, independent of publisher labels."""
 
 import re
+from bisect import bisect_right
 from dataclasses import dataclass
+from functools import cache
+from itertools import pairwise
 
 import pandas as pd
 
@@ -77,8 +80,79 @@ def _rule_for(stamp, league, *, legacy=False):
     raise ValueError(f"{league} 的赛季规则未覆盖 {stamp}")
 
 
+@cache
+def _history_calendars():
+    """Use the supplier year as label. Two seasons can start in the same UTC year."""
+    from zucai.league_registry import provider_entries
+    from zucai.stats_scope import archived_calendar
+
+    return {
+        entry["config"]["league"]: _calendar(*archived_calendar(code))
+        for code, entry in provider_entries("apif").items()
+        if entry.get("history_only")
+    }
+
+
+def _calendar(years, windows):
+    # Only repair years explicitly listed with unusable dates, not gaps between editions.
+    labels = sorted(map(int, years))
+    starts = {int(y): pd.Timestamp(interval[0], tz="UTC") for y, interval in windows.items()}
+    if not starts:
+        raise ValueError("历史赛事缺少可用的赛季起点")
+    dates = []
+    for year in labels:
+        if year in starts:
+            dates.append(starts[year])
+            continue
+        previous = max((y for y in starts if y < year), default=None)
+        following = min((y for y in starts if y > year), default=None)
+        if previous is None or following is None:
+            anchor = previous if following is None else following
+            start = starts[anchor] + pd.DateOffset(years=year - anchor)
+        else:
+            days = (starts[following] - starts[previous]).days
+            start = starts[previous] + pd.Timedelta(
+                days=days * (year - previous) // (following - previous)
+            )
+        dates.append(start)
+    if any(a >= b for a, b in pairwise(dates)):
+        raise ValueError("历史赛事赛季起点顺序不符")
+    return labels, dates
+
+
+def _anniversary(start, years):
+    return start + pd.DateOffset(years=years)
+
+
+def _catalogue_label(stamp, labels, dates):
+    index = bisect_right(dates, stamp) - 1
+    if 0 <= index < len(dates) - 1:
+        return labels[index]
+    edge = 0 if index < 0 else -1
+    offset = stamp.year - dates[edge].year
+    if stamp < _anniversary(dates[edge], offset):
+        offset -= 1
+    return labels[edge] + offset
+
+
+def _catalogue_bounds(season, league, labels, dates):
+    if not re.fullmatch(r"[12]\d{3}", season):
+        raise ValueError(f"{league} 的赛季标签无效：{season}")
+    year = int(season)
+    if year < labels[0] or year >= labels[-1]:
+        edge = 0 if year < labels[0] else -1
+        offset = year - labels[edge]
+        return _anniversary(dates[edge], offset), _anniversary(dates[edge], offset + 1)
+    if year not in labels:
+        raise ValueError(f"{league} 目录中没有这一季：{season}")
+    index = labels.index(year)
+    return dates[index], dates[index + 1]
+
+
 def season_for(instant, league, *, legacy=False):
     stamp = utc(instant)
+    if not legacy and (calendar := _history_calendars().get(league)):
+        return str(_catalogue_label(stamp, *calendar))
     rule = _rule_for(stamp, league, legacy=legacy)
     if rule.label is not None:
         return rule.label
@@ -90,6 +164,8 @@ def season_for(instant, league, *, legacy=False):
 
 def season_bounds(season, league, *, legacy=False):
     season = str(season)
+    if not legacy and (calendar := _history_calendars().get(league)):
+        return _catalogue_bounds(season, league, *calendar)
     rules = _rules(league, legacy=legacy)
     for index, rule in enumerate(rules):
         segment_low = utc(rule.effective_from) if rule.effective_from is not None else None

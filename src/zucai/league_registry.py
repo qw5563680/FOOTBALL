@@ -63,6 +63,8 @@ def _provider_entry(provider, code, entry):
             "identity_country",
             "identity_confederation",
             "identity_national",
+            "technical",
+            "history_only",
         ),
     )
     status, mode, config = entry["status"], entry["mode"], entry["config"]
@@ -73,6 +75,11 @@ def _provider_entry(provider, code, entry):
     _require(set(entry["groups"]) <= {"A", "B", "C"}, "unknown scope group")
     for field in ("relevant", "daily", "backfill"):
         _require(type(entry[field]) is bool, f"{field} must be boolean")
+    for field in ("technical", "history_only"):
+        if field in entry:
+            _require(
+                provider == "apif" and type(entry[field]) is bool, f"APIF {field} must be boolean"
+            )
     _require(bool(entry["groups"]) == entry["relevant"], "groups and relevance disagree")
     _require(isinstance(config, dict) and isinstance(config.get("league"), str), "config league")
     _require(bool(config["league"].strip()), "empty config league")

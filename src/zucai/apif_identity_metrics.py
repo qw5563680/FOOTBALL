@@ -99,6 +99,10 @@ def record_matches(path, captures, *, leagues_path=None):
                     raise ValueError("身份比赛审计行无效")
                 records[row["provider_match_id"], row["raw_sha256"]] = row
     for capture in captures:
+        if capture["complete"]:
+            # A refreshed season replaces its own rows. The saved pages keep earlier states.
+            fresh = {str(game.provider_match_id) for game in capture["games"]}
+            records = {key: row for key, row in records.items() if key[0] not in fresh}
         for game in capture["games"]:
             row = dict(
                 provider_match_id=game.provider_match_id,

@@ -88,7 +88,10 @@ def _official(database):
 
 def test_reviewed_history_routes_do_not_enter_the_daily_request_plan():
     assert daily_codes("apif") == DAILY_CODES + OPENED_CODES
-    assert set(provider_entries("apif", purpose="backfill")) == set(DAILY_CODES + NEW_CODES)
+    backfill = provider_entries("apif", purpose="backfill")
+    history = {k for k, v in backfill.items() if v.get("history_only")}
+    assert len(history) == 241 and not history.intersection(DAILY_CODES + NEW_CODES)
+    assert backfill.keys() - history == set(DAILY_CODES + NEW_CODES)
     for purpose in ("daily", "backfill"):
         assert not PENDING_CODES & provider_entries("apif", purpose=purpose).keys()
         assert "5" not in provider_entries("apif", purpose=purpose)

@@ -67,7 +67,9 @@ def test_reviewed_ids_enter_only_backfill_without_inventing_access():
     assert len(APPROVED_IDS) == 62
     for purpose, added in (("daily", OPENED_IDS), ("backfill", APPROVED_IDS)):
         routes = provider_entries("apif", purpose=purpose)
-        assert routes.keys() - legacy.keys() == added
+        history = {k for k, v in routes.items() if v.get("history_only")}
+        assert len(history) == (241 if purpose == "backfill" else 0)
+        assert routes.keys() - legacy.keys() == added | history
         assert not UNREVIEWED_IDS & routes.keys()
     assert APPROVED_IDS & set(daily_codes("apif")) == OPENED_IDS
     for code in APPROVED_IDS:
