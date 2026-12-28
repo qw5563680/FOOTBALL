@@ -249,8 +249,8 @@ def test_comparison_holds_one_set_of_fits_and_one_copy_at_a_time(inputs, monkeyp
         inputs("counted")
     finally:
         gc.enable()
-    # The week itself and one of its two rebuilt copies.
-    assert max(alive) == 2
+    # The week itself is gone before its two rebuilt copies are made, one after the other.
+    assert max(alive) == 1
     assert all(len(names) == 1 for names in held)
     # Every feature goes through all weeks before the next one starts.
     order = [names for names in (tuple(*names) for names in held) if names]
@@ -394,6 +394,13 @@ def test_relay_then_three_plus_four_plus_three_parts(inputs, monkeypatch, tmp_pa
             parts.append(part)
     assert len(inputs.verdicts) == 2
     assert not (tmp_path / "unused").exists()
+    # All weeks are present. A shard without its own receipt still cannot be accepted.
+    receipt = next((parts[0] / "receipts").glob("*.json"))
+    raw = receipt.read_bytes()
+    receipt.unlink()
+    with pytest.raises(ValueError, match="selection-data-1.*缺少小回执"):
+        inputs("bad", checkpoint=saved, parts=parts, strict=True, locked=locked, **opts)
+    receipt.write_bytes(raw)
     with monkeypatch.context() as m:
         m.setattr(t164_replay.Replay, "_measure_weeks", lambda *a: pytest.fail("收尾现算"))
         joined = inputs(

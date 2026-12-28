@@ -218,6 +218,7 @@ jobs:
       matrix: ${{ steps.work.outputs.matrix }}
       artifact: ${{ steps.clock.outputs.artifact }}
       bundle: ${{ steps.pack.outputs.name }}
+      attempt: ${{ github.run_attempt }}
     steps:
       - *clock
       - *code
@@ -251,11 +252,12 @@ jobs:
     timeout-minutes: 355
     strategy:
       fail-fast: false
-      # A retry can outlive the DB artifact. Serialize all retries before any cold restore.
-      max-parallel: ${{ github.run_attempt == 1 && 10 || 1 }}
+      # Shards of a later attempt than the restore can outlive its DB artifact. Serialize only those.
+      max-parallel: ${{ needs.restore.outputs.attempt == github.run_attempt && 10 || 1 }}
       matrix: ${{ fromJSON(needs.restore.outputs.matrix) }}
     env:
       REPLAY_PART: ${{ toJSON(matrix) }}
+      RESTORE_ATTEMPT: ${{ needs.restore.outputs.attempt }}
     steps:
       - *clock
       - *code
@@ -270,7 +272,7 @@ jobs:
           pattern: ${{ needs.restore.outputs.bundle }}
           path: bundle
           merge-multiple: true
-      - if: github.run_attempt != 1
+      - if: needs.restore.outputs.attempt != github.run_attempt
         uses: actions/download-artifact@v4
         with:
           pattern: t245-part-${{ matrix.id }}-try-*

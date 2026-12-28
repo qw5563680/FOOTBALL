@@ -271,6 +271,8 @@ def validate(options):
         raise ValueError("真跑不能故意停下分片")
     if not trial and not re.fullmatch(r"t164-v[1-9]\d*", options["version"]):
         raise ValueError("须指定完整版编号")
+    if not trial and (options["version"] == "t164-v99" or not options.get("readiness", "").strip()):
+        raise ValueError("真跑须填正式版本（t164-v99 只给试跑）和数据前提回执")
     if not re.fullmatch(r"[1-9]\d*,\d+,[1-9]\d*", options["sizes"]):
         raise ValueError("每份周数应为 选参明细,去掉一样,留出，如 4,0,2")
     if not 1 <= int(options["leg_minutes"]) <= 330:
@@ -282,12 +284,12 @@ def _output(name, value):
         stream.write(f"{name}={value}\n")
 
 
-def _obtain_database(job, attempt):
-    # Initial matrix jobs must never stampede the Release API. The retry matrix is serial.
+def _obtain_database(job, first):
+    # The first round of shards must never stampede the Release API. Later retries are serial.
     if job in ("shard", "finish") and DATABASE_PACK.exists():
         unpack(DATABASE_PACK, DB.parent)
     else:
-        if job == "shard" and attempt == 1:
+        if first:
             raise ValueError("首轮缺少整库附件，请只重跑失败的任务，串行还原")
         guarded_restore(ARCHIVE, DB.parent)
 
@@ -310,9 +312,11 @@ def _work(job, options, part, attempt, name):
         raise ValueError("数据前提回执与派发时不同")
     if job in ("restore", "shard", "finish"):
         read_lock(LOCKED)
-    if job == "shard" and attempt == 1 and part["id"] == options["stop_first"]:
+    # The first round of shards runs in the same attempt as the restore, whichever that is.
+    first = job == "shard" and str(attempt) == os.environ["RESTORE_ATTEMPT"]
+    if first and part["id"] == options["stop_first"]:
         raise ValueError(f"试跑按要求第一次停下 {part['id']}")
-    _obtain_database(job, attempt)
+    _obtain_database(job, first)
     if job == "select1":
         write_reconstruction(DB, ARCHIVE, commit, receipt)
     args = dict(

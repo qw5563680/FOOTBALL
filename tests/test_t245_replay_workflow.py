@@ -62,7 +62,10 @@ def test_only_manual_read_only_jobs_share_one_pinned_clock_and_kit():
     assert all_jobs["finish"]["needs"] == ["restore", "shard"]
     strategy = all_jobs["shard"]["strategy"]
     assert strategy["fail-fast"] == "false"
-    assert "github.run_attempt == 1 && 10 || 1" in strategy["max-parallel"]
+    same = "needs.restore.outputs.attempt == github.run_attempt"
+    assert strategy["max-parallel"] == "${{ " + same + " && 10 || 1 }}"
+    assert all_jobs["restore"]["outputs"]["attempt"] == "${{ github.run_attempt }}"
+    assert all_jobs["shard"]["env"]["RESTORE_ATTEMPT"] == "${{ needs.restore.outputs.attempt }}"
     databases = []
     for job, data in all_jobs.items():
         assert "permissions" not in data and data["runs-on"] == "ubuntu-26.04"
@@ -91,6 +94,36 @@ def test_only_manual_read_only_jobs_share_one_pinned_clock_and_kit():
                 assert f"inputs.trial_weeks && 1 || {expected} " in info["retention-days"]
                 assert "data/" not in info["path"]
     assert databases == ["restore"]
+
+
+def test_shard_artifact_keeps_the_attempt_and_retries_read_all_prior_copies():
+    steps = _workflow()["jobs"]["shard"]["steps"]
+    (upload,) = (s for s in steps if s.get("uses", "").startswith("actions/upload-artifact"))
+    assert upload["with"]["name"] == "t245-part-${{ matrix.id }}-try-${{ github.run_attempt }}"
+    (prior,) = (s for s in steps if s.get("with", {}).get("path") == "prior")
+    assert prior["if"] == "needs.restore.outputs.attempt != github.run_attempt"
+    assert prior["with"]["pattern"] == "t245-part-${{ matrix.id }}-try-*"
+
+
+def test_shards_start_in_the_attempt_that_restored_the_database(tmp_path, monkeypatch):
+    from zucai.predict.goal_pricing import t164_replay
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RESTORE_ATTEMPT", "2")
+    monkeypatch.setattr(t164_replay, "read_lock", Mock())
+    monkeypatch.setattr(jobs, "sha256", lambda _: t164_replay.T157_SELECTION_SHA)
+    restore = Mock(side_effect=RuntimeError("串行还原"))
+    monkeypatch.setattr(jobs, "guarded_restore", restore)
+    part = {"id": "holdout-1"}
+    trial = dict(OPTIONS, stop_first=part["id"])
+    with pytest.raises(ValueError, match="试跑按要求第一次停下"):
+        jobs._work("shard", trial, part, 2, "holdout-1-try-2")
+    with pytest.raises(ValueError, match="首轮缺少整库附件"):
+        jobs._work("shard", OPTIONS, part, 2, "holdout-1-try-2")
+    restore.assert_not_called()
+    with pytest.raises(RuntimeError, match="串行还原"):
+        jobs._work("shard", trial, part, 3, "holdout-1-try-3")
+    restore.assert_called_once_with(jobs.ARCHIVE, jobs.DB.parent)
 
 
 def test_deadline_is_from_job_begin(monkeypatch, tmp_path):
@@ -143,6 +176,11 @@ def test_ranges_split_every_week_once():
         assert [n for span in spans for n in span] == list(range(1, 27))
     with pytest.raises(ValueError, match="真跑"):
         jobs.validate(dict(OPTIONS, version="t164-v1", trial_weeks="", stop_first="holdout-1"))
+    real = dict(OPTIONS, version="t164-v1", trial_weeks="", readiness="{}")
+    jobs.validate(real)
+    for wrong in (dict(version="t164-v99"), dict(readiness=""), dict(readiness="   ")):
+        with pytest.raises(ValueError, match="真跑须填"):
+            jobs.validate(real | wrong)
 
 
 @pytest.fixture
@@ -251,7 +289,7 @@ def test_transport_has_no_release_calls_and_keeps_all_receipts(job, tmp_path, mo
     )
     jobs.DATABASE_PACK.parent.mkdir()
     jobs.pack(root, jobs.DATABASE_PACK)
-    jobs._obtain_database(job, 1)
+    jobs._obtain_database(job, job == "shard")
     assert jobs.check_injuries(jobs.DB) == 1
     assert jobs.DB.read_bytes() == b"database"
     (jobs.DB.parent / sidecar.relative_to(root)).unlink()
@@ -259,7 +297,10 @@ def test_transport_has_no_release_calls_and_keeps_all_receipts(job, tmp_path, mo
         jobs.check_injuries(jobs.DB)
     restore.assert_not_called()
     jobs.DATABASE_PACK.unlink()
-    jobs._obtain_database(job, 2)
+    with pytest.raises(ValueError, match="首轮缺少整库附件"):
+        jobs._obtain_database("shard", True)
+    restore.assert_not_called()
+    jobs._obtain_database(job, False)
     restore.assert_called_once_with(jobs.ARCHIVE, jobs.DB.parent)
 
 

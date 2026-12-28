@@ -1040,6 +1040,9 @@ class Replay:
                 receipts=identities,
             )
         if checked:
+            # The spot checks rebuild two whole folds of their own. Let go of this one first.
+            del context
+            gc.collect()
             self._verify_fold(cutoff, batch, parameters, variants, predictions, checked, audit)
         evidence = []
         for index, fixture in enumerate(batch):
