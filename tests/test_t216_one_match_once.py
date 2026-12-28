@@ -9,6 +9,7 @@ from test_t142_history import KICKOFF, _fixture, db_session  # noqa: F401
 from zucai.predict.goal_pricing.history import HistoryCorpus
 from zucai.predict.goal_pricing.known_schedule import CupResultHistory, MotivationSchedule
 from zucai.predict.goal_pricing.league_standings import LeagueZone
+from zucai.predict.goal_pricing.t164_context import DailySchedule
 
 KEY = ("测试联赛", "2627")
 ONCE = LeagueZone(4, 6, 1, 1, True, ("https://example.org/2627",))
@@ -181,3 +182,25 @@ def test_cup_results_after_the_earliest_copy_stay_unknown():
     alone = MotivationSchedule([copy, out, later], {KEY: ONCE}, full_profile=True)
     status = CupResultHistory([out, later], alone).context(copy, "home", "2026-09-02T12:00Z")
     assert status["domestic_cup"] == 0
+
+
+def test_copies_at_one_instant_stay_together_beside_an_earlier_row():
+    early = game("fd:1", 5, 1, 3, 2, source="fd")
+    copies = [game("apif:1", 5, 1, 3, 2, hour=13), game("fd:2", 5, 1, 3, 2, hour=13, source="fd")]
+    schedule = MotivationSchedule([early, *copies], {KEY: ONCE}, full_profile=True)
+    assert schedule._row_fixture("apif:1") == schedule._row_fixture("fd:2")
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_the_daily_schedule_skips_a_replaced_entry(full):
+    row = game("jc:1", 1, 1, 2, 1)
+    old = game("jc:2", 3, 1, 3, 2, status="cancelled")
+    again = game("jc:3", 18, 1, 3, 2)
+
+    def following(*rows):
+        schedule = DailySchedule(rows, {KEY: ONCE}, {}, cutoff=EARLY, full_profile=full)
+        found = schedule.next_match(row, "home", EARLY)
+        return found and found["match_id"]
+
+    assert following(row, old, again) is None
+    assert following(row, old) == "jc:2"
