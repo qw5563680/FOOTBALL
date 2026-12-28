@@ -8,6 +8,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 
 from zucai.db import upsert_match
+from zucai.kickoff_moves import schedule_observation, validate_schedule_identity
 from zucai.models import Match, Result, Team
 from zucai.national_team_scope import RENAMED_NATIONAL_PREFIX, classified_senior_leagues
 from zucai.sfc_notice_approvals import (
@@ -460,6 +461,25 @@ def _link_target(session, key, game, sides, existing, per_team, *, retain=False)
     if linked_fd is not None and (target is None or target.match_id != linked_fd.match_id):
         raise _Suspected("既有 apif→fd 链接与本次候选不符", [linked_fd.match_id])
     claimed = set(session.scalars(select(Match.match_id).where(Match.counterpart_id == key)))
+    if (
+        target is None
+        and len(claimed) == 1
+        and existing
+        and known
+        and existing.league == game.league
+        and existing.source == "apif"
+        and datetime.fromisoformat(existing.kickoff_utc) == game.kickoff_utc
+    ):
+        from zucai.national_match_links import current_national_pair
+
+        jc = session.get(Match, next(iter(claimed)))
+        fixtures = session.scalars(
+            select(Match).where(Match.source == "apif", Match.kickoff_utc == game.kickoff_utc)
+        )
+        if jc.status != "cancelled" and current_national_pair(
+            vars(jc), vars(existing), fixtures=(vars(m) for m in fixtures)
+        ):
+            return None
     if claimed and (target is None or claimed != {target.match_id}):
         raise _Suspected("来源比赛ID已有另一关联，当前身份或开球无法复核", claimed)
     if (
@@ -510,14 +530,8 @@ def _persist(
     raw_location="",
 ):
     old = session.get(Result, key, populate_existing=True)
-    if existing and (
-        existing.source != "apif"
-        or existing.league != game.league
-        or (existing.home_team_id, existing.away_team_id)
-        != tuple(side.team.id if side.team else None for side in sides)
-        or existing.result_provider not in (None, "apif")
-    ):
-        raise LocalValidationError("既有比赛的来源、联赛或主客身份冲突，须人工复核")
+    if existing:
+        validate_schedule_identity(existing, game, sides, "apif")
     live = game.status in LIVE
     # The schema uses scheduled for an unsettled fixture. A LIVE row can only have a past kickoff.
     status = "scheduled" if live else STORED_STATUS[game.status]
@@ -646,6 +660,7 @@ def import_apif_games(
     origin_sha256=None,
     origin_location="",
     round_audit_dir=None,
+    replay_match_ids=None,
 ):
     """Import one capture in the caller's transaction, with a savepoint per fixture."""
     if not isinstance(seen, datetime) or seen.utcoffset() is None:
@@ -691,6 +706,11 @@ def import_apif_games(
     rounds = []
     shootouts = []
     for game, invalid in rows:
+        if (
+            replay_match_ids is not None
+            and f"apif:{game.provider_match_id}" not in replay_match_ids
+        ):
+            continue
         audit = dict(
             competition_code=game.competition_code,
             league=game.league,
@@ -738,6 +758,24 @@ def import_apif_games(
                     or imported < seen
                 ):
                     raise LocalValidationError("实际导入核验时刻须带时区且不能早于来源捕获")
+                if game.status not in CANC:
+                    _check_claims(game, per_team)
+                game, move = schedule_observation(
+                    session,
+                    existing,
+                    game,
+                    sides,
+                    source="apif",
+                    seen=seen,
+                    raw_sha256=origin_sha256,
+                    raw_location=origin_location,
+                    retain=retain,
+                    replay=replay_match_ids is not None,
+                )
+                if move and not move.applied:
+                    counts["suspected_duplicates"] += 1
+                    suspected.append(dict(audit, candidates=[key], reason=move.reason))
+                    continue
                 target = _link_target(session, key, game, sides, existing, per_team, retain=retain)
                 if retain:
                     # A linked observation still has its own original score and
@@ -783,7 +821,24 @@ def import_apif_games(
                         )
                         for other in targets:
                             record_result_link(session, paid, other, imported)
-                elif target:
+                elif target and not (existing and game.status in CANC):
+                    if target.source == "jc" and existing:
+                        if move:
+                            move.new_status = existing.status
+                        else:
+                            schedule_observation(
+                                session,
+                                existing,
+                                game,
+                                sides,
+                                source="apif",
+                                seen=seen,
+                                raw_sha256=origin_sha256,
+                                raw_location=origin_location,
+                                retain=False,
+                                replay=replay_match_ids is not None,
+                                link_only=True,
+                            )
                     match_id = target.match_id
                     outcome = (
                         "linked_existing" if target.source == "jc" else "linked_" + target.source
@@ -804,6 +859,8 @@ def import_apif_games(
                         raw_sha256=origin_sha256,
                         raw_location=origin_location,
                     )
+                if move and outcome == "unchanged":
+                    outcome = "updated"
                 session.flush()
         except _HeldUnbound as exc:
             counts["held_unbound"] += 1
@@ -848,7 +905,14 @@ def import_apif_games(
     from zucai.match_rounds import store_rounds
     from zucai.match_shootouts import store_shootouts
 
-    store_rounds(session, rounds, seen, origin_sha256, round_audit_dir)
+    store_rounds(
+        session,
+        rounds,
+        seen,
+        origin_sha256,
+        round_audit_dir,
+        insert_only=replay_match_ids is not None,
+    )
     store_shootouts(session, shootouts, audit_dir=round_audit_dir)
     return dict(
         counts,

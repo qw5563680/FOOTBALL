@@ -7,10 +7,15 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import inspect, or_, select, text
+from sqlalchemy import inspect, or_, select
 from sqlalchemy.orm import Session, aliased
 
-from zucai.kickoff_moves import proof_kickoff, session_kickoffs, within_link_window
+from zucai.kickoff_moves import (
+    previous_kickoffs,
+    proof_kickoff,
+    session_kickoffs,
+    within_link_window,
+)
 from zucai.models import Match, ResultSourceLink, Team
 
 RESULT_LINK_FILE = "state/result_source_links.jsonl"
@@ -104,38 +109,86 @@ def _validate_claims(pairs):
         identities[left].update(identities.pop(right))
 
 
-def _connected_pairs(session, provider_id, counterpart_id):
-    """Read both endpoint components, including paths through other API providers."""
-    return list(
-        session.execute(
-            text("""
+def _current_times(left, right, left_time, right_time, saved_left, saved_right, previous):
+    # Pre-export snapshots may use +00:00. Never normalize the live match clock:
+    # it must still match the exact persisted UTC value or a documented move.
+    if left_time != saved_left or right_time != saved_right:
+        saved_left, saved_right = _utc(saved_left), _utc(saved_right)
+    return (
+        within_link_window(left_time, right_time)
+        and proof_kickoff(left_time, saved_left, previous.get(left, ()))
+        and proof_kickoff(right_time, saved_right, previous.get(right, ()))
+    )
+
+
+def current_pairs(db, keys=None, *, component=False):
+    """Restrict the SQL scan, then drop expired proofs before building any component."""
+    prefix, where, params = "", "", ()
+    if component:
+        prefix = """
         WITH RECURSIVE linked_nodes(match_id) AS (
-            SELECT :provider_id
-            UNION SELECT :counterpart_id
+            SELECT ? UNION SELECT ?
             UNION SELECT r.counterpart_id FROM result_source_links r
                   JOIN linked_nodes n ON r.provider_match_id=n.match_id
             UNION SELECT r.provider_match_id FROM result_source_links r
                   JOIN linked_nodes n ON r.counterpart_id=n.match_id
-        )
-        SELECT DISTINCT r.provider_match_id,r.counterpart_id FROM result_source_links r
-        JOIN linked_nodes n ON r.provider_match_id=n.match_id
-    """),
-            {"provider_id": provider_id, "counterpart_id": counterpart_id},
-        )
-    )
+        )"""
+        where = "WHERE r.provider_match_id IN (SELECT match_id FROM linked_nodes)"
+        params = keys
+    elif keys is not None and len(keys) <= 400:
+        marks = ",".join("?" for _ in keys)
+        where = f"WHERE r.provider_match_id IN ({marks}) OR r.counterpart_id IN ({marks})"
+        params = (*keys, *keys)
+    query = """
+        SELECT r.provider_match_id,r.counterpart_id,p.kickoff_utc,c.kickoff_utc,
+               r.provider_kickoff_utc,r.counterpart_kickoff_utc
+        FROM result_source_links r
+        JOIN matches p ON p.match_id=r.provider_match_id AND p.league=r.league
+             AND p.home_team_id=r.home_team_id AND p.away_team_id=r.away_team_id
+        JOIN matches c ON c.match_id=r.counterpart_id AND c.league=r.league
+             AND c.home_team_id=r.home_team_id AND c.away_team_id=r.away_team_id
+    """
+    previous = previous_kickoffs(db)
+    for row in db.execute(prefix + query + where, params):
+        if _current_times(*row, previous):
+            yield row[0], row[1]
 
 
-def _validate_rows(rows, matches, teams):
-    _validate_claims((row["provider_match_id"], row["counterpart_id"]) for row in rows)
+def _connected_pairs(session, provider_id, counterpart_id):
+    db = session.connection().connection.driver_connection
+    return current_pairs(db, (provider_id, counterpart_id), component=True)
+
+
+def _validate_rows(rows, matches, teams, previous):
+    active = []
     snapshots, keys = set(), set()
     for row in rows:
         _validate_row(row, matches, teams)
+        left, right = row["provider_match_id"], row["counterpart_id"]
+        if all(
+            matches[key][field] == row[field]
+            for key in (left, right)
+            for field in ("league", "home_team_id", "away_team_id")
+        ) and _current_times(
+            left,
+            right,
+            matches[left]["kickoff_utc"],
+            matches[right]["kickoff_utc"],
+            row["provider_kickoff_utc"],
+            row["counterpart_kickoff_utc"],
+            previous,
+        ):
+            active.append((left, right))
         snapshot = tuple(row[key] for key in _SNAPSHOT_COLUMNS)
         primary_key = tuple(row[key] for key in RESULT_LINK_COLUMNS[:3])
         if snapshot in snapshots or primary_key in keys:
             raise ValueError("赛果关联快照或核验主键重复")
         snapshots.add(snapshot)
         keys.add(primary_key)
+    # T210-4 补录后，新旧竞彩认领会同时留在历史里。整单回退会把它们误判为同来源冲突，
+    # 导致整班导出失败。出问题另开 PR 向前修，保留历史逐条校验和只按有效关联分组的规则。
+    _validate_claims(active)
+    return active
 
 
 def record_result_link(
@@ -220,9 +273,6 @@ def load_result_links(session: Session) -> list[tuple[str, str, str]]:
     """Read proofs of both identities, allowing only documented small kickoff changes."""
     if not inspect(session.connection()).has_table("result_source_links"):
         return []
-    _validate_claims(
-        session.execute(select(ResultSourceLink.provider_match_id, ResultSourceLink.counterpart_id))
-    )
     provider, counterpart = aliased(Match), aliased(Match)
     home, away = aliased(Team), aliased(Team)
     query = (
@@ -265,12 +315,14 @@ def load_result_links(session: Session) -> list[tuple[str, str, str]]:
         provider_time,
         counterpart_time,
     ) in session.execute(query):
-        if not within_link_window(provider_time, counterpart_time):
-            continue
-        if not proof_kickoff(
-            provider_time, link.provider_kickoff_utc, previous.get(link.provider_match_id, ())
-        ) or not proof_kickoff(
-            counterpart_time, link.counterpart_kickoff_utc, previous.get(link.counterpart_id, ())
+        if not _current_times(
+            link.provider_match_id,
+            link.counterpart_id,
+            provider_time,
+            counterpart_time,
+            link.provider_kickoff_utc,
+            link.counterpart_kickoff_utc,
+            previous,
         ):
             continue
         if not _canonical_team(home_name) or not _canonical_team(away_name):
@@ -284,6 +336,7 @@ def load_result_links(session: Session) -> list[tuple[str, str, str]]:
         if _utc(link.verified_utc) != link.verified_utc:
             raise ValueError("赛果关联核验时间无效")
         result.append((link.provider_match_id, link.counterpart_id, link.verified_utc))
+    _validate_claims((left, right) for left, right, _ in result)
     return result
 
 
@@ -308,7 +361,7 @@ def _archive_context(db):
         for row in db.execute(f"SELECT {','.join(_MATCH_COLUMNS)} FROM matches")
     }
     teams = dict(db.execute("SELECT id,name FROM teams"))
-    return matches, teams
+    return matches, teams, previous_kickoffs(db)
 
 
 def export_result_links(db: sqlite3.Connection, archive: Path) -> dict | None:

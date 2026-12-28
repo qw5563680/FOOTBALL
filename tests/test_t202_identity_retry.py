@@ -19,10 +19,11 @@ from zucai import identity_retry as retry
 from zucai import identity_retry_plan as planning
 from zucai.cloud_feeds import restore_feeds
 from zucai.db import get_engine, session_scope
-from zucai.models import Team
+from zucai.models import Match, Team
 from zucai.predict.goal_pricing.history import load_corpus
 from zucai.sources.apif_audit import audit_apif
 from zucai.stats_tail import TailBudget
+from zucai.team_corrections import correct_teams
 
 SEEN = CLOCK - timedelta(days=1)
 KICK = datetime(2026, 9, 16, 8, tzinfo=UTC)
@@ -145,14 +146,14 @@ def details(db):
     return {r["provider_match_id"]: r for r in planning.rows(db.parent, planning.TARGETS)}
 
 
-def test_filter_eight_reasons_status_and_persistent_links(database):
+def test_filter_nine_reasons_status_and_persistent_links(database):
     for i, reason in enumerate(planning.REASONS):
         block(database, "a", i + 1, reason="jc " + reason, audit=planning.AUDITS[i % 3])
     for i, reason in enumerate(
         ("没有完整比分", "同队三小时内有几个比赛编号", "同联赛三小时内已有另一场")
     ):
         block(database, "a", 20 + i, reason=reason)
-    assert len(planning.targets(database, database.parent)) == 8
+    assert len(planning.targets(database, database.parent)) == 9
     with sqlite3.connect(database) as db:
         for k in (1, 2, 3):
             db.execute(
@@ -170,7 +171,7 @@ def test_filter_eight_reasons_status_and_persistent_links(database):
             (SEEN.isoformat(), KICK.isoformat(), KICK.isoformat()),
         )
     chosen = planning.targets(database, database.parent)
-    assert sorted(chosen) == list("35678")
+    assert sorted(chosen) == list("356789")
     assert not chosen["3"]["outside"]
 
 
@@ -317,6 +318,43 @@ def test_post_import_neighborhood_and_global_digest(database, monkeypatch):
     assert run(database, 4)["attempted"] == 2
 
 
+def test_corrected_sides_reopen_only_their_page(database):
+    block(database, store(database, status="NS", seen=KICK - timedelta(days=2)))
+    block(database, store(database, "98", 9902, run="other", status="NS"), 9902, code="98")
+    engine = get_engine(database)
+    with session_scope(engine) as session:
+        teams = [Team(name=f"apif:team:{number}", aliases=[]) for number in (552, 551)]
+        session.add_all(teams)
+        session.flush()
+        session.add(
+            Match(
+                match_id="apif:9901",
+                source="apif",
+                league="英甲",
+                home_team_id=teams[0].id,
+                away_team_id=teams[1].id,
+                kickoff_utc=KICK - timedelta(hours=25),
+                status="scheduled",
+            )
+        )
+    engine.dispose()
+    assert run(database)["finished"] == 2
+    assert details(database)["9901"]["outcome"] == "挡下"
+    assert run(database, 1)["attempted"] == 0
+    decision = dict(match_id="apif:9901", old=[552, 551], new=[551, 552])
+    assert len(correct_teams(database, [decision], cursor={"records": {}}, now=CLOCK).changes) == 2
+    assert run(database, 2)["attempted"] == 1
+    assert details(database)["9901"]["outcome"] == "在库里，没比分"
+    with sqlite3.connect(database) as db:
+        stamp, writer, applied, location = db.execute(
+            "SELECT new_kickoff_utc,writer,applied,raw_location FROM match_kickoff_moves "
+            "WHERE match_id='apif:9901'"
+        ).fetchone()
+        assert (datetime.fromisoformat(stamp), writer, applied) == (KICK, "apif_schedule", 1)
+        assert location.startswith("state/catalogue/")
+    assert run(database, 3)["attempted"] == 0
+
+
 def test_retry_budget_resume_and_three_failures(database, monkeypatch):
     pair(database)
     checks = iter((False, False, True))
@@ -398,3 +436,34 @@ def test_no_swap_when_only_progress_changes(database, environment):
         assert db.execute("SELECT status FROM matches WHERE match_id='apif:9902'").fetchone() == (
             "scheduled",
         )
+
+
+def test_replacement_unlocks_finished_observation(database):
+    block(database, store(database))
+    engine = get_engine(database)
+    with session_scope(engine) as session:
+        home, away, correct = [
+            Team(name=f"apif:team:{number}", aliases=[]) for number in (557, 552, 551)
+        ]
+        session.add_all([home, away, correct])
+        session.flush()
+        session.add(
+            Match(
+                match_id="apif:9901",
+                source="apif",
+                league="英甲",
+                home_team_id=home.id,
+                away_team_id=away.id,
+                kickoff_utc=KICK,
+                status="scheduled",
+            )
+        )
+    engine.dispose()
+    assert run(database)["finished"] == 1
+    assert details(database)["9901"]["outcome"] == "挡下"
+    assert run(database, 1)["attempted"] == 0
+    decision = dict(match_id="apif:9901", old=[557, 552], new=[551, 552])
+    assert len(correct_teams(database, [decision], cursor={"records": {}}, now=CLOCK).changes) == 1
+    assert run(database, 2)["attempted"] == 1
+    assert details(database)["9901"]["outcome"] == "有比分"
+    assert run(database, 3)["attempted"] == 0

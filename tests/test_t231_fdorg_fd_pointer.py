@@ -12,7 +12,7 @@ from test_reconcile_jc import CONFLICT, SAMPLE, add_copy, audit, inventory
 from test_reconcile_jc import make_database as make_database
 from zucai.db import get_engine, session_scope
 from zucai.models import Match
-from zucai.result_source_links import record_result_link
+from zucai.result_source_links import current_pairs, record_result_link
 from zucai.sources import apif_reconcile
 from zucai.sources.apif_reconcile import reconcile
 
@@ -132,8 +132,7 @@ def test_one_other_conflict_blocks_the_entire_team(make_database):
     assert not (database.parent / "state/audit/jc_relink.csv").exists()
 
 
-@pytest.mark.parametrize("another, stored_fd", [(False, False), (True, False), (False, True)])
-def test_existing_proof_blocks_only_its_own_team(make_database, another, stored_fd):
+def _with_prior_proof(make_database, another, stored_fd):
     database = make_database(SAMPLE["pairs"][: 2 if another else 1])
     prepare(database, "current", "fd_missing")
     engine = get_engine(database)
@@ -155,7 +154,7 @@ def test_existing_proof_blocks_only_its_own_team(make_database, another, stored_
             add_copy(session, session.get(Match, API), "fdorg:italy", league="意甲")
             add_copy(session, jc, "fd:italy", league="意甲")
         if not another:
-            # This pair sorts first. Its valid proof must be rolled back too.
+            # This pair sorts first. A later conflict must roll its proof back too.
             add_copy(
                 session, session.get(Match, API), "fdorg:0", kickoff_utc=SAMPLE["historical_utc"]
             )
@@ -163,6 +162,50 @@ def test_existing_proof_blocks_only_its_own_team(make_database, another, stored_
                 session, jc, "jc:0", kickoff_utc=SAMPLE["historical_utc"], counterpart_id="fd:0"
             )
     engine.dispose()
+    return database
+
+
+@pytest.mark.parametrize("another, stored_fd", [(False, False), (True, False), (False, True)])
+def test_stale_proof_remains_in_history_without_blocking_merge(make_database, another, stored_fd):
+    database = _with_prior_proof(make_database, another, stored_fd)
+    report = reconcile(database, "stale_proof")
+    assert report["status"] == "complete" and report["skipped_conflicts"] == 0
+    assert report["merged_teams"] == 1 + int(another)
+    assert report["rekeyed_matches"] == 2 + int(stored_fd)
+    assert {row["jc_id"] for row in audit(database, "jc_relink")} == {
+        JC,
+        SAMPLE["pairs"][1]["jc_id"] if another else "jc:0",
+    }
+    with sqlite3.connect(database) as conn:
+        assert conn.execute(
+            "SELECT counterpart_id FROM matches WHERE match_id=?", (JC,)
+        ).fetchone() == (FD,)
+        assert set(
+            conn.execute(
+                "SELECT provider_match_id FROM result_source_links WHERE counterpart_id=?", (JC,)
+            )
+        ) == {("fdorg:prior",), (API,)}
+        assert [key for key, peer in current_pairs(conn) if peer == JC] == [API]
+        if stored_fd:
+            assert conn.execute(
+                "SELECT counterpart_id FROM matches WHERE match_id='fdorg:italy'"
+            ).fetchone() == ("fd:italy",)
+
+
+@pytest.mark.parametrize("another, stored_fd", [(False, False), (True, False), (False, True)])
+def test_existing_proof_blocks_only_its_own_team(make_database, another, stored_fd, monkeypatch):
+    database = _with_prior_proof(make_database, another, stored_fd)
+
+    # A live competitor at preflight would already fail reverse lookup. Bring it
+    # back into its original window at write time to exercise the real proof
+    # conflict and savepoint rollback, including any earlier successful pair.
+    def record_after_return(session, game, peer, observed):
+        if peer.match_id == JC:
+            prior = session.get(Match, "fdorg:prior")
+            prior.kickoff_utc = datetime.fromisoformat(peer.kickoff_utc) - timedelta(hours=2)
+        return record_result_link(session, game, peer, observed)
+
+    monkeypatch.setattr(apif_reconcile, "record_result_link", record_after_return)
     before = database.read_bytes()
     report = reconcile(database, "existing_proof")
     assert report["status"] == "partial" and report["skipped_conflicts"] == 1 + int(stored_fd)

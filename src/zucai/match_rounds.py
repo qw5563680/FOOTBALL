@@ -109,9 +109,9 @@ class RoundTargets:
         for key, other in self.matches.items():
             if other:
                 self.reverse[other].append(key)
-        for key, other in db.execute(
-            "SELECT provider_match_id,counterpart_id FROM result_source_links"
-        ):
+        from zucai.result_source_links import current_pairs
+
+        for key, other in current_pairs(db, keys):
             self.links[key].add(other)
             self.links[other].add(key)
         if params:
@@ -146,7 +146,7 @@ class RoundTargets:
         return found
 
 
-def store_rounds(session, observations, seen, sha, audit_dir):
+def store_rounds(session, observations, seen, sha, audit_dir, *, insert_only=False):
     if not observations:
         return
     session.flush()
@@ -167,6 +167,10 @@ def store_rounds(session, observations, seen, sha, audit_dir):
         )
     }
     for match, values in updates.items():
+        # Pinned reschedule pages may supply missing rounds, but must not backfill
+        # seasons or refresh the evidence of already archived rounds.
+        if insert_only and match in existing:
+            continue
         for key, via, game in values:
             label, day = game.round_label, game.matchday
             season = game.season if provider == "apif" else None

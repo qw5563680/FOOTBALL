@@ -312,6 +312,7 @@ def collect_batch(
     max_requests=7000,
     fixture_batch_charge=None,
     publish_checkpoint=None,
+    team_corrections=(),
     client_factory=StatsClient,
     fd_factory=FootballDataCoUk,
 ):
@@ -446,7 +447,7 @@ def collect_batch(
         restored_scoped_snapshot = {}
         saved_observations = {}
         lineup_state = None
-        period_relabel = None
+        period_relabel = corrections = None
         period_rechecks = {}
         period_receipts = {}
         injury_relink_dirty = False
@@ -1326,6 +1327,7 @@ def collect_batch(
             nonlocal checkpoint_number, checkpoint_started, need_admission
             nonlocal saved_requests, saved_fixtures, saved_people_requests, saved_batches
             nonlocal injury_relink_dirty, period_relabel, saved_file_counts, saved_records
+            nonlocal corrections
             started_at = monotonic()
             report["requests"] = source.request_count
             if fixture_batch_charge is not None:
@@ -1354,6 +1356,7 @@ def collect_batch(
             people_total = report.get("people", {}).get("requests", 0)
             people_requests = people_total - saved_people_requests
             relabeled = period_relabel is not None and bool(period_relabel.changes)
+            corrected = corrections is not None and bool(corrections.changes)
             identity_changed = report["identity"]["merged_teams"] and checkpoint_number == 1
             file_counts = (
                 report["downloaded_files"],
@@ -1365,6 +1368,7 @@ def collect_batch(
                 or file_counts != saved_file_counts
                 or identity_changed
                 or relabeled
+                or corrected
                 or injury_relink_dirty
                 or (checkpoint_number == 1 and report.get("pregame_import", {}).get("inserted"))
             )
@@ -1424,6 +1428,7 @@ def collect_batch(
                         raw_archives=raw_archives if match_or_fd else (),
                         shard_cache=shard_cache,
                         **({"period_relabel": period_relabel} if relabeled else {}),
+                        **({"team_corrections": corrections} if corrected else {}),
                     )
                 if people_requests:
                     timed(
@@ -1530,7 +1535,7 @@ def collect_batch(
                     checkpoint_started = None
                     need_admission = True
                     destination = None
-                    period_relabel = None
+                    period_relabel = corrections = None
                     injury_relink_dirty = False
                     restored_scoped_snapshot.clear()
             report["coverage"] = summary
@@ -1588,6 +1593,17 @@ def collect_batch(
                 report["pregame_import"] = intake
                 report["inserted"] += intake["inserted"]
                 LOG.info("赛前首发附件入库 %s", intake)
+            if team_corrections:
+                from zucai.team_corrections import correct_teams
+
+                corrections = correct_teams(
+                    staged, team_corrections, cursor=cursor, now=source.now()
+                )
+                corrections.audit(state, run_id, team_corrections)
+                report["team_corrections"] = dict(
+                    changed=sorted({match for match, _ in corrections.changes}),
+                    skipped=dict(corrections.skipped),
+                )
             if tail:
                 from zucai.stats_period_relabel import relabel_periods
 
