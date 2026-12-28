@@ -7,6 +7,7 @@ import time
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlparse
 from zipfile import ZipFile
 
@@ -505,20 +506,98 @@ def test_cli_bad_public_copy_exits_red(monkeypatch):
     assert service.uploads == [MONDAY, SUMS]
 
 
-def test_incomplete_actions_listing_never_seals_a_day():
-    service = Service(artifact(1))
-    original = service.request
+@pytest.fixture(autouse=True)
+def listing_waits(monkeypatch):
+    waits = []
+    monkeypatch.setattr(github, "time", SimpleNamespace(sleep=waits.append))
+    return waits
 
-    def truncated(method, url, **kwargs):
+
+def relist(service, *passes):
+    """Serve one (total, visible ids) pair per listing pass."""
+    original, left, current = service.request, list(passes), []
+
+    def request(method, url, **kwargs):
         response = original(method, url, **kwargs)
         if url.endswith("/actions/artifacts"):
-            response._content = json.dumps(dict(response.json(), total_count=2)).encode()
+            if kwargs["params"]["page"] == 1:
+                current[:] = left.pop(0)
+            total, ids = current
+            rows = [a for a in response.json()["artifacts"] if a["id"] in ids]
+            response._content = json.dumps(dict(total_count=total, artifacts=rows)).encode()
         return response
 
-    service.request = truncated
+    service.request = request
+    return left
+
+
+@pytest.mark.parametrize(
+    "passes",
+    [
+        [(0, {1, 2, 3})] * 3,  # fewer than listed
+        [(103, {1, 2, 3})] * 3,  # at least one page is missing
+        [(3, {2, 3}), (3, {1, 3}), (3, {1, 2})],  # no two passes agree
+    ],
+)
+def test_incomplete_actions_listing_never_seals_a_day(passes):
+    service = Service(artifact(1), artifact(2), artifact(3))
+    left = relist(service, *passes)
     report = service.sweep()
     assert report.errors and not service.downloads and not service.uploads
-    assert service.calls.count("/repos/offline/football/actions/artifacts") == 3
+    assert not left
+
+
+def test_expired_artifacts_still_in_the_total_do_not_stop_the_sweep(caplog):
+    service = Service(artifact(1), artifact(2))
+    left = relist(service, (5, {1, 2}), (4, {1, 2}))
+    report = service.sweep()
+    assert not report.errors and report.moved == 2 and not left
+    assert [a["id"] for a in service.index()["artifacts"]] == [1, 2]
+    assert "附件总数比列出来的多 2 个" in caplog.text
+
+
+def test_total_on_its_way_down_is_waited_out(listing_waits):
+    # Each page takes a second, and so does each expired artifact leaving the total.
+    service = Service(*(artifact(i, "ci-test-shard-1") for i in range(100)), artifact(101))
+    original, pages = service.request, []
+
+    def request(method, url, **kwargs):
+        response = original(method, url, **kwargs)
+        if url.endswith("/actions/artifacts"):
+            doc = response.json()
+            doc["total_count"] += max(0, 20 - len(pages) - sum(listing_waits))
+            pages.append(kwargs["params"]["page"])
+            response._content = json.dumps(doc).encode()
+        return response
+
+    service.request = request
+    report = service.sweep()
+    assert not report.errors and report.moved == 1
+    assert pages == [1, 2, 1, 2] and listing_waits == [30]
+
+
+def test_first_and_third_listings_agree_with_a_surplus_of_99(caplog):
+    service = Service(artifact(1), artifact(2))
+    left = relist(service, (101, {1, 2}), (100, {1}), (101, {1, 2}))
+    report = service.sweep()
+    assert not report.errors and report.moved == 2 and not left
+    assert [a["id"] for a in service.index()["artifacts"]] == [1, 2]
+    assert "附件总数比列出来的多 99 个，两遍列出来的一样，照搬" in caplog.text
+
+
+def test_short_page_in_the_middle_does_not_hide_the_older_pages():
+    shards = [dict(artifact(1000 - n), name=f"ci-test-shard-{n}") for n in range(105)]
+    service = Service(*shards, artifact(1))
+    left = relist(service, *[(106, {a["id"] for a in service.rows} - {1000})] * 2)
+    assert service.sweep().moved == 1 and not left
+    assert [a["id"] for a in service.index()["artifacts"]] == [1]
+
+
+def test_row_skipped_while_paging_is_not_lost():
+    service = Service(artifact(1), artifact(2))
+    left = relist(service, (3, {1}), (3, {1, 2}), (3, {1, 2}))
+    assert service.sweep().moved == 2 and not left
+    assert [a["id"] for a in service.index()["artifacts"]] == [1, 2]
 
 
 @pytest.mark.parametrize("status", github.ACTIVE)
