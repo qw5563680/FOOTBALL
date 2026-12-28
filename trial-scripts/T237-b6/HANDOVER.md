@@ -21,6 +21,10 @@
 
 - `mk6.py`、`mk18.py`、`mk22.py`、`mk24.py`、`mk_br27.py`、`mk_zh50.py`、`mk_official.py`、`mk_t256.py`、`mk_jcalias.py`、`mk_extra2.py`、`mk_extra3.py`、`mk_final.py` → `mk_total3.py` → `mk_cmt.py`；`rebuild.sh` 从头串一遍（17 秒）。
 
+## 后来加的
+
+- `scripts/mk_list2.py <rows.json> <teams.jsonl> <输出.md>`：出「第二张名单」的中间那一段（国内联赛两批进来以后，已经在库里的球队在自己国家的联赛、杯赛里用同一个编号的那些组）。名单本身还没贴，等所有者定了补哪几个联赛再说。
+
 ## 没试过的
 
 - 在整库上装：核对窗口 12-28 正在跑两遍，结果以它的为准。

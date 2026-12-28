@@ -1,0 +1,423 @@
+diff --git a/src/zucai/daily_digest.py b/src/zucai/daily_digest.py
+index 46d90c5..1f2db86 100644
+--- a/src/zucai/daily_digest.py
++++ b/src/zucai/daily_digest.py
+@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
+ from pathlib import Path
+ from statistics import fmean
+ 
++from zucai import daily_picks
+ from zucai.api_missed_dates import MISSED_DATES_FILE, missed_date_lines
+ from zucai.apif_budget import utc_stamp
+ from zucai.archive_originals import scan as scan_originals
+@@ -1150,6 +1151,7 @@ def generate(
+         f"采集归档 UTC：{_text(feed.get('created_utc'))}；"
+         f"记分板截点 UTC：{_text((summary or {}).get('as_of_utc'))}。",
+         "缺失状态不推断为成功；以下均为已归档快照，不代表实时信息。",
++        *daily_picks.section(archive, at, selection),
+         "",
+         *coverage_lines,
+         *jc_sales_day_section(
+diff --git a/src/zucai/daily_picks.py b/src/zucai/daily_picks.py
+new file mode 100644
+index 0000000..a1ae1df
+--- /dev/null
++++ b/src/zucai/daily_picks.py
+@@ -0,0 +1,377 @@
++"""One single and one two-leg parlay a day where we rate our favourite above the price.
++
++A ledger only: picked once, settled, listed. Prices choose which matches are listed;
++they never reach a team model.
++"""
++
++import hashlib
++import json
++import logging
++from collections import defaultdict
++from datetime import timedelta
++from decimal import Decimal
++from pathlib import Path
++from tempfile import TemporaryDirectory
++
++from zucai.digest_context import audit_rows
++from zucai.forecast_archive import _path
++from zucai.prediction_disclosure import uses_unknown_team_prior
++from zucai.report.render import _md
++from zucai.scoreboard.paper import decision_digest, money, paper_fixture_allowed
++from zucai.scoreboard.score import OUTCOMES, frozen_market, instant, outcome, prematch_rows
++from zucai.sources.sporttery import BEIJING
++
++LOG = logging.getLogger(__name__)
++LEDGER = "scoreboard/daily_picks.jsonl"
++SUMMARY = "scoreboard/daily_picks.json"
++RULE = "own_favourite_10_points_above_price_v1"
++KINDS = {"single": "单关", "double": "二串一"}
++BLIND = {"single": 88, "double": 78}  # 闭着眼买，每投 100 大约收回多少（官方返还约八成八）
++OPEN_HOURS = range(11, 22)  # 竞彩每天 11:00 开卖，平日 22:00 停售；停售以后不再挑
++AHEAD = 0.10  # 我们算的赢面要比赔率算的高出十个百分点；赔率先去掉竞彩抽的那一份
++VOID_AFTER = timedelta(hours=36)  # 竞彩规则：推迟超过 36 小时或取消，这一场作废
++SIDES = {"h": "主胜", "d": "平", "a": "客胜"}
++WHY = {
++    "no_price": "今天的赔率还没采到，没挑。",
++    "fallback": "今天出预测的是顶班的旧模型，没挑。",
++    "no_single": "今天没有开单关的比赛。",
++    "none_single": "开了单关的比赛里，没有一场我们算的赢面高出赔率十个点，没挑。",
++    "none_double": "我们算的赢面高出赔率十个点、能串在一起的不到两场，没挑。",
++}
++
++
++def _favourite(probabilities):
++    best = max(probabilities.values())
++    top = [key for key in OUTCOMES if probabilities[key] == best]
++    return top[0] if len(top) == 1 else None
++
++
++def _on_sale(catalog, day):
++    """The latest official row of every match on this sale day, with its 胜平负 pool."""
++    matches = {}
++    for row in sorted(catalog or [], key=lambda r: instant(r["captured_utc"])):
++        if row["business_date"] == day.isoformat() and row["match_id"]:
++            matches.pop(row["match_id"], None)
++            if row["matchStatus"] != "Selling":
++                continue
++            pools = json.loads(row["poolList"]) if row.get("poolList") else []
++            had = [p for p in pools if str(p.get("poolCode", "")).lower() == "had"]
++            matches[row["match_id"]] = had[0] if len(had) == 1 else {}
++    return matches
++
++
++def _run_id(row):
++    return Path(row["forecast_path"]).parts[2]
++
++
++def candidates(forecasts, catalog, results, at):
++    """Legs the rule accepts, surest first, and why there may be none."""
++    day = at.astimezone(BEIJING).date()
++    on_sale = _on_sale(catalog, day)
++    rows = prematch_rows(forecasts, at)
++    newest = max(((instant(r["generated_utc"]), _run_id(r)) for r in rows), default=(None, None))[1]
++    rows = [r for r in rows if _run_id(r) == newest and r["match_id"] in on_sale]
++    if any(row.get("formal_fallback_reason") for row in rows):
++        return [], "fallback"
++    legs, priced = [], 0
++    for row in rows:
++        market = frozen_market(row)
++        known = results.get(row["match_id"], {}).get("available_utc")
++        if (
++            not market
++            or row["market"].get("source") != "stored_had_snapshot"
++            or instant(market["snapshot_utc"]).astimezone(BEIJING).date() != day
++            or instant(row["kickoff_utc"]) <= at
++            or known
++            and instant(known) <= at
++        ):
++            continue
++        priced += 1
++        side = _favourite(row["model_probabilities"])
++        if side is None or uses_unknown_team_prior(row) or not paper_fixture_allowed(row):
++            continue
++        pool = on_sale[row["match_id"]]
++        model, price = row["model_probabilities"][side], market["probabilities"][side]
++        if round(model - price, 9) < AHEAD:
++            continue
++        legs.append(
++            {
++                **{
++                    key: row[key]
++                    for key in ("match_id", "jc_num", "league", "home", "away", "kickoff_utc")
++                },
++                **{key: row[key] for key in ("batch_id", "forecast_path", "forecast_sha256")},
++                **{key: row[key] for key in ("model_name", "model_version", "generated_utc")},
++                "selection": side,
++                "sp": market["prices"][side],
++                "snapshot_utc": market["snapshot_utc"],
++                "model_probability": model,
++                "price_probability": price,
++                "single_open": str(pool.get("bettingSingle")) == "1",
++                "parlay_open": str(pool.get("bettingAllup")) == "1",
++            }
++        )
++    legs.sort(key=lambda leg: (-leg["model_probability"], leg["match_id"]))
++    return legs, None if priced else "no_price"
++
++
++def choose(legs):
++    """The surest single on open sale, and the surest pair of four different teams."""
++    single = [leg for leg in legs if leg["single_open"]][:1]
++    pool = [leg for leg in legs if leg["parlay_open"]]
++    double = next(
++        (
++            [first, second]
++            for index, first in enumerate(pool)
++            for second in pool[index + 1 :]
++            if len({first["home"], first["away"], second["home"], second["away"]}) == 4
++        ),
++        [],
++    )
++    return {"single": single, "double": double}
++
++
++def _leg_state(leg, results, at):
++    result = results.get(leg["match_id"])
++    if result is None:
++        return None
++    deadline = instant(leg["kickoff_utc"]) + VOID_AFTER
++    if result["status"] == "cancelled":
++        return "void" if at >= deadline else None
++    if (
++        result["status"] != "finished"
++        or any(type(result[key]) is not int for key in ("home_goals", "away_goals"))
++        or not result.get("available_utc")
++        or instant(result["available_utc"]) > at
++    ):
++        return None
++    if instant(result["kickoff_utc"]) > deadline:
++        return "void"
++    return "won" if outcome(result) == leg["selection"] else "lost"
++
++
++def settle(row, results, at):
++    """A void leg counts as price 1; both settled facts stay beside the frozen decision."""
++    states = [_leg_state(leg, results, at) for leg in row["legs"]]
++    if row["settlement"] or ("lost" not in states and None in states):
++        return
++    paid = Decimal(0 if "lost" in states else 100)
++    for leg, state in zip(row["legs"], states, strict=True):
++        if state == "won":
++            paid *= Decimal(str(leg["sp"]))
++    row["settlement"] = {
++        "status": "lost" if "lost" in states else "won" if "won" in states else "void",
++        "legs": states,
++        "return_per_100": money(paid),
++        "settled_utc": at.isoformat(),
++    }
++
++
++def advance(ledger, forecasts, catalog, results, at, *, pick=True):
++    """Settle old picks, then fill this sale day's empty places; a made pick never changes."""
++    at = instant(at)
++    ledger = json.loads(json.dumps(ledger))
++    if len({row["record_id"] for row in ledger}) != len(ledger):
++        raise ValueError("每日两样的账本含重复记录")
++    for row in ledger:
++        if row["decision_sha256"] != decision_digest(row):
++            raise ValueError("每日两样已定的内容被改过")
++        settle(row, results, at)
++    local = at.astimezone(BEIJING)
++    if not pick or local.hour not in OPEN_HOURS:
++        return ledger, None
++    day, made = local.date(), {row["record_id"] for row in ledger}
++    legs, reason = candidates(forecasts, catalog, results, at)
++    why = {}
++    for kind, chosen in choose(legs).items():
++        record = f"{day}:{kind}"
++        if record in made:
++            continue
++        if not chosen:
++            open_single = any(
++                str(pool.get("bettingSingle")) == "1" for pool in _on_sale(catalog, day).values()
++            )
++            empty = "no_single" if kind == "single" and not open_single else f"none_{kind}"
++            why[kind] = reason or empty
++            continue
++        row = {
++            "record_id": record,
++            "sale_day": day.isoformat(),
++            "kind": kind,
++            "rule": RULE,
++            "decided_utc": at.isoformat(),
++            **{key: chosen[0][key] for key in ("model_name", "model_version")},
++            "legs": chosen,
++            "settlement": None,
++        }
++        ledger.append({**row, "decision_sha256": decision_digest(row)})
++    return ledger, {"sale_day": day.isoformat(), "candidates": len(legs), "why": why}
++
++
++def summarize(ledger):
++    """Counts per model version, so a new model starts its own line."""
++    groups = defaultdict(list)
++    for row in ledger:
++        groups[row["model_name"], row["model_version"], row["kind"]].append(row)
++    summary = defaultdict(lambda: defaultdict(dict))
++    for (name, version, kind), rows in groups.items():
++        states = [row["settlement"]["status"] for row in rows if row["settlement"]]
++        paid = [Decimal(str(r["settlement"]["return_per_100"])) for r in rows if r["settlement"]]
++        summary[name][version][kind] = {
++            "since": min(row["sale_day"] for row in rows),
++            "picked": len(rows),
++            "settled": len(states),
++            **{state: states.count(state) for state in ("won", "lost", "void")},
++            "return_per_100": money(sum(paid) / len(paid)) if paid else None,
++        }
++    return summary
++
++
++def read(archive):
++    ledger, summary = _path(archive, LEDGER), _path(archive, SUMMARY)
++    if not ledger.exists() and not summary.exists():
++        return [], None
++    raw, state = ledger.read_bytes(), json.loads(summary.read_bytes())
++    if hashlib.sha256(raw).hexdigest() != state["ledger_sha256"]:
++        raise ValueError("每日两样的账本 SHA256 不符")
++    return [json.loads(line) for line in raw.splitlines()], state
++
++
++def _write(archive, files):
++    before = {path: path.read_bytes() if path.exists() else None for path in files}
++    with TemporaryDirectory(prefix=".daily-picks-", dir=archive) as temporary:
++        try:
++            for path, raw in files.items():
++                staged = Path(temporary) / path.name
++                staged.write_bytes(raw)
++                staged.replace(path)
++        except OSError:
++            for path, raw in before.items():
++                path.unlink(missing_ok=True) if raw is None else path.write_bytes(raw)
++            raise
++
++
++def update(archive, feed, forecasts, results, at, *, pick=True):
++    """Never stops the scoreboard; a failure keeps the files of the last good run."""
++    try:
++        ledger, state = read(archive)
++        if not pick and not ledger:
++            return
++        catalog = audit_rows(archive, feed, "jc_catalog", at)
++        ledger, today = advance(ledger, forecasts, catalog, results, at, pick=pick)
++        raw = "".join(
++            json.dumps(row, ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n"
++            for row in ledger
++        ).encode()
++        state = {
++            "schema_version": 1,
++            "as_of_utc": instant(at).isoformat(),
++            "bet_allowed": False,
++            "ledger_sha256": hashlib.sha256(raw).hexdigest(),
++            "today": today or (state or {}).get("today"),
++            "models": summarize(ledger),
++        }
++        text = json.dumps(state, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
++        _write(
++            archive,
++            {_path(archive, LEDGER): raw, _path(archive, SUMMARY): (text + "\n").encode()},
++        )
++    except Exception:
++        LOG.exception("每日两样没算成，保留上一次的账本")
++
++
++def _share(value):
++    """六成三、六成、不到一成：所有者不看百分数。"""
++    tens, ones = divmod(int(Decimal(str(value)) * 100), 10)
++    digits = "零一二三四五六七八九十"
++    return digits[tens] + "成" + (digits[ones] if ones else "") if tens else "不到一成"
++
++
++def _leg_text(leg, *, short=False):
++    name = f"{_md(leg['home'])}–{_md(leg['away'])} {SIDES[leg['selection']]}"
++    if short:
++        return name
++    kickoff = instant(leg["kickoff_utc"]).astimezone(BEIJING).strftime("%m-%d %H:%M")
++    return (
++        f"{_md(leg['jc_num'])} {name}（{kickoff} 开球，"
++        f"赢面我们算{_share(leg['model_probability'])}、赔率算{_share(leg['price_probability'])}，"
++        f"赔率 {leg['sp']:.2f}）"
++    )
++
++
++def _today_line(kind, row, why):
++    if row is None:
++        return f"- {KINDS[kind]}：{WHY.get(why.get(kind), '今天没挑成。')}"
++    text = " ＋ ".join(_leg_text(leg) for leg in row["legs"])
++    if kind == "double":
++        together, price = Decimal(1), Decimal(1)
++        for leg in row["legs"]:
++            together *= Decimal(str(leg["model_probability"]))
++            price *= Decimal(str(leg["sp"]))
++        text += f"；两场都中才算中，合起来我们算{_share(together)}，赔率 {price:.2f}"
++    return f"- {KINDS[kind]}：{text}。"
++
++
++def _last_line(rows):
++    words = {"won": "中了", "lost": "没中", "void": "作废（延期或取消），不算", None: "还没出结果"}
++    parts = []
++    for kind, label in KINDS.items():
++        row = rows.get(kind)
++        parts.append(
++            f"{label} {'＋'.join(_leg_text(leg, short=True) for leg in row['legs'])}，"
++            f"{words[(row['settlement'] or {}).get('status')]}"
++            if row
++            else f"{label}没挑"
++        )
++    return "- 昨天的：" + "；".join(parts) + "。"
++
++
++def _ledger_line(models, model):
++    kinds = (models or {}).get(model.name, {}).get(model.version, {})
++    if not kinds:
++        return "- 记账：现在这个模型还没有记录。"
++    parts = []
++    for kind, label in KINDS.items():
++        row = kinds.get(kind)
++        if not row:
++            parts.append(f"{label}还没挑过")
++        elif not row["settled"]:
++            parts.append(f"{label}挑了 {row['picked']} 次，还没出结果")
++        else:
++            parts.append(
++                f"{label}出了结果的 {row['settled']} 次，中 {row['won']} 次，"
++                f"每投 100 块收回 {row['return_per_100']:.0f} 块（闭着眼买大约 {BLIND[kind]}）"
++            )
++    since = min(row["since"] for row in kinds.values())
++    return f"- 记账（{since} 起）：" + "；".join(parts) + "。"
++
++
++def section(archive, at, model):
++    """The report's first chapter; a broken ledger costs one line, never the report."""
++    title = ["", "## 今天挑的单关和二串一（只记账，不下注）", ""]
++    try:
++        ledger, state = read(archive)
++        if state is None:
++            return []
++        local = instant(at).astimezone(BEIJING)
++        day, last = local.date(), state["today"] or {}
++        by_day = defaultdict(dict)
++        for row in ledger:
++            by_day[row["sale_day"]][row["kind"]] = row
++        today = by_day.get(day.isoformat(), {})
++        why = last["why"] if last.get("sale_day") == day.isoformat() else {}
++        lines = [
++            *(
++                ["- 今天的：11 点开卖以后再挑。"]
++                if local.hour < OPEN_HOURS.start
++                else [_today_line(kind, today.get(kind), why) for kind in KINDS]
++            ),
++            _last_line(by_day.get((day - timedelta(days=1)).isoformat(), {})),
++            _ledger_line(state["models"], model),
++            "- 挑法：只看我们自己最看好的那个结果，赢面比赔率算的高出十个点（一成）以上才挑，"
++            "够格的里头挑把握最大的；开卖以后挑一次就不改，没有就空着。",
++        ]
++        return [*title, *lines, ""]
++    except Exception:
++        LOG.exception("每日两样读不出来")
++        return [*title, "- 账本读不出来，原因见运行记录。", ""]
+diff --git a/src/zucai/scoreboard/command.py b/src/zucai/scoreboard/command.py
+index f561a73..0dde0c2 100644
+--- a/src/zucai/scoreboard/command.py
++++ b/src/zucai/scoreboard/command.py
+@@ -11,6 +11,7 @@ from pathlib import Path
+ from tempfile import TemporaryDirectory
+ 
+ from zucai.cloud_feeds import digest, restore_feeds
++from zucai.daily_picks import update as update_daily_picks
+ from zucai.forecast_archive import _path, verify_forecasts
+ from zucai.forecast_publication import publication_times
+ from zucai.formal_model import DIXON_COLES, GOAL_PRICING, frozen_formal_model
+@@ -452,6 +453,7 @@ def run(archive: Path, *, as_of=None, replay_days=None):
+         blend_raw=blend_raw,
+         history=history_updates,
+     )
++    update_daily_picks(archive, feed, forecasts, results, at, pick=as_of is None)
+     try:
+         from zucai.web_research_score import update as update_web_research
+ 

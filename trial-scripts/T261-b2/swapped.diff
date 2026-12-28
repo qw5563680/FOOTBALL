@@ -1,0 +1,279 @@
+--- a/src/zucai/predict/goal_pricing/awarded_results.py
++++ b/src/zucai/predict/goal_pricing/awarded_results.py
+@@ -11,7 +11,7 @@ from zucai.predict.goal_pricing.league_standings import _sources, _text, _timest
+ PATH = Path(__file__).resolve().parents[4] / "data/model/awarded_results.json"
+ KINDS = ("not_played", "abandoned", "overturned")
+ # Nobody ruled anything here. The provider stored the match wrongly, and its row stays as it is.
+-MISTAKES = ("extra_time", "unknown_90", "wrong_team")
++MISTAKES = ("extra_time", "unknown_90", "wrong_team", "swapped_pages")
+ # These two are about the score. One of their sides can be booked wrongly as well.
+ _SCORED = ("extra_time", "unknown_90")
+ _SCORE = ("home_goals", "away_goals")
+@@ -57,6 +57,9 @@ def _goals(entry, names):
+ 
+ 
+ def _fields(entry, kind):
++    if kind == "swapped_pages":
++        # Clubs and score are right. Only what one of them did is stored under the other.
++        return _FIELDS - set(_SCORE)
+     if kind == "wrong_team":
+         # The score is right, and a match nobody played yet has none.
+         return (_FIELDS - set(_SCORE)) | {"wrong_sides"}
+@@ -139,7 +142,7 @@ def bind(entries, stored, usable=None):
+             reason = "库里没有这一场"
+         elif any(clubs[side] != name for side, name in entry.wrong):
+             reason = "那一边已经不是清单里写的那支队"
+-        elif entry.kind == "wrong_team":
++        elif entry.kind in ("wrong_team", "swapped_pages"):
+             pass
+         elif status != "finished":
+             reason = "这一场不是已结束"
+@@ -151,14 +154,14 @@ def bind(entries, stored, usable=None):
+     return tuple(bound)
+ 
+ 
+-def unread_pages(entries):
++def unread_pages(entries, kinds=MISTAKES):
+     """Matches whose technical pages must not be read as ninety minutes of both clubs.
+ 
+     With extra time the pages count two hours, although the provider calls them ninety minutes.
+     Half a page of a wrongly booked match is no better: a red card on the other side would
+     read as none.
+     """
+-    return frozenset(e.match_id for e in entries if e.reason is None and e.kind in MISTAKES)
++    return frozenset(e.match_id for e in entries if e.reason is None and e.kind in kinds)
+ 
+ 
+ def summary(entries):
+--- a/src/zucai/predict/goal_pricing/health_check.py
++++ b/src/zucai/predict/goal_pricing/health_check.py
+@@ -375,6 +375,7 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False):
+         with _measure(times, "players"):
+             players = PlayerHistory.read(database, with_absences=False, full_metrics=True)
+             census.player_inputs(players, rows, prepared, targets)
++            turned = Counter(role for _, role in players.swapped_pages)
+         training = census.summary(rows, linked_inputs, archive["years"])
+         del players, rows, linked_inputs, prepared
+         gc.collect()
+@@ -412,6 +413,7 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False):
+         paths=comparisons,
+         hand_lists=hand_lists,
+         awarded_results=awarded,
++        swapped_pages=dict(xi=turned["start"], players=turned["player_stats"]),
+     )
+ 
+ 
+--- a/src/zucai/predict/goal_pricing/health_report.py
++++ b/src/zucai/predict/goal_pricing/health_report.py
+@@ -199,6 +199,8 @@ LABELS = {
+     "extra_time": "加时算进了比分",
+     "unknown_90": "九十分钟比分查不到",
+     "wrong_team": "记错了队",
++    "swapped_pages": "两队写反的页",
++    "xi": "首发名单",
+     "problems": "要处理条数",
+     "problem_counts": "各项要处理条数",
+     "adjustments": "官方调整",
+@@ -521,6 +523,13 @@ def _awarded(awarded):
+     ]
+ 
+ 
++def _swapped(pages):
++    return [
++        "",
++        f"两队写反、读的时候调过来的：首发名单 {pages['xi']} 页，球员数据 {pages['players']} 页。",
++    ]
++
++
+ def render(doc):
+     audit = doc["red_lines"]
+     archive = doc["archive"]
+@@ -734,4 +743,5 @@ def render(doc):
+                     f"  - 人数超过 {_ABSENCE_LIMIT}：{row['match_id']} {_label(side)}，原数 {raw}"
+                 )
+     lines.extend(["", *_hand_lists(lists), *_awarded(doc["awarded_results"])])
++    lines.extend(_swapped(doc["swapped_pages"]))
+     return "\n".join(lines) + "\n"
+--- a/src/zucai/predict/goal_pricing/t164_players.py
++++ b/src/zucai/predict/goal_pricing/t164_players.py
+@@ -15,7 +15,7 @@ import pandas as pd
+ from sqlalchemy import and_, create_engine, inspect, or_, select
+ from sqlalchemy.orm import Session
+ 
+-from zucai.models import Match, MatchLineup
++from zucai.models import Match, MatchEvent, MatchLineup
+ from zucai.predict.base import utc
+ from zucai.predict.goal_pricing import awarded_results
+ from zucai.predict.goal_pricing.absence_history import SIDES, AbsenceHistory
+@@ -96,6 +96,8 @@ _POSITION = {
+ _ZERO = (0.0, 0.0)
+ _DAY = pd.Timedelta(days=1)
+ _NANOSECOND = pd.Timedelta(nanoseconds=1)
++# Eleven players for ninety minutes make 990. Two of them sent off at kickoff still leave 810.
++MIN_SIDE_MINUTES = 800
+ 
+ 
+ @lru_cache(maxsize=65536)
+@@ -244,7 +246,7 @@ def _decode(row, *, full_metrics=False):
+     )
+ 
+ 
+-def _read_records(session, *, full_metrics=False, unread=()):
++def _read_records(session, *, full_metrics=False, unread=(), swapped=()):
+     records = defaultdict(list)
+     if not inspect(session.connection()).has_table(MatchLineup.__tablename__):
+         return records
+@@ -282,7 +284,11 @@ def _read_records(session, *, full_metrics=False, unread=()):
+                 ),
+                 # Pregame lineups are attached to scheduled matches with
+                 # period_basis=unknown. Their roster does not use a period.
+-                and_(model.endpoint == "lineups", model.role.in_(("start", "team"))),
++                and_(
++                    model.endpoint == "lineups",
++                    model.role.in_(("start", "team")),
++                    model.match_id.not_in(swapped),
++                ),
+             ),
+             or_(
+                 and_(model.side == "home", model.team_id == Match.home_team_id),
+@@ -297,6 +303,94 @@ def _read_records(session, *, full_metrics=False, unread=()):
+     return records
+ 
+ 
++def _read_booked(session):
++    """Who scored or was carded for each side, and when that was known."""
++    booked = defaultdict(list)
++    model = MatchEvent
++    if not inspect(session.connection()).has_table(model.__tablename__):
++        return booked
++    query = (
++        select(
++            model.match_id,
++            model.side,
++            model.player_id,
++            model.captured_utc,
++            model.available_utc,
++            model.availability_basis,
++            Match.kickoff_utc,
++        )
++        .join(Match, Match.match_id == model.match_id)
++        .where(
++            model.provider == "apif",
++            model.endpoint == "events",
++            model.event_type.in_(("Goal", "Card")),
++            # An own goal is stored under the side that it counts for.
++            model.detail != "Own Goal",
++            model.side.in_(SIDES),
++            model.player_id > 0,
++        )
++    )
++    for row in session.execute(query):
++        published = _capture_time(row.available_utc) if row.available_utc else None
++        known = _historical_time(
++            row.kickoff_utc, _capture_time(row.captured_utc), published, row.availability_basis
++        )
++        booked[row.match_id].append((row.side, row.player_id, known))
++    return booked
++
++
++def _turn_swapped(records, booked):
++    """Give a page back to the clubs that its players belong to.
++
++    The provider sometimes stores the home squad under the away club and the other way round.
++    It books goals and cards of the same match correctly. A page is swapped when all of those
++    players that it lists stand on the other side. What was known later must not decide that.
++    """
++    turned = set()
++    for match, players in booked.items():
++        for role in ("start", "player_stats"):
++            squads = {
++                side: {
++                    row.player: row.effective
++                    for row in records.get((match, side), ())
++                    if row.role == role and row.effective is not None
++                }
++                for side in SIDES
++            }
++            own = other = 0
++            for side, player, known in players:
++                for name, squad in squads.items():
++                    if player in squad and known is not None and known <= squad[player]:
++                        own += name == side
++                        other += name != side
++            if other and not own:
++                pages = [
++                    [row for row in records.get((match, side), ()) if row.role == role]
++                    for side in SIDES
++                ]
++                for side, page in zip(SIDES, reversed(pages), strict=True):
++                    rest = [row for row in records.get((match, side), ()) if row.role != role]
++                    records[match, side] = rest + page
++                turned.add((match, role))
++    return turned
++
++
++def _turn_captures(captures, records, turned):
++    """The stored receipts of a swapped line-up name its players under the same wrong clubs."""
++    fixtures = {
++        row.fixture
++        for match, role in turned
++        if role == "start"
++        for side in SIDES
++        for row in records[match, side]
++        if row.role == "start"
++    }
++    for fixture in fixtures:
++        home, away = ((fixture, side) for side in SIDES)
++        captures[home], captures[away] = captures.get(away, []), captures.get(home, [])
++    return captures
++
++
+ def _blank_census():
+     return np.zeros((len(PLAYER_BLANK_METRICS), 3), dtype=np.int64)
+ 
+@@ -603,6 +697,7 @@ class PlayerHistory:
+         self.cache_token = object()
+         self._revision_clocks = {}
+         self._match_cache = {}
++        self.swapped_pages = ()
+ 
+     def _available_from(self, *, players_only):
+         available = {}
+@@ -668,8 +763,12 @@ class PlayerHistory:
+                 fixtures = _read_fixtures(session)
+                 listed = awarded_results.bind(*_read_awarded(session))
+                 unread = awarded_results.unread_pages(listed)
+-                records = _read_records(session, full_metrics=full_metrics, unread=unread)
+-                return cls(
++                swapped = awarded_results.unread_pages(listed, ("swapped_pages",))
++                records = _read_records(
++                    session, full_metrics=full_metrics, unread=unread, swapped=swapped
++                )
++                turned = _turn_swapped(records, _read_booked(session))
++                history = cls(
+                     records,
+                     fixtures,
+                     _read_links(session, fixtures),
+@@ -679,6 +778,9 @@ class PlayerHistory:
+                     ),
+                     full_metrics=full_metrics,
+                 )
++                _turn_captures(history._lineup_captures, records, turned)
++                history.swapped_pages = tuple(sorted(turned))
++                return history
+         finally:
+             engine.dispose()
+ 
+@@ -768,7 +870,11 @@ class PlayerHistory:
+             old = versions.get(row.player)
+             if old is None or (row.version, row.captured) > (old.version, old.captured):
+                 versions[row.player] = row
+-        return tuple(versions[player].appearance for player in sorted(versions))
++        squad = tuple(versions[player].appearance for player in sorted(versions))
++        if self.full_metrics and sum(p.minutes for p in squad) < MIN_SIDE_MINUTES:
++            # The page stopped halfway, or lists only some of those who played.
++            return ()
++        return squad
+ 
+     def _match_appearances(self, members, kickoff, cutoff, *, counts=None):
+         sides = tuple(self._appearances(members, side, kickoff, cutoff) for side in SIDES)

@@ -1,0 +1,22 @@
+--- a/tests/test_t178_player_metrics.py
++++ b/tests/test_t178_player_metrics.py
+@@ -107,7 +107,7 @@ def _player(player_id, minutes, *, substitute, captain, position="F", low=False)
+ 
+ def _team(team_id, player_start, counts, *, low=False):
+     starters = [
+-        _player(pid, 43 + index % 7, substitute=False, captain=index == 1, low=low)
++        _player(pid, 83 + index % 7, substitute=False, captain=index == 1, low=low)
+         for index, pid in enumerate(range(player_start, player_start + 11))
+     ]
+     replaces = [
+--- a/tests/test_t179_player_blanks.py
++++ b/tests/test_t179_player_blanks.py
+@@ -152,7 +152,7 @@ def test_latest_visible_played_rows_and_fold_census_preserve_cutoff_and_database
+     _write_labels(database)
+     # Two explicit zeros are ineligible (0 or >120 minutes). A played 120-minute
+     # row remains eligible; today's provider period check already happened at ingest.
+-    home = [(number, 45, None) for number in range(10, 21)] + [(21, 0, 0)]
++    home = [(number, 75, None) for number in range(10, 21)] + [(21, 0, 0)]
+     away = [(31, 120, 2), *((number, 75, None) for number in range(32, 43)), (43, 121, 0)]
+     _store(database, "players", "103", [_provider_side(1, home), _provider_side(3, away)], _PAST)
+     corpus = load_corpus(database)
