@@ -14,6 +14,7 @@ from zucai.sources.api_common import LocalValidationError
 from zucai.sources.api_football import LEAGUES, ApiFootball
 from zucai.sources.apif_aliases import validate_approvals
 from zucai.sources.apif_audit import audit_apif as _audit
+from zucai.sources.apif_audit import audit_score_doubts
 from zucai.sources.apif_identity_guard import load_exclusions, write_guard_audit
 from zucai.sources.apif_ingest import COUNT_KEYS, import_apif_games
 from zucai.sources.apif_national_identity import scoped_national_aliases
@@ -90,6 +91,7 @@ def fetch_apif(
         quota_run_id=quota_run_id,
     )
     totals = dict.fromkeys(COUNT_KEYS, 0)
+    score_doubt_ids = set()
     names = set()
     files = []
     identity_conflicts = []
@@ -186,6 +188,11 @@ def fetch_apif(
                     )
                 result["rejected"] = [*source.rejected, *result["rejected"]]
                 result["rejected_rows"] = len(result["rejected"])
+                score_doubt_ids.update(
+                    audit_score_doubts(
+                        Path(audit_dir) / "apif_score_doubts.csv", source.score_doubts
+                    )
+                )
                 _audit(Path(audit_dir) / "apif_rejected_rows.csv", result["rejected"], sha)
                 _audit(Path(audit_dir) / "apif_suspected_duplicates.csv", result["suspected"], sha)
                 _audit(Path(audit_dir) / "apif_held_unbound.csv", result["held"], sha)
@@ -241,4 +248,6 @@ def fetch_apif(
         )
     if identity_conflicts:
         totals.update(status="partial", identity_conflicts=identity_conflicts)
+    if score_doubt_ids:
+        totals["score_doubt_ids"] = sorted(score_doubt_ids)
     return dict(totals, files=files)
