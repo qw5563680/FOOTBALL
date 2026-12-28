@@ -618,3 +618,50 @@ def test_daily_result_after_approved_replacement_and_late_jc(db):
         answer = apif.ingest(s, fresh, mapping=mapping, seen=apif.SEEN + timedelta(hours=2))
         assert answer["linked_late_jc"] == 1
         assert s.get(Match, "jc:late").counterpart_id == apif.KEY
+
+
+@pytest.mark.parametrize("module", [apif, fdorg])
+@pytest.mark.parametrize("hours", [-5, 26])
+def test_finished_match_keeps_its_clock_and_records_the_refusal(db, module, hours):
+    new = module.WHEN + timedelta(hours=hours)
+    with session_scope(db) as s:
+        module.ingest(s, module.game())
+        for days in (3, 4):
+            seen = module.SEEN + timedelta(days=days)
+            module.ingest(s, module.game(kickoff_utc=new, full=(3, 1)), seen=seen)
+        own = s.get(Match, module.KEY)
+        assert own.status == "finished" and instant(own.kickoff_utc) == module.WHEN
+        assert s.get(Result, module.KEY).home_goals == 3
+        move = s.scalars(select(MatchKickoffMove)).one()
+        assert not move.applied and instant(move.new_kickoff_utc) == new
+        assert move.reason == "已完场的比赛开球改动超过三小时，不自动改"
+
+
+@pytest.mark.parametrize("module,notice", [(apif, "PST"), (fdorg, "POSTPONED")])
+def test_postponed_match_with_a_lottery_twin_is_cancelled(db, module, notice):
+    plan = dict(status="NS" if module is apif else "TIMED", full=None, half=None)
+    with session_scope(db) as s:
+        module.ingest(s, module.game(**plan), seen=module.WHEN - timedelta(days=2))
+        own = s.get(Match, module.KEY)
+        pair = own.home_team_id, own.away_team_id
+        s.add(_match("jc:10", own.league, pair, module.WHEN, counterpart_id=module.KEY))
+        seen = module.WHEN - timedelta(days=1)
+        module.ingest(s, module.game(**plan | dict(status=notice)), seen=seen)
+        assert own.status == "cancelled" and instant(own.kickoff_utc) == module.WHEN
+        claim = s.get(Match, "jc:10")
+        assert claim.status == "scheduled" and claim.counterpart_id == module.KEY
+
+
+def test_fdorg_blocked_claim_keeps_the_clock_and_remembers_one_refusal(db):
+    old = fdorg.WHEN - timedelta(days=1)
+    with session_scope(db) as s:
+        plan = fdorg.game(status="TIMED", kickoff_utc=old, full=None, half=None)
+        fdorg.ingest(s, plan, seen=old - fdorg.DELAY)
+        own = s.get(Match, fdorg.KEY)
+        pair = own.home_team_id, own.away_team_id
+        s.add(_match("jc:11", own.league, pair, old, counterpart_id=fdorg.KEY))
+        for _ in range(2):
+            assert fdorg.ingest(s, fdorg.game())["suspected_duplicates"] == 1
+            assert own.status == "scheduled" and instant(own.kickoff_utc) == old
+            assert s.get(Result, fdorg.KEY) is None
+        assert s.scalars(select(MatchKickoffMove)).one().reason == CLAIM_REFUSAL
