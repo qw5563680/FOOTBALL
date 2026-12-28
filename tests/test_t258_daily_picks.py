@@ -535,3 +535,16 @@ def test_closed_market_uses_the_same_no_price_message(tmp_path, monkeypatch):
         "- 单关：今天没采到在售比赛的赔率，没挑。",
         "- 二串一：今天没采到在售比赛的赔率，没挑。",
     ]
+
+
+def test_the_surest_is_judged_by_our_number_not_by_the_price():
+    ours_first = match(5, (0.66, 0.20, 0.14), (2.25, 3.4, 3.1))  # 我们算 0.66，赔率只算 0.42
+    price_first = match(1, (0.62, 0.22, 0.16), (1.90, 3.4, 3.7))  # 我们算 0.62，赔率算 0.48
+    ledger, _ = advance([price_first, ours_first], sale(1, 5, single=(1, 5)))
+    assert picked(ledger) == {"2027-01-09:single": ["jc:5"], "2027-01-09:double": ["jc:5", "jc:1"]}
+
+
+def test_two_equal_favourites_are_no_favourite():
+    # 主胜高出 11 个点，但和客胜并列第一
+    row = match(1, (0.4, 0.2, 0.4), (3.2, 3.3, 2.1))
+    assert not advance([row], sale(1, single=(1,)))[0]
