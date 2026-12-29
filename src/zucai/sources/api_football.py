@@ -60,6 +60,39 @@ STATES = {
 FINISHED = {"FT", "AET", "PEN"}
 
 
+def _score_doubt(game, row, sha):
+    """Flag contradictory provider fields without changing the regulation-time result."""
+    full = game.full
+    if full is None:
+        return None
+    try:
+        total = _goals(row, "goals")
+    except ValueError:
+        return None
+    try:
+        extra = _goals(row["score"], "extratime", optional=True)
+    except ValueError:
+        extra = None
+    if any(a > b for a, b in zip(full, total, strict=True)):
+        reason = "fulltime_exceeds_goals"
+    elif game.status == "AET" and full == total and any(full):
+        reason = "aet_same_score"
+    elif game.status == "FT" and full == total and extra and any(extra):
+        reason = "ft_extra_goals"
+    else:
+        return None
+    return dict(
+        raw_sha256=sha,
+        provider_match_id=game.provider_match_id,
+        status=game.status,
+        round_label=game.round_label or "",
+        fulltime=f"{full[0]}:{full[1]}",
+        goals=f"{total[0]}:{total[1]}",
+        extratime=f"{extra[0]}:{extra[1]}" if extra else "",
+        reason=reason,
+    )
+
+
 class ApifResponseError(LocalValidationError):
     """Only safely archived plan/access error text may be included in cloud summaries."""
 
@@ -129,6 +162,7 @@ class ApiFootball(Source[ApiGame]):
         self.request_count = 0
         self._last_sent = None
         self.rejected = []
+        self.score_doubts = []
         self.pages = []
 
     @property
@@ -448,6 +482,7 @@ class ApiFootball(Source[ApiGame]):
 
     def parse(self, raw: bytes, *, league_id=None, season=None, date=None) -> list[ApiGame]:
         self.rejected = []
+        self.score_doubts = []
         scope = (
             self._scope(league_id, season, date)
             if any(v is not None for v in (league_id, season, date))
@@ -540,6 +575,8 @@ class ApiFootball(Source[ApiGame]):
                         season=league["season"] if type(league.get("season")) is int else None,
                     )
                 )
+                if doubt := _score_doubt(games[-1], row, sha):
+                    self.score_doubts.append(doubt)
             except (ValueError, TypeError, KeyError, OverflowError, AttributeError, OSError) as exc:
                 self.rejected.append(
                     dict(row_number=n, provider_match_id=mid, raw_sha256=sha, reason=str(exc))
