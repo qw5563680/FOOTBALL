@@ -1,0 +1,546 @@
+diff -ru -x __pycache__ hand/m/src/zucai/predict/goal_pricing/absence_history.py run_src/src/zucai/predict/goal_pricing/absence_history.py
+--- hand/m/src/zucai/predict/goal_pricing/absence_history.py	2026-12-29 20:57:59.000000000 +0000
++++ run_src/src/zucai/predict/goal_pricing/absence_history.py	2026-12-29 20:43:58.171773741 +0000
+@@ -583,9 +583,9 @@
+         if backfill is not None and (mode == OPTIMISTIC_REFERENCE or backfill.available < cutoff):
+             if failed_capture is None or backfill.reason not in {"unusable", "fixture_absent"}:
+                 return backfill, "backfilled", None
+-        if self.full_profile and mode == "training":
++        if self.full_profile and backfill_allowed:
+             daily = self.daily_backfills.get(fixture)
+-            if daily is not None and daily.available < cutoff:
++            if daily is not None and (mode == OPTIMISTIC_REFERENCE or daily.available < cutoff):
+                 return daily, "daily_backfilled", None
+         if failed_capture is not None:
+             return failed_capture
+@@ -659,6 +659,11 @@
+         obs, cells = self._lookup(row, cutoff, "cutoff")
+         return (obs.player_ids if obs is not None else UNKNOWN_COUNTS), cells
+ 
++    def later_players(self, row, cutoff):
++        """Display only: the roster as it is known today, even if it was filled in later."""
++        obs, cells = self._lookup(row, cutoff, OPTIMISTIC_REFERENCE)
++        return (obs.player_ids if obs is not None else UNKNOWN_COUNTS), cells
++
+     def training_players(self, row, cutoff, *, captured_only=False):
+         """Read player IDs on the same strict availability clock as training counts."""
+         index, reason = self._index(row, target=False)
+diff -ru -x __pycache__ hand/m/src/zucai/predict/goal_pricing/exam_extras.py run_src/src/zucai/predict/goal_pricing/exam_extras.py
+--- hand/m/src/zucai/predict/goal_pricing/exam_extras.py	2026-12-29 20:57:59.000000000 +0000
++++ run_src/src/zucai/predict/goal_pricing/exam_extras.py	2026-12-29 20:43:58.171869636 +0000
+@@ -65,7 +65,7 @@
+         or not parameters.is_file()
+         or parameters.is_symlink()
+         or json.loads(parameters.read_bytes()).get("model_version") != FINAL
+-        or selected not in ("t164-a", "t164-b")
++        or selected not in ("t164-a", "t164-b", "t164-c")
+     ):
+         raise ValueError(f"没有正式大考产物，只能算 {BASELINE}")
+     return selected, BASELINE
+diff -ru -x __pycache__ hand/m/src/zucai/predict/goal_pricing/t150_report.py run_src/src/zucai/predict/goal_pricing/t150_report.py
+--- hand/m/src/zucai/predict/goal_pricing/t150_report.py	2026-12-29 20:57:59.000000000 +0000
++++ run_src/src/zucai/predict/goal_pricing/t150_report.py	2026-12-29 20:43:58.172130360 +0000
+@@ -70,7 +70,37 @@
+                 for player in slot["absence_players"] or ():
+                     coverage["players"] += 1
+                     coverage[player["strength_basis"]] += 1
+-    return dict(blocks=summary, coverage=dict(coverage), team_matches=dict(teams))
++    result = dict(blocks=summary, coverage=dict(coverage), team_matches=dict(teams))
++    if any("later_absences" in row["predictions"] for row, _, _ in blocks["combined"]):
++        result["later"] = later_summary(blocks, primary)
++    return result
++
++
++def later_summary(blocks, primary):
++    """Compare the display-only row on the matches whose roster was found after the cutoff."""
++    summary = {}
++    for name, rows in blocks.items():
++        used = [
++            (week, scores)
++            for row, week, scores in rows
++            if (row["predictions"].get("later_absences") or {}).get("used")
++        ]
++        summary[name] = dict(
++            n=len(used),
++            weeks=len({week for week, _ in used}),
++            pools={
++                pool: _pair(
++                    (
++                        (week, scores[pool]["later_absences"], scores[pool][primary])
++                        for week, scores in used
++                        if {"later_absences", primary} <= scores.get(pool, {}).keys()
++                    ),
++                    minimum=2,
++                )
++                for pool in BUCKETS
++            },
++        )
++    return summary
+ 
+ 
+ def weekly_impact(rows, switched):
+@@ -192,7 +222,8 @@
+                 f"| {row['cutoff_utc'][:10]} | {row['n_sides']} | {training['captured']} | "
+                 f"{training['backfilled']} | {label} | {terms or '无训练样本'} |"
+             )
+-    latest = result["monthly"][-1]["personnel"]["league"]
++    # A group with no training rows has no coefficients. The strength check reads it as zero too.
++    latest = result["monthly"][-1]["personnel"].get("league", {})
+     yield ""
+     for key, meaning in (
+         (
+@@ -208,7 +239,7 @@
+             else "对手缺阵的防守分不会直接增加本队进球",
+         ),
+     ):
+-        if latest[key] == 0:
++        if latest.get(key, 0) == 0:
+             yield f"最后一个月初联赛组 {key} 为 0，{meaning}。"
+     yield ""
+     yield "### 伤停带上减不带"
+@@ -228,6 +259,25 @@
+                 f"| {label}（{block['n']} 场 / {block['weeks']} 周） | "
+                 f"{MARKET_NAMES[pool]} | {pair_text(pair)} | {note} |"
+             )
++    if later := result.get("later"):
++        yield ""
++        yield "### 只给看、不算数：后来才有的名单也用上"
++        yield ""
++        yield (
++            "上面的成绩只认周一截点以前真拿到的名单。这里把当时没有名单、后来才采到或赛后才补上的比赛"
++            "另算一遍，和正式那一份比。后来的名单里有开赛后才定下来的人，偏好看，"
++            "不算数，也没拿去挑参数、挑候选。"
++        )
++        yield ""
++        yield "| 窗口 | 玩法 | 场数 / UTC 周数，每场差和 95% 区间 |"
++        yield "| --- | --- | --- |"
++        for key, label in (("holdout", "留出"), ("fresh", "全新"), ("combined", "合计")):
++            block = later[key]
++            for pool, pair in block["pools"].items():
++                yield (
++                    f"| {label}（{block['n']} 场 / {block['weeks']} 周） | "
++                    f"{MARKET_NAMES[pool]} | {pair_text(pair)} |"
++                )
+     if not expected:
+         c = Counter(result["coverage"])
+         yield ""
+diff -ru -x __pycache__ hand/m/src/zucai/predict/goal_pricing/t157_model.py run_src/src/zucai/predict/goal_pricing/t157_model.py
+--- hand/m/src/zucai/predict/goal_pricing/t157_model.py	2026-12-29 23:09:57.134818512 +0000
++++ run_src/src/zucai/predict/goal_pricing/t157_model.py	2026-12-29 20:43:58.172142802 +0000
+@@ -1,7 +1,7 @@
+ """The two T157 Poisson corrections, for the offline replay only."""
+ 
+ import hashlib
+-from bisect import bisect_left
++from bisect import bisect_left, bisect_right
+ from dataclasses import dataclass
+ 
+ import numpy as np
+@@ -183,13 +183,18 @@
+     intercept: float
+     reference: float
+     shortage_bonus: float
++    # Multipliers of half the gap and half the sum of the two sides' strengths.
++    spread: tuple | None = None
+ 
+     def changes(self, features, strength, shortage):
+-        return (
++        value = (
+             self.intercept
+             + features @ self.slopes
+             + strength * (self.reference + shortage * self.shortage_bonus)
+         )
++        if self.spread is not None:
++            value = value + strength_halves(strength) @ np.asarray(self.spread)
++        return value
+ 
+     def receipt(self):
+         return {
+@@ -200,6 +205,13 @@
+         }
+ 
+ 
++def strength_halves(strength):
++    """Half the gap and half the sum of the two sides' strengths, a row for each side."""
++    pairs = np.asarray(strength, dtype=float).reshape(-1, 2)
++    other = pairs[:, ::-1]
++    return np.column_stack((((pairs - other) / 2).ravel(), ((pairs + other) / 2).ravel()))
++
++
+ def _minimize_to_rest(objective, bounds):
+     """A's share times its ratio sum is flat in places, and one descent can stop there too early."""
+ 
+@@ -233,14 +245,22 @@
+     form_columns=_FORM_COLUMNS,
+     regularization=1,
+     positive_tail=0,
++    spread=None,
+ ):
+-    """Constrain A's full-window reference on the original feature scale."""
++    """Constrain A's full-window reference on the original feature scale.
++
++    The columns of spread follow the features, take no penalty and may have either sign.
++    """
++    free = 0 if spread is None else spread.shape[1]
++    if free:
++        features = np.column_stack((features, spread))
+     old_weight = weights / weights.sum()
+     scales = np.sqrt(np.average(features**2, axis=0, weights=old_weight))
+     scales[scales < 1e-6] = 1.0
+     scaled = features / scales
+     ratio_scale = 1 / scales[:ratio_columns]
+-    ratios = scaled.shape[1]
++    width = scaled.shape[1]
++    ratios = width - free
+     # The last coordinates are intercept, reference multiplier and shortage slope.
+     # A's league multiplier is a share of the window ratios' total raw slope.
+     if variant == "t157-b":
+@@ -251,22 +271,24 @@
+         extra_bounds = [(-3, 3), (0, 6), (0, 0)]
+     bounds = [(0, 6)] * form_columns + [(-6, 6)] * (ratios - form_columns - positive_tail)
+     bounds.extend([(0, 6)] * positive_tail)
++    bounds.extend([(-6, 6)] * free)
+ 
+     def objective(theta):
+-        slopes = theta[:ratios]
+-        intercept, ref_parameter, bonus = theta[ratios:]
++        slopes = theta[:width]
++        intercept, ref_parameter, bonus = theta[width:]
+         ratio_sum = slopes[:ratio_columns] @ ratio_scale
+         ref = ref_parameter * ratio_sum if league and variant == "t157-a" else ref_parameter
+         log_rates = offset + intercept + scaled @ slopes + strength * (ref + shortage * bonus)
+         rates = np.exp(np.clip(log_rates, -40, 35))
+         active = (-40 < log_rates) & (log_rates < 35)
+         residual = old_weight * (rates - truth) * active
+-        slope_gradient = scaled.T @ residual + regularization * slopes
++        slope_gradient = scaled.T @ residual
++        slope_gradient[:ratios] += regularization * slopes[:ratios]
+         ref_gradient = strength @ residual
+         if league and variant == "t157-a":
+             slope_gradient[:ratio_columns] += ref_parameter * ratio_scale * ref_gradient
+             ref_gradient *= ratio_sum
+-        penalty = 0.5 * regularization * (slopes @ slopes + bonus**2)
++        penalty = 0.5 * regularization * (slopes[:ratios] @ slopes[:ratios] + bonus**2)
+         loss = old_weight @ (rates - truth * np.clip(log_rates, -40, 35)) + penalty
+         return loss, np.r_[
+             slope_gradient,
+@@ -278,11 +300,12 @@
+     result = _minimize_to_rest(objective, [*bounds, *extra_bounds])
+     if not result.success or not np.isfinite(result.fun):
+         raise ValueError(f"T157 {variant} 泊松修正拟合失败：{result.message}")
+-    slopes = result.x[:ratios] / scales
+-    intercept, reference, bonus = result.x[ratios:]
++    slopes = result.x[:width] / scales
++    intercept, reference, bonus = result.x[width:]
+     if league and variant == "t157-a":
+         reference *= slopes[:ratio_columns].sum()
+-    return _Fit(slopes, float(intercept), float(reference), float(bonus))
++    multipliers = tuple(float(value) for value in slopes[ratios:]) if free else None
++    return _Fit(slopes[:ratios], float(intercept), float(reference), float(bonus), multipliers)
+ 
+ 
+ class CandidateFold:
+@@ -302,6 +325,7 @@
+         full_context=False,
+         disabled_features=(),
+         official=None,
++        earlier_baselines=None,
+     ):
+         self.cutoff = utc(cutoff)
+         self.rows = sorted(
+@@ -326,6 +350,9 @@
+         self._context_arrays = None
+         self._history_hashes = None
+         self._base = None
++        # Strengths fitted at earlier cutoffs, or a function that fits them when first needed.
++        self.earlier_baselines = earlier_baselines
++        self._unseen_base = None
+         self._fit = {}
+         self._target_batch = None
+         self._target_forms = {}
+@@ -494,6 +521,30 @@
+             self._base = (*columns, weights, truth)
+         return self._base
+ 
++    def _unseen_baseline(self):
++        """Give every training row the strengths fitted before it was played.
++
++        The cutoff's own fit has already seen these results, and a correction trained on its
++        offsets finds little left to explain. A row older than every earlier fit is left out,
++        and with no earlier fit at all nothing is trained.
++        """
++        if self._unseen_base is None:
++            models = self.earlier_baselines
++            models = tuple(models() if callable(models) else models or ())
++            cutoffs = [utc(model.cutoff) for model in models]
++            if cutoffs != sorted(set(cutoffs)) or cutoffs[-1:] > [self.cutoff]:
++                raise ValueError("早先截点的长期实力须从早到晚、互不重复，且不晚于本截点")
++            keep = np.zeros(len(self.rows), dtype=bool)
++            strength = np.zeros((len(self.rows), 2))
++            offset = np.zeros((len(self.rows), 2))
++            for i, row in enumerate(self.rows):
++                at = bisect_right(cutoffs, utc(row["kickoff_utc"])) - 1
++                if at >= 0:
++                    _, _, strength[i], offset[i] = _current_baseline(models[at], row)
++                    keep[i] = True
++            self._unseen_base = (np.repeat(keep, 2), strength.ravel(), offset.ravel())
++        return self._unseen_base
++
+     def fit(self, trial):
+         if trial not in self._fit:
+             form, shortages, league, reference_only = self._training_form(trial)
+diff -ru -x __pycache__ hand/m/src/zucai/predict/goal_pricing/t164_context.py run_src/src/zucai/predict/goal_pricing/t164_context.py
+--- hand/m/src/zucai/predict/goal_pricing/t164_context.py	2026-12-29 20:57:59.000000000 +0000
++++ run_src/src/zucai/predict/goal_pricing/t164_context.py	2026-12-29 20:43:58.172176559 +0000
+@@ -362,6 +362,19 @@
+             weights["team_blank_counts"] = earned.blank_counts
+         return weights
+ 
++    def later_absences(self, targets):
++        """Display only: give the targets without a roster the one that was found later."""
++        absences = self.personnel.players._absences
++        result = {}
++        for index, target in enumerate(targets):
++            if any((target.get(f"{side}_absence") or {}).get("listed") for side in _SIDES):
++                continue
++            rosters, cells = absences.later_players(target, self.cutoff)
++            if any(roster is not None for roster in rosters):
++                roster = dict(zip(_SIDES, rosters, strict=True))
++                result[index] = dict(target, **cells, absence_roster=roster, later_absences=True)
++        return result
++
+     def targets(self, batch, *, frozen_absences=None):
+         """Use identities only from callers, enriching them at this one cutoff."""
+         if self.neutral_venues is not None:
+@@ -383,6 +396,18 @@
+         return targets
+ 
+ 
++UNSEEN_QUARTERS = 5
++
++
++def quarter_starts(cutoff, count=UNSEEN_QUARTERS):
++    """The latest quarter starts before the cutoff, earliest first. They span a year or more."""
++    cutoff = utc(cutoff)
++    start = cutoff.normalize().replace(month=3 * ((cutoff.month - 1) // 3) + 1, day=1)
++    if start == cutoff:
++        start -= pd.DateOffset(months=3)
++    return tuple(start - pd.DateOffset(months=3 * back) for back in reversed(range(count)))
++
++
+ def prepare_fold(
+     corpus,
+     cutoff,
+@@ -443,6 +468,36 @@
+     except AbsenceFitError as exc:
+         without_absences, with_absences = exc.baseline, None
+     baseline = with_absences or without_absences
++
++    def strengths_before(start):
++        """Fit the long-term strengths as they stood at an earlier quarter start."""
++        key = ("unseen_strengths", start, parameters, captured_training_only)
++        if key not in cache:
++            past = (
++                full_history(
++                    corpus,
++                    start,
++                    neutral_venues=venues,
++                    captured_training_only=captured_training_only,
++                )
++                if full_metrics
++                else corpus.view(start, extended_technical=True)
++            )
++            if not len(past):
++                return None
++            form = TechnicalFormHistory(
++                past,
++                corpus,
++                earned_models=cache.setdefault("earned", {}),
++                metric_profile=metric_profile,
++            )
++            try:
++                plain, listed = fit_pair(past, start, parameters, earned=form.earned_at(start))
++            except AbsenceFitError as exc:
++                plain, listed = exc.baseline, None
++            cache[key] = listed or plain
++        return cache[key]
++
+     if players is None:
+         if database is None:
+             raise ValueError("T164 准备截点需要只读球员数据来源")
+@@ -465,6 +520,10 @@
+         captured_training_only=captured_training_only,
+         disabled_features=disabled_features if full_metrics else (),
+         official=corpus.official_results(cutoff, history),
++        # Only a candidate that needs them pays for these fits.
++        earlier_baselines=lambda: [
++            model for start in quarter_starts(cutoff) if (model := strengths_before(start))
++        ],
+     )
+     technical_count = int(
+         np.isfinite(earned.targets(history, require_technical=True)).any(axis=1).sum()
+diff -ru -x __pycache__ hand/m/src/zucai/predict/goal_pricing/t164_model.py run_src/src/zucai/predict/goal_pricing/t164_model.py
+--- hand/m/src/zucai/predict/goal_pricing/t164_model.py	2026-12-29 20:57:59.000000000 +0000
++++ run_src/src/zucai/predict/goal_pricing/t164_model.py	2026-12-29 20:43:58.172216279 +0000
+@@ -15,12 +15,16 @@
+     SIDES,
+     _current_baseline,
+     _fit_correction,
++    strength_halves,
+ )
+ from zucai.predict.goal_pricing.t157_model import (
+     CandidateFold as FormCandidateFold,
+ )
+ 
+-VARIANTS = ("t164-a", "t164-b")
++# C trains the correction on offsets from strengths fitted before each training match, lets
++# the gap and the sum of the two sides' strengths take free multipliers, and prices unstretched.
++VARIANTS = ("t164-a", "t164-b", "t164-c")
++UNSEEN_VARIANT = "t164-c"
+ FORM_MODES = ("goals", "earned", "both")
+ PERSONNEL_MODES = ("count", "weighted", "lineup", "expected")
+ _REGULARIZATION = (1, 3, 10)
+@@ -204,6 +208,8 @@
+         source = item.get("source")
+         if training and source in BACKFILL_SOURCES:
+             usable = known < at
++        elif not training and row.get("later_absences"):
++            usable = True
+         elif source != "captured" or pd.isna(stamp):
+             continue
+         else:
+@@ -307,7 +313,12 @@
+         captured_training_only=False,
+         disabled_features=(),
+         official=None,
++        earlier_baselines=None,
+     ):
++        def earlier():
++            models = earlier_baselines() if callable(earlier_baselines) else earlier_baselines
++            return tuple(replace(model, absence_factors=None) for model in models or ())
++
+         super().__init__(
+             rows,
+             replace(baseline, absence_factors=None),
+@@ -320,6 +331,7 @@
+             full_context=full_profile,
+             disabled_features=disabled_features,
+             official=official,
++            earlier_baselines=earlier,
+         )
+         self.full_profile = full_profile
+         self.captured_training_only = captured_training_only
+@@ -564,6 +576,12 @@
+             base, strength, offset, weights, truth = self._training_baseline()
+             if trial.variant == "t164-a":
+                 offset = base
++            spread = None
++            scopes = ((True, league), (False, ~league))
++            if trial.variant == UNSEEN_VARIANT:
++                keep, strength, offset = self._unseen_baseline()
++                spread = strength_halves(strength)
++                scopes = ((True, league & keep), (False, ~league & keep))
+             ratio_count = 2 * len(WINDOWS) * len(trial.families)
+             positive_personnel = (
+                 _full_personnel_fields(trial)[1]
+@@ -583,8 +601,9 @@
+                     ratio_columns=ratio_count,
+                     form_columns=2 * ratio_count,
+                     positive_tail=len(positive_personnel),
++                    spread=None if spread is None else spread[pick],
+                 )
+-                for domestic, pick in ((True, league), (False, ~league))
++                for domestic, pick in scopes
+                 if pick.any()
+             }
+         return self._fit[trial]
+@@ -599,8 +618,11 @@
+             if self.full_profile
+             else _PERSONNEL_FIELDS[trial.personnel_mode]
+         )
++        names = ("strength_gap_coefficient", "strength_sum_coefficient")
++        spread = {} if part.spread is None else dict(zip(names, part.spread, strict=True))
+         return {
+-            "baseline_offset_coefficient": int(trial.variant == "t164-b"),
++            "baseline_offset_coefficient": int(trial.variant != "t164-a"),
++            **spread,
+             "form_ratios": {
+                 name: part.slopes[width * i : width * (i + 1)].tolist()
+                 for i, name in enumerate(trial.families)
+@@ -705,7 +727,10 @@
+                 matrix = score_matrix(
+                     *rates,
+                     league_mean=np.exp(level),
+-                    dispersion=self.baseline.dispersion,
++                    # C's own multiplier of the gap already sets how far apart the sides stand.
++                    dispersion=(
++                        1.0 if trial.variant == UNSEEN_VARIANT else self.baseline.dispersion
++                    ),
+                     rho=self.baseline.rho,
+                 )
+             yield matrix, domestic, entry, part
+diff -ru -x __pycache__ hand/m/src/zucai/predict/goal_pricing/t164_replay.py run_src/src/zucai/predict/goal_pricing/t164_replay.py
+--- hand/m/src/zucai/predict/goal_pricing/t164_replay.py	2026-12-29 23:09:57.134830583 +0000
++++ run_src/src/zucai/predict/goal_pricing/t164_replay.py	2026-12-29 20:43:58.172253799 +0000
+@@ -1014,6 +1014,25 @@
+             }
+             for prediction in context.fold.predict(trial, targets, use_absences=False)
+         ]
++        if self.metric_profile == FULL_METRIC_PROFILE:
++            # Display only. Every other prediction above keeps the rosters seen by the cutoff.
++            later = context.later_absences(targets)
++            changed = context.fold.predict(trial, list(later.values())) if later else []
++            rows = [dict(row, used=False) for row in predictions[primary]]
++            for index, row in zip(later, changed, strict=True):
++                rows[index] = dict(row, used=True)
++            predictions["later_absences"] = [
++                {
++                    key: row[key]
++                    for key in (
++                        "probabilities",
++                        "expected_home_goals",
++                        "expected_away_goals",
++                        "used",
++                    )
++                }
++                for row in rows
++            ]
+         if trial.personnel_mode == "expected" and context.personnel.expected is not None:
+             receipt = next(entry for entry in coefficients if entry["variant"] == primary)
+             receipt["expected_lineup_models"] = context.personnel.expected.receipts()
+diff -ru -x __pycache__ hand/m/src/zucai/predict/goal_pricing/t164_selection.py run_src/src/zucai/predict/goal_pricing/t164_selection.py
+--- hand/m/src/zucai/predict/goal_pricing/t164_selection.py	2026-12-29 23:09:57.134864162 +0000
++++ run_src/src/zucai/predict/goal_pricing/t164_selection.py	2026-12-29 20:43:58.172332027 +0000
+@@ -13,7 +13,7 @@
+ SELECTION_START = datetime.fromisoformat(_SELECTION_START).astimezone(UTC)
+ HOLDOUT_START = datetime.fromisoformat(_HOLDOUT_START).astimezone(UTC)
+ FRESH_START = datetime(2026, 12, 5, tzinfo=UTC)
+-VARIANTS = ("t164-a", "t164-b")
++VARIANTS = ("t164-a", "t164-b", "t164-c")
+ FULL_BASE_COORDINATES = (
+     ("half_life_days", (*COORDINATES[0][1], 1095, 1460)),
+     *COORDINATES[1:],
+@@ -100,8 +100,9 @@
+ 
+ 
+ def choose_candidate(selected, losses):
+-    a, b = VARIANTS
+-    return a if losses[selected[a]] - losses[selected[b]] < TOLERANCE else b
++    """Take the first candidate in the declared order that is within tolerance of the best."""
++    best = min(losses[selected[name]] for name in VARIANTS)
++    return next(name for name in VARIANTS if losses[selected[name]] - best < TOLERANCE)
+ 
+ 
+ def selection_edges(parameters):
+diff -ru -x __pycache__ hand/m/src/zucai/predict/goal_pricing/version_parameters.py run_src/src/zucai/predict/goal_pricing/version_parameters.py
+--- hand/m/src/zucai/predict/goal_pricing/version_parameters.py	2026-12-29 23:09:57.134885040 +0000
++++ run_src/src/zucai/predict/goal_pricing/version_parameters.py	2026-12-29 20:43:58.172413365 +0000
+@@ -96,7 +96,7 @@
+                 or trial["personnel_mode"] not in ("weighted", "expected")
+             )
+         )
+-        or trial["variant"] not in ("t164-a", "t164-b")
++        or trial["variant"] not in ("t164-a", "t164-b", "t164-c")
+         or type(trial["shrinkage"]) is not int
+         or trial["shrinkage"] not in (3, 6, 10)
+         or type(trial["opponent_adjusted"]) is not bool

@@ -1,0 +1,57 @@
+diff -ru -x __pycache__ run_src/src/zucai/predict/goal_pricing/t164_model.py run_src_e/src/zucai/predict/goal_pricing/t164_model.py
+--- run_src/src/zucai/predict/goal_pricing/t164_model.py	2026-12-29 20:43:58.172216279 +0000
++++ run_src_e/src/zucai/predict/goal_pricing/t164_model.py	2026-12-29 22:22:43.814226414 +0000
+@@ -23,7 +23,7 @@
+ 
+ # C trains the correction on offsets from strengths fitted before each training match, lets
+ # the gap and the sum of the two sides' strengths take free multipliers, and prices unstretched.
+-VARIANTS = ("t164-a", "t164-b", "t164-c")
++VARIANTS = ("t164-a", "t164-b", "t164-c", "t164-d", "t164-e")  # d 只为量数：b 的学法，拉开取 1
+ UNSEEN_VARIANT = "t164-c"
+ FORM_MODES = ("goals", "earned", "both")
+ PERSONNEL_MODES = ("count", "weighted", "lineup", "expected")
+@@ -107,7 +107,7 @@
+ 
+     @property
+     def former_variant(self):
+-        return "t157-a" if self.variant == "t164-a" else "t157-b"
++        return "t157-a" if self.variant in ("t164-a", "t164-e") else "t157-b"
+ 
+ 
+ def _form_values(form, *, full=False):
+@@ -574,7 +574,7 @@
+                 )
+             )
+             base, strength, offset, weights, truth = self._training_baseline()
+-            if trial.variant == "t164-a":
++            if trial.variant in ("t164-a", "t164-e"):
+                 offset = base
+             spread = None
+             scopes = ((True, league), (False, ~league))
+@@ -621,7 +621,7 @@
+         names = ("strength_gap_coefficient", "strength_sum_coefficient")
+         spread = {} if part.spread is None else dict(zip(names, part.spread, strict=True))
+         return {
+-            "baseline_offset_coefficient": int(trial.variant != "t164-a"),
++            "baseline_offset_coefficient": int(trial.variant not in ("t164-a", "t164-e")),
+             **spread,
+             "form_ratios": {
+                 name: part.slopes[width * i : width * (i + 1)].tolist()
+@@ -719,7 +719,7 @@
+             if part is None:
+                 matrix = self.baseline.predict_score_matrix(row)
+             else:
+-                if trial.variant == "t164-a":
++                if trial.variant in ("t164-a", "t164-e"):
+                     offset = base
+                 rates = np.exp(
+                     np.clip(offset + part.changes(features, strength, shortage), -40, 35)
+@@ -729,7 +729,7 @@
+                     league_mean=np.exp(level),
+                     # C's own multiplier of the gap already sets how far apart the sides stand.
+                     dispersion=(
+-                        1.0 if trial.variant == UNSEEN_VARIANT else self.baseline.dispersion
++                        1.0 if trial.variant in (UNSEEN_VARIANT, "t164-d", "t164-e") else self.baseline.dispersion
+                     ),
+                     rho=self.baseline.rho,
+                 )

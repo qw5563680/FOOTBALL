@@ -1,0 +1,21 @@
+diff -ru -x __pycache__ run_src/src/zucai/predict/goal_pricing/t164_model.py run_src_d/src/zucai/predict/goal_pricing/t164_model.py
+--- run_src/src/zucai/predict/goal_pricing/t164_model.py	2026-12-29 20:43:58.172216279 +0000
++++ run_src_d/src/zucai/predict/goal_pricing/t164_model.py	2026-12-29 21:26:43.213926509 +0000
+@@ -23,7 +23,7 @@
+ 
+ # C trains the correction on offsets from strengths fitted before each training match, lets
+ # the gap and the sum of the two sides' strengths take free multipliers, and prices unstretched.
+-VARIANTS = ("t164-a", "t164-b", "t164-c")
++VARIANTS = ("t164-a", "t164-b", "t164-c", "t164-d")  # d 只为量数：b 的学法，拉开取 1
+ UNSEEN_VARIANT = "t164-c"
+ FORM_MODES = ("goals", "earned", "both")
+ PERSONNEL_MODES = ("count", "weighted", "lineup", "expected")
+@@ -729,7 +729,7 @@
+                     league_mean=np.exp(level),
+                     # C's own multiplier of the gap already sets how far apart the sides stand.
+                     dispersion=(
+-                        1.0 if trial.variant == UNSEEN_VARIANT else self.baseline.dispersion
++                        1.0 if trial.variant in (UNSEEN_VARIANT, "t164-d") else self.baseline.dispersion
+                     ),
+                     rho=self.baseline.rho,
+                 )
