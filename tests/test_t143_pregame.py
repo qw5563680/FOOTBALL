@@ -453,6 +453,53 @@ def test_technical_batch_publishes_without_extra_api_requests(
         ).fetchone() == (22,)
 
 
+def test_lineups_saved_by_the_next_batch_clear_the_failure_notice(
+    lineup_database, observe, tmp_path, monkeypatch
+):
+    from zucai.cloud_feeds import archive_info, export_feeds
+    from zucai.stats_batch import collect_batch
+    from zucai.stats_schedule import plan
+
+    db = tmp_path / "data/feeds.db"
+    db.parent.mkdir()
+    lineup_database.rename(db)
+    archive = tmp_path / "archive"
+    now = KICK + timedelta(hours=4)
+    export_feeds(db, archive, now.date(), "initial")
+    observe(30)
+
+    def batch(run_id, minutes):
+        at = now + timedelta(minutes=minutes)
+        with responses.RequestsMock() as network:
+            report = collect_batch(
+                db,
+                archive,
+                plan("2", "2024", "lineups", at),
+                release=observe.release,
+                now=at,
+                run_id=run_id,
+                daily=True,
+                import_lineups=True,
+                client_factory=lambda **kw: StatsClient(**kw, now=lambda: at),
+            )
+            assert not network.calls
+        return report, archive_info(archive)["collection"]["stats"]["daily_archives"]["apif"]
+
+    def refuse(tag, path):
+        raise RuntimeError("offline upload refused")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(observe.release, "upload", refuse)
+        lost, note = batch("daily-1", 0)
+    assert lost["archive_failed"] and not note["recovered"]
+    # The second batch asks the provider nothing: its only rows are the stored lineups.
+    saved, note = batch("daily-2", 30)
+    assert not saved.get("archive_failed"), saved.get("errors")
+    assert saved["requests"] == 0 and saved["pregame_import"]["inserted"] == 39
+    assert saved["inserted"] == note["inserted"] == 39
+    assert note["recovered"] and [f["run_id"] for f in note["failures"]] == ["daily-1"]
+
+
 def test_real_cap_and_conservative_accounting_for_interrupted_uploads(observe):
     tag = probe.day_tag(KICK)
     directory = observe.release.root / tag

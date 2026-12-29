@@ -206,7 +206,8 @@ def test_archive_counts_and_stable_output(injury_database, tmp_path, capsys):
     assert doc["training"]["unlinked"]["2024"]["absence.no_match"] == 1
     assert doc["training"]["linked_drops"]["2024"]["absence.no_usable_input"] == 1
     assert doc["reconciliation"]["goals"] == {"checked": 1, "different": 1}
-    assert doc["reconciliation"]["shots"] == {"checked": 1}
+    # No blocked shots on record here, so the team total cannot be compared with the players.
+    assert not {"shots", "unblocked_shots"} & doc["reconciliation"].keys()
     assert doc["red_lines"]["monday_backfills"]["stats"] == 1
     assert doc["target_counts"]["2024"]["players"] == 1
     assert doc["training"]["years"]["2024"]["players"] == 1

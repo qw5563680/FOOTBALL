@@ -27,7 +27,7 @@ STANDINGS = (
     "relegation_pressure",
 )
 CONTEXT = ("rest_days", "recent14", "season_games", "new_coach_first_five", "coach_state")
-RECONCILE = ("shots", "shots_on_target", "passes", "yellow_cards", "red_cards")
+RECONCILE = ("unblocked_shots", "shots_on_target", "passes", "yellow_cards", "red_cards")
 
 
 class Values:
@@ -140,17 +140,26 @@ def _technical_audit(corpus, row, audit):
     return None
 
 
+def _team_total(stats, feature):
+    """The provider leaves blocked shots out of its player totals, but not out of the team's."""
+    if feature != "unblocked_shots":
+        return stats.get(feature)
+    shots, blocked = stats.get("shots"), stats.get("shots_blocked")
+    return None if shots is None or blocked is None else shots - blocked
+
+
 def _player_comparison(appearances, stats, comparisons):
     if len(appearances) < 11:
         return
     for feature in RECONCILE:
-        if stats.get(feature) is None:
+        total = _team_total(stats, feature)
+        if total is None:
             continue
-        i = FULL_PLAYER_FEATURES.index(feature)
+        i = FULL_PLAYER_FEATURES.index("shots" if feature == "unblocked_shots" else feature)
         values = [p.per90[i] * p.minutes / 90 for p in appearances]
         if all(map(isfinite, values)):
             comparisons[feature]["checked"] += 1
-            if abs(sum(values) - stats[feature]) > 1e-6:
+            if abs(sum(values) - total) > 1e-6:
                 comparisons[feature]["different"] += 1
 
 

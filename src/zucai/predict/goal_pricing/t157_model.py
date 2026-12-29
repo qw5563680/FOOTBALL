@@ -198,6 +198,25 @@ class _Fit:
         }
 
 
+def _minimize_to_rest(objective, bounds):
+    """A's share times its ratio sum is flat in places, and one descent can stop there too early."""
+
+    def descend(start):
+        options = {"maxiter": 3000, "ftol": 1e-12, "gtol": 1e-8}
+        return minimize(
+            objective, start, method="L-BFGS-B", jac=True, bounds=bounds, options=options
+        )
+
+    result = descend(np.zeros(len(bounds)))
+    while result.success:
+        # At rest a fresh descent gains nothing. It may even report that it cannot move.
+        further = descend(result.x)
+        if not result.fun - further.fun > 1e-10:
+            break
+        result.x, result.fun = further.x, further.fun
+    return result
+
+
 def _fit_correction(
     features,
     truth,
@@ -220,7 +239,6 @@ def _fit_correction(
     scaled = features / scales
     ratio_scale = 1 / scales[:ratio_columns]
     ratios = scaled.shape[1]
-    zero = np.zeros(ratios + 3)
     # The last coordinates are intercept, reference multiplier and shortage slope.
     # A's league multiplier is a share of the window ratios' total raw slope.
     if variant == "t157-b":
@@ -255,7 +273,7 @@ def _fit_correction(
             (strength * shortage) @ residual + regularization * bonus,
         ]
 
-    result = minimize(objective, zero, method="L-BFGS-B", jac=True, bounds=[*bounds, *extra_bounds])
+    result = _minimize_to_rest(objective, [*bounds, *extra_bounds])
     if not result.success or not np.isfinite(result.fun):
         raise ValueError(f"T157 {variant} 泊松修正拟合失败：{result.message}")
     slopes = result.x[:ratios] / scales
