@@ -1,4 +1,4 @@
-"""One single and one two-leg parlay a day where we rate our favourite above the price.
+"""Matches where we rate our favourite well above the price: all of them, one single, one double.
 
 A ledger only: picked once, settled, listed. Prices choose which matches are listed;
 they never reach a team model.
@@ -28,6 +28,7 @@ LEDGER = "scoreboard/daily_picks.jsonl"
 SUMMARY = "scoreboard/daily_picks.json"
 RULE = "own_favourite_10_points_above_price_v1"
 KINDS = {"single": "单关", "double": "二串一"}
+EVERY = "every"  # 每场只记第一次，不随销售日重新编号
 BLIND = {"single": 88, "double": 78}  # 闭着眼买，每投 100 大约收回多少（官方返还约八成八）
 OPEN_HOURS = range(11, 22)  # 竞彩每天 11:00 开卖，平日 22:00 停售；停售以后不再挑
 AHEAD = 0.10  # 我们算的赢面要比赔率算的高出十个百分点；赔率先去掉竞彩抽的那一份
@@ -208,8 +209,9 @@ def advance(ledger, forecasts, catalog, results, at, *, pick=True, latest_run=No
     day, made = local.date(), {row["record_id"] for row in ledger}
     legs, reason = candidates(forecasts, catalog, results, at, latest_run=latest_run)
     why = {}
-    for kind, chosen in choose(legs).items():
-        record = f"{day}:{kind}"
+    entries = [(f"{day}:{kind}", kind, chosen) for kind, chosen in choose(legs).items()]
+    entries += [(f"{EVERY}:{leg['match_id']}", EVERY, [leg]) for leg in legs]
+    for record, kind, chosen in entries:
         if record in made:
             continue
         if not chosen:
@@ -233,6 +235,7 @@ def advance(ledger, forecasts, catalog, results, at, *, pick=True, latest_run=No
             "legs": chosen,
             "settlement": None,
         }
+        made.add(record)
         ledger.append({**row, "decision_sha256": decision_digest(row)})
     return ledger, {"sale_day": day.isoformat(), "candidates": len(legs), "why": why}
 
@@ -388,6 +391,26 @@ def _today_line(kind, row, why):
     return f"- {KINDS[kind]}：{text}。"
 
 
+def _every_lines(rows, why):
+    """One line for each accepted match of this sale day."""
+    if not rows:  # 还没挑过、没有赔率、顶班的模型：下面两行会说，这里不能写成「没有」
+        looked = why and not {"no_price", "fallback"} & set(why.values())
+        return ["- 今天高出十个点的：没有。"] if looked else []
+    return [
+        f"- 今天高出十个点的 {len(rows)} 场（下面大表里打 ★ 的就是）：",
+        *(f"  - {_leg_text(row['legs'][0])}" for row in rows),
+    ]
+
+
+def _every_last_line(rows):
+    words = {"won": "中了", "lost": "没中", "void": "作废，不算", None: "还没出结果"}
+    parts = [
+        f"{_leg_text(row['legs'][0], short=True)}，{words[(row['settlement'] or {}).get('status')]}"
+        for row in rows
+    ]
+    return ["- 昨天高出十个点的：" + "；".join(parts) + "。"] if parts else []
+
+
 def _last_line(rows):
     words = {"won": "中了", "lost": "没中", "void": "作废（延期或取消），不算", None: "还没出结果"}
     parts = []
@@ -424,6 +447,30 @@ def _ledger_line(models, model):
     return f"- 记账（{since} 起）：" + "；".join(parts) + "。"
 
 
+def _claim_line(models, model):
+    """Count completed non-void matches for this model version."""
+    row = (models or {}).get(model.name, {}).get(model.version, {}).get(EVERY)
+    if not row or not (played := row["won"] + row["lost"]):
+        return "- 谁算得准：高出十个点的，还没有一场出结果。"
+    return (
+        f"- 谁算得准：高出十个点的，出了结果的一共 {played} 场，"
+        f"我们以为能中 {row['expected_model']:.1f} 场，"
+        f"赔率觉得能中 {row['expected_price']:.1f} 场，真中 {row['won']} 场。"
+    )
+
+
+def marked(archive, at):
+    """Accepted matches, for the star in the big table (it only shows those not yet started)."""
+    try:
+        ledger, state = read(archive)
+        if state is None or instant(state["as_of_utc"]) > instant(at):
+            return set()
+        return {row["legs"][0]["match_id"] for row in ledger if row["kind"] == EVERY}
+    except Exception:
+        LOG.exception("每日两样读不出来，大表不打星")
+        return set()
+
+
 def section(archive, at, model):
     """The report's first chapter; a broken ledger costs one line, never the report."""
     title = ["", "## 今天挑的单关和二串一（只记账，不下注）", ""]
@@ -433,19 +480,32 @@ def section(archive, at, model):
             return []
         local = instant(at).astimezone(BEIJING)
         day, last = local.date(), state["today"] or {}
-        by_day = defaultdict(dict)
+        by_day, every = defaultdict(dict), defaultdict(list)
         for row in ledger:
-            by_day[row["sale_day"]][row["kind"]] = row
+            if row["kind"] == EVERY:
+                every[row["sale_day"]].append(row)
+            else:
+                by_day[row["sale_day"]][row["kind"]] = row
+        for rows in every.values():
+            rows.sort(key=lambda row: (instant(row["legs"][0]["kickoff_utc"]), row["record_id"]))
         today = by_day.get(day.isoformat(), {})
+        yesterday = (day - timedelta(days=1)).isoformat()
         why = last["why"] if last.get("sale_day") == day.isoformat() else {}
+        # A previous sale day or a pre-upgrade pick may already account for a candidate.
+        empty_reason = why if not today and not last.get("candidates") else {}
         lines = [
             *(
                 ["- 今天的：11 点开卖以后再挑。"]
                 if local.hour < OPEN_HOURS.start
-                else [_today_line(kind, today.get(kind), why) for kind in KINDS]
+                else [
+                    *_every_lines(every.get(day.isoformat()), empty_reason),
+                    *(_today_line(kind, today.get(kind), why) for kind in KINDS),
+                ]
             ),
-            _last_line(by_day.get((day - timedelta(days=1)).isoformat(), {})),
+            *_every_last_line(every.get(yesterday, ())),
+            _last_line(by_day.get(yesterday, {})),
             _ledger_line(state["models"], model),
+            _claim_line(state["models"], model),
             "- 挑法：只看我们自己最看好的那个结果，赢面比赔率算的高出十个点（一成）以上才挑，"
             "够格的里头挑把握最大的；开卖以后挑一次就不改，没有就空着。",
         ]

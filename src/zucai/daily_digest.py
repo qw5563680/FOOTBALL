@@ -1190,6 +1190,7 @@ def generate(
             runs=(manifest or {}).get("runs", {}),
             catalog=catalog,
             sfc_issues=archived_sfc_issues(archive, feed, at),
+            marked=daily_picks.marked(archive, at),
         ),
         *absences_lines,
         *market_status_section(
