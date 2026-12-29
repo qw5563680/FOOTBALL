@@ -115,6 +115,21 @@
 6. **测试**：附二、附四打底。名单空着，原有测试只改两处假数据，别的一个字不改全过：`tests/test_t178_player_metrics.py` 第 110 行 `43` 改 `83`，`tests/test_t179_player_blanks.py` 第 155 行 `45` 改 `75`——这两处的假球员每人只写了四十几分钟，一队加起来五百来分钟，照第 13 条整队不读（审查窗口查的是同样两处）。
 7. **文档**：`docs/ARCHITECTURE.md` 写 T226 那一节加四种，球员那一节写「写反的换回来、不到 800 分钟的不读」；`docs/DATA_SOURCES.md` 接口那一节写「90 分钟比分有时含加时、编号有时记错队、两队的页有时写反」。
 
+### 名单里再加 3 场：接口给同一场开了两个编号（12-29 补，程序不用另改）
+
+所有者 12-29 03:28 让从头查一遍「同一场被当成两场」，两个窗口数出来的（[#228 评论 8163947910](https://github.com/qw5563680/FOOTBALL/issues/228#issuecomment-8163947910) ）。
+
+| 多出来的那一份 | 真的那一份 | 现在怎么样 |
+|---|---|---|
+| `apif:1629882` 挪威杯，2026-08-22，2:3 | `apif:1629880`，08-21，2:3 | 学了两遍，大考也会考两遍 |
+| `apif:1028664` 国际友谊赛 特立尼达和多巴哥–危地马拉，2023-06-12，1:0 | `apif:1035560`，06-11，1:0 | 学了两遍 |
+| `apif:349614` 国际友谊赛 爱尔兰–卢森堡，2021-11-14，0:3 | `apif:651137` 世预赛欧洲区 卢森堡–爱尔兰，同一天，0:3 | 主客写反、比分也跟着反。两行都被读历史那一步拿掉，真的那一场一次也没学 |
+
+- 写法用现成的：`kind` 写 `unknown_90`，`wrong_sides` 写 `["home", "away"]`。这样多出来的那一行不学、不占休息天数、不进赛程、大考不考；它在读历史去重以前就换成了两支谁也不是的队，所以主客写反的那一对，真的那一行也回来了。
+- `ruling` 写「接口给同一场开了两个编号，留下 apif:……」；`evidence` 各一条写得出哪一天、谁主谁客的网址。
+- 少写哪一半都不行：只写 `unknown_90`，赛程里还多一场；只写两边记错，比分还照学。附五是 4 条测试，套在附一到附四上全过，少写一半就不过。
+- 还有 5 场友谊赛分不清是不是同一场，照旧学两遍（见「以后要补」）。
+
 ### T261-2
 
 8. **进库时记一笔**：接口的一场踢完了，三个比分自己和自己对不上，就写进 `state/audit/apif_score_doubts.csv`：
@@ -154,7 +169,7 @@
 2. **合并前核对（核对窗口，断网，带技术数据的整库）**：
    - 名单空着：同一批的正式预测逐字节一样；体检多四行「— → 0」和第 14 条那一行，球员数据那几行的数跟着第 13 条少一点。新模型的试算只差第 12、13 条带来的那一点：两样各量一遍（只换回写反的、只丢缺一截的），各写最多动几个百分点、动的是哪几场。拿当天那一批量，再挑一个考试周；量的那份库要读得到缺阵名单（体检训练那张表「伤停」一列不是 0），读不到，量出来的数不算。改前改后两边都要带上 [T254](T254-season-shots-notice.md) 第 4 处（新模型有一步没算到头）：不带，会冒出半个多点的假差别。审查窗口 12-28 在两个考试周上量过：02-16 那一周 304 场，两样一起装最多动 0.007 个百分点；12-07 那一周 282 场（两边都带上 T254 第 4 处），只换回写反的，`t164-a` 最多 0.26、`t164-b` 最多 0.53，都是欧冠维拉对巴黎圣日耳曼，是真的差别；再丢掉缺一截的，`t164-b` 最多再动 0.011。看好哪边两周都一场没变，正式版一个数没变。
    - 换回来的：首发名单 156 页、球员数据 2 页上下（`c658f2f9` 那份数据；首发的数是审查窗口拿整库的行包照同一条规则数的，整库真跑等这一步），逐场列出来，没认错一场；不读的 197 队次对得上。
-   - 放 Claude 给的草稿名单（93＋133＋97＋8，一共 331 条，只在核对里用）：生效几条、没生效的逐条原因。名单以外的训练行一行不变；`extra_time` 的逐场写出换成了什么比分；`unknown_90` 的逐场不在；记错队的那几支队各少几场（审查窗口的数，各项赛事合起来：593 从 16 变 7，2937 从 236 变 215，8146 从 54 变 32）；对手一场不少，只有 `apif:128190` 的对手波特兰也少这一场（美职只学两边都认准了身份的；football-data 的美职从 2021 年才有，这一场没有第二份）。
+   - 放 Claude 给的草稿名单（93＋133＋97＋8，再加上面那 3 场，一共 334 条，只在核对里用）：生效几条、没生效的逐条原因。名单以外的训练行一行不变；`extra_time` 的逐场写出换成了什么比分；`unknown_90` 的逐场不在；记错队的那几支队各少几场（审查窗口的数，各项赛事合起来：593 从 16 变 7，2937 从 236 变 215，8146 从 54 变 32）；对手一场不少，只有 `apif:128190` 的对手波特兰也少这一场（美职只学两边都认准了身份的；football-data 的美职从 2021 年才有，这一场没有第二份）。
    - 积分表逐项相同；杯赛轮次只在记错队的那几支队身上变。
    - 考题一场不少；2 场换比分（`apif:1477537`、`apif:1593527`，4:0 → 2:0），9 场换掉一边的对手。体检里「进球对不上」不多一条。
    - 每天的预测最多动多少（审查窗口那 15 场最多 0.48 个百分点），写在 PR 上，请所有者批名单时讲给他听。
@@ -178,6 +193,7 @@
 ## 以后要补
 
 - 问完还分不清的，留着库里的比分。
+- 5 场友谊赛分不清是不是同一场开了两个编号：`apif:1012355`／`1012356`、`1486428`／`1486500`、`1486436`／`1486470`、`1491719`／`1491724`、`1528802`／`1536892`。两行都照学。
 - 记错队的，真正踢球的那支队拿不到这一场。
 - 开球前就存下的首发要是写反了，进球、吃牌晚到，那一页就一直不换（现在库里 0 页）。
 - 阵型、替补席要由 [T263-1](T263-in-store-inputs-for-new-model.md) 读进新模型：首发名单写反的 160 场，T261-1 装上以后读的时候连替补席一起调过来（附三的 `_turn_captures` 是整页互换）。两张先后不限，都要在最后那次回放的试跑以前装好。
@@ -1244,4 +1260,68 @@ def test_such_an_entry_names_neither_a_side_nor_a_score(listed, extra):
     listed(swapped_entry("apif:cup") | extra)
     with pytest.raises(ValueError, match="字段"):
         awarded_results.read_awarded_results()
+```
+
+## 附五：同一场开了两个编号的测试（12-29 补）
+
+`tests/test_t261_surplus_copy.py`（57 行，SHA-256 `ac6b942cb99adc11d2f9cc0472635c7a79796c3a29959fa648b238a37ce8d422`）。合成数据，不联网；套在附一到附四上跑过，4 条全过。
+
+```python
+"""Synthetic, offline: one match that the provider numbered twice counts once."""
+
+import pandas as pd
+import pytest
+
+from test_t226_awarded_results import CUTOFF, contexts, entry, learned, view
+from test_t226_awarded_results import listed as listed
+from test_t226_awarded_results import world as world
+from zucai.predict.goal_pricing import history
+from zucai.predict.goal_pricing.history import _full_training_rows
+from zucai.predict.goal_pricing.known_schedule import MotivationSchedule
+
+PAGE = dict(path="state/catalogue/1-1/backfill/45-2024.json", sha256="a" * 64)
+NOBODY = ["home", "away"]
+
+
+def surplus(key, score, **changes):
+    return entry(key, "unknown_90", score, **{"evidence": [PAGE], "wrong_sides": NOBODY, **changes})
+
+
+@pytest.mark.parametrize("day", [4, 5])
+def test_a_second_number_for_one_match_leaves_no_trace(world, listed, day):
+    plain = history.HistoryCorpus(world)
+    before = view(plain)
+    world.game("apif:copy", day, 1, 2, (0, 3), hour=13)
+    twice = view(history.HistoryCorpus(world))
+    assert "apif:copy" in learned(twice) and contexts(twice) != contexts(before)
+    listed(surplus("apif:copy", (0, 3)))
+    corpus = history.HistoryCorpus(world)
+    rows = view(corpus)
+    assert [e.reason for e in corpus.awarded] == [None]
+    assert rows == before and contexts(rows) == contexts(before)
+    # The tables may keep the row, but under two clubs that are nobody.
+    official = [row for row in corpus.official_results(CUTOFF, rows) if row["home_id"] > 0]
+    assert learned(official) == learned(plain.official_results(CUTOFF, before))
+    games = MotivationSchedule(corpus._fixtures, {})._fixtures
+    assert not [f for f in games if f.match_id == "apif:copy" and {1, 2} & set(f.sides)]
+
+
+def test_the_right_row_survives_when_its_copy_is_turned_round(world, listed):
+    """Reversed twins at the same kickoff would both be dropped from the full history."""
+    before = _full_training_rows(view(history.HistoryCorpus(world)))
+    world.game("apif:turned", 4, 2, 1, (3, 0), hour=12)
+    both = _full_training_rows(view(history.HistoryCorpus(world)))
+    assert not {"fd:ruled", "apif:turned"} & set(learned(both))
+    listed(surplus("apif:turned", (3, 0), home="乙", away="甲"))
+    corpus = history.HistoryCorpus(world)
+    assert [e.reason for e in corpus.awarded] == [None]
+    assert _full_training_rows(view(corpus)) == before
+
+
+def test_the_copy_is_not_asked_in_the_exam_either(world, listed):
+    world.game("apif:copy", 5, 1, 2, (0, 3))
+    listed(surplus("apif:copy", (0, 3)))
+    corpus = history.HistoryCorpus(world)
+    asked = corpus.matches(pd.Timestamp("2026-09-01T00:00Z"), CUTOFF)
+    assert "apif:copy" not in {row["match_id"] for row in asked}
 ```
