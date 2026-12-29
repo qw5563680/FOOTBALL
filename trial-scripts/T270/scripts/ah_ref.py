@@ -126,6 +126,20 @@ for title, cols in (("早一点的平均价", ("AHh", "AvgAHH", "AvgAHA")), ("�
             blind.append((d, (val["h"] + val["a"]) / 2))
             if e > VALUE: vals.append((d, val[side]))
         print(f"乙 照收盘值（缺收盘价或解不出的 {lack} 场不算）"); show("闭着眼两边各半注", blind); show("自己算收回过 105 才押的那些", vals)
+        # 第二版加：同样这些注（挑哪些注照旧用平均价定，不重挑），换成当时最高的那家价（MaxAHH、MaxAHA）
+        top = [(d, v, e, side, r, l, mx) for d, v, e, side, r, l, x, y in both if None not in (mx := num(r, "MaxAHH", "MaxAHA"))]
+        print(f"甲乙 换成最高价：有最高价的 {len(top)} 场，两边价钱合起来返还 {100 * sum(1 / (1 / mx[0] + 1 / mx[1]) for *_, mx in top) / len(top):.1f}")
+        won = lambda g, side, l, price: back(g[1] - g[2], l, price) if side == "h" else back(g[2] - g[1], -l, price)
+        G = {id(r): g for r, g, _ in rows}
+        show("甲 自己算收回过 105 才押的那些，按最高价结", [(d, won(G[id(r)], side, l, mx[0] if side == "h" else mx[1])) for d, v, e, side, r, l, mx in top if e > VALUE])
+        tv, tb = [], []
+        for d, v, e, side, r, l, mx in top:
+            c = num(r, "AHCh", "AvgCAHH", "AvgCAHA", "AvgC>2.5", "AvgC<2.5"); g = None if None in c else closing(*c)
+            if g is None: continue
+            val = {s: p * split(g, s, l)[0] + split(g, s, l)[1] for s, p in (("h", mx[0]), ("a", mx[1]))}
+            tb.append((d, (val["h"] + val["a"]) / 2))
+            if e > VALUE: tv.append((d, val[side]))
+        show("乙 闭着眼两边各半注，按最高价", tb); show("乙 自己算收回过 105 才押的那些，按最高价", tv)
 n = 0; ll = [0.0, 0.0, 0.0]; gap_by = collections.defaultdict(lambda: [0.0, 0])
 for r, g, _ in rows:
     v = num(r, "AHCh", "AvgCAHH", "AvgCAHA")
