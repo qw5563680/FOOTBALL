@@ -76,7 +76,7 @@
 
 ### 甲、离线（Codex 交审时贴）
 
-1. 附三的测试全过；老测试一条不用改。
+1. 附三的测试全过；老测试只有附二里带的那一处（`tests/test_t164_replay.py` 加一行），别的一条不用改。
 2. 下面几样各有测试：三种来路的名单都找得到；没有记号的同一份名单照旧被挡；训练不听记号；正式预测算完这一行以后再算一遍，逐字节不变；当时就有名单、或者一直没有名单的场不动；整个小回放里，只换一场名单，别的场和那一场的正式数一个都不变，「截点以后的数据用了几条」还是 0；报告的差是「换了 − 正式」、只数换了的场；老产物不多出这一节。
 3. `pytest -q` 全绿，`ruff check src tests`、`ruff format --check src tests` 通过。
 
@@ -111,15 +111,20 @@
 
 后来才有的 1,395 场里：截点以后、开球以前采到的 178 场，赛后七天内采到的 1,077 场，更晚才补的 140 场；一共 2,684 个队次、10,019 个人。最多的是美职 147、西甲 136、意甲 126、荷甲 124、瑞超 114、俄超 103、英超 103。数据补齐以后（往年缺阵还要再问四十来次）会变多。
 
-**拿真库出一遍预测**：还没跑，等 T268 那一趟腾出内存再跑，结果补在这里。
+**在真库上出了几遍**（同一份旧库；拿 2025-08 以前手挑的 12 个老周次，离大考那两段远远的，一共 3,657 场，换了名单的 817 场）：
 
-**参考改法**：新测试 7 条全过；碰得到的 62 份测试文件 935 条，没过的 0，老测试一条没改；故意改坏 16 处，全抓到；`ruff` 两样都过。整个小回放（仓库测试里那个小库）改前改后各跑一遍：选参、系数、版本文件逐字节一样；逐场产物、小结去掉新加的那一样以后完全一样；报告只多出这一节。整套测试没跑。
+- 多用多少：主候选一周 45 到 50 秒，多出来的这一行 0.2 到 0.3 秒，内存不多占。拿其中三周，算完这一行以后把正式那几行再算一遍，都一样。
+- 动多少：换了名单的场，主胜平均只动 0.25 个点；联赛里最多 1.82，欧战里最多 4.55。
+- 准不准（只是粗看，不定任何事；差＝换了名单 − 没换，正数是变差，± 后面是标准误）：胜平负 +0.0001 ± 0.0004，31 档比分 +0.0012 ± 0.0005。拆开看，「有名单」那两个记号占 +0.0007，缺的人有多强那一项占 +0.0005。那几周真进的球比猜的少（2.89 对 3.06 个），那两个记号又把猜的往上推了 0.02 个，比分就显得变差；另拿 16 个月 18,197 场量，猜的平均只多 0.055 个，不是整个偏高。
+- 主胜只动 0.25 个点，说明新模型现在对「谁缺阵」反应很小。是缺人本来就没多大影响，还是程序把这一项收得太紧，Claude 另外在查，查清了另写；不影响本单。
 
-脚本在试做脚本分支 `trial-scripts/T259/`：`count_later.py`（数有几场）、`try_later.py`（多用多久）、`mut.py`（故意改坏）。
+**参考改法**：新测试 7 条全过（审查窗口补过：正式那一行没被盖掉，也核）；老测试 `tests/test_t164_replay.py` 现成那条里加了一行，核「完整口径多这一行，老口径没有」；碰得到的 62 份测试文件 935 条，没过的 0；故意改坏 18 处，全抓到；`ruff` 两样都过。整个小回放（仓库测试里那个小库）改前改后各跑一遍：选参、系数、版本文件逐字节一样；逐场产物、小结去掉新加的那一样以后完全一样；报告只多出这一节。整套测试 Claude 没跑；审查窗口把这一份和 T264、T267、T268 的参考改法叠在要装的那些上跑过，9,932 条全过。
+
+脚本在试做脚本分支 `trial-scripts/T259/`：`count_later.py`（数有几场）、`try_later.py`（多用多久）、`mut.py`（故意改坏）；`trial-scripts/T259-b2/`：`effect.py`、`sum.py`（12 个老周次、拆开看）、`bias.py`（猜的总进球偏不偏）、新的 `mut.py`。
 
 ## 附二：参考改法
 
-底子是主干 `344f80f0`，`git apply` 贴得上。SHA-256 `50a19ee4589f2ae1c6f652a41102f67f95712edb5813baa0b6c9f5d2d15eca07`，177 行。
+底子是主干 `344f80f0`，`git apply` 贴得上。SHA-256 `5c06e9838e0b495632c57866ba03a65c47cb831fd89e6088c886d644dec71055`，192 行。
 
 ```diff
 diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
@@ -299,11 +304,26 @@ index 54e08a2..fc89c88 100644
          if trial.personnel_mode == "expected" and context.personnel.expected is not None:
              receipt = next(entry for entry in coefficients if entry["variant"] == primary)
              receipt["expected_lineup_models"] = context.personnel.expected.receipts()
+diff --git a/tests/test_t164_replay.py b/tests/test_t164_replay.py
+index f254a14..02dcc36 100644
+--- a/tests/test_t164_replay.py
++++ b/tests/test_t164_replay.py
+@@ -191,7 +191,9 @@ def test_real_shared_replay_compares_ablations_and_regenerates_sample(
+     assert not audit["truncation_mismatches"] and not audit["outcome_mismatches"]
+     assert audit["conditional_schedule_safe"] and audit["used_after_cutoff"] == 0
+     assert len(audit["team_ablation_reused_cutoffs_utc"]) == len(_folds(fixtures))
+-    assert "team_without_goals_prevented" in (tmp_path / "predictions.jsonl").read_text()
++    predictions = (tmp_path / "predictions.jsonl").read_text()
++    assert "team_without_goals_prevented" in predictions
++    assert ("later_absences" in predictions) == (profile == FULL_METRIC_PROFILE)
+     assert "team_without_" not in (tmp_path / "references.jsonl").read_text()
+     assert (_digest(BASELINE_FILE), _digest(training_db)) == (formal_hash, database_hash)
+ 
 ```
 
 ## 附三：参考测试 `tests/test_t259_later_absences.py`
 
-SHA-256 `8a003f52f685e13c5252647a6fd598b2287c3ee9c4fb1fab5c42c3fb23274054`，158 行。
+SHA-256 `6444f5c28f2e39fff0df299b3b66caf264330d975b04486574fec27debb19d2b`，170 行。
 
 ```python
 """Rosters found after the exam's cutoff get a row of their own. They never touch the score."""
@@ -327,7 +347,7 @@ from zucai.predict.goal_pricing import history
 from zucai.predict.goal_pricing.absence_history import AbsenceHistory
 from zucai.predict.goal_pricing.replay import _json
 from zucai.predict.goal_pricing.t150_report import later_summary
-from zucai.predict.goal_pricing.t164_model import Trial, _full_absence_counts
+from zucai.predict.goal_pricing.t164_model import CandidateFold, Trial, _full_absence_counts
 from zucai.predict.goal_pricing.t164_players import PlayerHistory
 from zucai.predict.goal_pricing.t164_report import summarize
 
@@ -416,7 +436,18 @@ def test_full_replay_keeps_the_row_apart(inputs, monkeypatch):
         cells = dict(home_absence=dict(cell, missing_n=2), away_absence=dict(cell, missing_n=1))
         return ((10, 12), (20,)), cells
 
+    # The sample library learns nothing from rosters. Give the second answer a face of its own.
+    shown = dict(h=0.5, d=0.3, a=0.2)
+
+    def predict(self, trial, targets, real=CandidateFold.predict, **options):
+        answers = real(self, trial, targets, **options)
+        for target, answer in zip(targets, answers, strict=True):
+            if target.get("later_absences"):
+                answer["probabilities"] = dict(answer["probabilities"], had=shown)
+        return answers
+
     monkeypatch.setattr(AbsenceHistory, "later_players", found)
+    monkeypatch.setattr(CandidateFold, "predict", predict)
     rows = {row["match_id"]: row for row in _rows(inputs("found") / "predictions.jsonl")}
     primary = json.loads((plain / "selection.json").read_bytes())["primary"]
     for old in before:
@@ -429,8 +460,9 @@ def test_full_replay_keeps_the_row_apart(inputs, monkeypatch):
             "used",
         }
         assert own["used"] is (old["match_id"] == wanted)
-        if not own["used"]:
-            assert own["probabilities"] == new["predictions"][primary]["probabilities"]
+        official = new["predictions"][primary]["probabilities"]
+        assert own["probabilities"] == (dict(official, had=shown) if own["used"] else official)
+        assert official["had"] != shown
         # Not one official number moves when a later roster turns up.
         assert not old["predictions"].pop("later_absences")["used"]
         assert old == new

@@ -13,7 +13,7 @@
 
 ## 大白话
 
-1. **教练吃红牌，不算少一个人。** 2026-11-22 德甲，奥格斯堡 3 比 1 美因茨，第 43 分钟奥格斯堡的教练被罚下。接口把它写成一张没有球员编号的红牌，程序就以为奥格斯堡少一个人踢了半场多。改成：没有编号的红牌，名字和当场首发页上的教练对得上，就不算少人。库里这样的一共 15 场。
+1. **教练吃红牌，不算少一个人。** 2026-11-22 德甲，奥格斯堡 3 比 1 美因茨，第 43 分钟奥格斯堡的教练被罚下。接口把它写成一张没有球员编号的红牌，程序就以为奥格斯堡少一个人踢了半场多。改成：没有编号的红牌，名字和当场首发页上的教练对得上，就不算少人。库里这样的，写单时（数据到 12-06）一共 15 场，到 12-26 是 17 场。
 2. **升降级附加赛，另外记一栏。** 例如 2026 年 5 月埃森和菲尔特那两场，是德丙的队和德乙的队抢一个德乙名额，库里记成德乙的比赛。改成：两支队谁强谁弱照学；进球多少、主场占多少便宜，记在「升降级附加赛」那一栏，不再算进德乙。哪几场是附加赛，程序照接口写的轮次名自己认，以后每年新踢的也自己认。
 3. **名单上写在后面的队，有时候才是东道主。** 例如 2026 年世界杯土耳其对美国，在美国踢，名单上美国写在后面。现在的程序只认「中立」和「不是中立」两种，东道主写在后面时，主场的便宜反而给了写在前面的土耳其。改成三种：前面的队在主场、后面的队在主场、中立。**名单现在是空的，装上以后这一条一个数都不动**，等名单批了才起作用。
 4. **大考里同一场只考一遍。** 2026-09-24 中国对马尔代夫，库里存了两行：接口一行（国际友谊赛）、竞彩一行（国际赛）。大考把两行都当成题，而且竞彩那一行还按「国际赛」考，和每天真报出去的算法不一样。改成：一场只考竞彩那一行，赛事照每天出预测的写法换成「国际友谊赛」。
@@ -37,7 +37,7 @@
 4. `t164_replay.py` 第 637–638 行（`Replay.fixtures`）：大考的题直接取 `corpus.matches`，一行一题。训练那一头早就去过重（`history.py` 第 510 行 `_full_training_rows`，T184 第 6 件）；T184 第 169 行写着「目标比赛照旧一场一行」，实际不是。每天出预测时，竞彩的「国际赛」会先换成对上的那个赛事（`national_targets.route_national_target`），大考没有这一步。
 5. 拿数据分支 `41bed3c2`（12-29 02:17 存的）数的：
    - 升降级附加赛 162 场（逐场核过的名单，T229 补正二），152 场在训练里。
-   - 大考的题：挑参数那一段（2025-08 到 2026-06）13,513 道，没有重的；留出那一段（2026-07 起）7,874 道，17 场占了两行，全是竞彩卖过的国家队友谊赛。T210-4（#578）装上以后，会变成 23 场（审查窗口数的）。
+   - 大考的题（照程序的问法 `corpus.matches`，两段的起止用程序自己的常数，北京时间 2025-08-01、2026-07-01 零点；数据 `872a2f0f`）：挑参数那一段 13,566 道，没有重的；留出那一段到 12-29 08:00（北京时间）7,876 道，17 场占了两行，全是竞彩卖过的国家队友谊赛。另有 205 场哪一段都不考（日职 200、芬超 2、瑞超 2、国际友谊赛 1）：开球在前一段，比分是后来才采到的，照 T202 第 369 行的规矩那时候不算知道，本单不改。T210-4（#578）装上以后，会变成 23 场（审查窗口数的）。
 
 ## 范围
 
@@ -1408,7 +1408,7 @@ def test_a_database_without_these_tables_has_no_booked_coach():
   {"league": "芬超", "season": "2022", "kind": "playoff", "evidence": ["https://en.wikipedia.org/wiki/2022_Veikkausliiga"], "note": "2022 年芬超升降级附加赛第一回合：第二级的 TPS图尔 1-1 芬超第 11 名拉赫蒂。不是芬超联赛的比赛；football-data 的芬兰文件把它和联赛放在一起，没有轮次。", "match_id": "fd:FIN:20221020:tps:lahti", "home": "TPS图尔", "away": "拉赫蒂", "kickoff_utc": "2022-10-20T15:30:00Z"},
   {"league": "芬超", "season": "2022", "kind": "playoff", "evidence": ["https://en.wikipedia.org/wiki/2022_Veikkausliiga"], "note": "2022 年芬超升降级附加赛第二回合：拉赫蒂 2-1 TPS图尔，总分 3-2 留在芬超。不是芬超联赛的比赛；football-data 的芬兰文件把它和联赛放在一起，没有轮次。", "match_id": "fd:FIN:20221023:lahti:tps", "home": "拉赫蒂", "away": "TPS图尔", "kickoff_utc": "2022-10-23T14:00:00Z"},
   {"league": "芬超", "season": "2026", "kind": "playoff", "evidence": ["https://www.flashscore.com/news/soccer-veikkausliiga-all-square-after-first-leg-as-pk-35-and-jaro-fight-for-place-in-veikkausliiga/0Is9wNfJ/", "https://en.wikipedia.org/wiki/2026_Veikkausliiga"], "note": "2026 年芬超升降级附加赛第一回合：第二级的 PK-35 1-1 芬超第 11 名雅罗。不是芬超联赛的比赛；football-data 的芬兰文件把它和联赛放在一起，没有轮次。", "match_id": "fd:FIN:20261021:pk-35:jaro", "home": "PK-35", "away": "雅罗", "kickoff_utc": "2026-10-21T15:30:00Z"},
-  {"league": "韩职", "season": "2026", "kind": "playoff", "evidence": ["https://www.koreatimes.co.kr/sports/20261210/opening-leg-of-k-league-promotion-playoffs-ends-in-draw"], "note": "2026 年韩职升降级附加赛第一回合：韩职K2 第 3 名首尔衣恋 1-1 韩职最后一名光州。不是韩职联赛的比赛；接口给的轮次名认不出是附加赛。", "match_id": "apif:1654424", "home": "apif:team:2749", "away": "光州", "kickoff_utc": "2026-12-09T10:00:00Z"},
-  {"league": "韩职", "season": "2026", "kind": "playoff", "evidence": ["https://www.koreatimes.co.kr/sports/20261212/gwangju-fc-staying-put-in-k-league-1-for-27-after-winning-playoffs"], "note": "2026 年韩职升降级附加赛第二回合：九十分钟 1-1，加时光州 2-1 胜，总分 3-2 留在韩职。不是韩职联赛的比赛；接口给的轮次名认不出是附加赛。", "match_id": "apif:1654425", "home": "光州", "away": "apif:team:2749", "kickoff_utc": "2026-12-12T05:00:00Z"}
+  {"league": "韩职", "season": "2026", "kind": "playoff", "evidence": ["https://www.koreatimes.co.kr/sports/20261210/opening-leg-of-k-league-promotion-playoffs-ends-in-draw"], "note": "2026 年韩职升降级附加赛第一回合：韩职K2 第 3 名首尔衣恋 1-1 韩职最后一名光州。不是韩职联赛的比赛；库里没有轮次名。", "match_id": "apif:1654424", "home": "apif:team:2749", "away": "光州", "kickoff_utc": "2026-12-09T10:00:00Z"},
+  {"league": "韩职", "season": "2026", "kind": "playoff", "evidence": ["https://www.koreatimes.co.kr/sports/20261212/gwangju-fc-staying-put-in-k-league-1-for-27-after-winning-playoffs"], "note": "2026 年韩职升降级附加赛第二回合：九十分钟 1-1，加时光州 2-1 胜，总分 3-2 留在韩职。不是韩职联赛的比赛；库里没有轮次名。", "match_id": "apif:1654425", "home": "光州", "away": "apif:team:2749", "kickoff_utc": "2026-12-12T05:00:00Z"}
 ]
 ```
