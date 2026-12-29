@@ -1706,7 +1706,8 @@ def collect_batch(
 
                 stage = "fd_raw"
                 cached = ingest_captured_files(staged, raw_root, selection, now, cursor, location)
-                report.update(cached)
+                # Lineups stored above already count as rows of this batch.
+                report.update(cached, inserted=report["inserted"] + cached["inserted"])
                 if fd_only and cursor.get("fd_weekly_keys"):
                     report["fd_saved"] = not cached.get("unavailable_files") and weekly_fd_saved(
                         cursor

@@ -829,6 +829,7 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             RESULT_IDENTITY_FILE,
             RECEIPT_FILE,
             "state/audit/apif_results_crosscheck.csv",
+            "state/audit/apif_score_doubts.csv",
             "state/audit/apif_identity_guard.csv",
             "state/audit/apif_scoped_identity_merges.csv",
             "state/audit/fdorg_identity_guard.csv",
@@ -1229,7 +1230,7 @@ def main():
             if args.probe_kind == "standings":
                 parser.error("standings 只按积分表配置探测 APIF，不接受赛事或年份")
             if args.probe_kind == "season-pages":
-                parser.error("season-pages 仅支持 APIF 原件目录的当季，无需指定范围")
+                parser.error("season-pages 使用编号清单和 APIF 原件目录的当季，无需指定范围")
             if args.probe_kind == "people":
                 parser.error("people probe 仅支持 APIF 的固定十二类球队，无需指定范围")
             if args.probe_kind == "fixture-batch":

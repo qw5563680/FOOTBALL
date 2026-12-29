@@ -430,7 +430,16 @@ def _stats_release_usage_line(stats):
 
 
 def _anomaly_sections(
-    feed, summary, quota, repository, coverage=None, *, goal_pricing=False, national=()
+    feed,
+    summary,
+    quota,
+    repository,
+    coverage=None,
+    *,
+    goal_pricing=False,
+    national=(),
+    run_id=None,
+    at=None,
 ):
     lines = [
         "## 异常与采集记录",
@@ -455,6 +464,10 @@ def _anomaly_sections(
                 else ""
             )
         )
+        if source == "apif" and run_id is not None and at is not None:
+            doubts = _current_collection_record(record, run_id, at).get("score_doubts")
+            if type(doubts) is int and doubts > 0:
+                lines[-1] += f" 比分对不上 {doubts} 场，待核。"
     apif = collection.get("apif", {})
     # Legacy/manual archives can lack quota metadata; preserve the fallback's provenance.
     if quota:
@@ -1226,6 +1239,8 @@ def generate(
             coverage,
             goal_pricing=goal_pricing,
             national=national_anomalies,
+            run_id=run_id,
+            at=at,
         ),
         *(experiment_warnings if goal_pricing else []),
     ]

@@ -32,6 +32,7 @@ from zucai.league_registry import REGISTRY_PATH
 from zucai.predict.base import utc
 from zucai.predict.derive import crs
 from zucai.predict.experiments.evaluate import fold_cutoff
+from zucai.predict.goal_pricing import awarded_results
 from zucai.predict.goal_pricing.absence_replay import BASELINE, BASELINE_FILE, AbsenceReplay
 from zucai.predict.goal_pricing.evaluation import Comparisons, actual_buckets
 from zucai.predict.goal_pricing.history import future_rows_used, load_corpus
@@ -953,6 +954,7 @@ class Replay:
             self.legacy_schedule,
             self.zones,
             feature_cache=self.legacy_feature_cache,
+            official=self.corpus.official_results(cutoff, rows),
         )
         predictions = {
             "t148-v1": [old.predict(t) for t in targets],
@@ -1196,6 +1198,7 @@ def _snapshot(database, archive, t157_selection, reconstruction, *, full=False, 
     }
     for path in (BASELINE_FILE, ZONES_PATH, ADJUSTMENTS_PATH):
         files[path.relative_to(SOURCE_ROOT).as_posix()] = _digest(path)
+    files["data/model/awarded_results.json"] = _digest(awarded_results.PATH)
     if full:
         for path in (NEUTRAL_VENUES_PATH, REGISTRY_PATH):
             files[path.relative_to(SOURCE_ROOT).as_posix()] = _digest(path)

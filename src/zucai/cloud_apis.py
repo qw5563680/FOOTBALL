@@ -307,6 +307,7 @@ def collect_apis(database: Path, now, days=3, slot="auto", *, run_id=None):
 
     budget = DailyQuota(quota)
     apif_report = reports["apif"]
+    score_doubt_ids = set()
     apif_report.update(remaining_quota=None, status_requests=0)
 
     def collect_status(*, recovery=False, recheck=False):
@@ -343,6 +344,9 @@ def collect_apis(database: Path, now, days=3, slot="auto", *, run_id=None):
             )
             raise
         apif_report["status_requests"] += result.pop("status_requests", 0)
+        score_doubt_ids.update(result.get("score_doubt_ids", ()))
+        if score_doubt_ids:
+            apif_report["score_doubts"] = len(score_doubt_ids)
         return result
 
     initial = None

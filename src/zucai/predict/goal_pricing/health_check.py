@@ -30,6 +30,7 @@ from zucai.predict.goal_pricing import (
     t164_context,
     t164_daily,
 )
+from zucai.predict.goal_pricing.awarded_results import summary as awarded_summary
 from zucai.predict.goal_pricing.known_schedule import MotivationSchedule, read_schedule_rounds
 from zucai.predict.goal_pricing.league_standings import read_league_zones
 from zucai.predict.goal_pricing.model import _ABSENCE_LIMIT, FULL_METRIC_PROFILE
@@ -352,7 +353,8 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False):
             )
         with _measure(times, "hand_lists"):
             # One census serves both the standings reads below and section 9.
-            tables = manual_lists.TableCensus(rows, zones, schedule.rounds, cutoff=cutoff)
+            official = corpus.official_results(cutoff, rows)
+            tables = manual_lists.TableCensus(official, zones, schedule.rounds, cutoff=cutoff)
             hand_lists = manual_lists.inspect_hand_lists(
                 rows, prepared, zones, schedule.rounds, venues, cutoff, census=tables
             )
@@ -365,6 +367,7 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False):
                 prepared, form, schedule, tables, trial, census.audit
             )
         size = len(rows)
+        awarded = awarded_summary(corpus.awarded)
         del form, tables, schedule
         if not paths:
             del corpus
@@ -408,6 +411,7 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False):
         resources=dict(seconds=times, peak_bytes=_peak()),
         paths=comparisons,
         hand_lists=hand_lists,
+        awarded_results=awarded,
     )
 
 

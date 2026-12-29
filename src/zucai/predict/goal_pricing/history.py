@@ -19,6 +19,7 @@ from zucai.cross_day_decisions import load_decisions
 from zucai.models import Match, MatchEvent, MatchLineup, MatchStat, Result, Team
 from zucai.predict import availability
 from zucai.predict.base import availability_sources, utc
+from zucai.predict.goal_pricing import awarded_results
 from zucai.predict.goal_pricing.absence_history import (
     OPTIMISTIC_REFERENCE,
     TARGET_MODES,
@@ -110,6 +111,7 @@ def _read_fixtures(session):
         Match.kickoff_utc,
         Match.counterpart_id,
         Match.result_checked_utc,
+        Match.status,
     )
     for row in session.execute(query):
         matches[row.match_id] = dict(
@@ -121,6 +123,7 @@ def _read_fixtures(session):
             kickoff_utc=utc(row.kickoff_utc),
             counterpart_id=row.counterpart_id,
             result_checked_utc=row.result_checked_utc,
+            status=row.status,
         )
     return matches
 
@@ -145,6 +148,7 @@ def _read_results(session, fixtures, links):
     )
     if frame.empty:
         return frame
+    frame = frame.drop(columns="status")  # Only the schedule reads it.
     for name in ("kickoff_utc", "available_utc"):
         frame[name] = pd.to_datetime(frame[name], utc=True, format="ISO8601")
     for name in ("ht_home_goals", "ht_away_goals"):
@@ -174,6 +178,17 @@ def _read_results(session, fixtures, links):
     )
     frame.attrs["cross_day_decisions"] = load_decisions(session)
     return source_eligible_history(frame)
+
+
+def _read_awarded(session, results):
+    entries = awarded_results.read_awarded_results()
+    if not entries:
+        return ()
+    query = select(Match.match_id, Match.status, Result.home_goals, Result.away_goals)
+    query = query.outerjoin(Result, Result.match_id == Match.match_id)
+    query = query.where(Match.match_id.in_([entry.match_id for entry in entries]))
+    stored = {key: (status, (*score,)) for key, status, *score in session.execute(query)}
+    return awarded_results.bind(entries, stored, set() if results.empty else set(results.match_id))
 
 
 def _read_links(session, fixtures):
@@ -223,6 +238,10 @@ def _groups(fixtures, links, cutoff):
         for key in members:
             groups[key] = members
     return groups
+
+
+def _same_match(row):
+    return row["home_id"], row["away_id"], row["kickoff_utc"]
 
 
 def _stat_value(row):
@@ -555,6 +574,7 @@ class HistoryCorpus:
         self._fixtures = fixtures
         self._links = _read_links(session, fixtures)
         self._results = _read_results(session, fixtures, self._links)
+        self.awarded = _read_awarded(session, self._results)
         self._statistics = _read_observations(
             session,
             fixtures,
@@ -641,17 +661,72 @@ class HistoryCorpus:
         return _known_training_history(source, cutoff)
 
     def _known_results(self, cutoff):
+        """Results to learn from and to score. A ruling is not one of them."""
+        rows, awarded = self._published_results(cutoff)
+        if not awarded:
+            return rows
+        entries = {_same_match(row): entry for row, entry in awarded}
+        learned = []
+        for row in rows:
+            entry = entries.get(_same_match(row))
+            row = row if entry is None else entry.learned(row)
+            if row is not None:
+                learned.append(row)
+        return learned
+
+    def _published_awards(self, cutoff):
+        return self._published_results(cutoff, awards_only=True)[1]
+
+    def official_results(self, cutoff, rows):
+        """Standings and cup progress count a ruling, even for a match nobody finished."""
+        awarded = self._published_awards(utc(cutoff))
+        if not awarded:
+            return rows
+        listed = {_same_match(row) for row, _ in awarded}
+        return [
+            *(row for row in rows if _same_match(row) not in listed),
+            *(entry.official(row) for row, entry in awarded),
+        ]
+
+    def _calendar(self, rows, cutoff, policy, metric_profile):
+        """An abandoned match teaches no strength, but both teams did play that day."""
+        full_profile = metric_profile == FULL_METRIC_PROFILE
+        abandoned = [
+            row for row, entry in self._published_awards(cutoff) if entry.kind == "abandoned"
+        ]
+        for row in abandoned:
+            self._add_technical(
+                row,
+                cutoff,
+                policy,
+                extended_technical=full_profile,
+                metric_profile=metric_profile,
+            )
+        return _Schedule([*rows, *abandoned] if abandoned else rows, full_profile=full_profile)
+
+    def _published_results(self, cutoff, *, awards_only=False):
+        """Select one visible result per group and pair it with any visible ruling."""
+        entries = {entry.match_id: entry for entry in self.awarded if entry.reason is None}
+        if awards_only and not entries:
+            return [], []
         visible = self._eligible_results(cutoff)
         if visible.empty:
-            return []
+            return [], []
         groups = _groups(self._fixtures, self._links, cutoff)
         if visible.attrs.get("pending_fd_identity_overlaps"):
             representatives = {key: groups.get(key, (key,))[0] for key in visible.match_id}
             visible = exclude_pending_fd_overlaps(visible, groups=representatives, as_of=cutoff)
+        if awards_only:
+            members = {member for key in entries for member in groups.get(key, (key,))}
+            visible = visible[visible.match_id.isin(members)]
         available = defaultdict(list)
+        rulings = {}
         selected = []
         for row in visible.to_dict("records"):
             members = groups.get(row["match_id"], (row["match_id"],))
+            # A link can predate the listed source's score. The link alone proves no ruling.
+            if row["match_id"] in entries:
+                rulings[members] = entries[row["match_id"]]
             row["member_ids"] = members
             if len(members) == 1:
                 selected.append(row)
@@ -667,7 +742,11 @@ class HistoryCorpus:
             best = min(rows, key=lambda row: (_SOURCE_RANK.get(row["source"], 99), row["match_id"]))
             selected.append(best)
         selected.sort(key=lambda row: (row["kickoff_utc"], row["match_id"]))
-        return selected
+        if not rulings:
+            return selected, []
+        return selected, [
+            (row, rulings[row["member_ids"]]) for row in selected if row["member_ids"] in rulings
+        ]
 
     @cached_property
     def _full_statistics(self):
@@ -935,7 +1014,7 @@ class HistoryCorpus:
                 row.update(archive.cells(row, cutoff, mode="training"))
         if not with_schedule:
             return rows
-        schedule = _Schedule(rows, full_profile=metric_profile == FULL_METRIC_PROFILE)
+        schedule = self._calendar(rows, cutoff, policy, metric_profile)
         for row in rows:
             schedule.advance(row["kickoff_utc"])
             for side in _SIDES:
@@ -969,6 +1048,7 @@ class HistoryCorpus:
             key: dict(row) for key, row in self._fixtures.items() if row["kickoff_utc"] < cutoff
         }
         cropped._results = self._eligible_results(cutoff).copy(deep=True)
+        cropped.awarded = self.awarded
         provenance = cropped._results.attrs
         if provenance.get("pending_fd_identity_overlaps"):
             retained = set(cropped._results.match_id)
@@ -1045,7 +1125,7 @@ class HistoryCorpus:
             if history is None
             else history
         )
-        schedule = _Schedule(known, full_profile=full_profile)
+        schedule = self._calendar(known, at, policy, metric_profile)
         entries = list(enumerate(fixtures))
         targets = [None] * len(entries)
         for index, row in sorted(entries, key=lambda pair: pair[1]["kickoff_utc"]):

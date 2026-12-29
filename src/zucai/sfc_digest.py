@@ -347,9 +347,13 @@ def _issue_lines(
     ]
     source_choices = choices
     if requires_frozen_lineup(issue, check, end, now):
-        current = fixture_lineup(issue["snapshot"])
+        # Once the sale has closed, a match flagged as ended is not a lineup change.
+        include_state = not end or _timestamp(end) > now
+        current = fixture_lineup(issue["snapshot"], include_state=include_state)
         choices = [
-            (path, report) for path, report in choices if fixture_lineup(report["rows"]) == current
+            (path, report)
+            for path, report in choices
+            if fixture_lineup(report["rows"], include_state=include_state) == current
         ]
     awaiting_formal = False
     if formal_model is not None and (not end or _timestamp(end) > now):

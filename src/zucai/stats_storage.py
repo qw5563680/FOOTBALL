@@ -213,7 +213,7 @@ def _validate_direct_period(session, periods, fixture_id, raw_sha256, period):
         raise ValueError("同一场直连技术数据原件的统计时段矛盾")
 
 
-def store_rows(session, rows, metadata, *, clocks=None, daily=False):
+def store_rows(session, rows, metadata, *, clocks=None, daily=False, context=None):
     """Append corrections per logical record; never mutate an earlier observation."""
     inserted = 0
     validated_links = {}
@@ -269,7 +269,7 @@ def store_rows(session, rows, metadata, *, clocks=None, daily=False):
             link = session.get(FdStatsLink, row["provider_fixture_id"])
             if link is not None:
                 if link.provider_fixture_id not in validated_links:
-                    teams, matches = _session_context(session)
+                    teams, matches = context or _session_context(session)
                     validated_links[link.provider_fixture_id] = _validate_link(
                         _model_dict(link, FD_LINK_COLUMNS), teams, matches
                     )
@@ -769,7 +769,7 @@ def ingest_fd(
                 )
                 for row in game.statistics
             ]
-            added = store_rows(session, rows, meta, clocks=clocks, daily=daily)
+            added = store_rows(session, rows, meta, clocks=clocks, daily=daily, context=context)
             inserted += added
             receipts.append(
                 dict(receipt, outcome="ingested", reason="", detail=_receipt_detail(rows, added))

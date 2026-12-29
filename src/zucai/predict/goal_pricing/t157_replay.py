@@ -131,7 +131,13 @@ class Replay:
         self.used_after_cutoff += _target_future_use(targets, cutoff)
         _, baseline = fit_pair(rows, cutoff, BASELINE, earned=earned)
         fold = CandidateFold(
-            rows, baseline, cutoff, self.schedule, self.zones, feature_cache=self.feature_cache
+            rows,
+            baseline,
+            cutoff,
+            self.schedule,
+            self.zones,
+            feature_cache=self.feature_cache,
+            official=self.corpus.official_results(cutoff, rows),
         )
         return fold, baseline, targets
 
@@ -168,7 +174,14 @@ class Replay:
         changed_rows = changed.view(cutoff)
         changed_batch = [dict(row, **dict.fromkeys(ACTUAL_FIELDS, 7)) for row in chosen]
         changed_targets = _ordered_targets(changed, cutoff, changed_batch, changed_rows)
-        changed_fold = CandidateFold(changed_rows, baseline, cutoff, self.schedule, self.zones)
+        changed_fold = CandidateFold(
+            changed_rows,
+            baseline,
+            cutoff,
+            self.schedule,
+            self.zones,
+            official=changed.official_results(cutoff, changed_rows),
+        )
         self.used_after_cutoff += future_rows_used(changed_rows, cutoff)
         self.used_after_cutoff += _target_future_use(changed_targets, cutoff)
 
@@ -596,6 +609,7 @@ def run(
     fixture=False,
 ):
     """Keep both candidates on identical cutoffs and make selection immutable before holdout."""
+    from zucai.predict.goal_pricing.awarded_results import PATH as AWARDED_PATH
     from zucai.predict.goal_pricing.known_schedule import (
         MotivationSchedule,
         conditional_schedule_audit,
@@ -621,6 +635,7 @@ def run(
         raise ValueError("T157 完整回放须使用已保存的伤停采集回执和技术分片清单")
     zones_sha = _digest(ZONES_PATH)
     adjustments_sha = _digest(ADJUSTMENTS_PATH)
+    awarded_sha = _digest(AWARDED_PATH)
     baseline = _fixed_parameters(BASELINE_FILE)
     zones = read_league_zones()
     corpus = load_corpus(database, with_absences=True)
@@ -677,6 +692,7 @@ def run(
                 selection_sha256=selection_sha,
                 league_zones_sha256=zones_sha,
                 league_adjustments_sha256=adjustments_sha,
+                awarded_results_sha256=awarded_sha,
                 holdout_start_utc=boundary.isoformat(),
                 as_of_utc=end.isoformat(),
                 last_beijing_day=last_day.isoformat(),
@@ -701,6 +717,7 @@ def run(
                 _snapshot_inputs(database) != source
                 or _digest(ZONES_PATH) != zones_sha
                 or _digest(ADJUSTMENTS_PATH) != adjustments_sha
+                or _digest(AWARDED_PATH) != awarded_sha
             ):
                 raise ValueError("T157 离线回放期间的输入发生变化")
             stage.rename(out)

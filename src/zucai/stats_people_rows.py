@@ -15,6 +15,7 @@ from zucai.sources.base import _atomic_write
 from zucai.stats_archive import validate_asset
 from zucai.stats_people_store import PEOPLE_COLUMNS, migrate_people
 from zucai.stats_release import (
+    keep_uploaded,
     sha256,
     upload_checksums,
     upload_verified,
@@ -224,6 +225,7 @@ def publish_people_rows(database, out, *, release, tag, run_id, raw_archives=(),
                 pending.append((table, columns, target, count, sha))
         for table, columns, target, count, sha in pending:
             asset = upload_verified(release, tag, target)
+            keep_uploaded(shard_cache, asset, target)
             block["shards"][table] = dict(
                 asset, columns=list(columns), rows=count, content_sha256=sha
             )

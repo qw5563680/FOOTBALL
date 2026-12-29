@@ -1047,12 +1047,28 @@ T20 已随 main `171f41a` 合入本分支；`backfill --source apif` 复用其�
 本次开发也未重新访问 robots；沿用第 6 节与 T14 的既有访问记录，真实复核留给审查者的 Actions 验证。
 正式凭据只保存在 Actions Secrets，任何开发环境不得用正式 key 发请求。
 
-### 未登记赛事的本赛季赛程探路（T197-1）
+### 接口赛果的比分疑点（T261-2）
+
+按天或赛季导入已完赛的比赛时，沿用原来的 90 分钟比分及入库检查。以下三种情形另记入
+`state/audit/apif_score_doubts.csv`，供人工核对，不计作拒收，也不自动改比分。
+
+- `fulltime_exceeds_goals` 表示任一队的 `score.fulltime` 大于对应的 `goals`。
+- `aet_same_score` 表示状态为 `AET`，两栏相等且非 0:0，包含非零平局。此条不含 `PEN`。
+- `ft_extra_goals` 表示状态为 `FT`，两栏相等，且 `score.extratime` 有进球。
+
+每个比赛编号、三栏比分和规则的组合只留首次证据，含原件 SHA256、状态和轮次。缺失的加时比分留空。
+日报「异常与采集记录」的 apif 行只报本班新增疑点的比赛数，同一编号只算一场。重读旧证据不再提醒。
+
+### 未登记赛事的本赛季赛程探路与按编号提问（T197-1、T261-2）
 
 所有者同意跑探路后，审查者先更新接口目录，再在主干 GitHub 托管运行器手动选择
 `workflow_dispatch`、`operation=probe`、`options={"probe_kind":"season-pages","max_requests":300}`。
 只接受这两个选项，单次上限取自选项里的 `max_requests`，默认 300，范围 1–1,000。
 每次发送前按共用额度文件预占，发完会少于 1,000 次就停。沿用 6.1 秒间隔，失败的请求也计数。
+
+`data/api_football/fixture_questions.json` 放不重复的正整数比赛编号，初始为 `[]`。清单由所有者另批。
+校验目录和清单后，先将编号升序排列，每 20 个一批请求 `/fixtures?ids=…`，末批可少于 20 个，
+再按原计划取整季页。两种请求共用上限和附件回执。清单为空时保留原来的探测结果格式。
 
 读取 `state/catalogue/latest.json` 指向的同目录 `apif-raw.json`，先核对 `providers.apif.raw_sha256`。
 同目录的 `apif-meta.json` 必须在清单里，`sha256` 须与原件相符，`fetched_at_utc` 须能读出带时区的时间，否则停止请求。
@@ -1067,6 +1083,12 @@ T20 已随 main `171f41a` 合入本分支；`backfill --source apif` 复用其�
 原件清单 `manifest.json`、逐赛事摘要 `summary.json` 和按接口球队编号列赛事、赛季与场数的 `teams.json`。
 开球日期按 UTC，完赛只计 FT、AET、PEN。下次按赛事编号和年份核对旧附件和包内原件的 SHA256，
 已核验成功的直接复用，摘要标明来源运行，球队索引含复用项。失败、未采和哈希不符的赛季留给后续手动运行。
+
+有编号时，清单和摘要中的 `questions` 另列各批，整季页仍在清单的 `pages`。按编号问的原件只存 Release，
+不进球队索引或比赛库。摘要的 `outcome` 记请求或复用结果，`answer` 区分答齐、部分异常和空回答。
+`answered`、`unanswered`、`unexpected`、`problems` 列出答到、未答到、多出的编号及异常原因，
+`events` 区分事件列表有记录、为空、缺失或格式有误。原件和包的 SHA256、请求范围均核对通过时，
+同一批编号不重复问，包括确实答空或遗漏比赛的有效回答。请求失败或附件未核验的留给下次。
 开发只用离线样本和已归档目录，沿用本节的 robots.txt 访问记录（HTTP 403），未访问真实接口或复核权限、计费。
 
 ### 接口积分榜
@@ -1687,6 +1709,11 @@ fdorg 临时身份复用同一逻辑；反向、多候选、占用及非 jc 冲�
 `FT/AET/PEN` 完赛；`NS/TBD` 和进行中状态存 scheduled、没有赛果；`PST/CANC/ABD` 存 cancelled；
 `AWD/WO` 进入拒绝清单，不写比分。MLS 2023 原件还有一条 `short="Canc"`，按实证显式等同 `CANC`，
 不任意容错未知状态。缺失或非法常规时间比分逐行拒绝。
+
+接口没标明、其实是判出来的比分，以及没踢满就停的比赛，靠所有者批准的
+`data/model/awarded_results.json` 清单逐场认定。不能单凭 3:0 或缺半场比分推断。
+清单只在模型读库时使用，原始赛果保留。积分表和杯赛进度仍按官方结果算，
+学习时按没踢、中止、踢完改判分别处理，见《架构说明》T226。
 
 复用 `ApiGame`。别名键为本源数字球队 ID，按联赛组织；approved/auto_verified 生效，
 proposed 不生效，未知身份用 `apif:team:<id>` 保存。当前自动核验来自完整主客方向比赛图：
