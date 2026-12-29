@@ -1,0 +1,252 @@
+--- a/src/zucai/predict/goal_pricing/model.py
++++ b/src/zucai/predict/goal_pricing/model.py
+@@ -70,6 +70,32 @@
+             raise ValueError("进球定价参数无效")
+ 
+ 
++CUP_GROUNDS = False
++KEEP_TOTAL = False
++HOME_SD = None   # 每个赛事的主场往大家的平均收，松紧；空＝不收
++SCORING_SD = None  # 每个赛事的进球多少往平均收，松紧；空＝不收
++
++
++ONLY_OTHERS = False  # 真：只收联赛以外的赛事，往各国联赛的平均收
++
++
++def _pull(x, sd, data=None):
++    """Gaussian prior around the common mean (flat on the mean itself)."""
++    if sd is None:
++        return 0.0, 0.0
++    if not ONLY_OTHERS:
++        gap = x - x.mean()
++        return 0.5 * sd**-2 * float(gap @ gap), sd**-2 * gap
++    from zucai.predict.goal_pricing.same_level_form import competition_kind
++
++    league = np.zeros(len(x), dtype=bool)
++    for name, i in data.league_index.items():
++        league[i] = competition_kind(name) == "league"
++    gap = np.where(league, 0.0, x - x[league].mean())
++    pull = gap - league * gap.sum() / league.sum()
++    return 0.5 * sd**-2 * float(gap @ gap), sd**-2 * pull
++
++
+ def _finite(value):
+     if isinstance(value, (int, float, np.number)) and np.isfinite(value):
+         return float(value)
+@@ -460,6 +486,46 @@
+     all_half_sample: dict | None
+     absence_context: np.ndarray | None = None
+     absence_roster_rows: int = 0
++    grounds: np.ndarray | None = None  # 主场那一项用哪个赛事的；空＝照赛事自己的
++    whole: bool = False
++    last_leagues: dict = field(default_factory=dict)
++
++
++_SAME_LEAGUE_DAYS = 400
++
++
++def _shared_league(home, away, kickoff):
++    """The domestic league both clubs were last seen in, if it is one and the same."""
++    if home is None or away is None or home[0] != away[0]:
++        return None
++    oldest = min(home[1], away[1])
++    return home[0] if kickoff - oldest <= pd.Timedelta(days=_SAME_LEAGUE_DAYS) else None
++
++
++def _grounds(rows):
++    """Which competition's home advantage applies to each row, seen from its own kickoff."""
++    from zucai.predict.goal_pricing.same_level_form import competition_kind
++
++    names, last, waiting = [None] * len(rows), {}, []
++    order = sorted(range(len(rows)), key=lambda i: rows[i]["kickoff_utc"])
++    kinds = {row["league"]: competition_kind(row["league"]) for row in rows}
++    clock = None
++    for i in order:
++        row = rows[i]
++        if row["kickoff_utc"] != clock:
++            for team, entry in waiting:
++                last[team] = entry
++            waiting, clock = [], row["kickoff_utc"]
++        kind = kinds[row["league"]]
++        names[i] = row["league"]
++        if kind == "cup":
++            shared = _shared_league(last.get(row["home_id"]), last.get(row["away_id"]), clock)
++            names[i] = shared or row["league"]
++        elif kind == "league":
++            waiting += [(row[f"{side}_id"], (row["league"], clock)) for side in ("home", "away")]
++    for team, entry in waiting:
++        last[team] = entry
++    return names, last
+ 
+ 
+ def _valid_share(report):
+@@ -503,6 +569,7 @@
+         groups[row["league"]].append(row)
+     if earned is None:
+         earned = fit_earned_goals(rows)
++    grounds, last_leagues = _grounds(rows) if CUP_GROUNDS else (None, {})
+     return PreparedHistory(
+         cutoff,
+         team_index,
+@@ -519,6 +586,8 @@
+         _valid_share(share_from_rows(rows)),
+         absences,
+         sum(row.get("absence_roster_rows", 0) for row in rows),
++        grounds=np.tile([league_index[name] for name in grounds], 2) if grounds else None,
++        last_leagues=last_leagues,
+     )
+ 
+ 
+@@ -527,6 +596,7 @@
+     n_teams, n_leagues = len(data.team_index), len(data.league_index)
+     attacks, defenses = data.attack, data.defense
+     leagues, at_home = data.leagues, data.home
++    grounds = leagues if data.grounds is None else data.grounds
+     goal = mix_targets(data.actual, data.earned, parameters.mix).T.ravel()
+     team_stop = 2 * n_teams
+     league_stop = team_stop + n_leagues
+@@ -541,7 +611,7 @@
+             coefficients[attacks]
+             + coefficients[n_teams + defenses]
+             + coefficients[team_stop + leagues]
+-            + at_home * coefficients[league_stop + leagues]
++            + at_home * coefficients[league_stop + grounds]
+         )
+ 
+     def coordinate_sums(values):
+@@ -549,7 +619,7 @@
+             np.bincount(attacks, weights=values, minlength=n_teams),
+             np.bincount(defenses, weights=values, minlength=n_teams),
+             np.bincount(leagues, weights=values, minlength=n_leagues),
+-            np.bincount(leagues, weights=at_home * values, minlength=n_leagues),
++            np.bincount(grounds, weights=at_home * values, minlength=n_leagues),
+         ]
+ 
+     # The diagonal Fisher information differs sharply between a recent league
+@@ -557,6 +627,8 @@
+     # Rescale the optimization coordinates, preserving the objective and bounds.
+     curvature = coordinate_sums(weights * np.exp(log_rates(initial)))
+     curvature[:team_stop] += regularization
++    curvature[league_stop:] += 0 if HOME_SD is None else HOME_SD**-2
++    curvature[team_stop:league_stop] += 0 if SCORING_SD is None else SCORING_SD**-2
+     scales = np.sqrt(weight_sum / np.maximum(curvature, 1e-12))
+ 
+     def likelihood(coefficients):
+@@ -566,9 +638,14 @@
+         error = weights * (rates - goal)
+         strength = coefficients[:team_stop]
+         penalty = 0.5 * regularization * (strength @ strength)
++        home_loss, home_pull = _pull(coefficients[league_stop:], HOME_SD, data)
++        level_loss, level_pull = _pull(coefficients[team_stop:league_stop], SCORING_SD, data)
++        penalty += home_loss + level_loss
+         loss = (weights @ (rates - goal * log_rate) + penalty) / weight_sum
+         gradient = coordinate_sums(error)
+         gradient[:team_stop] += regularization * strength
++        gradient[league_stop:] += home_pull
++        gradient[team_stop:league_stop] += level_pull
+         return loss, gradient * scales / weight_sum
+ 
+     bounds = np.array([(-6, 6)] * team_stop + [(-14, 5)] * n_leagues + [(-6, 6)] * n_leagues)
+@@ -628,6 +705,7 @@
+     for team, i in data.team_index.items():
+         membership[i] = index[groups[team]]
+     attacks, defenses, leagues, at_home = data.attack, data.defense, data.leagues, data.home
++    grounds = leagues if data.grounds is None else data.grounds
+     goal = mix_targets(data.actual, data.earned, parameters.mix).T.ravel()
+     stop = 2 * (n + g)
+     penalty = np.repeat([parameters.shrink**-2, level_sd**-2], [2 * n, 2 * g])
+@@ -646,7 +724,7 @@
+             attack[attacks]
+             + defense[defenses]
+             + x[stop + leagues]
+-            + at_home * x[stop + k + leagues]
++            + at_home * x[stop + k + grounds]
+         )
+ 
+     def coordinate_sums(values):
+@@ -659,11 +737,13 @@
+             np.bincount(membership, weights=a, minlength=g),
+             np.bincount(membership, weights=d, minlength=g),
+             np.bincount(leagues, weights=values, minlength=k),
+-            np.bincount(leagues, weights=at_home * values, minlength=k),
++            np.bincount(grounds, weights=at_home * values, minlength=k),
+         ]
+ 
+     curvature = coordinate_sums(weights * np.exp(log_rates(initial)))
+     curvature[:stop] += penalty
++    curvature[stop + k :] += 0 if HOME_SD is None else HOME_SD**-2
++    curvature[stop : stop + k] += 0 if SCORING_SD is None else SCORING_SD**-2
+     scales = np.sqrt(weight_sum / np.maximum(curvature, 1e-12))
+ 
+     def likelihood(x):
+@@ -671,9 +751,14 @@
+         log_rate = log_rates(x)
+         rates = np.exp(log_rate)
+         prior = penalty * x[:stop]
+-        loss = (weights @ (rates - goal * log_rate) + 0.5 * (prior @ x[:stop])) / weight_sum
++        home_loss, home_pull = _pull(x[stop + k :], HOME_SD, data)
++        level_loss, level_pull = _pull(x[stop : stop + k], SCORING_SD, data)
++        extra = 0.5 * (prior @ x[:stop]) + home_loss + level_loss
++        loss = (weights @ (rates - goal * log_rate) + extra) / weight_sum
+         gradient = coordinate_sums(weights * (rates - goal))
+         gradient[:stop] += prior
++        gradient[stop + k :] += home_pull
++        gradient[stop : stop + k] += level_pull
+         return loss, gradient * scales / weight_sum
+ 
+     bounds = np.array([(-6, 6)] * stop + [(-14, 5)] * k + [(-6, 6)] * k)
+@@ -816,6 +901,18 @@
+     absence_factors: _AbsenceFit | None = None
+     team_groups: dict = field(default_factory=dict)
+     group_strengths: dict = field(default_factory=dict)
++    last_leagues: dict = field(default_factory=dict)
++    whole: bool = False
++    keep_total: bool = False
++
++    def ground(self, fixture):
++        """The competition whose home advantage this fixture uses."""
++        from zucai.predict.goal_pricing.same_level_form import competition_kind
++
++        if self.last_leagues and competition_kind(fixture["league"]) == "cup":
++            home, away = (self.last_leagues.get(fixture[f"{s}_id"]) for s in ("home", "away"))
++            return _shared_league(home, away, utc(fixture["kickoff_utc"])) or fixture["league"]
++        return fixture["league"]
+ 
+     @property
+     def absence_diagnostics(self):
+@@ -852,11 +949,12 @@
+             index = self.team_index.get(team)
+             return values[index] if index is not None else default
+ 
+-        league = self.league_index.get(fixture["league"])
++        league = self.league_index.get(self.ground(fixture) if self.whole else fixture["league"])
+         home_id, away_id = fixture["home_id"], fixture["away_id"]
+         level = self.log_league_rates[league] if league is not None else self.fallback_log_rate
++        ground = self.league_index.get(self.ground(fixture))
+         advantage = (
+-            self.home_advantage[league] if league is not None else self.fallback_home_advantage
++            self.home_advantage[ground] if ground is not None else self.fallback_home_advantage
+         )
+         base_home = (
+             level
+@@ -869,6 +967,11 @@
+             + strength(self.defense, home_id, fallback[1])
+         )
+         if not fixture.get("neutral_venue", False):
++            if self.keep_total and ground != league:
++                before = np.exp(base_home + self.home_advantage[league]) + np.exp(base_away)
++                scale = np.log(before / (np.exp(base_home + advantage) + np.exp(base_away)))
++                base_home += scale
++                base_away += scale
+             base_home += advantage
+         logs = [base_home, base_away] + self.match_factors.linear(_context_values(fixture))
+         if self.absence_factors is not None:
+@@ -1004,6 +1107,8 @@
+         data.all_half_sample,
+         team_groups=groups,
+         group_strengths=levels,
++        last_leagues=data.last_leagues,
++        whole=data.whole,
+     )
+     if absence_error is not None:
+         raise AbsenceFitError(baseline) from absence_error
