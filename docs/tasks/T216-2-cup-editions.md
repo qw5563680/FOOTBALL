@@ -9,14 +9,15 @@
 ## 大白话
 
 - 新模型算一场球，会看两队「国内杯赛还在不在」「欧战还在不在」：还在的，联赛可能轮换。答案三种：还在、出局了、不知道。
-- 现在有四处答得不对：
+- 现在有五处答得不对：
   1. **两届混在一起。** 程序照日子猜是哪一届。挪威杯 2026 那一届春天收尾，2027 那一届 8 月又开踢，日子都在 2026 年。维京就是这样：3 月输掉了上一届，9 月、10 月在新一届赢了两轮，下一轮 2027-02-28 的对手都排好了；等它在杯赛里的名字认出来（T237-1），程序会把它 10 月到 12 月的 14 场都写成「出局」。今天的库里，同样的错已经出在挪甲、瑞典超甲的 13 支队身上，55 个队次。瑞典杯、日本的两项杯赛也是跨年的。
   2. **踢完了还说不知道。** 纽卡斯尔 2023-02-26 联赛杯决赛输了，这一季什么杯都没有了，后面 15 场联赛一直写「不知道」。
   3. **一场超级杯挡住整个赛季。** 利物浦 2022 年 7 月踢过社区盾，联赛杯 12 月出局、足总杯 1 月出局，从 3 月 1 日起的 15 场联赛还写「不知道」：那一场社区盾一直算「说不清」。
   4. **已经知道延期、没定新日子的，还当下一场。** 今天的库里英甲有 5 场是这样，往后 14 天里有 7 个队次的「下一场」指着它们。
+  5. **还没轮到它出场，就说它出局了。** 英超、英冠的队 1 月才踢足总杯。热刺 2026-12-03 那场写着「出局」，因为它联赛杯已经输了；足总杯那一项它还没出场，程序就当没有这一项。可它 2027-01-10 要踢足总杯第三轮。写着「出局」、后来在同一届里还踢了球的，连第 1 处的一起数，今天的库里一共 557 个队次，每年秋天都有。（这一处是审查窗口 12-29 找出来的。）
 - 接口在每一场上写着是哪一届，12-28 起库里存下来了，照它分就对。
 - 每天出的预测（`t148-v1`）不看这些，一个数不变。只有新模型看。
-- 影响不大：28.9 万个队次里动 1,469 个（千分之五），杯赛里的队名并好以后（T237-1）动 2,554 个左右。可每一个都是从「不知道」或者「说反了」变成对的，国内联赛那两批（T197-2，再加一百多项杯赛）进来以后只会更多，所以赶在它们前面装。
+- 影响不大：28.9 万个队次里动 1,993 个（千分之七），杯赛里的队名并好以后（T237-1）动 3,922 个左右。可动的几乎都是说反了的，或者说得清却写着「不知道」的；说反的 557 个改完剩 7 个。国内联赛那两批（T197-2，再加一百多项杯赛）进来以后只会更多，所以赶在它们前面装。
 
 ## 怎么交
 
@@ -45,20 +46,25 @@
 3. **怎么判断**：第 501–589 行 `CupResultHistory`。有已经排定的下一轮 → 还在；同一届里别的队踢了更后面的轮次 → 出局；其余 → 不知道。规矩是 T157 单子第 57–59 行定的。几项杯赛合成一个答案（第 584–587 行）：有一项还在就是「还在」，每一项都出局才是「出局」，有一项说不清就是「不知道」。
    - 踢了决赛的两支队，后面没有更晚的轮次，永远是「不知道」。
    - 超级杯只有一场「Final」，踢过的队整个赛季都带着一项「不知道」，另外几项都出局了也合不出「出局」。
+   - 一支队这一届还没踢过、也没排定的杯赛，第 579–582 行直接跳过，等于没有这一项。
 4. **延期**：接口写延期（`PST`）的，库里状态是 `cancelled`，日子还是原来那一天。T216-1 只去掉「已经有别的场次替它」的（`superseded`），没定新日子的照旧当下一场。`matches.result_checked_utc` 记着最近一次看到这个状态是什么时候。
 5. **量出来有多少**（Claude 用附三数的；数据提交 `872a2f0f39c07aa1e8a690bdc5e3577e39e240b2`〔12-29 06:32〕，截点 2026-12-28T22:30Z，训练行 144,281 场、288,562 个队次；「改了以后」是附一的补丁）：
 
    | | 现在 | 改了以后 | 名字并好以后（估的）：现在 → 改了以后 |
    | --- | ---: | ---: | --- |
    | 国内杯赛：还在 | 92,159 | 92,403 | 111,970 → 112,830 |
-   | 国内杯赛：出局 | 29,638 | 30,712 | 40,473 → 41,841 |
-   | 国内杯赛：不知道 | 166,765 | 165,447 | 136,119 → 133,891 |
+   | 国内杯赛：出局 | 29,638 | 30,180 | 40,473 → 40,355 |
+   | 国内杯赛：不知道 | 166,765 | 165,979 | 136,119 → 135,377 |
    | 欧战：还在 | 22,951 | 22,966 | 23,752 → 23,770 |
    | 欧战：出局 | 3,958 | 4,019 | 4,926 → 5,008 |
    | 欧战：不知道 | 261,653 | 261,577 | 259,884 → 259,784 |
 
-   - 一共动 1,469 个队次。国内杯赛 1,377 个：不知道 → 出局 1,131，不知道 → 还在 189，出局 → 还在 55，出局 → 不知道 2。欧战 100 个：不知道 → 出局 75，不知道 → 还在 11，出局 → 不知道 10，出局 → 还在 4。没有一个从「还在」变成别的。
-   - 「出局 → 不知道」12 个逐个看过，都对：皇家社会 2021 年 2 月两场（上一届国王杯的决赛拖到 4 月，它还在里面），狼队、曼联、法兰克福、赫塔费 2020 年秋天 10 场（那是上一季拖到 8 月才踢完的欧罗巴，新的一季它们没有踢或者还没开始）。
+   - 一共动 1,993 个队次。国内杯赛 1,901 个：不知道 → 出局 1,127，出局 → 不知道 530，不知道 → 还在 189，出局 → 还在 55。欧战 100 个：不知道 → 出局 75，不知道 → 还在 11，出局 → 不知道 10，出局 → 还在 4。没有一个从「还在」变成别的。
+   - 「出局 → 不知道」分三类：
+     - 还没轮到出场的 493 个，后来真踢了：足总杯 379（英冠 242、英甲 73、英超 64），瑞典杯 111，英锦标赛 3。
+     - 日乙 35 个（4 支队次季）：上一届踢过天皇杯，这一届后来没踢。写「不知道」少说了一点，不算错。
+     - 上一季拖过来的 12 个，逐个看过，都对：皇家社会 2021 年 2 月两场（上一届国王杯的决赛拖到 4 月，它还在里面），狼队、曼联、法兰克福、赫塔费 2020 年秋天 10 场（那是上一季拖到 8 月才踢完的欧罗巴，新的一季它们没有踢或者还没开始）。
+   - **说反了的**（写「出局」、后来在当时已经开踢的那一届里还踢了球，附三的 `refute.py`）：国内杯赛 557 → 7，剩的是 2011 年 3 支英甲队，上一届的比赛库里没有；欧战 11 → 5，4 个是 6 月底新一届刚开踢，1 个是莱比锡 2022 年 3 月，16 强那一轮它没有比赛，直接进了 8 强。
    - 「下一场」在训练队次里一个不变。每天那一趟，往后 14 天的 434 个队次里，指着延期比赛的 7 个变成 0 个。
    - 「名字并好以后」：在内存里把 271 支临时名字的杯赛队按接口编号并到联赛里的那一支，再数一遍，只是估的。
    - 把日程切到截点再读一遍（大考的独立复算就是这么切的），12 个截点 7,390 个队次，和不切的一个不差。
@@ -75,11 +81,12 @@
    - 上一季拖过来的那一届，决赛开球以后不再看。
 4. **一届什么时候算完**（`cup_over`）：轮次写「Final」的那一场已经开球。完了以后，还在那一季里的队都是「出局」。决赛那一行写着取消、没有比分的也算（2022-05-01 挪威杯决赛就是这样，其实踢了）。
    - **超级杯**：一支队在这一届里只踢过决赛，踢完以后这一项不算数，既不说「出局」也不说「不知道」。
+   - **还没轮到出场的国内杯赛**（`_yet_to_enter`）：上一届踢过、这一届已经有人踢完一场、它自己还没出场也没排定的，这一项记「不知道」，合起来就不会是「出局」。这一届决赛开球以后照上面那条算完。欧战不加这一条：上一季在欧罗巴，不等于这一季有资格。
 5. **日本的两项杯赛**：2026-07-01 起跟着联赛改成秋天开、第二年春天完，按 7 月 1 日切。以前的照旧按自然年。
 6. **已经知道延期的不当下一场**（`called_off`）：几份都写取消、并且都是截点以前看到的，跳过。每天算和回放用同一条规矩：回放的截点早于看到的时刻，照旧当它排在那里。
 7. **只有完整口径用新规矩**（`full_profile=True`，也就是新模型和体检）。旧口径（`t157` 那几档、`t164-pre`）分届照旧，一个数不变；延期那一条两边都用。
-8. **文档**：`docs/ARCHITECTURE.md` T157 那一节，「「还在」或「已出局」要求有确定的后续赛程或有足够的赛段证据，否则标为未知。」后面加：「杯赛和欧战照接口写的赛季一届一届分，没有写的照日期。一届的决赛开球以后，这一届就结束。只踢过决赛的超级杯不代表这一季的杯赛。」「联赛里取消了的场次，已有别的场次替它的不算。」后面加：「截点以前已经看到取消或延期、没有新日子的，也不算下一场。」
-9. **测试**：新文件 `tests/test_t216_cup_editions.py`（附二，35 条）。现成的测试一条不改。
+8. **文档**：`docs/ARCHITECTURE.md` T157 那一节，「「还在」或「已出局」要求有确定的后续赛程或有足够的赛段证据，否则标为未知。」后面加：「杯赛和欧战照接口写的赛季一届一届分，没有写的照日期。一届的决赛开球以后，这一届就结束。只踢过决赛的超级杯不代表这一季的杯赛。上一届踢过、这一届已经开踢而自己还没出场的国内杯赛，记为未知。」「联赛里取消了的场次，已有别的场次替它的不算。」后面加：「截点以前已经看到取消或延期、没有新日子的，也不算下一场。」
+9. **测试**：新文件 `tests/test_t216_cup_editions.py`（附二，37 条）。现成的测试一条不改。
 
 ## 不做
 
@@ -92,13 +99,13 @@
 
 **甲、交审时（Codex）**
 
-1. 新测试贴改前、改后各一遍：没改的底子上 35 条里 20 条不过、15 条过，改完全过。
+1. 新测试贴改前、改后各一遍：没改的底子上 37 条里 21 条不过、16 条过，改完全过。
 2. 现成的测试一条不改、全过。`test_t157_motivation.py`、`test_t192_round_labels.py`、`test_t216_one_match_once.py`、`test_t226_awarded_results.py`、`test_t196_standings.py`、`test_t182_selection_audit.py`、`test_t193_league_audit.py`、`test_t185_health_check.py`、`test_t164_daily.py`、`test_t164_replay.py` 单独贴出来。
 3. 整套测试看 CI；`ruff check src tests`、`ruff format --check src tests` 不报错。
 
 **乙、合并前核对（核对窗口，断网，当时最新的数据，写明提交号）**
 
-1. 附三的 `edges.py` 在主干和本 PR 各跑一遍，用 `diff.py` 比：没有一个从「还在」变成别的；「出局 → 不知道」的逐个看，说得出为什么；「下一场」训练队次一个不变；几类的个数和现状第 5 条差得多的，写明为什么（数据新了、队名并好了，会多一些）。
+1. 附三的 `edges.py` 在主干和本 PR 各跑一遍，用 `diff.py` 比：没有一个从「还在」变成别的；「出局 → 不知道」的照现状第 5 条那三类分开数，别的逐个看，说得出为什么；`refute.py` 两边各跑一遍，说反了的从几百个降到十几个以内（国内杯赛、欧战加起来）；「下一场」训练队次一个不变；几类的个数和现状第 5 条差得多的，写明为什么（数据新了、队名并好了，会多一些）。
 2. T216 单子的附三（`count_calendar.py`）两边各跑一遍：训练行、积分表两个指纹一样；「下一场」一个不变；杯赛进度的指纹会变。
 3. 附三的 `cut.py`：切到截点再读，和不切的一个不差。附三的 `off.py`：往后 14 天指着延期、取消比赛的，是 0。
 4. 正式预测（`t148-v1`）逐字节不变（除了时间和库的指纹）；试算 `t164-pre` 的几率逐字节不变，附件里只有「下一场」那一格可能变。
@@ -119,7 +126,7 @@
 
 - **T216-1（#573）**：先装它。本单接着它的 `clock`、`superseded` 往下写。
 - **T197-2**：第一批、第二批里一共 142 项国内杯赛。里头很多按自然年踢，第 39 行那张小表里没有它们，照日期分会在 7 月 1 日切成两半；有了存下的赛季就不会。所以本单排在它第 4 步（比赛进库）以前。
-- **T237-1**：杯赛里的队认出来以后，国内杯赛「不知道」的队次从 16.7 万降到 13.6 万左右（上面那张表，估的），本单动的也跟着变多。两张谁先都行。
+- **T237-1**：杯赛里的队认出来以后，国内杯赛「不知道」的队次从 16.6 万降到 13.5 万左右（上面那张表，估的），本单动的也跟着变多。两张谁先都行。
 - **T254 第 142 行**：用「找空档」估过 2020 年拖期的杯赛 43 场分错了季。照接口写的赛季对，真错的是日联赛杯 5、足总杯 3、葡萄牙杯、法国杯、德国杯各 1，韩国杯一场不错；欧罗巴 2020 年 8 月的收尾也真的错。都包在现状第 1 条的 384 场里。欧冠那时候的比赛，库里没有。
 - **T237 第 309、363 行**（几种轮次写法）：不补，理由在现状第 6 条。
 - **T226**：一场没踢完、判了的杯赛，照它的规矩算赛果，本单不碰。
@@ -128,7 +135,7 @@
 
 ## 附一：参考改法
 
-底子是「主干 `344f80f0` 加八张等着装的 PR」（树 `86cb0043`），`git apply` 贴得上。SHA-256 `d36024f5b490d457035252b83eafd9cf045af9340c1fce3687f8be23110ee053`，296 行。`ruff format`、`ruff check` 都过；碰得到的 96 份测试文件 1,306 条，没过的 0；故意弄坏 27 处，全抓到。整套测试没跑。
+底子是「主干 `344f80f0` 加八张等着装的 PR」（树 `86cb0043`），`git apply` 贴得上。SHA-256 `1ce8292dea5f0972c4db8b28fe831492262d9d46deaad879412c4cd3901e98b8`，308 行。`ruff format`、`ruff check` 都过；碰得到的 96 份测试文件 1,302 条，没过的 0；故意弄坏 33 处，全抓到。整套测试没跑。
 
 ```diff
 diff --git a/src/zucai/predict/goal_pricing/history.py b/src/zucai/predict/goal_pricing/history.py
@@ -180,7 +187,7 @@ index eac8d10..add085a 100644
          frame[name] = pd.to_datetime(frame[name], utc=True, format="ISO8601")
      for name in ("ht_home_goals", "ht_away_goals"):
 diff --git a/src/zucai/predict/goal_pricing/known_schedule.py b/src/zucai/predict/goal_pricing/known_schedule.py
-index 5f056b7..4d28876 100644
+index 5f056b7..d5dc2d9 100644
 --- a/src/zucai/predict/goal_pricing/known_schedule.py
 +++ b/src/zucai/predict/goal_pricing/known_schedule.py
 @@ -34,9 +34,12 @@ _KNOCKOUT = (
@@ -370,7 +377,7 @@ index 5f056b7..4d28876 100644
                  teams[team].add(league)
          self._history = {}
          self._leagues = teams
-@@ -535,10 +584,24 @@ class CupResultHistory:
+@@ -535,10 +584,32 @@ class CupResultHistory:
          stamps, rows = self._history.get(key, ((), ()))
          return rows[: bisect_left(stamps, at)]
  
@@ -388,6 +395,14 @@ index 5f056b7..4d28876 100644
 +            editions.add(self.schedule.cup_edition(first))
 +        return {e for e in editions if e == season or not self.schedule.cup_over(league, e, at)}
 +
++    def _yet_to_enter(self, team, league, edition, at):
++        """The edition runs without a side of the last one: the FA Cup until January."""
++        return (
++            isinstance(edition, int)
++            and bool(self._known((league, edition), at))
++            and bool(self._known((team, league, edition - 1), at))
++        )
++
 +    def _status(self, team, league, edition, at):
 +        if self.schedule.known_future(team, league, edition, at) is not None:
              return 1
@@ -398,7 +413,7 @@ index 5f056b7..4d28876 100644
          if not own:
              return None
          last = max(own, key=_Fixture.key)
-@@ -551,7 +614,7 @@ class CupResultHistory:
+@@ -551,7 +622,7 @@ class CupResultHistory:
              and label.startswith("league ")
              and _PHASE_ROUND.fullmatch(label) is not None
          )
@@ -407,7 +422,7 @@ index 5f056b7..4d28876 100644
              stage = _round_order(other.round_name)
              if league_phase and stage == 202:
                  # After the UEFA league phase the top eight skip this play-off.
-@@ -575,11 +638,14 @@ class CupResultHistory:
+@@ -575,11 +646,18 @@ class CupResultHistory:
              kind = self.schedule.kind(league)
              if kind not in {"uefa", "cup"}:
                  continue
@@ -422,7 +437,11 @@ index 5f056b7..4d28876 100644
 +                    _round_order(match.round_name) == _FINAL for match in own
 +                ):
 +                    continue  # A super cup already played says nothing about the other cups.
-+                if own or self.schedule.known_future(team, league, edition, at):
++                if (
++                    own
++                    or self.schedule.known_future(team, league, edition, at)
++                    or (kind == "cup" and self._yet_to_enter(team, league, edition, at))
++                ):
 +                    statuses[kind].append(self._status(team, league, edition, at))
  
          def combine(states):
@@ -431,7 +450,7 @@ index 5f056b7..4d28876 100644
 
 ## 附二：参考测试 `tests/test_t216_cup_editions.py`
 
-SHA-256 `9ed77ed6be6c2933def7eb28a854f7feb4a948e8af6d9230c318d3f8edc7f508`，292 行。
+SHA-256 `2269723a5046325406c5745a01882e651f6df1f9774bf62b8af769aef442dd56`，334 行。
 
 ```python
 """T216-2: cup progress follows the stored edition, and a match already called off is not next."""
@@ -726,6 +745,48 @@ def test_one_live_copy_keeps_the_match():
     schedule = MotivationSchedule([ROW, SOON, late, AFTER], {}, full_profile=True)
     for at, found in (("2026-12-29T00:00Z", SOON), ("2026-12-30T00:00Z", AFTER)):
         assert schedule.next_match(ROW, "home", at)["match_id"] == found["match_id"]
+
+
+def test_a_cup_i_have_yet_to_enter_is_not_lost():
+    """England's top sides join the FA Cup in January: losing the League Cup settles nothing."""
+    lost = [
+        tie("2025-08-26", OTHER, ME, "2nd Round", 2025, cup="英联赛杯"),
+        tie("2025-09-23", OTHER, THIRD, "3rd Round", 2025, cup="英联赛杯"),
+    ]
+    last = tie("2025-01-11", ME, 7, "3rd Round", 2024, cup="英足总杯")
+    early = tie("2025-08-16", 5, 6, "Preliminary Round", 2025, cup="英足总杯")
+    later = tie("2025-10-11", 5, 6, "Preliminary Round", 2025, cup="英足总杯")
+    final = tie("2026-05-16", 5, 6, "Final", 2025, cup="英足总杯")
+
+    def state(*games, day="2025-10-05"):
+        return progress([*lost, *games], day, league="英超")
+
+    assert state(last, early) is None
+    # Not in it last year, not begun by then, already decided: as before.
+    older = tie("2024-01-06", ME, 7, "3rd Round", 2023, cup="英足总杯")
+    assert state(older, early) == 0
+    assert state(last, later) == 0
+    assert state(last, early, final, day="2026-05-24") == 0
+    # The old profile keeps its answer.
+    trophy = [dict(game, league="英锦标赛") for game in (last, early)]
+    for full, expected in ((True, None), (False, 0)):
+        found = progress([*lost, *trophy], "2025-10-05", league="英甲", full=full)
+        assert found == expected
+    # Once I have played there, that edition speaks for itself.
+    mine = tie("2026-01-10", ME, 8, "3rd Round", 2025, cup="英足总杯")
+    after = tie("2026-02-14", 8, 9, "4th Round", 2025, cup="英足总杯")
+    assert state(last, early, mine, after, day="2026-02-21") == 0
+
+
+def test_european_cups_are_entered_by_right_not_by_waiting():
+    """Out of the Champions League; the Europa League of last season is no ticket for this one."""
+    games = [
+        tie("2025-01-23", ME, 7, "League Stage - 7", 2024, cup="欧罗巴"),
+        tie("2025-08-12", OTHER, ME, "3rd Qualifying Round", 2025, cup="欧冠"),
+        tie("2025-08-19", OTHER, THIRD, "Play-offs", 2025, cup="欧冠"),
+        tie("2025-08-21", 5, 6, "Play-offs", 2025, cup="欧罗巴"),
+    ]
+    assert progress(games, "2025-10-05", league="英超", kind="europe") == 0
 ```
 
 ## 附三：数数的程序（只给核对用，不放进仓库）
@@ -733,6 +794,7 @@ def test_one_live_copy_keeps_the_match():
 都在试做脚本分支 `trial-scripts/T216-2/`，只读、断网，直接从数据分支的一次提交拼一个内存小库：
 
 - `edges.py`、`diff.py`：每个训练队次的「还在不在」和「下一场」，改前改后比；`edges_merged.py`：先在内存里把临时名字的杯赛队并好再数。
+- `refute.py`：写着「出局」、后来同一届里还踢了球的有几个；`early.py`：「出局 → 不知道」的分类数。
 - `cut.py`：切到截点再读，要一样；`off.py`：往后几天有几个「下一场」指着延期的比赛。
 - `spans.py`、`lab3.py`：每一届的起止、照日子猜错几场、哪些轮次写法读不出；`one_team.py`：看一支队在一项杯赛里的每一场。
 - `mut.py`：弄坏试验。
