@@ -111,6 +111,7 @@ def _read_fixtures(session):
         Match.kickoff_utc,
         Match.counterpart_id,
         Match.result_checked_utc,
+        Match.status,
     )
     for row in session.execute(query):
         matches[row.match_id] = dict(
@@ -122,6 +123,7 @@ def _read_fixtures(session):
             kickoff_utc=utc(row.kickoff_utc),
             counterpart_id=row.counterpart_id,
             result_checked_utc=row.result_checked_utc,
+            status=row.status,
         )
     return matches
 
@@ -146,6 +148,7 @@ def _read_results(session, fixtures, links):
     )
     if frame.empty:
         return frame
+    frame = frame.drop(columns="status")  # Only the schedule reads it.
     for name in ("kickoff_utc", "available_utc"):
         frame[name] = pd.to_datetime(frame[name], utc=True, format="ISO8601")
     for name in ("ht_home_goals", "ht_away_goals"):
