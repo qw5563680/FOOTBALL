@@ -417,7 +417,7 @@ def _apif_side(match_id, side, features, page, run_id, default_reason):
             "status": APIF_STATUS[row["injury_type"]],
             "reason": row.get("reason"),
             "source": "apif",
-            "evidence": {key: page[key] for key in APIF_EVIDENCE},
+            "evidence": {key: page[key] for key in sorted(APIF_EVIDENCE)},
             "source_date": None,
             "collected_utc": page["collected_utc"],
             "run_id": run_id,
