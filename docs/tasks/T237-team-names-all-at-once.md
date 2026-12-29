@@ -232,14 +232,14 @@
    - 乙：只在「同一种性别和年龄段」的赛事之间沿用。管得到 32 组；国际友谊赛那 13 组（113 场）管不到——U23 队在里面踢，可这个赛事登记的是成年——这 13 组以后还是每次来请批。**留一个要补的**。
    - 丙：不加，以后每个新赛事来一次、当天进日报、当天请批。**留一个要补的**：和所有者说的「不要补完一个又来一个」对不上，记进埋点。
    - **建议，等所有者点头**（Claude，2026-12-29 写全）：甲，再加两条保险。一，编号对不上的——这个名字以前批过的是另一个编号，或者这个编号没批过——程序不自己认，停下来列进日报，来问所有者。二，竞彩要卖的大赛（亚洲杯23、女亚洲杯、奥运会、亚运会这些），开赛以前 Claude 把参赛队的编号和队名人工再核一遍。去年 11 月到现在，竞彩卖过的这类赛事只有 4 个、72 场（U23 亚洲杯 28、女足亚洲杯 20、亚运会男足 15、亚运会女足 9；Claude 数的）。
-   - 数是审查窗口的，T237-0 核对窗口重数对上了（补充一第 7 条）。这一条跟「做 T237-1」一起讲、一句话问完；点了头，另出「补充」写进 T237-1。讲稿：「国家队的少年队、女足，编号一样、又没撞车的，程序自己认，不用再来问我。编号对不上的，停下来问我。竞彩要卖的大赛，开赛以前把队名再核一遍。」
+   - 数是审查窗口的，T237-0 核对窗口重数对上了（补充一第 7 条）。这一条跟「做 T237-1」一起讲、一句话问完；点了头，照补充七第 4 款做。讲稿：「国家队的少年队、女足，编号一样、又没撞车的，程序自己认，不用再来问我。编号对不上的，停下来问我。竞彩要卖的大赛，开赛以前把队名再核一遍。」
 
 ## 不做
 
 - 不凭队名认接口的球队，不做模糊匹配；不放宽 T68、T186、T209 认队的任何一关（第一部分第 4 件改的是「认了以后、并之前，新比赛记在哪」，不是认不认）；不打开不查撞车的沿用开关。
 - 不自动拆开已经并了的球队：反查出来的嫌疑只报，拆不拆、怎么拆，逐条讲给所有者定，另写单。
 - 不给没有来源的队起中文名；不用别的网站的队名表批量对名字（要用新来源，先请所有者批来源）。
-- 不改国家队那套程序规矩（T175、T204、「国家队赛事不沿用俱乐部身份」）：国家队少年队、女足这些组走数据，逐赛事请所有者批（以后要不要加一条沿用的规矩，见「还要所有者定的」第二件；定了「加」另出补充）。
+- 不改国家队那套程序规矩（T175、T204、「国家队赛事不沿用俱乐部身份」）：国家队少年队、女足这些组走数据，逐赛事请所有者批（以后要不要加一条沿用的规矩，见「还要所有者定的」第二件；写好在补充七第 4 款，所有者点头才做）。
 - 不改模型、不改正式指针、不出新模型的参数文件；不发新的接口请求；不手改数据分支和附件库。
 - 不用赔率、收盘价或任何市场信息；BET 保持禁用。
 - 真数据上的全量并队只在 T237-1（杯赛那个 PR）、T237-3 合并以后各跑一次（国家队那一班只管填了的赛事，不算全量，见补充六第 15 条）；之前谁也不派 `operation=reconcile` 来试这张单。
@@ -306,7 +306,7 @@
 - 「国际友谊赛」里那 4 场踢完的俱乐部友谊赛（洛城银河、洛杉矶、江原、赫尔城）登记排除以后，不接到这 4 支俱乐部的历史上；要接，得改「国家队赛事和俱乐部类别」那套规矩。
 - 所有者批过对照的数据 PR，合并到并队之间那一段，这些队的新比赛照旧拒收（T186 补 6 没改）：合并后要马上并队；隔了班的，开球在最近三天里的靠每天的重采补回，更早的靠重试，补不补得全在 T237-5 查。
 - 「还要所有者定的」两件，选了会留问题的那一项时，各记一条。
-- 新模型看杯赛进程时，英锦标赛、日联赛杯、亚冠精英、亚冠乙、解放者杯那几种轮次写法照旧读不出（补充一第 3 条只在认队这一边补）：归 T216 一起补，补的时候把新模型量一遍。
+- 新模型看杯赛进程时，英锦标赛、日联赛杯、亚冠精英、亚冠乙、解放者杯那几种轮次写法照旧读不出（补充一第 3 条只在认队这一边补）：归 T216 一起补，补的时候把新模型量一遍。（2026-12-29：T216-2 量过，补了几乎没有用，不补；`_round_order` 照旧答不出这几种写法，本单的测试不用改。）
 
 ## 附：写单时没试过的
 
@@ -360,7 +360,7 @@
 - 排法（`gates3.py` 就是这样排的）：`League Phase West／East - N`、`Ranking of second-placed teams - N` 排在小组赛那一档（50＋N）；日联赛杯 `1st Round - N` 排 30＋N；这三种都当小组赛，输了不算淘汰。英锦标赛 `Sectional` 四分之一决赛、半决赛、决赛排 90、91、92（不排 60–62：这项赛事的「Group Stage - 10」就是 50＋10＝60，会撞号——审查窗口第一遍照号判小组赛，英锦标赛／1837 就被冤枉了）；亚冠乙 `Zonal` 半决赛、决赛排 90、91，`Inter-zonal` 半决赛、决赛排 92、93。每种写法只对它那一项赛事生效，写成按赛事分的表；别的赛事出现同样的字，不套用。
 - 另有两种今天没挡住任何一组、这次一起补上（审查窗口查到的）：亚冠乙 `Qualification Round - N`（库里 9 场）排 N、算**小组赛**那一档——它其实是小组赛：9 支队分 3 组、每队踢两场，输了照样踢下一场（例：Rovers 2016-08-19 第 1 场 0:2 输了，08-21 第 2 场又上场），当淘汰轮会造出假的「淘汰了又出现」；解放者杯 `Qualification Round N`（没有横杠，两回合淘汰，30 场）排 N、算淘汰轮。审查窗口照这样试算过：乙还是 284／306／326，同一批组。它还把库里写成「… - N」的全列了一遍：俱乐部杯赛里的都是小组或联赛阶段，没有反例。
 - 测试：这几项赛事的每种写法各一条「以前排不出、现在排得出」；`_round_order` 对这些写法照旧答不出（新模型不受影响）；别的赛事不套用；「Group Stage - 10」和 `Sectional` 不撞号、照写法认成小组赛；亚冠乙 `Qualification Round - N` 输了又上场不算「淘汰了又出现」。
-- **留一个要补的（埋点）**：新模型看杯赛进程时，这几项赛事的这几种轮次照旧读不出。归 T216（`known_schedule.py` 归它管）一起补，补的时候把新模型量一遍。
+- **留一个要补的（埋点）**：新模型看杯赛进程时，这几项赛事的这几种轮次照旧读不出。归 T216（`known_schedule.py` 归它管）一起补，补的时候把新模型量一遍。（2026-12-29：量过，不补，见 T216-2「现状」第 6 条。）
 
 **4. 第二部分：四样反查的数法写死，和乙那份库上应当是多少**
 
@@ -694,3 +694,196 @@ Claude 写。上面跟本条不一样的，以本条为准。数据还是数据�
     - **预测动多少**（第 591 班那几批，有预测的 19 场，同一批、同一个截点，全装前比全装后）：正式版胜平负平均动 0.61 个百分点，超过 1 个点的 3 场，超过 2 个点的 1 场（12-30 英冠米堡对博尔顿，60.8／20.1／19.2 → 55.8／22.6／21.6）；新模型 `t164-pre` 平均 0.60，也是这三场。胜平负首选一场没换；米堡对博尔顿的首选比分 2:1 → 1:1，总进球 3 → 2。两个模型练的场数（144,175）、有技术数据的（40,127）、参数指纹，装前装后都一样。
     - **为什么动**：今年在英冠、英超的 7 支队，以前踢英甲的比赛归回来了，已踢完的场数：查尔顿 141 → 563，博尔顿 31 → 349，林肯城 31 → 345，布伦特 280 → 421，米尔沃尔 301 → 399，布城 263 → 355，布莱克本 261 → 307。
     - **真装那一天的验收照这个写**：英冠、英超的场次动 1 到 5 个点是该有的，不写「不许超过几个点」，写「超过 2 个百分点的逐场说明为什么」；竞彩认不出的还是第 9 条那 10 支，多出一支就要查。
+
+## 补充七：T237-1 杯赛那个 PR 的总清单、新数，和第 8 件（国家队的少年队、女足）（12-29）
+
+Claude 写。上面正文和前六个补充里跟本条不一样的，以本条为准。
+
+1. **开工条件只差一样。** 要先进主干的：#534、#542（T218-1，赛季那一列）、#545（T237-6）、#554（第 5 件的小 PR）、#571（葡萄牙杯／221、亚冠乙／2992 那两条排除），都进了。还差 [#578](https://github.com/qw5563680/FOOTBALL/pull/578)（T210-4）：它也改 `sources/apif_ingest.py`、`sources/fdorg_ingest.py`，等它进了主干再开分支，省得两边改同一段。分支 `codex/T237-1-cup-identity`，PR 标题 `【AI交接】T237-1: 杯赛、欧战里的队，程序自己认`。
+2. **这个 PR 一共做哪些**（原来散在几处，列在一起；细节照原文）：
+
+   | 做什么 | 原文在哪 |
+   | --- | --- |
+   | 第 1、2、3、4、6 件 | 「T237-1」那一节，和 T209 范围第 8 条 |
+   | 第 5 件（建正式球队） | 已经进主干（#554），不用再做 |
+   | 第 7 件：五项赛事的轮次写法排上先后 | 补充一第 3 条 |
+   | 三关怎么写、逐组对哪份脚本 | 补充一第 2 条（`gates3.py`） |
+   | 多补四条测试 | 补充四第 1 条 |
+   | 第 8 件：国家队的少年队、女足 | 本条第 4 款，**所有者点头才做** |
+   | 交审、核对、验收 | 「甲」「丙」「戊」里写 T237-1 的几行，补充一第 9 条，补充三第 4 条（法国杯那 19 场），补充五第 1 条最后一句（记错队的场一场都不许并）；补充六第 11 条那张表（接口踢完了、没进库也没连上的 330 场，`not_in_db.py` 重数，头两行归零）等队名大单也装上、补采走完一趟，Claude 再数，不挡这个 PR |
+
+3. **改前的数换成 12-28 夜里的库**（数据 `872a2f0f39c07aa1e8a690bdc5e3577e39e240b2`，主干 `344f80f0`，队名大单没装；审查窗口的 `gates3.py` 原样放在内存小库上跑的，断网）：
+
+   | | 组 | 场（按组加） |
+   | --- | ---: | ---: |
+   | 杯赛等轮次 | 304 | 7,835 |
+   | 现在的轮次表，三关都过 | 272 | |
+   | 做完第 7 件，三关都过（程序自己认） | 289 | 7,445 |
+   | 留给人看 | 15 | 390 |
+
+   - 读不出轮次的 0 组：瑞典杯那 64 场，T218-1 已经补上了。
+   - 留给人看的 15 组。撞车 11 组：中北美冠 1601、1603、9569，挪威杯 325，日天皇杯 279，瑞典杯 2170、2171、2240，荷兰杯 203、419、422（最后三组撞的是 2027 年 1 月还没踢的，补充六第 14 条）。淘汰了又出现 4 组：英锦标赛 1359、日天皇杯 288、葡萄牙杯 4716、4724。都在补充一第 2 条那份「留给人看」里，没有新冒出来的。
+   - 队名大单先装的话，组会变多（补充六第 10 条：384 组）。合并前照当时的库重数，重数的才是验收线，这一句不变。
+4. **第 8 件：国家队的少年队、女足，同一个接口编号就是同一支。** 这是「还要所有者定的」第二件的甲。**所有者点头才做；没点头，这个 PR 照样交，只是不带这一件。**
+   - 规矩：来源和目标都是国家队赛事、男女一样，编号一样就沿用；再过撞车那一关（隔不到 48 小时的照旧给人看）。少年队可以带到成年赛事里去（U23 也踢国际友谊赛）；**成年队不往少年队赛事里带**。**成年男队对成年男队不走这一条**，照旧走所有者批过的那份国家队名单（T175、T204）。俱乐部和国家队之间照旧不许沿用。
+   - 数：今天的库里一组都没有——亚运那 21 条对照在队名大单里，还没装。把那 21 条当成批过的，只装在内存里试：别的六个国家队赛事一共 45 组，改前 45 组全拒收；改后 **41 组程序自己认**，认成谁和大单草稿逐组一样；4 组撞车、留给人看（国际友谊赛 10937、10960，女东亚锦 17896、21343）；草稿以外的一组没多认；俱乐部那边 353 组一组没变。
+   - 两条保险。一，编号对不上的：没批过的编号，程序本来就不认；T237-4 第 1 条每天列没认上的队时，英文名和批过的某一支一样、编号不一样的，原因里写明「名字和 <正式名>（接口编号 <n>）一样，编号不一样」。二，竞彩要卖的大赛开赛以前，Claude 把参赛队的编号和队名人工再核一遍，不用写程序。
+   - 和队名大单谁先装都行：大单先装，那 45 条条目在，这一条没事可做；这个 PR 先装，亚运 21 条一批，41 组自己认，剩 4 组靠大单里的条目。大单里那 45 条照旧备着、照旧请所有者批。
+   - 并过不能退回，和杯赛那一步一样；量法也一样：合并前在副本上整库试并。
+   - 参考改法和测试在下面，Codex 可以照搬，也可以改写；改写了，测试里那几种情形一种都不能少。
+5. **试过的**（断网，主干 `344f80f0` 的一份干净副本）：新测试 15 条都过，加上认队、并队、国家队的 10 份老测试一共 263 条，没过的 0；故意改坏 9 处，全抓到；`ruff` 过；补丁叠在 #572、#573、#578、#579 各自上面都装得上。没试的：整套测试；整库副本上真跑一次全量并队。
+
+参考改法（`git apply` 能直接装；SHA-256 `e910bbca63525997f8d8d242d3051d880318edb86704ec503baa0d8f2d1bcf0d`）：
+
+```diff
+diff --git a/src/zucai/identity_clubs.py b/src/zucai/identity_clubs.py
+index 2d5f10d..459877d 100644
+--- a/src/zucai/identity_clubs.py
++++ b/src/zucai/identity_clubs.py
+@@ -32,6 +32,18 @@ MARK = "t209:"
+ UNAPPROVED = "已有生效的球队ID关联，新别名未获核准"
+ 
+ 
++def same_national_side(origin, target):
++    """Between national competitions one provider ID is one side.
++
++    A youth side may also play in a senior competition (friendlies), never the other way
++    round. Senior men keep the owner's signed list (T204) and stay out of this rule.
++    """
++    first, second = origin.split("/"), target.split("/")
++    if not (first[0] == second[0] == "national" and first[1] == second[1]):
++        return False
++    return first[2] != "senior" or (first[1] == "women" and second[2] == "senior")
++
++
+ def old_binding_reason(index, provider, league, key, owner):
+     """Validate a stored club binding, never create one from a similar name."""
+     # Import lazily: reconciliation itself uses ClubIndex. Supplying its lookup
+@@ -161,7 +173,7 @@ def _decision(row, owners, aliases, categories, exceptions, provider):
+         kind = exception.get("category", category["category"])
+         if entry.get("binding_scope", {}).get("category", kind) != kind:
+             return "来源对照与已批准球队类别冲突"
+-        if kind != target["category"]:
++        if kind != target["category"] and not same_national_side(kind, target["category"]):
+             if kind.split("/")[0] != target["category"].split("/")[0]:
+                 return "国别不符，国家队与俱乐部类别不同"
+             return "球队与目标赛事类别不同"
+@@ -476,7 +488,12 @@ class ClubIndex:
+         kind = competition_kind(league)
+         location = self.geography.by_league(self.provider, league)
+         if kind == "national" or location.kind == "national":
+-            return label(row, "rejected", "国家队赛事不沿用俱乐部身份")
++            if not all(
++                same_national_side(source["team_category"], row["target_category"])
++                for source in row["sources"]
++            ):
++                return label(row, "rejected", "国家队赛事不沿用俱乐部身份")
++            return row
+         if kind in {"cup", "uefa"} or location.kind == "continental":
+             return label(row, "cup_wait", CUP)
+         if kind != "league":
+```
+
+测试 `tests/test_t237_national_sides.py`（SHA-256 `ec2d92d89a7438e977da7e957e674fa7266ad8046088df22ca815bcd63c64e89`）：
+
+```python
+"""T237 补充七：国家队的少年队、女足，同一个接口编号在别的国家队赛事里自己认。"""
+
+from datetime import timedelta
+
+import pytest
+
+from test_apif_ingest import WHEN, game, ingest
+from test_apif_ingest import db as db
+from test_t119_identity_guard import _pairs, _stock
+from zucai.db import session_scope
+from zucai.models import Match, Team
+from zucai.sources.apif_reconcile import reconcile
+
+YOUTH = "national/men/U23/asian_games"
+WOMEN = "national/women/senior/standard"
+
+
+def _approved(league, category, key="551", canonical="北港", name="Synthetic U23"):
+    entry = dict(
+        status="approved",
+        canonical=canonical,
+        name=name,
+        binding_scope=dict(category=category, leagues=[league]),
+        evidence=[dict(kind="owner_reviewed_fixture")],
+        approved_by="qw5563680",
+        approved_utc="2026-01-01T00:00:00Z",
+        approval_pr="https://github.com/qw5563680/FOOTBALL/pull/1",
+    )
+    return {league: {key: entry}}
+
+
+def _home(session, match_id="apif:91001"):
+    return session.get(Team, session.get(Match, match_id).home_team_id)
+
+
+@pytest.mark.parametrize(
+    "origin,category,target,known",
+    [
+        ("亚运男足", YOUTH, "亚洲杯23", True),
+        ("亚运男足", YOUTH, "奥运男足", True),
+        ("亚运男足", YOUTH, "国际友谊赛", True),
+        ("亚运女足", WOMEN, "女亚洲杯", True),
+        ("亚运女足", WOMEN, "亚洲杯23", False),
+        ("亚运男足", YOUTH, "女亚洲杯", False),
+        ("亚运男足", YOUTH, "日职", False),
+        ("日职", "club/men/senior/first", "亚洲杯23", False),
+        ("世界杯", "national/men/senior/standard", "亚洲杯", False),
+        ("世界杯", "national/men/senior/standard", "亚洲杯23", False),
+    ],
+)
+def test_one_number_is_one_side_between_national_competitions(db, origin, category, target, known):
+    name = "Synthetic W" if "/women/" in category else "Synthetic"
+    aliases = _approved(origin, category, name=name)
+    with session_scope(db) as s:
+        assert ingest(s, game(league=target), mapping=aliases)["inserted"] == 1
+        side = _home(s)
+        binding = f"apif:{target}:team:551"
+        assert (side.name == "北港") is known
+        assert (binding in side.aliases) is known
+        assert (f"t209:{binding}" in side.aliases) is known
+        assert target not in aliases
+
+
+def test_clubs_and_senior_sides_never_pass_downwards():
+    from zucai.identity_clubs import same_national_side
+
+    assert not same_national_side("club/men/U21/reserve", "club/men/senior/first")
+    assert not same_national_side("club/men/senior/first", "national/men/U23/standard")
+    assert not same_national_side("national/women/senior/standard", "national/women/U20/standard")
+    assert same_national_side("national/women/U20/standard", "national/women/senior/standard")
+
+
+@pytest.mark.parametrize("hours,known", [(47, False), (48, True)])
+def test_two_games_inside_48_hours_still_wait_for_the_owner(db, hours, known):
+    aliases = _approved("亚运男足", YOUTH)
+    one = game(league="亚洲杯23")
+    other = game(
+        league="亚洲杯23",
+        provider_match_id=91002,
+        away_provider_id=553,
+        kickoff_utc=WHEN - timedelta(hours=hours),
+    )
+    with session_scope(db) as s:
+        assert ingest(s, one, other, mapping=aliases)["inserted"] == 2
+        assert (_home(s).name == "北港") is known
+
+
+def test_another_number_with_the_same_name_is_not_taken(db):
+    aliases = _approved("亚运男足", YOUTH, key="777")
+    with session_scope(db) as s:
+        assert ingest(s, game(league="亚洲杯23"), mapping=aliases)["inserted"] == 1
+        assert _home(s).name == "apif:team:551"
+
+
+def test_the_full_merge_moves_old_games_once(tmp_path, monkeypatch):
+    db, _ = _stock(tmp_path, monkeypatch, "亚运男足", "亚洲杯23")
+    assert reconcile(db, "first")["rekeyed_matches"] == 2
+    assert _pairs(db)[0][1:] == ("合成甲", "合成乙")
+    assert reconcile(db, "again")["rekeyed_matches"] == 0
+```

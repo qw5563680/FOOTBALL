@@ -1,4 +1,4 @@
-# T263 新模型加上库里现成的几样：在场时净胜几个球、替补席、红牌停赛、阵型、录像裁判；转会；裁判
+# T263 新模型加上库里现成的几样：在场时净胜几个球、替补席、红牌停赛、阵型、录像裁判、缺的人平时踢多少；转会；裁判
 
 ## 来源
 
@@ -13,6 +13,7 @@
 - 猜出今天的首发以后，把十一个人的分加起来，和最近十场的首发比；最近十场再和更早的比（越早越不算数）。就知道今天这队比平时强还是弱。
 - **替补席**：上一场连大名单都没进的人，这一场多半也不首发。**红牌**：上一场被罚下的，同一个赛事的下一场几乎都不首发。这两样只用来把首发猜得更准。
 - **阵型**：最近三场比前面多排了还是少排了后卫、前锋。**录像裁判**：最近十场里被取消了几个进球。这两样粗试看不出多大用处，照说好的也放进去，留不留由大考说了算。
+- **缺的人平时踢多少**（12-29 加的第五样）：新模型看缺阵，现在是先猜首发，再比球员的分。拿老比赛一试，几乎没起作用，缺三四个主力和没缺差不多。加一把尺子：缺的人平时踢得多就多算，踢得少就少算，替补也这样算。拿两千五百场老比赛试过，猜得更准一点。
 - 它帮我们比赔率多知道什么：谁走了、谁伤了、谁连着几场没进名单，当天就折成「这队今天少进几个、多丢几个」。赔率里多半也有这层意思，帮不帮得上，大考说了算。
 - 现在每天的正式预测一个数不变，这几样只有新模型读。哪天要退，程序能整个退掉。
 
@@ -20,7 +21,7 @@
 
 | 点名的 | 新模型现在 | 这回 |
 |---|---|---|
-| 谁缺阵 | 在用：名单 → 猜首发（T150） | 往年缺的几十个赛季另外补问（一个赛季一次）；已经转走的人不再猜他首发（T263-2） |
+| 谁缺阵 | 在用：名单 → 猜首发（T150），拿老比赛一试等于没看 | **T263-1「缺的人平时踢多少」**（范围第 11 条）；往年缺的几十个赛季另外补问（一个赛季一次，见 [T224](T224-absence-lists.md)）；已经转走的人不再猜他首发（T263-2） |
 | 谁首发 | 在用：往年的首发 | 不变 |
 | 进球、换人的时间 | 库里有，没读 | **T263-1「在场时净胜」** |
 | 黄牌 | 在用：球队的黄牌张数、球员的黄牌（`full-v1`） | 不另加；累计黄牌停赛记在「以后要补」 |
@@ -38,7 +39,7 @@
 
 | | 做什么 | 分支 | PR 标题 | 什么时候开工 | 合并以后 |
 |---|---|---|---|---|---|
-| T263-1 | 四样：替补席和红牌停赛、在场时净胜、阵型、录像裁判 | `codex/T263-1-on-pitch` | `【AI交接】T263-1: 新模型加四样，在场时净胜、替补席和红牌停赛、阵型、录像裁判` | [T226](T226-awarded-scores.md) 的程序（#563）和 [T245](T245-replay-shards.md) 的程序（#565）都合并以后：附一贴得上，附二跑得过（附二借了 #565 带来的小样） | 派一班 `operation=predict`，正式预测一个字节不变；再派一次试算（`operation=trial`，`{"version":"t164-pre"}`），结果也不变 |
+| T263-1 | 五样：替补席和红牌停赛、在场时净胜、阵型、录像裁判、缺的人平时踢多少 | `codex/T263-1-on-pitch` | `【AI交接】T263-1: 新模型加五样，在场时净胜、替补席和红牌停赛、阵型、录像裁判、缺的人平时踢多少` | [T226](T226-awarded-scores.md) 的程序（#563）和 [T245](T245-replay-shards.md) 的程序（#565）都合并以后：附一、附三贴得上，附二、附四跑得过（附二借了 #565 带来的小样） | 派一班 `operation=predict`，正式预测一个字节不变；再派一次试算（`operation=trial`，`{"version":"t164-pre"}`），结果也不变 |
 | T263-2 | 转会 | `codex/T263-2-transfers` | `【AI交接】T263-2: 新模型加转会` | 细则写好以后；排在 T263-1 后面（要用它的「插口」） | 到时候写 |
 | T263-3 | 裁判 | `codex/T263-3-referee` | `【AI交接】T263-3: 新模型加裁判` | 同上 | 到时候写 |
 | T263-4 | 上下半场分开的技术统计怎么用 | 到时候写 | 到时候写 | T75-2 采到一半左右，Claude 拿 2025 年 8 月以前的比赛粗试过，再写细则 | 到时候写 |
@@ -78,14 +79,14 @@
 
 ## 范围（T263-1）
 
-附一是 Claude 写好、试过的参考程序，附二是新测试。照着做，写法可以改；改了哪里、为什么，PR 里写明。
+附一是 Claude 写好、试过的参考程序，附二是新测试。附三接着附一打：第五样，连同因为它要改的几处；附四是第五样的测试（附三里带着对附二的六处小改）。照着做，写法可以改；改了哪里、为什么，PR 里写明。
 
 ### 1. 插口：`Trial.extras`
 
-- 新模型的一份配置多一格 `extras`，写用了哪几样，次序固定：`("roster", "on_pitch", "shape", "video")`，对应替补席和红牌停赛、在场时净胜、阵型、录像裁判。以后转会、裁判接在后面。
+- 新模型的一份配置多一格 `extras`，写用了哪几样，次序固定：`("roster", "on_pitch", "shape", "video", "absent_minutes")`，对应替补席和红牌停赛、在场时净胜、阵型、录像裁判、缺的人平时踢多少。以后转会、裁判接在后面。
 - 只有「猜首发」这一档（`personnel_mode == "expected"`）能带；写错次序、写重、写了不认识的名字，报错。
 - **老版本一个字节不变**：`t164-pre`、`t148-v1` 没有这一格，照旧按空的算；空的时候，写出来的文件里根本不出现 `extras` 这个字。版本参数文件多认一个可有可无的键 `extras`（清单，照上面的次序，只配 `full-v1` 加猜首发）。
-- 四样都不带的时候，走的程序、算出来的数和今天一样。
+- 一样都不带的时候，走的程序、算出来的数和今天一样。
 - 回放接力时认「这一块算过没有」的那把钥匙（T245 的 `_job_key`）照旧用整份配置，会多出 `extras` 这一格：装以前算到一半的结果接不上，重算。装在试跑以前，碰不到。
 
 ### 2. 事件页怎么读（`t263_on_pitch.py` 的 `read_page`）
@@ -138,21 +139,34 @@
 
 ### 8. 选参：**先全带上，一样一样拿掉试**
 
-- 原来的几轮选参都带着四样走。最后加五轮：单独拿掉每一样各一轮，四样一起拿掉一轮。
+- 原来的几轮选参都带着五样走。最后加六轮：单独拿掉每一样各一轮；再把前四样一起拿掉一轮，「缺的人平时踢多少」不跟着拿（为什么，见第 11 条）。
 - 拿掉以后每场比分的损失低出 0.0005 以上，才拿掉；不然留着（所有者要的是先放进去）。0.0005 和「差不多就取排在前面的」都是现成的规矩（T164 2.4）。
 - 只看选参窗口。留出、全新两段不回头看。
-- 只有完整版（`full-v1`）的回放走这五轮；老的写法一轮不多。
+- 只有完整版（`full-v1`）的回放走这六轮；老的写法一轮不多。
 
 ### 9. 报告、日报、体检
 
-- 最终报告「各项数据在选参窗口的表现」那张表多四行，每样「用」「不用」的四种得分、盖住多少场、结论，照现有的写法。
-- 「伤停力度是不是零」现在有三处在看：回放收尾的停止条件、报告里那句话、日报里那句话。在场的「今天 − 近来」也是缺阵带来的，三处都把它算进去；日报写「比平时弱／强」时，两份力度加在一起看。
-- 体检多一节「10 替补席、红牌和在场时进几个丢几个」：上面「现状」第 3 条那张表，加上本月用了几场、几段、几个人。
+- 最终报告「各项数据在选参窗口的表现」那张表多五行，每样「用」「不用」的四种得分、盖住多少场、结论，照现有的写法。
+- 「伤停力度是不是零」现在有三处在看：回放收尾的停止条件、报告里那句话、日报里那句话。在场的「今天 − 近来」也是缺阵带来的，三处都把它算进去，「缺的人平时踢多少」那两列也算；日报写「比平时弱／强」时，几份力度加在一起看。
+- 体检多一节「10 替补席、红牌和在场时进几个丢几个」：上面「现状」第 3 条那张表，加上本月用了几场、几段、几个人，和缺阵那一行（第 11 条）。
 
 ### 10. 文档
 
-- `docs/ARCHITECTURE.md`「T164 完整版模型」那一章加一节，写清这四样怎么读、怎么算、放在哪一格；「T150-4 猜首发」那一节里写着「19 个输入」「20 个数」「不读阵型列」的地方，补上带 `roster` 时的样子。
+- `docs/ARCHITECTURE.md`「T164 完整版模型」那一章加一节，写清这五样怎么读、怎么算、放在哪一格（第五样写明平常值从哪来、非联赛那一半借哪六列）；「T150-4 猜首发」那一节里写着「19 个输入」「20 个数」「不读阵型列」的地方，补上带 `roster` 时的样子。
 - `README.md` 写新一轮伤停读法的那几段（第 182–191 行），补一句：带替补席和停赛时多六样。
+
+### 11. 第五样：缺的人平时踢了几成时间（`absent_minutes`，12-29 加）
+
+- **为什么加**：新模型现在看缺阵只有两列：先猜首发，再拿猜出来的十一个人和平时的首发比球员分。拿老比赛一试，等于没看：两边都有名单的 2,510 场里，带着它和不看缺阵比，胜平负一样准，比分还差一点点（见「试做」第 9 条）。球员分太粗，猜首发又错一两个人，两道一折，剩不下多少。换一把直接的尺子，同一批比赛上就看得出来了。
+- **怎么算**（`minutes_evidence`）：名单上缺的人，在本队最近十场里一共踢了多少分钟（一人一场最多算 90），除以（90 × 那十场里有上场时间的场数），就是「缺了几个踢满的人」。最近十场和猜首发用的是同一批。有上场时间的不到 5 场，或者没有名单，算没有，写 0。
+- **先减掉平常值**：谁家的名单上都会缺人。每一折的训练行里，有名单的那些边平均缺几个，现算，存在这一折里，回执写 `usual_absent_minutes`；猜的时候用同一个。进模型的是比平常多缺了几个、少缺了几个。
+- **两列，系数只许往讲得通的方向走**：本队多缺，自己少进；对手多缺，自己多进。各带一个「知不知道」的记号。
+- **名单照现在那两列的规矩**：截点以前看得到的才算。「不带伤停」的那一份里，这两列写 0；比较「猜首发有没有用」的那一回，它也一起关；它自己另有「用」「不用」一行。
+- **杯赛、欧战、国家队那一半，借联赛学到的**：说「谁踢、谁不踢」的六列（现在那两列，「今天 − 近来」那两列，新的两列），连同各自的记号，不自己学，照抄联赛那一半学到的系数；先把它们加进底子，剩下的列再自己学。这一半有名单的比赛太少（现在只有欧冠），自己学会乱跳：2024-09-19 布雷斯特对格风暴，主胜 60.0，附一写成 44.5，光「有没有名单」那个记号就学出 −21%；借了以后 60.8。[T224](T224-absence-lists.md) 补问以后，二十来个赛事头一回有名单，不借更跳。
+  - 五样里**带了任何一样就借**；一样都不带的版本照旧各学各的，一个字节不变。一折里一场联赛都没有，借来的写 0。
+- **大考最后那一轮「一起拿掉」不带它**：挑参数那一段（2025 年 8 月到 2026 年 6 月）没有一份开赛前采到的名单，它在那里分不出好坏，不该因为另外四样一起不好就被带走。单独拿掉它的那一轮照旧。
+- **日报**：换上新模型以后才看得到的那两句跟着改，换以前日报一个字不变。「比平时弱／强」把三份力度加在一起看；猜不出首发、但数得出缺多少时间的，写「只按缺的人平时踢多少时间计入」，不再写「缺阵没有计入」。
+- **体检**：第 10 节后面多一行：有名单、又数得出上场时间的有几队次，平均缺几个踢满的人。为了数它，体检要多读一遍缺阵名单（审查窗口量的：多花 10 秒上下）。
 
 ## 不做
 
@@ -166,16 +180,16 @@
 
 ### 甲、离线（Codex 交审时贴）
 
-1. 附二的测试全过；全量测试、`ruff check`、`ruff format --check` 过。附一改到的老测试只有两份：`tests/test_t164_replay.py` 里那个假的配置多一格，`tests/test_t164_daily.py` 每天那条路多走一个带四样的版本。别的老测试一条不改。
-2. 不带四样时，和改以前逐字节相同：`t164-pre`、完整版（猜首发）的预测、底稿、附件、`selection.json`。
+1. 附二、附四的测试全过；全量测试、`ruff check`、`ruff format --check` 过。改到的老测试只有两份：`tests/test_t164_replay.py` 里那个假的配置多一格，`tests/test_t164_daily.py` 每天那条路多走一个五样都带的版本。别的老测试一条不改。
+2. 一样都不带时，和改以前逐字节相同：`t164-pre`、完整版（猜首发）的预测、底稿、附件、`selection.json`。
 3. 赔率、收盘价没有进来（现有的那条防误用测试照过）。
 4. **两边都没有缺阵名单的比赛，「带伤停」「不带伤停」两份一个数不差**（附二 `test_a_match_without_rosters_is_the_same_match_with_absences_left_out`；要给够力度、猜得出首发才看得出来）。Claude 试做的头一版错在这里：真换上去，每天那份预测会整份不收。
-5. 自己那份完整技术库上：体检命令改前、改后各跑一遍，`--compare` 只多第 10 节，别的一个数不变；贴出第 10 节，和「现状」第 3 条同一个量级。
+5. 自己那份完整技术库上：体检命令改前、改后各跑一遍，`--compare` 只多第 10 节，别的一个数不变；贴出第 10 节，和「现状」第 3 条同一个量级；缺阵那一行，和审查窗口数的 6,627 队次、平均 0.97 个同一个量级。
 
 ### 乙、整库（核对窗口合并前做）
 
 1. 现在两个版本改前、改后的预测逐字节相同：每天那条路算的 `t148-v1`，试算才算的 `t164-pre`。
-2. 整库上，完整版带四样走一周（周一截点，跨一次月）：不报错；量用时，量程序和整机最高占多少内存。**整机超过 14 GB 就停，告诉 Claude。** 只报用时、内存、差别的大小，**不看、不报准不准**。
+2. 整库上，完整版带五样走一周（周一截点，跨一次月）：不报错；量用时，量程序和整机最高占多少内存。**整机超过 14 GB 就停，告诉 Claude。** 只报用时、内存、差别的大小，**不看、不报准不准**。
 3. 同一周走两遍，结果逐字节相同。
 
 ### 丙、合并以后（Claude 收）
@@ -185,9 +199,9 @@
 
 ### 丁、大考
 
-- 试跑（T245 验收丁）里带着四样走通。
-- **选参那一段变长**：多十个候选，推多五六个小时（T245 单子量过，两个候选一周约八十秒、约四十九周）。T245 写了 9 棒、每棒 5 小时 15 分；机器慢一倍的话不够。试跑量完再算，不够就加棒（改流程文件，要所有者自己点合并）。
-- 最终报告那四行都在，照实写。
+- 试跑（T245 验收丁）里带着五样走通。
+- **选参那一段变长**：多十二个候选，推多六七个小时（T245 单子量过，两个候选一周约八十秒、约四十九周）。T245 写了 9 棒、每棒 5 小时 15 分；机器慢一倍的话不够。试跑量完再算，不够就加棒（改流程文件，要所有者自己点合并）。
+- 最终报告那五行都在，照实写。
 
 ## 以后要补
 
@@ -198,6 +212,7 @@
 - 录像裁判收回的红牌 136 张，只有 2 张在页上还留着红牌，没去管它。
 - 业内还有拿预期进球代替进球来算在场攻防分的做法（见「试做」第 1 条的论文）。逐脚射门的数据现有接口没有。
 - 大考里「上一场」会慢一拍：大考的截点是每周一 08:00（北京时间），补采的老比赛要到周一 20:00 才算「知道」，所以周末刚踢完的那一场看不到；每天真出预测时看得到。替补席、停赛这两样，大考里多半显得比实际没用。
+- 「缺的人平时踢多少」，大考分不出它好不好：挑参数那一段没有一份开赛前采到的名单。留下它，凭的是「试做」第 9 条。[T259](T259-later-absence-row.md) 那一节「后来才有的名单」看得到它，只给看、不算数。换上新模型以后，开赛前真采到名单的比赛攒够了，单独再数一遍。
 
 ## 试做（Claude，断网、只读；只看 2025 年 8 月 1 日以前的比赛，不拿来定留不留）
 
@@ -241,6 +256,23 @@
 7. **测试**：附二 45 项；连老的一共 64 份文件、948 项全过；故意改坏 89 处，全拦住。把附一、附二从这份单子里原样取出来，装到「主干 `01827be8`＋#563＋#565」的干净副本上，再跑附二和两份改到的老测试，69 项全过，`ruff` 过。整套测试没跑（Codex 跑）。
 
 8. **审查窗口另查过一遍**（2026-12-29，它跑的，Claude 没重跑）：照「范围」的字自己另写了一份拼名单、切段，拿 38,150 场比：34,353 场切得一样，3,797 场两边都说不能用，0 场不一样。2025 年 8 月初那一次解方程，代回去最多差 1.9e-8（等号右边最大约 4 万）。被录像裁判取消的进球对得上的 2,514 个里，2,481 个记在进球被取消的那一队名下，33 个记反。另外故意改坏 28 处，附二全拦住。
+
+9. **第五样（审查窗口试的，Claude 没重跑数，只看过程序、跑过测试）**：每个月初用当时以前的比赛把球队强弱重学一遍，外面那一层也用那份强弱学，再考那一个月；2024 年 1 月到 2025 年 7 月。下面都是和「完全不看缺阵」比，负数是变准（胜平负 / 比分的平均对数损失，方括号是 95% 的范围）：
+
+   | 写法 | 两边都有名单的 2,510 场 | 其中欧冠 126 场 | 主胜平均动、最多动 | 没有名单的 18,297 场最多动 |
+   |---|---|---|---:|---:|
+   | 附一那样 | +0.0000 / +0.0019 [+0.0002, +0.0035] | +0.0031 / **+0.0326** [+0.0052, +0.0601] | 0.25、16.5 | 6.0 |
+   | 加第五样，两半各学各的 | −0.0025 [−0.0040, −0.0010] / −0.0014 [−0.0041, +0.0014] | −0.0113 / +0.0216 [−0.0140, +0.0571] | 1.29、48.4 | 12.0 |
+   | 加第五样，只有新两列借 | −0.0022 [−0.0035, −0.0009] / −0.0012 [−0.0038, +0.0013] | −0.0047 / +0.0244 [−0.0051, +0.0539] | 1.21、29.8 | 6.0 |
+   | **加第五样，六列都借（附三）** | **−0.0024 [−0.0037, −0.0011] / −0.0029 [−0.0047, −0.0012]** | **−0.0091 [−0.0169, −0.0013] / −0.0091 [−0.0199, +0.0017]** | **1.13、13.7** | **2.8** |
+   | 附一加借，没有第五样 | −0.0001 / +0.0003 | +0.0001 / +0.0013 | 0.14、4.2 | 1.6 |
+
+   - 有名单的只有五大联赛和欧冠；五大那 2,384 场，附三是 −0.0020 [−0.0033, −0.0007] / −0.0026 [−0.0044, −0.0008]。杯赛、欧战、国家队全部 6,327 场，六列都借比附一：−0.0006 / −0.0015，都是变准。
+   - 学出来的力道（联赛）：每多缺一个踢满的人，自己少进 1.3%，对面多进 3.3%。例子（主胜，不看缺阵 → 附三）：2025-01-10 多特对勒沃库森，多特缺 3.9 个，33.8 → 27.5，2:3 输了；反着的也有，2024-11-02 赫罗纳缺 4 个，65.2 → 58.8，4:3 赢了。
+   - 平常值：2025-07-28 那一折 0.965 个。体检那一行，它数的是 6,627 队次、平均 0.97 个。
+   - 23,298 人次的名单里，真上了场的只有 8 人次；约百分之七的名字是后来才添上的，所以开赛前采到的名单会比这里少一点人。
+   - 不开第五样、一样都不带时，学出来的数、底稿、两份预测和附一逐字节一样（真库，2023-12-04 那个截点，一周 314 场）。故意改坏 52 处，全拦住。
+   - Claude 在它那份上改的两处（带了任何一样就借；最后一轮不带第五样）和测试：见附三、附四。装在「主干 `344f80f0`＋#563＋附一」上，连附二、附四在内 57 份相关的测试文件、748 项全过（附二、附四两份 74 项），`ruff check`、`ruff format --check` 过；把这两处各改回去，测试都拦得住。整套测试没跑（Codex 跑）。
 
 脚本放进试做脚本分支 `trial-scripts/T263/`。
 
@@ -2672,4 +2704,1009 @@ def test_full_replay_starts_with_every_input_and_writes_what_it_kept(replayed):
     assert asked[0][0]["config"]["extras"] == [*EXTRAS] and len(asked[0]) == 2
     version = read_version_parameters("t164-v99", path=replayed / "goal_pricing_t164-v99.json")
     assert version.trial == choice["candidates"][choice["primary"]]
+```
+
+## 附三：第五样的参考改法（接着附一打）
+
+605 行，SHA-256 `7eef2aeb8d005a8986b93fa64048927b2b9eadb24bedfcae9ad1b56bc4776a42`。审查窗口写的，Claude 改过两处：带了五样里任何一样，非联赛那一半就借；最后「一起拿掉」那一轮不带第五样。日报那两句也在里面。次序：附一 → 附二那份测试放好 → 附三。
+
+```diff
+diff --git a/src/zucai/digest_absences.py b/src/zucai/digest_absences.py
+index 848db8c..0c7d0fc 100644
+--- a/src/zucai/digest_absences.py
++++ b/src/zucai/digest_absences.py
+@@ -314,20 +314,22 @@ def _weighted_side(label, players, roster, *, brief):
+     return text
+ 
+ 
+-def _lineup_change(slot, weights):
+-    """Today's eleven against the usual one, as the fitted model weighs its two measures."""
+-    changes = []
++def _lineup_change(slot, weights, usual):
++    """Today's eleven and missing men against the usual ones, as the fitted model weighs them."""
++    extras, changes = slot.get("extras") or {}, []
++    missing = extras.get("absent_minutes")
++    fewer = usual - missing if missing is not None and usual is not None else None
+     for axis, names in (
+-        ("attack", ("expected_own_attack", "own_today_attack")),
+-        ("defense", ("expected_other_defense", "other_today_defense")),
++        ("attack", ("expected_own_attack", "own_today_attack", "own_absent_minutes")),
++        ("defense", ("expected_other_defense", "other_today_defense", "other_absent_minutes")),
+     ):
+         change = slot[f"lineup_{axis}_delta"]
+-        if names[1] in weights:
+-            today = (slot.get("extras") or {}).get(f"today_{axis}")
++        if any(name in weights for name in names[1:]):
++            values = change, extras.get(f"today_{axis}"), fewer
+             terms = [
+                 weights[name] * value
+-                for name, value in zip(names, (change, today), strict=True)
+-                if value is not None
++                for name, value in zip(names, values, strict=True)
++                if name in weights and value is not None
+             ]
+             change = sum(terms) if terms else None
+         changes.append(change)
+@@ -336,6 +338,7 @@ def _lineup_change(slot, weights):
+ 
+ def _expected_note(match):
+     weights = match["t164_fit"].get("personnel", {})
++    usual = match["t164_fit"].get("usual_absent_minutes")
+     zero = not any(
+         weights.get(name, 0)
+         for name in (
+@@ -343,6 +346,8 @@ def _expected_note(match):
+             "expected_other_defense",
+             "own_today_attack",
+             "other_today_defense",
++            "own_absent_minutes",
++            "other_absent_minutes",
+         )
+     )
+     parts, changes = [], []
+@@ -365,7 +370,9 @@ def _expected_note(match):
+             continue
+         if info.get("reason"):
+             reason = info["reason"].replace("看得清的场不足", "最近看得清首发的比赛不足 3 场")
+-            parts.append(f"{label}猜不出首发（{reason}），缺阵没有计入")
++            known = (slot.get("extras") or {}).get("absent_minutes") is not None
++            how = "只按缺的人平时踢多少时间计入" if known else "缺阵没有计入"
++            parts.append(f"{label}猜不出首发（{reason}），{how}")
+             continue
+         if info["source"] == "official":
+             text = "按官方首发计入：" + count
+@@ -378,7 +385,7 @@ def _expected_note(match):
+             if info["would_start"]:
+                 text += f"（{names('would_start')}），顶上来的是 {names('replacements')}"
+             text += f"；猜的阵型 {info['formation']}"
+-        attack, defense = _lineup_change(slot, weights)
++        attack, defense = _lineup_change(slot, weights, usual)
+         if attack is None or defense is None:
+             text += "，缺少实力对照，缺阵没有计入"
+         elif attack == defense == 0:
+diff --git a/src/zucai/predict/goal_pricing/health_check.py b/src/zucai/predict/goal_pricing/health_check.py
+index 008073c..7a93254 100644
+--- a/src/zucai/predict/goal_pricing/health_check.py
++++ b/src/zucai/predict/goal_pricing/health_check.py
+@@ -372,7 +372,7 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False):
+         del form, tables, schedule
+         gc.collect()
+         with _measure(times, "players"):
+-            players = PlayerHistory.read(database, with_absences=False, full_metrics=True)
++            players = PlayerHistory.read(database, full_metrics=True)
+             census.player_inputs(players, rows, prepared, targets)
+             added = health_inputs.added_inputs(PitchHistory(corpus, players), rows, cutoff)
+         if not paths:
+diff --git a/src/zucai/predict/goal_pricing/health_inputs.py b/src/zucai/predict/goal_pricing/health_inputs.py
+index 2d10f58..03db6dc 100644
+--- a/src/zucai/predict/goal_pricing/health_inputs.py
++++ b/src/zucai/predict/goal_pricing/health_inputs.py
+@@ -2,13 +2,16 @@
+ 
+ from collections import Counter, defaultdict
+ from math import isfinite
++from statistics import fmean
+ 
+ from zucai.predict.base import utc
+ from zucai.predict.goal_pricing import history, model
+ from zucai.predict.goal_pricing.absence_history import SIDES
+ from zucai.predict.goal_pricing.same_level_form import WINDOWS, FormHistory
++from zucai.predict.goal_pricing.t164_expected_lineup import ExpectedLineups
+ from zucai.predict.goal_pricing.t164_model import _full_absence_counts
+ from zucai.predict.goal_pricing.t164_players import FULL_PLAYER_FEATURES
++from zucai.predict.goal_pricing.t263_on_pitch import minutes_evidence
+ 
+ TEAM = model.earned_feature_names(extended=True, metric_profile=model.FULL_METRIC_PROFILE)
+ STANDINGS = (
+@@ -411,10 +414,26 @@ def added_inputs(pitch, rows, cutoff):
+     month = cutoff.normalize().replace(day=1)
+     known = (row for row in rows if row["available_utc"] < month)
+     return dict(
+-        years=years, month_utc=month.isoformat(), on_pitch=pitch.scores(month, known).receipt
++        years=years,
++        month_utc=month.isoformat(),
++        on_pitch=pitch.scores(month, known).receipt,
++        absent_minutes=_absent_minutes(pitch.players, rows, cutoff),
+     )
+ 
+ 
++def _absent_minutes(players, rows, cutoff):
++    """Sides with a usable roster, and how many men who play every minute they miss on average."""
++    lineups, counts = ExpectedLineups(players, rows, cutoff, None, {}, {}), []
++    for row in rows:
++        missing, _ = players._absences.training_players(row, cutoff)
++        for side, absent in zip(SIDES, missing, strict=True):
++            if absent is not None:
++                recent = lineups.recent(row[f"{side}_id"], row["kickoff_utc"])
++                counts.append(minutes_evidence(absent, recent)["absent_minutes"])
++    counts = [count for count in counts if count is not None]
++    return dict(sides=len(counts), average=fmean(counts) if counts else None)
++
++
+ def target_rows(rows, form_history, schedule, tables, trial, audit):
+     result = []
+     for row in rows:
+diff --git a/src/zucai/predict/goal_pricing/health_report.py b/src/zucai/predict/goal_pricing/health_report.py
+index 4f75353..fde2492 100644
+--- a/src/zucai/predict/goal_pricing/health_report.py
++++ b/src/zucai/predict/goal_pricing/health_report.py
+@@ -224,6 +224,8 @@ LABELS = {
+     "stints": "段数",
+     "goals_per_side": "一队一场的进球",
+     "extra_man": "多一个人多进的球",
++    "absent_minutes": "缺阵的人平时踢多少",
++    "average": "平均缺几个踢满的人",
+ }
+ _STATUS = {"ok": "照常", LISTED: "只列", PROBLEM: "要处理"}
+ _KINDS = {"result": "改判", "points": "加扣分", "playoff": "附加赛不进表"}
+@@ -540,7 +542,17 @@ def _added(added):
+         cells = [str(counts.get(name, 0)) for name in names]
+         if any(counts.values()):
+             lines.append(f"| {year} | " + " | ".join(cells) + " |")
+-    return [*lines, "", f"{added['month_utc'][:7]} 用的在场攻防分 " + _counts(added["on_pitch"])]
++    lines.extend(["", f"{added['month_utc'][:7]} 用的在场攻防分 " + _counts(added["on_pitch"])])
++    missing = added["absent_minutes"]
++    if missing["sides"]:
++        lines.extend(
++            [
++                "",
++                f"有缺阵名单、最近十场里又有五场上场时间的 {missing['sides']} 队次，"
++                f"平均缺 {missing['average']:.2f} 个踢满的人。",
++            ]
++        )
++    return lines
+ 
+ 
+ def render(doc):
+diff --git a/src/zucai/predict/goal_pricing/t150_absences.py b/src/zucai/predict/goal_pricing/t150_absences.py
+index 7a87edd..0f63456 100644
+--- a/src/zucai/predict/goal_pricing/t150_absences.py
++++ b/src/zucai/predict/goal_pricing/t150_absences.py
+@@ -98,7 +98,14 @@ def example(context, trial, frozen):
+ def check_strength(latest, sample):
+     weights = latest["personnel"].get("league", {})
+     mode = "expected" if "expected_own_attack" in weights else "weighted"
+-    names = f"{mode}_own_attack", f"{mode}_other_defense", "own_today_attack", "other_today_defense"
++    names = (
++        f"{mode}_own_attack",
++        f"{mode}_other_defense",
++        "own_today_attack",
++        "other_today_defense",
++        "own_absent_minutes",
++        "other_absent_minutes",
++    )
+     if not any(weights.get(name, 0) > 0 for name in names):
+         raise ValueError("最后月初联赛组伤停力度均为零或缺失，停止回放，交所有者决定")
+     if all(side["with_absences"] == side["without_absences"] for side in sample["sides"].values()):
+diff --git a/src/zucai/predict/goal_pricing/t150_report.py b/src/zucai/predict/goal_pricing/t150_report.py
+index ddc5950..d73e663 100644
+--- a/src/zucai/predict/goal_pricing/t150_report.py
++++ b/src/zucai/predict/goal_pricing/t150_report.py
+@@ -194,23 +194,23 @@ def render_absences(result, commit):
+             )
+     latest = result["monthly"][-1]["personnel"]["league"]
+     yield ""
+-    for key, today, meaning in (
++    for key, others, meaning in (
+         (
+             f"{mode}_own_attack",
+-            "own_today_attack",
++            ("own_today_attack", "own_absent_minutes"),
+             "本队首发进攻变化不直接影响本队进球"
+             if expected
+             else "本队缺阵的进攻分不会直接扣减本队进球",
+         ),
+         (
+             f"{mode}_other_defense",
+-            "other_today_defense",
++            ("other_today_defense", "other_absent_minutes"),
+             "对手首发防守变化不直接影响本队进球"
+             if expected
+             else "对手缺阵的防守分不会直接增加本队进球",
+         ),
+     ):
+-        if latest[key] == 0 and not latest.get(today, 0):
++        if latest[key] == 0 and not any(latest.get(name, 0) for name in others):
+             yield f"最后一个月初联赛组 {key} 为 0，{meaning}。"
+     yield ""
+     yield "### 伤停带上减不带"
+diff --git a/src/zucai/predict/goal_pricing/t164_expected_lineup.py b/src/zucai/predict/goal_pricing/t164_expected_lineup.py
+index a462204..c486b3d 100644
+--- a/src/zucai/predict/goal_pricing/t164_expected_lineup.py
++++ b/src/zucai/predict/goal_pricing/t164_expected_lineup.py
+@@ -15,7 +15,11 @@ from scipy.special import expit
+ from zucai.predict.base import utc
+ from zucai.predict.goal_pricing.absence_history import SIDES
+ from zucai.predict.goal_pricing.same_level_form import competition_kind
+-from zucai.predict.goal_pricing.t263_on_pitch import shape_evidence, video_evidence
++from zucai.predict.goal_pricing.t263_on_pitch import (
++    minutes_evidence,
++    shape_evidence,
++    video_evidence,
++)
+ 
+ START = utc("2023-01-01T00:00:00Z")
+ FEATURES = (
+@@ -726,6 +730,7 @@ class ExpectedLineups:
+                 **scores.evidence(team, xi, recent, usual),
+                 **shape_evidence(recent),
+                 **video_evidence(recent, scores.video_leagues),
++                **minutes_evidence(missing, recent),
+             )
+             if details:
+                 self.pitch_receipts[squads.cutoff.isoformat()] = scores.receipt
+diff --git a/src/zucai/predict/goal_pricing/t164_model.py b/src/zucai/predict/goal_pricing/t164_model.py
+index 2845969..f9d0f2a 100644
+--- a/src/zucai/predict/goal_pricing/t164_model.py
++++ b/src/zucai/predict/goal_pricing/t164_model.py
+@@ -67,6 +67,7 @@ _EXTRA_VALUES = (
+     "forwards",
+     "cancelled_for",
+     "cancelled_against",
++    "absent_minutes",
+ )
+ # Each entry reads one side's value: whose, which, and the sign that should raise own goals.
+ _EXTRA_COLUMNS = {
+@@ -83,6 +84,20 @@ _EXTRA_COLUMNS = {
+         ("other", "forwards", 0),
+     ),
+     "video": (("own", "cancelled_for", 0), ("other", "cancelled_against", 0)),
++    "absent_minutes": (("own", "absent_minutes", -1), ("other", "absent_minutes", 1)),
++}
++_MINUTES = ("own_absent_minutes", "other_absent_minutes")
++# Who plays this match and who misses it. Cups, European and national matches with a
++# roster are far too few to learn it from, so they borrow what the leagues teach.
++_LEAGUE_TAUGHT = {
++    *_FULL_KNOWN,
++    *_FULL_LINEUP_KNOWN,
++    *_PERSONNEL_FIELDS["expected"],
++    *(
++        name + flag
++        for name in ("own_today_attack", "other_today_defense", *_MINUTES)
++        for flag in ("", "_known")
++    ),
+ }
+ 
+ 
+@@ -263,12 +278,13 @@ def _extra_values(slot, absences=True):
+         names = _EXTRA_VALUES
+         if not absences:
+             names = (name.replace("today", "nominal") for name in names)
+-        return [np.nan if values[name] is None else values[name] for name in names]
++        values = map(values.get, names)
++        return [np.nan if value is None else value for value in values]
+     return [np.nan] * len(_EXTRA_VALUES) if values is None else values
+ 
+ 
+-def _full_extra_columns(columns, own, other, *, guessed, absences):
+-    """This match's eleven needs a guess; the last ten elevens and matches do not."""
++def _full_extra_columns(columns, own, other, *, guessed, absences, listed):
++    """This match's eleven needs a guess and its missing men a roster; the rest need neither."""
+     sides = {
+         who: dict(zip(_EXTRA_VALUES, _extra_values(slot, absences), strict=True))
+         for who, slot in (("own", own), ("other", other))
+@@ -277,11 +293,35 @@ def _full_extra_columns(columns, own, other, *, guessed, absences):
+     for who, name, sign in columns:
+         value = sides[who][name]
+         known = bool(np.isfinite(value)) and (guessed or not name.startswith("today"))
++        known = known and (listed[who] or name != "absent_minutes")
+         flags.append(float(known))
+         (signed if sign else free).append((sign or 1) * float(value) if known else 0.0)
+     return [*flags, *free], signed
+ 
+ 
++def _against_usual(trial, columns, usual=None):
++    """Every roster misses someone. Only more or fewer than the usual listed side says anything."""
++    fields = sum(_full_personnel_fields(trial), ())
++    columns = np.asarray(columns, dtype=float)
++    own, other = map(fields.index, _MINUTES)
++    own_known, other_known = (fields.index(f"{name}_known") for name in _MINUTES)
++    if usual is None:
++        listed = columns[:, own_known] == 1
++        usual = -float(columns[listed, own].mean()) if listed.any() else 0.0
++    columns[:, own] += usual * columns[:, own_known]
++    columns[:, other] -= usual * columns[:, other_known]
++    return columns, usual
++
++
++def _league_taught(trial):
++    """Places, counted from the last column, of the slopes the other half borrows."""
++    # Versions frozen before T263 go on learning each half alone.
++    if not trial.extras:
++        return []
++    fields = sum(_full_personnel_fields(trial), ())
++    return [i - len(fields) for i, name in enumerate(fields) if name in _LEAGUE_TAUGHT]
++
++
+ def _full_personnel_columns(trial, counts, evidence, *, use_absences, disabled):
+     mode = trial.personnel_mode
+     absent = trial.use_absence_counts and use_absences and "absence_count" not in disabled
+@@ -305,6 +345,10 @@ def _full_personnel_columns(trial, counts, evidence, *, use_absences, disabled):
+                 other,
+                 guessed=lineup and "weighted_absence" not in disabled,
+                 absences=use_absences,
++                listed={
++                    who: use_absences and "weighted_absence" not in disabled and np.isfinite(count)
++                    for who, count in zip(("own", "other"), counts[i], strict=True)
++                },
+             )
+             rows.append(
+                 [
+@@ -408,6 +452,7 @@ class CandidateFold(FormCandidateFold):
+         self.captured_training_only = captured_training_only
+         self.personnel = personnel
+         self._personnel_arrays = {}
++        self._usual_absent_minutes = {}
+         self._training_player_absence_counts = {}
+         self.personnel_cache_hits = 0
+         self.personnel_cache_misses = 0
+@@ -505,13 +550,16 @@ class CandidateFold(FormCandidateFold):
+ 
+     def _personnel_columns(self, trial, row, at, evidence, *, use_absences, training=False):
+         if self.full_profile:
+-            return _full_personnel_columns(
++            columns = _full_personnel_columns(
+                 trial,
+                 _full_absence_counts(row, at, training=training),
+                 evidence,
+                 use_absences=use_absences,
+                 disabled=self.disabled_features,
+             )
++            if "absent_minutes" in trial.extras and not training:
++                columns, _ = _against_usual(trial, columns, self.usual_absent_minutes(trial))
++            return columns
+         return _personnel_columns(
+             trial.personnel_mode, _absence_values(row, at), evidence, use_absences=use_absences
+         )
+@@ -635,11 +683,20 @@ class CandidateFold(FormCandidateFold):
+                         training=True,
+                     )
+                 )
++            if "absent_minutes" in trial.extras:
++                values, self._usual_absent_minutes[key] = _against_usual(trial, values)
+             self._personnel_arrays[key] = np.asarray(values)
+             if self.full_profile and trial.personnel_mode != "count":
+                 self._training_player_absence_counts[key] = roster_counts
+         return self._personnel_arrays[key]
+ 
++    def usual_absent_minutes(self, trial):
++        """What a listed side misses on average in the rows this fold learns from."""
++        self._training_personnel(trial)
++        return self._usual_absent_minutes[
++            trial.personnel_mode, trial.player_parameters, trial.use_absence_counts, trial.extras
++        ]
++
+     def training_player_absence_counts(self, trial):
+         """Return the counted roster sources for this fitted personnel configuration."""
+         return self._training_player_absence_counts.get(
+@@ -670,12 +727,20 @@ class CandidateFold(FormCandidateFold):
+                 if self.full_profile
+                 else _PERSONNEL_FIELDS[trial.personnel_mode]
+             )
+-            self._fit[trial] = {
+-                domestic: _fit_correction(
+-                    features[pick],
++            taught, fitted = _league_taught(trial), {}
++            for domestic, pick in ((True, league), (False, ~league)):
++                if not pick.any():
++                    continue
++                design, start = features[pick], offset[pick]
++                if borrows := bool(taught) and not domestic:
++                    lent = fitted[True].slopes[taught] if fitted else np.zeros(len(taught))
++                    start = start + design[:, taught] @ lent
++                    design[:, taught] = 0
++                fitted[domestic] = part = _fit_correction(
++                    design,
+                     truth[pick],
+                     weights[pick],
+-                    offset[pick],
++                    start,
+                     strength[pick],
+                     shortages[pick],
+                     variant=trial.former_variant,
+@@ -684,9 +749,9 @@ class CandidateFold(FormCandidateFold):
+                     form_columns=2 * ratio_count,
+                     positive_tail=len(positive_personnel),
+                 )
+-                for domestic, pick in ((True, league), (False, ~league))
+-                if pick.any()
+-            }
++                if borrows:
++                    part.slopes[taught] = lent
++            self._fit[trial] = fitted
+         return self._fit[trial]
+ 
+     def _trial_receipt(self, trial, part):
+@@ -699,7 +764,11 @@ class CandidateFold(FormCandidateFold):
+             if self.full_profile
+             else _PERSONNEL_FIELDS[trial.personnel_mode]
+         )
++        usual = {}
++        if "absent_minutes" in trial.extras:
++            usual = {"usual_absent_minutes": self.usual_absent_minutes(trial)}
+         return {
++            **usual,
+             "baseline_offset_coefficient": int(trial.variant == "t164-b"),
+             "form_ratios": {
+                 name: part.slopes[width * i : width * (i + 1)].tolist()
+@@ -741,6 +810,7 @@ class CandidateFold(FormCandidateFold):
+             trial.personnel_mode == "expected",
+             bool(trial.extras),
+             "roster" in trial.extras,
++            "absent_minutes" in trial.extras,
+         )
+         if key not in self._target_inputs:
+             rows = []
+@@ -749,6 +819,10 @@ class CandidateFold(FormCandidateFold):
+                 form = self._form_for(trial, row, at)
+                 motive = self._motivation(row, at, key[3], form)
+                 people = self._personnel(row, at, trial) if key[4] else {}
++                if trial.extras and not key[-1]:
++                    # The guess is shared. A version without this input shows what it always did.
++                    for slot in people.values():
++                        del slot["extras"]["absent_minutes"]
+                 entry = {"form": form, "motivation": motive, "personnel": people}
+                 if self.full_profile and all_evidence:
+                     counts = _full_absence_counts(row, at, training=False)[0]
+diff --git a/src/zucai/predict/goal_pricing/t164_selection.py b/src/zucai/predict/goal_pricing/t164_selection.py
+index bcec68d..18a2194 100644
+--- a/src/zucai/predict/goal_pricing/t164_selection.py
++++ b/src/zucai/predict/goal_pricing/t164_selection.py
+@@ -33,7 +33,12 @@ AXES = (
+ )
+ # The owner asked for these inputs, so every trial starts with all of them. Each is then
+ # taken out alone, and at last all together. An input stays unless that is clearly better.
+-EXTRA_AXES = (*(("extras", (item,)) for item in EXTRAS), ("extras", EXTRAS))
++# The minutes of missing men sit that last round out: no roster in the selection window was
++# captured before kickoff, so what the others cost must not take these along.
++EXTRA_AXES = (
++    *(("extras", (item,)) for item in EXTRAS),
++    ("extras", tuple(item for item in EXTRAS if item != "absent_minutes")),
++)
+ 
+ 
+ def assert_window(rows, start, end):
+diff --git a/src/zucai/predict/goal_pricing/t182_selection_audit.py b/src/zucai/predict/goal_pricing/t182_selection_audit.py
+index c35079c..793dafd 100644
+--- a/src/zucai/predict/goal_pricing/t182_selection_audit.py
++++ b/src/zucai/predict/goal_pricing/t182_selection_audit.py
+@@ -32,12 +32,14 @@ _MISSING_EVIDENCE = {
+     "on_pitch": "缺至少三场看得清的首发，没法和近来比",
+     "shape": "缺至少五场十一个人位置都全的首发",
+     "video": "缺至少五场事件记录，或这个赛事没有录像裁判的记录",
++    "absent_minutes": "缺截点前已核对的赛前伤停名单，或最近十场里有上场时间的不到五场",
+ }
+ _EXTRA_LABELS = {
+     "roster": "替补席和红牌停赛（只用来猜首发）",
+     "on_pitch": "在场时进几个丢几个",
+     "shape": "阵型变化",
+     "video": "被录像裁判取消的进球",
++    "absent_minutes": "缺的人平时踢多少分钟",
+ }
+ 
+ 
+@@ -194,6 +196,7 @@ def _availability(target, inputs, training, neutral_venues):
+         ),
+         "shape": any(values.get("defenders") is not None for values in extras),
+         "video": any(values.get("cancelled_for") is not None for values in extras),
++        "absent_minutes": any(values.get("absent_minutes") is not None for values in extras),
+         "absence_count": any(slot["known"] for slot in inputs["absence"].values()),
+         "weighted_absence": weighted
+         or any(
+diff --git a/src/zucai/predict/goal_pricing/t263_on_pitch.py b/src/zucai/predict/goal_pricing/t263_on_pitch.py
+index bd888e8..d022151 100644
+--- a/src/zucai/predict/goal_pricing/t263_on_pitch.py
++++ b/src/zucai/predict/goal_pricing/t263_on_pitch.py
+@@ -322,6 +322,15 @@ def shape_evidence(recent):
+     }
+ 
+ 
++def minutes_evidence(missing, recent):
++    """How many full matches of men the roster takes away, by their minutes in the last ten."""
++    rows = [game.minutes for game in recent if game.minutes]
++    if missing is None or len(rows) < TEAM_MATCHES:
++        return dict(absent_minutes=None)
++    minutes = fsum(min(played.get(player, 0), 90) for played in rows for player in set(missing))
++    return dict(absent_minutes=minutes / (90 * len(rows)))
++
++
+ def video_evidence(recent, leagues):
+     """Goals taken back per match, only where the competition is known to use a video referee."""
+     rows = [
+diff --git a/src/zucai/predict/goal_pricing/version_parameters.py b/src/zucai/predict/goal_pricing/version_parameters.py
+index eaa0b01..d31790f 100644
+--- a/src/zucai/predict/goal_pricing/version_parameters.py
++++ b/src/zucai/predict/goal_pricing/version_parameters.py
+@@ -18,7 +18,7 @@ DIRECTORY = Path(__file__).resolve().parents[4] / "data/model"
+ VERSION = re.compile(r"t164-(?:pre|v[1-9][0-9]*)")
+ OWNER_PERSONNEL_MODE = "expected"
+ # Inputs added by T263, always written in this order.
+-EXTRAS = ("roster", "on_pitch", "shape", "video")
++EXTRAS = ("roster", "on_pitch", "shape", "video", "absent_minutes")
+ TRIAL_FIELDS = {
+     "variant",
+     "shrinkage",
+diff --git a/tests/test_t263_on_pitch.py b/tests/test_t263_on_pitch.py
+index 8a087cc..3106eaa 100644
+--- a/tests/test_t263_on_pitch.py
++++ b/tests/test_t263_on_pitch.py
+@@ -385,8 +385,11 @@ def test_every_input_starts_in_and_leaves_only_when_clearly_better_without():
+     assert kept == dict.fromkeys(selection.VARIANTS, EXTRAS)
+     assert all(trial["config"]["extras"] == [*EXTRAS] for trial in rounds[0]["trials"])
+     assert run({"shape": 0.0004})[0]["t164-b"] == EXTRAS
+-    assert run({"shape": 0.0006})[0]["t164-b"] == ("roster", "on_pitch", "video")
+-    assert run(dict.fromkeys(EXTRAS, 0.0004))[0]["t164-a"] == ()  # Together they cost enough.
++    kept = tuple(item for item in EXTRAS if item != "shape")
++    assert run({"shape": 0.0006})[0]["t164-b"] == kept
++    # Together the other four cost enough. The missing men's minutes only ever leave alone.
++    assert run(dict.fromkeys(EXTRAS, 0.0004))[0]["t164-a"] == ("absent_minutes",)
++    assert run({"absent_minutes": 0.0006})[0]["t164-b"] == EXTRAS[:-1]
+     assert run(dict.fromkeys(EXTRAS, 0.01) | {"video": -0.01})[0]["t164-a"] == ("video",)
+ 
+ 
+@@ -424,6 +427,8 @@ def test_columns_line_up_with_their_names_and_signed_signals_come_last():
+         "other_recent_defense",
+         "own_today_attack",
+         "other_today_defense",
++        "own_absent_minutes",
++        "other_absent_minutes",
+     )
+     assert own["own_recent_attack"] == 1 and own["other_recent_defense"] == -20
+     assert own["own_today_attack"] == 3
+@@ -469,8 +474,9 @@ def test_comparison_takes_each_input_out_alone():
+         on_pitch=(("roster", "on_pitch", "shape"), ("roster", "shape")),
+         shape=(("roster", "shape"), ("roster",)),
+         video=(("roster", "shape", "video"), ("roster", "shape")),
++        absent_minutes=(("roster", "shape", "absent_minutes"), ("roster", "shape")),
+     )
+-    assert [plan[item].enabled for item in EXTRAS] == [True, False, True, False]
++    assert [plan[item].enabled for item in EXTRAS] == [True, False, True, False, False]
+ 
+ 
+ def test_this_match_is_compared_at_the_month_start_and_before_kickoff():
+@@ -518,7 +524,9 @@ def test_this_match_is_compared_at_the_month_start_and_before_kickoff():
+     free = engine.evidence(target, 1, at, None, None, squads, None, details=True)
+     assert free["expected_lineup"]["starters"] == everyone
+     assert free["extras"] == extras | nominal | dict(
+-        today_attack=nominal["nominal_attack"], today_defense=nominal["nominal_defense"]
++        today_attack=nominal["nominal_attack"],
++        today_defense=nominal["nominal_defense"],
++        absent_minutes=None,
+     )
+     # Nobody left to guess: neither prediction has an eleven, so nothing is adjusted.
+     stuck = engine.evidence(target, 1, at, [1], None, squads, None, details=True)
+@@ -683,9 +691,9 @@ def test_health_report_lists_only_the_years_that_have_something():
+ 
+     years = {"2022": dict(bench=0), "2024": dict(bench=2, event_pages=1, stitched=1)}
+     receipt = dict(matches=1, stints=2, players=24)
+-    text = "\n".join(
+-        _added(dict(years=years, month_utc="2024-09-01T00:00:00+00:00", on_pitch=receipt))
+-    )
++    listed = dict(sides=0, average=None)
++    added = dict(years=years, on_pitch=receipt, absent_minutes=listed)
++    text = "\n".join(_added(dict(added, month_utc="2024-09-01T00:00:00+00:00")))
+     assert "2022" not in text and "| 2024 | 2 | 1 | 0 | 0 | 1 |" in text
+     assert "2024-09 用的在场攻防分" in text
+ 
+@@ -727,6 +735,7 @@ def test_added_inputs_leave_everything_else_of_a_fold_alone(injury_database):
+         slots = fold.inputs(trial, targets)[0]["personnel"]
+         for side in ("home", "away"):
+             names = {*model._EXTRA_VALUES, "usual_matches", "nominal_attack", "nominal_defense"}
++            names -= {"absent_minutes"} - {*trial.extras}
+             assert set(slots[side].pop("extras")) == names
+         assert slots == plain
+     readers = [
+```
+
+## 附四：第五样的新测试
+
+`tests/test_t263_absent_minutes.py`（386 行，SHA-256 `569713b8e675b3a3ffcfd08b01ea414af4067837aeda8f5f5d952808eba8099c`）。全是合成的小库，不联网。
+
+```python
+"""T263-1, fifth input: the men a roster takes away, by the minutes they usually play."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from test_injuries_storage import injury_database as injury_database
+from test_t150_expected import _history
+from test_t263_on_pitch import _match, _scores, _small_fold, _trial, _until_blocks
+from zucai.predict.base import utc
+from zucai.predict.goal_pricing import health_inputs
+from zucai.predict.goal_pricing import t164_expected_lineup as expected
+from zucai.predict.goal_pricing import t164_model as model
+from zucai.predict.goal_pricing.t157_model import _fit_correction
+from zucai.predict.goal_pricing.t263_on_pitch import minutes_evidence
+from zucai.predict.goal_pricing.version_parameters import EXTRAS
+
+NOW = utc("2025-03-01T00:00:00Z")
+FOUR = "roster", "on_pitch", "shape", "video"
+TAUGHT = {
+    "absence_own_known",
+    "absence_other_known",
+    "lineup_own_known",
+    "lineup_other_known",
+    "expected_own_attack",
+    "expected_other_defense",
+    "own_today_attack_known",
+    "other_today_defense_known",
+    "own_today_attack",
+    "other_today_defense",
+    "own_absent_minutes_known",
+    "other_absent_minutes_known",
+    "own_absent_minutes",
+    "other_absent_minutes",
+}
+
+
+def _missing(men, games):
+    recent = [SimpleNamespace(minutes=minutes) for minutes in games]
+    return minutes_evidence(men, recent)["absent_minutes"]
+
+
+def test_a_regular_weighs_more_than_a_substitute_and_both_count():
+    games = [{1: 90, 2: 90, 14: 20 * (i % 2)} for i in range(10)]
+    assert _missing([1], games) == 1
+    assert _missing([14], games) == pytest.approx(100 / 900)
+    assert _missing([1, 2, 14], games) == pytest.approx(2 + 100 / 900)
+    assert _missing([1, 1], games) == 1
+    assert _missing([], games) == _missing([99], games) == 0
+    assert _missing([1], [{1: 120}] * 10) == 1  # Extra time makes nobody more than one man.
+
+
+def test_minutes_need_a_roster_and_five_matches_with_minutes():
+    assert _missing(None, [{1: 90}] * 10) is None
+    assert _missing([1], [{1: 90}] * 4) is None
+    assert _missing([1], [{1: 90}] * 4 + [{}] * 6) is None
+    assert _missing([1], [{1: 90}] * 5 + [{}] * 5) == 1  # An empty page is not a match he missed.
+    assert _missing([1], [{1: 90}] * 5 + [{2: 90}] * 5) == 0.5
+
+
+def _evidence(missing, **changes):
+    from zucai.predict.goal_pricing.t164_players import _Squads
+
+    engine, target, positions = _history(**changes)
+    at, scores = target["kickoff_utc"], _scores()
+    engine.pitch = SimpleNamespace(clocks=lambda members: [], page=lambda members, when: None)
+    engine.scores_at, engine.pitch_receipts = lambda when: scores, {}
+    skills = {p: (0, 0) for p in positions}
+    squads = _Squads(
+        skills, {1: ()}, expected.month_of(at), 180, 10, rosters={}, player_positions=positions
+    )
+    slot = engine.evidence(target, 1, at, missing, None, squads, None, details=False)
+    return slot["extras"]["absent_minutes"]
+
+
+def test_the_ten_matches_before_this_one_say_who_plays():
+    # In those ten man 11 started seven times and came on for twenty minutes three times.
+    assert _evidence([1, 11]) == pytest.approx(1 + (7 * 90 + 3 * 20) / 900)
+    assert _evidence([]) == 0 and _evidence(None) is None
+    # Men 2 and 3 sit out this very match. Nobody knows that before kickoff.
+    assert _evidence([2, 3], change=True) == _evidence([2, 3]) == 2
+
+
+def _slot(minutes):
+    return dict(extras=dict(absent_minutes=minutes))
+
+
+def _rows(trial, home, away, counts=((1, 1), (1, 1)), **kwargs):
+    options = dict(use_absences=True, disabled=set()) | kwargs
+    sides = dict(home=_slot(home), away=_slot(away))
+    return model._full_personnel_columns(trial, counts, sides, **options)
+
+
+def _named(trial, rows):
+    names = [f"{who}_absent_minutes{flag}" for who in ("own", "other") for flag in ("_known", "")]
+    fields = sum(model._full_personnel_fields(trial), ())
+    return [[row[fields.index(name)] for name in names] for row in rows]
+
+
+def test_columns_can_only_cost_own_goals_and_add_the_opponents():
+    trial = _trial()
+    # The last columns are the ones whose slopes cannot go below 0.
+    assert model._full_personnel_fields(trial)[1][-2:] == model._MINUTES
+    assert _named(trial, _rows(trial, 2.0, 0.5)) == [[1, -2, 1, 0.5], [1, -0.5, 1, 2]]
+    nobody = [[0, 0, 0, 0]] * 2
+    assert _named(trial, _rows(trial, None, None)) == nobody
+    unlisted = ((np.nan, 1), (1, np.nan))
+    assert _named(trial, _rows(trial, 2.0, 0.5, unlisted)) == [[0, 0, 1, 0.5], [1, -0.5, 0, 0]]
+    assert _named(trial, _rows(trial, 2.0, 0.5, use_absences=False)) == nobody
+    assert _named(trial, _rows(trial, 2.0, 0.5, disabled={"weighted_absence"})) == nobody
+    # Listed and nobody missing is known, and is not the same as no roster.
+    assert _named(trial, _rows(trial, 0.0, None)) == [[1, 0, 0, 0], [0, 0, 1, 0]]
+
+
+@pytest.fixture
+def listed_fold(monkeypatch):
+    """Two training matches with rosters, one without, and everything else left out."""
+    rosters = {"a": (2.0, 0.5), "b": (1.0, None), "c": (None, None)}
+
+    def counts(row, at, *, training):
+        home, away = (np.nan if n is None else 1 for n in rosters.get(row["match_id"], (1, 1)))
+        return np.array([[home, away], [away, home]])
+
+    def evidence(trial, row, at):
+        return dict(zip(("home", "away"), map(_slot, rosters[row["match_id"]]), strict=True))
+
+    monkeypatch.setattr(model, "_full_absence_counts", counts)
+    fold = object.__new__(model.CandidateFold)
+    fold.full_profile, fold.disabled_features, fold.cutoff = True, set(), NOW
+    fold.personnel = SimpleNamespace(first_strength_cutoff=utc("2023-01-01T00:00:00Z"))
+    fold.rows = [dict(match_id=key, kickoff_utc=utc("2024-05-01T00:00:00Z")) for key in rosters]
+    fold._personnel_arrays, fold._usual_absent_minutes = {}, {}
+    fold._training_player_absence_counts, fold._training_evidence = {}, evidence
+    return fold
+
+
+def test_only_more_or_fewer_than_the_usual_training_side_counts(listed_fold):
+    fold, trial, usual = listed_fold, _trial(), 3.5 / 3
+    kept = _named(trial, fold._training_personnel(trial))
+    expected_rows = [
+        [1, usual - 2, 1, 0.5 - usual],
+        [1, usual - 0.5, 1, 2 - usual],
+        [1, usual - 1, 0, 0],
+        [0, 0, 1, 1 - usual],
+        [0, 0, 0, 0],
+        [0, 0, 0, 0],
+    ]
+    np.testing.assert_allclose(kept, expected_rows)
+    assert fold.usual_absent_minutes(trial) == pytest.approx(usual)
+    # The next matches are held against the same number, however many they miss themselves.
+    for missing in (4.0, 0.0):
+        sides = dict(home=_slot(missing), away=_slot(None))
+        rows = fold._personnel_columns(trial, dict(match_id="x"), NOW, sides, use_absences=True)
+        np.testing.assert_allclose(_named(trial, rows)[0], [1, usual - missing, 0, 0])
+        assert fold.usual_absent_minutes(trial) == pytest.approx(usual)
+    fold.rows = fold.rows[2:]
+    fold._personnel_arrays.clear()
+    assert fold.usual_absent_minutes(trial) == 0  # Nobody listed yet.
+
+
+def _learning_fold(trial, league, seed=1):
+    """Leagues and the others live by opposite rules, so nobody can mistake whose were learned."""
+    fields = sum(model._full_personnel_fields(trial), ())
+    n, rng = len(league), np.random.default_rng(seed)
+    people = rng.normal(size=(n, len(fields)))
+    slopes = {
+        True: [0.12 if name in TAUGHT else 0.05 for name in fields],
+        False: [0.24 if name in TAUGHT else 0.15 for name in fields],
+    }
+    change = np.where(league, people @ slopes[True], people @ slopes[False])
+    truth = rng.poisson(np.exp(0.2 + change)).astype(float)
+    ratios = 2 * len(model.WINDOWS) * len(trial.families)
+    zero = np.zeros(n)
+    fold = object.__new__(model.CandidateFold)
+    fold.full_profile, fold._fit = True, {}
+    fold._training_form = lambda trial: (np.zeros((n, 2 * ratios)), zero, league, zero)
+    fold._training_context = lambda stage, references: np.zeros((n, 0))
+    fold._training_personnel = lambda trial: people
+    fold._training_baseline = lambda: (zero, zero, zero + 0.2, zero + 1, truth)
+    key = trial.personnel_mode, trial.player_parameters, trial.use_absence_counts, trial.extras
+    fold._usual_absent_minutes = {key: 0.97}
+
+    def alone(pick, offset=0.0, columns=slice(0, 0)):
+        design = np.column_stack((np.zeros((n, 2 * ratios)), people))[pick]
+        design[:, columns] = 0
+        options = dict(variant=trial.former_variant, league=bool(league[pick].all()))
+        options |= dict(ratio_columns=ratios, form_columns=2 * ratios)
+        tail = len(model._full_personnel_fields(trial)[1])
+        start, ones, none = 0.2 + offset, zero[pick] + 1, zero[pick]
+        start = start + none
+        return _fit_correction(
+            design, truth[pick], ones, start, none, none, positive_tail=tail, **options
+        )
+
+    return fold, people, alone
+
+
+def _same(one, other):
+    np.testing.assert_array_equal(one.slopes, other.slopes)
+    assert (one.intercept, one.reference) == (other.intercept, other.reference)
+
+
+@pytest.mark.parametrize("extras", [EXTRAS, FOUR, ("shape",)])
+def test_the_other_half_borrows_what_leagues_learn_about_who_plays(extras):
+    trial, league = _trial(extras), np.arange(6000) % 2 == 0
+    fields = sum(model._full_personnel_fields(trial), ())
+    places, taught = model._league_taught(trial), TAUGHT & {*fields}
+    assert {fields[i] for i in places} == taught and len(places) == len(taught) >= 6
+    fold, people, alone = _learning_fold(trial, league)
+    leagues, others = fold.fit(trial)[True], fold.fit(trial)[False]
+    _same(leagues, alone(league))
+    lent = leagues.slopes[places]
+    assert lent.min() > 0.05
+    np.testing.assert_array_equal(others.slopes[places], lent)
+    # Its own columns it still learns itself, from what the borrowed ones leave over.
+    rest = alone(~league, people[~league][:, places] @ lent, places)
+    own = np.setdiff1d(np.arange(len(others.slopes)), np.array(places) + len(others.slopes))
+    np.testing.assert_array_equal(others.slopes[own], rest.slopes[own])
+    assert others.intercept == rest.intercept
+    # Twice what the leagues say would fit these rows better. They are not asked.
+    assert alone(~league).slopes[places].mean() > 1.5 * lent.mean()
+    receipt = fold.coefficients(trial)
+    for name, value in zip((fields[i] for i in places), lent, strict=True):
+        assert receipt["nonleague"]["personnel"][name] == value
+    usual = {part.get("usual_absent_minutes") for part in receipt.values()}
+    assert usual == ({0.97} if extras == EXTRAS else {None})
+
+
+def test_without_any_league_row_the_borrowed_columns_say_nothing():
+    trial = _trial()
+    fold, _, _ = _learning_fold(trial, np.zeros(600, dtype=bool))
+    fitted = fold.fit(trial)
+    assert fitted.keys() == {False}
+    assert not fitted[False].slopes[model._league_taught(trial)].any()
+    assert fitted[False].slopes.any()
+
+
+def test_versions_frozen_before_these_inputs_learn_each_half_alone():
+    trial, league = _trial(()), np.arange(2000) % 2 == 0
+    fold, _, alone = _learning_fold(trial, league)
+    assert not model._league_taught(trial)
+    _same(fold.fit(trial)[True], alone(league))
+    _same(fold.fit(trial)[False], alone(~league))
+    assert "usual_absent_minutes" not in fold.coefficients(trial)["league"]
+
+
+def test_versions_without_this_input_never_mention_it(injury_database):
+    context, target = _small_fold(injury_database)
+    fold, targets = context.fold, [target]
+    five, four = (fold.inputs(_trial(extras), targets)[0] for extras in (EXTRAS, FOUR))
+    for side in ("home", "away"):
+        assert "absent_minutes" not in four["personnel"][side]["extras"]
+        del five["personnel"][side]["extras"]["absent_minutes"]
+    assert five == four
+    for extras in (EXTRAS, FOUR):
+        said = fold.predict(_trial(extras), targets)[0]["t164_fit"]
+        assert ("usual_absent_minutes" in said) == (extras == EXTRAS)
+
+
+def test_report_says_where_the_minutes_were_known():
+    from zucai.predict.goal_pricing.t182_selection_audit import (
+        _EXTRA_LABELS,
+        _MISSING_EVIDENCE,
+        _availability,
+    )
+
+    assert tuple(_EXTRA_LABELS) == EXTRAS and _EXTRA_LABELS.keys() <= _MISSING_EVIDENCE.keys()
+    target, venues = dict(home_id=1, away_id=2), SimpleNamespace(classify=lambda row: None)
+    rest = dict(motivation={}, absence={}, form=dict.fromkeys(("home", "away"), dict(windows={})))
+    for minutes, known in ((0.0, True), (1.2, True), (None, False)):
+        inputs = dict(rest, personnel=dict(home={}, away=_slot(minutes)))
+        found = _availability(target, inputs, (set(), set(), set(), set()), venues)
+        assert found["absent_minutes"] is known
+
+
+def test_health_check_counts_listed_sides_and_whom_they_miss(monkeypatch):
+    from zucai.predict.goal_pricing.health_report import _added
+
+    recent = {
+        "a": [SimpleNamespace(minutes={1: 90})] * 10,
+        "b": [SimpleNamespace(minutes={1: 90})] * 4,
+    }
+    rosters, asked = {"x": ((1,), (1,)), "y": ((), None)}, []
+
+    def recall(team, at):
+        asked.append((team, at))
+        return recent[team]
+
+    monkeypatch.setattr(health_inputs, "ExpectedLineups", lambda *_: SimpleNamespace(recent=recall))
+    source = SimpleNamespace(training_players=lambda row, at: (rosters[row["match_id"]], {}))
+    players = SimpleNamespace(_absences=source)
+    rows = [
+        dict(match_id="x", home_id="a", away_id="b", kickoff_utc=1),
+        dict(match_id="y", home_id="a", away_id="a", kickoff_utc=2),
+    ]
+    found = health_inputs._absent_minutes(players, rows, NOW)
+    assert found == dict(sides=2, average=0.5) and asked == [("a", 1), ("b", 1), ("a", 2)]
+    assert health_inputs._absent_minutes(players, [], NOW) == dict(sides=0, average=None)
+    added = dict(years={}, month_utc="2025-03", on_pitch={}, absent_minutes=found)
+    assert _added(added)[-1].endswith(" 2 队次，平均缺 0.50 个踢满的人。")
+
+
+def test_health_check_reads_the_rosters_it_counts(injury_database, tmp_path, monkeypatch):
+    from test_injuries_storage import document, ingest
+    from test_t185_health_check import _past_players, _run, _seal
+
+    _past_players(injury_database)
+    listed = document()
+    listed.update(response=listed["response"][:1], results=1)
+    listed["response"][0]["fixture"] = dict(id=103, date="2024-08-20T12:00:00Z")
+    ingest(injury_database, data=listed, captured="2024-08-20T10:00:00Z")
+    _seal(injury_database)
+    found, read = dict(sides=3, average=1.25), []
+
+    def count(players, rows, cutoff):
+        read.extend(players._absences.indices)
+        return found
+
+    monkeypatch.setattr(health_inputs, "_absent_minutes", count)
+    assert _run(injury_database, tmp_path)["added_inputs"]["absent_minutes"] == found
+    report = (tmp_path / "health.md").read_text(encoding="utf-8")
+    assert read and "3 队次，平均缺 1.25 个踢满的人" in report
+
+
+def test_absences_are_not_called_idle_when_only_the_minutes_move_a_prediction():
+    from test_t150_absences import _example, _fit
+    from zucai.digest_absences import _expected_note
+    from zucai.predict.goal_pricing.t150_absences import check_strength
+
+    sample = _example()
+    sample["sides"]["home"]["with_absences"] += 1e-12
+    idle = dict.fromkeys(name for name in TAUGHT if not name.endswith("_known"))
+    idle = dict.fromkeys(idle, 0)
+    with pytest.raises(ValueError, match="联赛组"):
+        check_strength(dict(_fit(), personnel=dict(league=idle)), sample)
+    assert "力度是 0" in _expected_note(_match(0.2, 0.2, (0.1, 0.1), **idle))
+    for name, silent, said in (
+        ("own_absent_minutes", "expected_own_attack 为 0", "expected_other_defense 为 0"),
+        ("other_absent_minutes", "expected_other_defense 为 0", "expected_own_attack 为 0"),
+    ):
+        weights = idle | {name: 0.01}
+        fitted = dict(_fit(), personnel=dict(league=weights))
+        check_strength(fitted, sample)
+        assert "力度是 0" not in _expected_note(_match(0.2, 0.2, (0.1, 0.1), **weights))
+        example = dict(sample, configuration=dict(personnel_mode="expected"))
+        text = "".join(_until_blocks(dict(example=example, quality={}, monthly=[fitted])))
+        assert silent not in text and said in text
+
+
+@pytest.mark.parametrize(
+    "missing,weights,text",
+    [
+        (2.5, (0.1, 0.1, 0.02, 0.04), "，比平时弱"),  # The eleven looks stronger. Many are missing.
+        (0.0, (0.1, 0.1, 0.02, 0.04), "，比平时强"),
+        (2.5, (0.1, 0.1, 0.0, 0.04), "，进攻比平时强、防守比平时弱"),
+        (2.5, (0.1, 0.1, 0.0, 0.0), "，比平时强"),
+        (None, (0.1, 0.1, 0.02, 0.04), "，比平时强"),
+        (1.0, (0.0, 0.0, 0.02, 0.04), "，和平时一样"),
+    ],
+)
+@pytest.mark.parametrize("today", [True, False])
+def test_daily_note_weighs_the_missing_men_too(missing, weights, text, today):
+    from zucai.digest_absences import _expected_note
+
+    names = "expected_own_attack", "expected_other_defense", *model._MINUTES
+    weights = dict(zip(names, weights, strict=True))
+    if today:
+        weights |= dict(own_today_attack=0, other_today_defense=0)
+    match = _match(0.05, 0.05, (0.3, 0.3), **weights)
+    match["t164_fit"]["usual_absent_minutes"] = 1.0
+    match["t164_inputs"]["personnel"]["home"]["extras"]["absent_minutes"] = missing
+    assert text in _expected_note(match)
+
+
+@pytest.mark.parametrize(
+    "missing,text", [(1.5, "只按缺的人平时踢多少时间计入"), (None, "缺阵没有计入")]
+)
+def test_daily_note_says_when_only_the_minutes_count(missing, text):
+    from zucai.digest_absences import _expected_note
+
+    match = _match(None, None, (None, None), own_absent_minutes=0.02, other_absent_minutes=0.04)
+    slot = match["t164_inputs"]["personnel"]["home"]
+    slot["expected_lineup"]["reason"] = "看得清的场不足"
+    slot["extras"]["absent_minutes"] = missing
+    assert f"不足 3 场），{text}" in _expected_note(match)
 ```
