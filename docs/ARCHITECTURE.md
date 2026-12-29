@@ -10,6 +10,34 @@
 （官方调整、美职分区名单、中立场表）里对不上的条目，以及积分榜哪一季从哪一场停表、恢复没有、哪一季没成过表。
 有要处理的就在报告最上面加粗写出条数；退出码不变，仍只看红线。建表和这一项共用同一次 `TableCensus`，不另建一遍积分表。
 
+## T226 判罚比赛的两份赛果
+
+`data/model/awarded_results.json` 初始为 `{"schema_version": 1, "matches": []}`。
+条目另经所有者批准。每条照库填写 `match_id`、`league`、`kickoff_utc`、`home`、`away`、
+`home_goals`、`away_goals`，另写 `kind`、判罚或中止说明 `ruling`、出处网址列表 `evidence`
+和批准记录 `approved_by`、`approved_utc`、`approval_pr`。仅 `overturned` 必填
+`played_home_goals`、`played_away_goals`，出处须能核对场上比分。缺项、多项、格式错、
+比赛编号重复或改判前后比分相同，`predict.goal_pricing.awarded_results` 拒读整份。
+
+`HistoryCorpus` 先按编号核对完赛状态、库中全场比分和球队身份。读到某个截点时，
+清单指定来源的赛果已经可见才应用条目，单有同场关联还不够。选出同场代表行后，
+主客队编号、开球时间都相同的其余来源也照办，即使没有同场关联。裁到截点的语料沿用同一规则。
+
+| 比赛情况 | 学强弱、近期状态、技术与球员数据、回放及选参考题 | 休息天数、赛程疏密 |
+| --- | --- | --- |
+| `not_played` 没开球 | 跳过 | 跳过 |
+| `abandoned` 没踢满 | 跳过 | 计入，建日程前补齐教练信息 |
+| `overturned` 踢完改判 | 用场上全场比分，半场作缺失处理 | 计入 |
+
+积分表和杯赛晋级一律由 `official_results` 按库里比分计这场，积分表已有的
+`league_adjustments.json` 中的 `result` 调整仍优先。每日附件的积分榜停表、体检和回放各折同样取官方赛果，
+重用特征时也核对这份输入。清单不改库，空表时直接沿用原来的行。T157 回放清单
+`manifest.json` 记 `awarded_results_sha256`，T164 在 `code_files_sha256` 单列清单路径及指纹。
+
+体检 `health.json` 的 `awarded_results` 记录总条数 `entries`、生效数 `effective`、按三种情况统计的
+`kinds` 和逐条的 `items`（`match`、`kind`、`reason`）。与旧版首次比较，空表会新增五行从无到零的计数。
+报告逐条列出没生效的原因，包括库中查无此场、未结束、比分不符或球队身份未认定。
+
 ## T68 获批新赛事的离线身份处理（2026-11-15）
 
 `apif_scoped_reconcile` 只接受 T68 已核验的新路线、正式表中 `approved` 且带 `binding_scope` 的条目。

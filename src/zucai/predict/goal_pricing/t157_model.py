@@ -281,6 +281,7 @@ class CandidateFold:
         training_parameters=None,
         full_context=False,
         disabled_features=(),
+        official=None,
     ):
         self.cutoff = utc(cutoff)
         self.rows = sorted(
@@ -288,6 +289,9 @@ class CandidateFold:
         )
         if not self.rows or baseline.cutoff != self.cutoff:
             raise ValueError("T157 需要同一截点的 t148-v1 和已知赛果")
+        # Standings and cup progress count rulings that nothing else may learn from.
+        plain = official is None or official is rows
+        self.official = self.rows if plain else _visible(official, self.cutoff)
         self.baseline = baseline
         self.schedule = schedule
         self.zones = zones
@@ -322,11 +326,11 @@ class CandidateFold:
                 )
             if stage >= 2:
                 if self._tables is None:
-                    self._tables = LeagueTables(self.rows, self.zones, self.schedule.rounds)
+                    self._tables = LeagueTables(self.official, self.zones, self.schedule.rounds)
                 context["standings"] = self._tables.context(fixture, side, cutoff)
             if stage >= 3:
                 if self._cup_history is None:
-                    self._cup_history = CupResultHistory(self.rows, self.schedule)
+                    self._cup_history = CupResultHistory(self.official, self.schedule)
                 context["cup_status"] = self._cup_history.context(fixture, side, cutoff)
         return result
 
@@ -397,7 +401,7 @@ class CandidateFold:
         if self._context_arrays is None or self._context_arrays.shape[1] < width:
             values = []
             if self.feature_cache is not None and stage and self._history_hashes is None:
-                self._history_hashes = _timed_hashes(self.rows)
+                self._history_hashes = _timed_hashes(self.official)
             for row in self.rows:
                 values.extend(self._training_motivation(row, stage))
             self._context_arrays = np.asarray(values)

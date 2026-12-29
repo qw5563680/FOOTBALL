@@ -306,6 +306,7 @@ class CandidateFold(FormCandidateFold):
         full_profile=False,
         captured_training_only=False,
         disabled_features=(),
+        official=None,
     ):
         super().__init__(
             rows,
@@ -318,6 +319,7 @@ class CandidateFold(FormCandidateFold):
             training_parameters=training_parameters,
             full_context=full_profile,
             disabled_features=disabled_features,
+            official=official,
         )
         self.full_profile = full_profile
         self.captured_training_only = captured_training_only

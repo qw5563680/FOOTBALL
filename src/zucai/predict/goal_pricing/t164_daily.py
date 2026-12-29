@@ -175,7 +175,7 @@ def _hand_lists(context, targets, zones, checks, batch_id):
                 venues = NeutralVenues.read()
             # Grouped rounds are rebuilt on access. Reuse the fold's map across batches.
             rounds = context.fold.schedule.rounds
-            census = manual_lists.TableCensus(context.history, zones, rounds, cutoff=cutoff)
+            census = manual_lists.TableCensus(context.fold.official, zones, rounds, cutoff=cutoff)
             checks[cutoff] = census, venues, rounds
         if isinstance(checks[cutoff], str):
             raise ValueError(checks[cutoff])
