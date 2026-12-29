@@ -1,4 +1,4 @@
-"""一处一处弄坏参考改法，看测试抓不抓得住。用法：mut.py <树> <跑测试的脚本>"""
+"""一处一处弄坏参考改法，看测试抓不抓得住。用法：mut.py <树> <跑测试的脚本> [第几条,…]"""
 import subprocess, sys
 from pathlib import Path
 tree, runner = Path(sys.argv[1]), sys.argv[2]
@@ -31,9 +31,17 @@ cases = [
     ("赛季没读", H, "season=seasons.get(row.match_id)", "season=None"),
     ("老库没有那张表就报错", H, "    if not inspect(session.connection()).has_table(MatchRound.__tablename__):\n        return {}\n", ""),
     ("没有赛季的也收", H, ".where(MatchRound.season.is_not(None))", ""),
+    ("还没出场的杯赛照旧当没有", K, '                    or (kind == "cup" and self._yet_to_enter(team, league, edition, at))\n', ""),
+    ("欧战也这样等", K, '                    or (kind == "cup" and self._yet_to_enter(team, league, edition, at))\n', "                    or self._yet_to_enter(team, league, edition, at)\n"),
+    ("这一届没开踢也等", K, "            and bool(self._known((league, edition), at))\n", ""),
+    ("上一届没踢过也等", K, "            and bool(self._known((team, league, edition - 1), at))\n", ""),
+    ("上一届看成上上届", K, "self._known((team, league, edition - 1), at)", "self._known((team, league, edition - 2), at)"),
+    ("老口径也走这条", K, "            isinstance(edition, int)\n            and bool", "            bool"),
 ]
 missed = 0
-for name, file, old, new in cases:
+only = [int(n) for n in sys.argv[3].split(",")] if len(sys.argv) > 3 else range(1, len(cases) + 1)
+for number, (name, file, old, new) in enumerate(cases, 1):
+    if number not in only: continue
     path = tree / file; text = path.read_text(encoding="utf-8")
     assert text.count(old) == 1, (name, text.count(old))
     try:
