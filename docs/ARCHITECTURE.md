@@ -789,7 +789,9 @@ T75 步骤 A 新增 `match_half_stats`（半场统计）。它不并入 `match_s
 半场请求与其他补采共用保存点，单采半场不重写技术行分片。模型和日报不读这些文件。
 
 补采从近到远问，余量到 2,500 次收工。首次在开球未满 14 天时得到 `none` 或 `refused`，隔 7 天再问一次。
-`error` 每隔 7 天重试，合计最多三次。同赛事同季满 14 天才问或已复问的样本至少 10 场且全为 `none`、全季没有 `ok`，
+`error` 每隔 7 天重试，合计最多三次。遇到无法解析的意外异常，单场记 `error` 和异常类型，继续问下一场。
+一趟内连着 20 场 `error` 就停问半场，已问的照存。补采报告记一条 `COLLECTION_FAILED`，`half_statistics.stop_reason` 为 `consecutive_errors`。其他结果会中断连续计数。
+同赛事同季满 14 天才问或已复问的样本至少 10 场且全为 `none`、全季没有 `ok`，
 本季暂停自动询问，列入补采报告的 `half_statistics.stopped_seasons`。
 **停采只把 `stats_halves.py` 的 `COLLECT_HALVES` 改为 `False`。不能整张退回**，旧程序不认新存档。
 其他分支及核对副本须先并入含 T75-2 的主干，再读新存档。

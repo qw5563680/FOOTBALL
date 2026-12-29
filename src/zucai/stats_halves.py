@@ -11,6 +11,7 @@ from typing import NamedTuple
 from sqlalchemy import func, select
 
 from zucai.db import get_engine, session_scope
+from zucai.league_registry import provider_entries
 from zucai.models import Match, MatchStat
 from zucai.sources.apif_stats import (
     STAT_TYPES,
@@ -22,6 +23,7 @@ from zucai.sources.apif_stats import (
 from zucai.sources.sporttery import BEIJING
 from zucai.stats_archive import validate_asset
 from zucai.stats_client import StatsStopped
+from zucai.stats_failures import add_issue
 from zucai.stats_match_identity import linked_completed_matches
 from zucai.stats_schedule import _detail_fixtures
 from zucai.stats_scope import TECHNICAL_LEAGUES
@@ -29,6 +31,7 @@ from zucai.stats_tail import TailPaused
 
 COLLECT_HALVES = True
 HALVES_RESERVE = 2500
+MAX_CONSECUTIVE_ERRORS = 20
 DIRECTORY = "state/half_statistics"
 MATURE = timedelta(days=14)
 RETRY = timedelta(days=7)
@@ -256,9 +259,25 @@ def eligible_fixtures(database, selection, now, *, through_id=None):
     engine = get_engine(database)
     try:
         with session_scope(engine) as session:
+            full = (MatchStat.provider == "apif", MatchStat.endpoint == "statistics")
+            # A later answer supersedes an earlier one whose way of ending was unknown.
+            latest = (
+                select(
+                    MatchStat.provider_fixture_id.label("fixture"),
+                    func.max(MatchStat.captured_utc).label("captured"),
+                )
+                .where(*full)
+                .group_by(MatchStat.provider_fixture_id)
+                .subquery()
+            )
             valid = (
                 select(MatchStat.provider_fixture_id)
-                .where(MatchStat.provider == "apif", MatchStat.endpoint == "statistics")
+                .join(
+                    latest,
+                    (MatchStat.provider_fixture_id == latest.c.fixture)
+                    & (MatchStat.captured_utc == latest.c.captured),
+                )
+                .where(*full)
                 .group_by(MatchStat.provider_fixture_id)
                 .having(
                     func.min(MatchStat.period_basis) == "90",
@@ -276,8 +295,15 @@ def eligible_fixtures(database, selection, now, *, through_id=None):
                 return []
             games = {match.match_id: match for match in session.scalars(select(Match))}
             linked = linked_completed_matches(session, games, as_of=now)
+            # Domestic history (T197-2) waits for the owner's own decision on these requests.
+            waiting = {
+                int(code)
+                for code, entry in provider_entries("apif").items()
+                if entry.get("history_only")
+            }
             chosen = dict(
-                selection, leagues=sorted(TECHNICAL_LEAGUES.intersection(selection["leagues"]))
+                selection,
+                leagues=sorted(TECHNICAL_LEAGUES.intersection(selection["leagues"]) - waiting),
             )
             fixtures = []
             for item in _detail_fixtures(session, games, chosen, linked):
@@ -350,15 +376,14 @@ def _fetch(source, fixture, attempts, location):
         ), stop
     path = source.pages[-1]
     meta = source.store.load_metadata(path)
-    return observation(
-        fixture,
-        attempts,
-        meta["fetched_at_utc"],
-        meta["sha256"],
-        location(path),
-        raw=path.read_bytes(),
-        error=error,
-    ), stop
+    known = (fixture, attempts, meta["fetched_at_utc"], meta["sha256"], location(path))
+    try:
+        row = observation(*known, raw=path.read_bytes(), error=error)
+        row.validate()
+    except Exception as exc:
+        # One answer nobody foresaw must not hold up every fixture behind it.
+        row = observation(*known, error=f"程序没认出这份回答：{type(exc).__name__}")
+    return row, stop
 
 
 def collect_halves(store, fixtures, source, location, report, requests_by_day):
@@ -379,6 +404,7 @@ def collect_halves(store, fixtures, source, location, report, requests_by_day):
     counts = report["half_statistics"] = dict.fromkeys(("requests", *OUTCOMES), 0)
     counts["stopped_seasons"] = [list(key) for key in sorted(stopped)]
     counts["remaining"] = len(queue)
+    consecutive_errors = 0
     for fixture in queue:
         scope = _scope(fixture)
         if scope in stopped:
@@ -405,6 +431,14 @@ def collect_halves(store, fixtures, source, location, report, requests_by_day):
             stopped.add(scope)
             counts["stopped_seasons"].append(list(scope))
             counts["remaining"] -= pending[scope]
+        consecutive_errors = consecutive_errors + 1 if row.outcome == "error" else 0
+        reached_limit = consecutive_errors == MAX_CONSECUTIVE_ERRORS
+        if reached_limit:
+            counts.update(stop_reason="consecutive_errors", consecutive_errors=consecutive_errors)
+            add_issue(report, "apif", "statistics_half", "COLLECTION_FAILED")
         if stop:
             raise stop
         yield row
+        if reached_limit:
+            # Finish normally so the caller publishes the pending months and raw package.
+            return
