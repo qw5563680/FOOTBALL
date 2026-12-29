@@ -1,0 +1,5509 @@
+{
+  "schema_version": 1,
+  "run_id": "52557785185-1",
+  "batch_id": "52557785185-1-2026-12-31",
+  "as_of_utc": "2026-12-29T16:20:27.755956+00:00",
+  "generated_utc": "2026-12-29T17:01:15.678025+00:00",
+  "status": "complete",
+  "reason_code": null,
+  "models": [
+    {
+      "model_name": "dixon-coles",
+      "model_version": "361e7df2a69bf66309abad0fd05a42fd5ab4b43a605b6fa71dac9f20a8e75349",
+      "artifact_sha256": "361e7df2a69bf66309abad0fd05a42fd5ab4b43a605b6fa71dac9f20a8e75349",
+      "artifact_name": "德甲.pkl",
+      "sources": [
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "fd": 1546,
+        "jc": 110
+      },
+      "league": "德甲",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 1656,
+      "last_available_utc": "2026-12-21T06:07:30.518681+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9335748792270532,
+      "model_definition_id": "36d9926c0d7767c8ca22c85f7b555841739a604abefd3c2f0776303b94d34233",
+      "model_definition": {
+        "league": "德甲",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "legacy",
+      "p2_ready": true,
+      "p2_label": "可用（旧规，考核中）",
+      "paper_eligible": true,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 730.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": "043ffdcc0cf337a94369fd105a3500033c9e6bbb1c8684410b525eb5fdb31e09",
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": true,
+        "reasons": [],
+        "seasons": [
+          "2425",
+          "2526"
+        ],
+        "metrics": {
+          "model": {
+            "n": 612,
+            "log_loss": 1.0110466157079503
+          },
+          "uniform": {
+            "n": 612,
+            "log_loss": 1.0986122886681096
+          },
+          "closing": {
+            "n": 612,
+            "log_loss": 0.9704453021122804
+          },
+          "closing_paired_model": {
+            "n": 612,
+            "log_loss": 1.0110466157079503
+          }
+        },
+        "uniform_log_loss_gain": 0.08756567296015927,
+        "closing_log_loss_gap": 0.040601313595669875,
+        "as_of_utc": "2026-11-01T21:43:52.265829+00:00",
+        "bet_allowed": false
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 730.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-07-01T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "36d9926c0d7767c8ca22c85f7b555841739a604abefd3c2f0776303b94d34233",
+        "model_definition": {
+          "league": "德甲",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "legacy"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "b1a620ebe5ae50f60f62b9e452f03482ac969b358dd6007b2a4cae01b0710e09",
+      "artifact_sha256": "b1a620ebe5ae50f60f62b9e452f03482ac969b358dd6007b2a4cae01b0710e09",
+      "artifact_name": "意甲.pkl",
+      "sources": [
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "fd": 1930,
+        "jc": 130
+      },
+      "league": "意甲",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 2060,
+      "last_available_utc": "2026-12-21T06:07:30.518681+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9368932038834952,
+      "model_definition_id": "f8fa8f8362ee051858d6d0de2ee82f9f7b75d9bd73b97a6e0a1a6e63c546e143",
+      "model_definition": {
+        "league": "意甲",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "legacy",
+      "p2_ready": true,
+      "p2_label": "可用（旧规，考核中）",
+      "paper_eligible": true,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 730.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": "043ffdcc0cf337a94369fd105a3500033c9e6bbb1c8684410b525eb5fdb31e09",
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": true,
+        "reasons": [],
+        "seasons": [
+          "2425",
+          "2526"
+        ],
+        "metrics": {
+          "model": {
+            "n": 760,
+            "log_loss": 0.9877130798006871
+          },
+          "uniform": {
+            "n": 760,
+            "log_loss": 1.0986122886681093
+          },
+          "closing": {
+            "n": 760,
+            "log_loss": 0.966123080490562
+          },
+          "closing_paired_model": {
+            "n": 760,
+            "log_loss": 0.9877130798006871
+          }
+        },
+        "uniform_log_loss_gain": 0.11089920886742222,
+        "closing_log_loss_gap": 0.021589999310125174,
+        "as_of_utc": "2026-11-01T21:43:52.265829+00:00",
+        "bet_allowed": false
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 730.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-07-01T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "f8fa8f8362ee051858d6d0de2ee82f9f7b75d9bd73b97a6e0a1a6e63c546e143",
+        "model_definition": {
+          "league": "意甲",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "legacy"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "241741c723a412102389b812f318295408e2c289c0367219c0bb57d93f5f9223",
+      "artifact_sha256": "241741c723a412102389b812f318295408e2c289c0367219c0bb57d93f5f9223",
+      "artifact_name": "西甲.pkl",
+      "sources": [
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "fd": 1956,
+        "jc": 115
+      },
+      "league": "西甲",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 2071,
+      "last_available_utc": "2026-12-22T04:16:36.918652+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9444712699179141,
+      "model_definition_id": "7bc16af59080b0f8ddb1522a6ed0050b92fa1e0093e468b1318b175029f4fe7e",
+      "model_definition": {
+        "league": "西甲",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "legacy",
+      "p2_ready": true,
+      "p2_label": "可用（旧规，考核中）",
+      "paper_eligible": true,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 730.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": "043ffdcc0cf337a94369fd105a3500033c9e6bbb1c8684410b525eb5fdb31e09",
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": true,
+        "reasons": [],
+        "seasons": [
+          "2425",
+          "2526"
+        ],
+        "metrics": {
+          "model": {
+            "n": 760,
+            "log_loss": 0.9786537627952319
+          },
+          "uniform": {
+            "n": 760,
+            "log_loss": 1.0986122886681093
+          },
+          "closing": {
+            "n": 760,
+            "log_loss": 0.9558648435759532
+          },
+          "closing_paired_model": {
+            "n": 760,
+            "log_loss": 0.9786537627952319
+          }
+        },
+        "uniform_log_loss_gain": 0.11995852587287748,
+        "closing_log_loss_gap": 0.022788919219278614,
+        "as_of_utc": "2026-11-01T21:43:52.265829+00:00",
+        "bet_allowed": false
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 730.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-07-01T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "7bc16af59080b0f8ddb1522a6ed0050b92fa1e0093e468b1318b175029f4fe7e",
+        "model_definition": {
+          "league": "西甲",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "legacy"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "afecf92f8cf3f9ef5a18771da841c02f549199ceb9314ea8915b922dc30c73bd",
+      "artifact_sha256": "afecf92f8cf3f9ef5a18771da841c02f549199ceb9314ea8915b922dc30c73bd",
+      "artifact_name": "英超.pkl",
+      "sources": [
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "fd": 1934,
+        "jc": 135
+      },
+      "league": "英超",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 2069,
+      "last_available_utc": "2026-12-28T06:24:10.039193+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9347510874818753,
+      "model_definition_id": "7e4e9c413e585517157d163f2d900a8a867bcea97e6cb4c8b3028ce8afaa2e0e",
+      "model_definition": {
+        "league": "英超",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "legacy",
+      "p2_ready": true,
+      "p2_label": "可用（旧规，考核中）",
+      "paper_eligible": true,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 365.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": "043ffdcc0cf337a94369fd105a3500033c9e6bbb1c8684410b525eb5fdb31e09",
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": true,
+        "reasons": [],
+        "seasons": [
+          "2425",
+          "2526"
+        ],
+        "metrics": {
+          "model": {
+            "n": 760,
+            "log_loss": 1.0144666551155022
+          },
+          "uniform": {
+            "n": 760,
+            "log_loss": 1.0986122886681093
+          },
+          "closing": {
+            "n": 760,
+            "log_loss": 0.9904484114891507
+          },
+          "closing_paired_model": {
+            "n": 760,
+            "log_loss": 1.0144666551155022
+          }
+        },
+        "uniform_log_loss_gain": 0.08414563355260718,
+        "closing_log_loss_gap": 0.02401824362635141,
+        "as_of_utc": "2026-11-01T21:43:52.265829+00:00",
+        "bet_allowed": false
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 365.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-07-01T00:00:00+00:00",
+        "draw_calibration": true,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "7e4e9c413e585517157d163f2d900a8a867bcea97e6cb4c8b3028ce8afaa2e0e",
+        "model_definition": {
+          "league": "英超",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "legacy"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "3bb9f11fd31e19fdc62778996ea87683fed7e15f03bad0e2123b8cc2c1c5d848",
+      "artifact_sha256": "3bb9f11fd31e19fdc62778996ea87683fed7e15f03bad0e2123b8cc2c1c5d848",
+      "artifact_name": "法甲.pkl",
+      "sources": [
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "fd": 1747,
+        "jc": 57
+      },
+      "league": "法甲",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 1804,
+      "last_available_utc": "2026-12-14T02:22:31.223499+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9684035476718403,
+      "model_definition_id": "a4eed49f60f2b4a02a5b9c6e9f4c294e49658f604d5102c1f7974663e5062302",
+      "model_definition": {
+        "league": "法甲",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "legacy",
+      "p2_ready": true,
+      "p2_label": "可用（旧规，考核中）",
+      "paper_eligible": true,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 730.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": "043ffdcc0cf337a94369fd105a3500033c9e6bbb1c8684410b525eb5fdb31e09",
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": true,
+        "reasons": [],
+        "seasons": [
+          "2425",
+          "2526"
+        ],
+        "metrics": {
+          "model": {
+            "n": 612,
+            "log_loss": 0.9879945453083563
+          },
+          "uniform": {
+            "n": 612,
+            "log_loss": 1.0986122886681096
+          },
+          "closing": {
+            "n": 612,
+            "log_loss": 0.9662983863406751
+          },
+          "closing_paired_model": {
+            "n": 612,
+            "log_loss": 0.9879945453083563
+          }
+        },
+        "uniform_log_loss_gain": 0.11061774335975327,
+        "closing_log_loss_gap": 0.02169615896768118,
+        "as_of_utc": "2026-11-01T21:43:52.265829+00:00",
+        "bet_allowed": false
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 730.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-07-01T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "a4eed49f60f2b4a02a5b9c6e9f4c294e49658f604d5102c1f7974663e5062302",
+        "model_definition": {
+          "league": "法甲",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "legacy"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "8f30f9dd8ae3d46882d9febe3ea3bdba30b063e6ef0729e049cf11f89f81fa7a",
+      "artifact_sha256": "8f30f9dd8ae3d46882d9febe3ea3bdba30b063e6ef0729e049cf11f89f81fa7a",
+      "artifact_name": "荷甲.pkl",
+      "sources": [
+        "apif",
+        "fd",
+        "fdorg",
+        "jc"
+      ],
+      "training_source_counts": {
+        "fd": 1632,
+        "jc": 49
+      },
+      "league": "荷甲",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 1681,
+      "last_available_utc": "2026-12-20T22:00:00+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9708506841165973,
+      "model_definition_id": "b857bc50f97170ba277db5679b1106afec1705c4d9eb0886472983705690ae06",
+      "model_definition": {
+        "league": "荷甲",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "fd",
+          "fdorg",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "expanded",
+      "p2_ready": false,
+      "p2_label": "实验",
+      "paper_eligible": false,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 365.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": null,
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": false,
+        "reasons": [
+          "source_corpus_changed"
+        ],
+        "previous_sources": [
+          "fd",
+          "jc"
+        ],
+        "required_action": "rerun_existing_gate_with_current_sources"
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 365.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-07-01T00:00:00+00:00",
+        "draw_calibration": true,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "b857bc50f97170ba277db5679b1106afec1705c4d9eb0886472983705690ae06",
+        "model_definition": {
+          "league": "荷甲",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "fd",
+            "fdorg",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "expanded"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "ee10f21d803dadf28833ca5eb8cf3d004af4b92347db5d876b6bb5a45b3eb393",
+      "artifact_sha256": "ee10f21d803dadf28833ca5eb8cf3d004af4b92347db5d876b6bb5a45b3eb393",
+      "artifact_name": "葡超.pkl",
+      "sources": [
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "fd": 1622,
+        "jc": 46
+      },
+      "league": "葡超",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 1668,
+      "last_available_utc": "2026-12-29T04:31:09.395230+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9724220623501199,
+      "model_definition_id": "6f5c10c1575e039d90df914a5a68c09115c825ef9f7cdb5ef2524d8e5f9f76a6",
+      "model_definition": {
+        "league": "葡超",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "legacy",
+      "p2_ready": true,
+      "p2_label": "可用（旧规，考核中）",
+      "paper_eligible": true,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 730.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": "043ffdcc0cf337a94369fd105a3500033c9e6bbb1c8684410b525eb5fdb31e09",
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": true,
+        "reasons": [],
+        "seasons": [
+          "2425",
+          "2526"
+        ],
+        "metrics": {
+          "model": {
+            "n": 612,
+            "log_loss": 0.9422039009601517
+          },
+          "uniform": {
+            "n": 612,
+            "log_loss": 1.0986122886681096
+          },
+          "closing": {
+            "n": 612,
+            "log_loss": 0.9157944418025815
+          },
+          "closing_paired_model": {
+            "n": 612,
+            "log_loss": 0.9422039009601517
+          }
+        },
+        "uniform_log_loss_gain": 0.15640838770795784,
+        "closing_log_loss_gap": 0.026409459157570203,
+        "as_of_utc": "2026-11-01T21:43:52.265829+00:00",
+        "bet_allowed": false
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 730.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-07-01T00:00:00+00:00",
+        "draw_calibration": true,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "6f5c10c1575e039d90df914a5a68c09115c825ef9f7cdb5ef2524d8e5f9f76a6",
+        "model_definition": {
+          "league": "葡超",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "legacy"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "235070cf35d166f1ebd40a3ed7035948b89be5ace8d3234da147681165cf0292",
+      "artifact_sha256": "235070cf35d166f1ebd40a3ed7035948b89be5ace8d3234da147681165cf0292",
+      "artifact_name": "英冠.pkl",
+      "sources": [
+        "apif",
+        "fd",
+        "fdorg",
+        "jc"
+      ],
+      "training_source_counts": {
+        "fd": 2973,
+        "fdorg": 2,
+        "jc": 61
+      },
+      "league": "英冠",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 3036,
+      "last_available_utc": "2026-12-28T06:23:47.122008+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9792490118577075,
+      "model_definition_id": "c55c4884bfe035c29fd96f1055737144e3ae507948ea15ca13f0721308f2820c",
+      "model_definition": {
+        "league": "英冠",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "fd",
+          "fdorg",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "expanded",
+      "p2_ready": false,
+      "p2_label": "实验",
+      "paper_eligible": false,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 180.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": null,
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": false,
+        "reasons": [
+          "source_corpus_changed"
+        ],
+        "previous_sources": [
+          "fd",
+          "jc"
+        ],
+        "required_action": "rerun_existing_gate_with_current_sources"
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 180.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-07-01T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "c55c4884bfe035c29fd96f1055737144e3ae507948ea15ca13f0721308f2820c",
+        "model_definition": {
+          "league": "英冠",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "fd",
+            "fdorg",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "expanded"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "56341e1545049fae31ca0c090b5d308c7a427c1610597256436d763fcc3f7204",
+      "artifact_sha256": "56341e1545049fae31ca0c090b5d308c7a427c1610597256436d763fcc3f7204",
+      "artifact_name": "瑞超.pkl",
+      "sources": [
+        "apif",
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 918,
+        "fd": 1419,
+        "jc": 27
+      },
+      "league": "瑞超",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 2364,
+      "last_available_utc": "2026-12-23T14:23:59.850053+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9868866328257191,
+      "model_definition_id": "d284585a92b6e38813947893c67a005d444f3fb973904a3e15824577b8df0b77",
+      "model_definition": {
+        "league": "瑞超",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "expanded",
+      "p2_ready": false,
+      "p2_label": "实验",
+      "paper_eligible": false,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 365.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": null,
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": false,
+        "reasons": [
+          "source_corpus_changed"
+        ],
+        "previous_sources": [
+          "fd",
+          "jc"
+        ],
+        "required_action": "rerun_existing_gate_with_current_sources"
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 365.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-01-01T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "d284585a92b6e38813947893c67a005d444f3fb973904a3e15824577b8df0b77",
+        "model_definition": {
+          "league": "瑞超",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "expanded"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "28da230894dc6affe32a86a36ac37a79506998faef3d28dae04f47013313ebe4",
+      "artifact_sha256": "28da230894dc6affe32a86a36ac37a79506998faef3d28dae04f47013313ebe4",
+      "artifact_name": "挪超.pkl",
+      "sources": [
+        "apif",
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 1082,
+        "fd": 1420,
+        "jc": 27
+      },
+      "league": "挪超",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 2529,
+      "last_available_utc": "2026-12-23T14:23:59.850053+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9885330170027679,
+      "model_definition_id": "68d59629bed7334e4af2eb09bebae87c7cd21c7f37e85cf9ac4e086a01b48c40",
+      "model_definition": {
+        "league": "挪超",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "expanded",
+      "p2_ready": false,
+      "p2_label": "实验",
+      "paper_eligible": false,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 180.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": null,
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": false,
+        "reasons": [
+          "source_corpus_changed"
+        ],
+        "previous_sources": [
+          "fd",
+          "jc"
+        ],
+        "required_action": "rerun_existing_gate_with_current_sources"
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 180.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-01-01T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "68d59629bed7334e4af2eb09bebae87c7cd21c7f37e85cf9ac4e086a01b48c40",
+        "model_definition": {
+          "league": "挪超",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "expanded"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "0903272fba621ce7f2eea9f1e9d50d3a3ce5180e90c5c461945343abc18b6546",
+      "artifact_sha256": "0903272fba621ce7f2eea9f1e9d50d3a3ce5180e90c5c461945343abc18b6546",
+      "artifact_name": "法乙.pkl",
+      "sources": [
+        "apif",
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "fd": 1874,
+        "jc": 11
+      },
+      "league": "法乙",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 1885,
+      "last_available_utc": "2026-12-15T04:27:40.369654+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9941644562334218,
+      "model_definition_id": "77fc9a9e19cb242eb8fb16d4878d1a071eb0b823e92e5df9bbb0d811b9bab322",
+      "model_definition": {
+        "league": "法乙",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "expanded",
+      "p2_ready": false,
+      "p2_label": "实验",
+      "paper_eligible": false,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 540.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": null,
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": false,
+        "reasons": [
+          "source_corpus_changed"
+        ],
+        "previous_sources": [
+          "fd",
+          "jc"
+        ],
+        "required_action": "rerun_existing_gate_with_current_sources"
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 540.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-07-01T00:00:00+00:00",
+        "draw_calibration": true,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "77fc9a9e19cb242eb8fb16d4878d1a071eb0b823e92e5df9bbb0d811b9bab322",
+        "model_definition": {
+          "league": "法乙",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "expanded"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "db287221c6e63ae7d074b4316b4a5c3aca16ce6302c7f56d5a65d63d662f5ffe",
+      "artifact_sha256": "db287221c6e63ae7d074b4316b4a5c3aca16ce6302c7f56d5a65d63d662f5ffe",
+      "artifact_name": "日职.pkl",
+      "sources": [
+        "apif",
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 2563,
+        "fd": 1897,
+        "jc": 58
+      },
+      "league": "日职",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 4518,
+      "last_available_utc": "2026-12-23T14:23:59.850053+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9871624612660469,
+      "model_definition_id": "f0850a9dd8a8f987f09ea299c0da80a07eff8caea6c3a8c95a276537925c23ef",
+      "model_definition": {
+        "league": "日职",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "expanded",
+      "p2_ready": false,
+      "p2_label": "实验",
+      "paper_eligible": false,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 180.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": null,
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": false,
+        "reasons": [
+          "source_corpus_changed"
+        ],
+        "previous_sources": [
+          "fd",
+          "jc"
+        ],
+        "required_action": "rerun_existing_gate_with_current_sources"
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 180.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-01-01T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "f0850a9dd8a8f987f09ea299c0da80a07eff8caea6c3a8c95a276537925c23ef",
+        "model_definition": {
+          "league": "日职",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "expanded"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "d2bb1647320aa8c88f30ae78797227368ee60830c4cd949d06ba0ba624939baa",
+      "artifact_sha256": "d2bb1647320aa8c88f30ae78797227368ee60830c4cd949d06ba0ba624939baa",
+      "artifact_name": "芬超.pkl",
+      "sources": [
+        "apif",
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 1126,
+        "fd": 1012,
+        "jc": 13
+      },
+      "league": "芬超",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 2151,
+      "last_available_utc": "2026-12-23T14:23:59.850053+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.99302649930265,
+      "model_definition_id": "b3f5edeac72f2630c853bec83fdd4fe67e2a2a72b2a3af044490ee8564d84fff",
+      "model_definition": {
+        "league": "芬超",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "expanded",
+      "p2_ready": false,
+      "p2_label": "实验",
+      "paper_eligible": false,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 270.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": null,
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": false,
+        "reasons": [
+          "source_corpus_changed"
+        ],
+        "previous_sources": [
+          "fd",
+          "jc"
+        ],
+        "required_action": "rerun_existing_gate_with_current_sources"
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 270.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-01-01T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "b3f5edeac72f2630c853bec83fdd4fe67e2a2a72b2a3af044490ee8564d84fff",
+        "model_definition": {
+          "league": "芬超",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "expanded"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "690d3729788ea93d2e0c5f9f29fdb61f0645f0d14894d7f1757bae6b21141fa0",
+      "artifact_sha256": "690d3729788ea93d2e0c5f9f29fdb61f0645f0d14894d7f1757bae6b21141fa0",
+      "artifact_name": "巴甲.pkl",
+      "sources": [
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "fd": 2238,
+        "jc": 42
+      },
+      "league": "巴甲",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 2280,
+      "last_available_utc": "2026-12-03T03:30:00+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9815789473684211,
+      "model_definition_id": "f0a6e9b68b5f909b06a6e988b26dc9169ce3d0aec5a5a007733b40a91e482c0d",
+      "model_definition": {
+        "league": "巴甲",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "legacy",
+      "p2_ready": true,
+      "p2_label": "可用（旧规，考核中）",
+      "paper_eligible": true,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 730.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": "043ffdcc0cf337a94369fd105a3500033c9e6bbb1c8684410b525eb5fdb31e09",
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": true,
+        "reasons": [],
+        "seasons": [
+          "2024",
+          "2025"
+        ],
+        "metrics": {
+          "model": {
+            "n": 758,
+            "log_loss": 1.0082875345418145
+          },
+          "uniform": {
+            "n": 758,
+            "log_loss": 1.0986122886681096
+          },
+          "closing": {
+            "n": 758,
+            "log_loss": 0.9847110037406773
+          },
+          "closing_paired_model": {
+            "n": 758,
+            "log_loss": 1.0082875345418145
+          }
+        },
+        "uniform_log_loss_gain": 0.09032475412629504,
+        "closing_log_loss_gap": 0.023576530801137197,
+        "as_of_utc": "2026-11-01T21:43:52.265829+00:00",
+        "bet_allowed": false
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 730.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-01-01T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "f0a6e9b68b5f909b06a6e988b26dc9169ce3d0aec5a5a007733b40a91e482c0d",
+        "model_definition": {
+          "league": "巴甲",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "legacy"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "27d44a13514cf6dc697b10ddafe9fbe838d8b6c88c541e0fb3f1a85b803cbde5",
+      "artifact_sha256": "27d44a13514cf6dc697b10ddafe9fbe838d8b6c88c541e0fb3f1a85b803cbde5",
+      "artifact_name": "美职.pkl",
+      "sources": [
+        "apif",
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 3038,
+        "fd": 3056,
+        "jc": 26
+      },
+      "league": "美职",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 6120,
+      "last_available_utc": "2026-12-23T14:23:59.850053+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9957516339869281,
+      "model_definition_id": "cf78d498b10501f525c5d21049a6aba47e1c70ce0a8ca2b5e3d56869af02ae77",
+      "model_definition": {
+        "league": "美职",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "expanded",
+      "p2_ready": false,
+      "p2_label": "实验",
+      "paper_eligible": false,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 270.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": null,
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": false,
+        "reasons": [
+          "source_corpus_changed"
+        ],
+        "previous_sources": [
+          "fd",
+          "jc"
+        ],
+        "required_action": "rerun_existing_gate_with_current_sources"
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 270.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-01-01T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "cf78d498b10501f525c5d21049a6aba47e1c70ce0a8ca2b5e3d56869af02ae77",
+        "model_definition": {
+          "league": "美职",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "expanded"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "ac6c3fd4098a3156a1914195f115887358815f7a77012ad59ee4746c5e7c67d8",
+      "artifact_sha256": "ac6c3fd4098a3156a1914195f115887358815f7a77012ad59ee4746c5e7c67d8",
+      "artifact_name": "欧战.pkl",
+      "sources": [
+        "apif",
+        "fd",
+        "fdorg",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 10944,
+        "fd": 16218,
+        "fdorg": 510,
+        "jc": 883
+      },
+      "league": "欧战",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 28555,
+      "last_available_utc": "2026-12-29T04:31:09.395230+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9679215548940641,
+      "model_definition_id": "a3076c58108d3fa9c29e1a3d03df6c74ad06eb4620877b2ee0ef172de5385565",
+      "model_definition": {
+        "league": "欧战",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "fd",
+          "fdorg",
+          "jc"
+        ],
+        "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "current",
+      "p2_ready": false,
+      "p2_label": "P2 实验",
+      "paper_eligible": true,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 730.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": "385035b903b4aa575365a8635f187e7d18bd49b5c24ab46cdfdfd5ed386ea1dd",
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": false,
+        "reasons": [
+          "market_paired_n_below_300_or_mismatch",
+          "market_gap_above_0.05_or_missing"
+        ],
+        "seasons": [
+          "2425",
+          "2526"
+        ],
+        "metrics": {
+          "model": {
+            "n": 1736,
+            "log_loss": 1.037793513988135
+          },
+          "uniform": {
+            "n": 1736,
+            "log_loss": 1.0986122886681093
+          },
+          "market": {
+            "n": 0,
+            "log_loss": null
+          },
+          "paired_model": {
+            "n": 0,
+            "log_loss": null
+          }
+        },
+        "uniform_log_loss_gain": 0.06081877467997443,
+        "market_log_loss_gap": null,
+        "as_of_utc": "2026-11-03T17:21:12.748620+00:00",
+        "bet_allowed": false,
+        "group": "欧战",
+        "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+        "target_leagues": [
+          "欧冠",
+          "欧协联",
+          "欧罗巴"
+        ],
+        "training_leagues": [
+          "德甲",
+          "意甲",
+          "挪超",
+          "欧冠",
+          "欧协联",
+          "欧罗巴",
+          "法甲",
+          "瑞超",
+          "芬超",
+          "英超",
+          "荷甲",
+          "葡超",
+          "西甲"
+        ],
+        "gate": {
+          "complete_seasons": 2,
+          "min_evaluated": 500,
+          "min_uniform_log_loss_gain": 0.05,
+          "fold": "weekly",
+          "bet_allowed": false,
+          "require_two_nonempty_complete_seasons": true,
+          "require_no_skips_or_unavailable_labels": true,
+          "artifact_corpus": "matching_sources_and_cumulative_nonreplayed_policy",
+          "evidence_recency": "latest_two_complete_seasons_at_prediction",
+          "min_market_paired": 300,
+          "max_market_log_loss_gap": 0.05,
+          "market_source": "jc_pre_kickoff_had"
+        }
+      },
+      "bet_allowed": false,
+      "pooled": true,
+      "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+      "prediction_leagues": [
+        "欧冠",
+        "欧罗巴",
+        "欧协联"
+      ],
+      "training_leagues": {
+        "德甲": 1656,
+        "意甲": 2060,
+        "挪超": 2652,
+        "欧冠": 605,
+        "欧协联": 2375,
+        "欧罗巴": 4538,
+        "法甲": 1804,
+        "瑞超": 2658,
+        "芬超": 2716,
+        "英超": 2070,
+        "荷甲": 1681,
+        "葡超": 1668,
+        "西甲": 2072
+      },
+      "training_league_scope": [
+        "德甲",
+        "意甲",
+        "挪超",
+        "欧冠",
+        "欧协联",
+        "欧罗巴",
+        "法甲",
+        "瑞超",
+        "芬超",
+        "英超",
+        "荷甲",
+        "葡超",
+        "西甲"
+      ],
+      "parameter_provenance": {
+        "half_life_days": 730.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-07-01T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "a3076c58108d3fa9c29e1a3d03df6c74ad06eb4620877b2ee0ef172de5385565",
+        "model_definition": {
+          "league": "欧战",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "fd",
+            "fdorg",
+            "jc"
+          ],
+          "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "current"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "67823002ddb6baf04e5204d7a6435d5c6427cdd91492098a136e34b628802321",
+      "artifact_sha256": "67823002ddb6baf04e5204d7a6435d5c6427cdd91492098a136e34b628802321",
+      "artifact_name": "德国杯.pkl",
+      "sources": [
+        "apif",
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 5253,
+        "fd": 1546,
+        "jc": 131
+      },
+      "league": "德国杯",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 6930,
+      "last_available_utc": "2026-12-21T06:07:30.518681+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9753246753246754,
+      "model_definition_id": "ec8db413d9eabe9469094952ee23b417be36f95e3f71e0945adc419cb34ff625",
+      "model_definition": {
+        "league": "德国杯",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+        "prior_method": "none",
+        "calibration_method": "unknown",
+        "selection_protocol": {
+          "selection_basis": "固定 365 天，未调参",
+          "calibration_policy": "unknown",
+          "selection_method": "fixed_untuned",
+          "evaluation_method": "weekly_walk_forward_fixed_parameters"
+        }
+      },
+      "source_variant": "current",
+      "p2_ready": false,
+      "p2_label": "P2 实验",
+      "paper_eligible": false,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 365.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": null,
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {},
+      "bet_allowed": false,
+      "pooled": true,
+      "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+      "prediction_leagues": [
+        "德国杯",
+        "德超杯"
+      ],
+      "training_leagues": {
+        "德乙": 4744,
+        "德国杯": 514,
+        "德甲": 1656,
+        "德超杯": 16
+      },
+      "training_league_scope": [
+        "德乙",
+        "德国杯",
+        "德甲",
+        "德超杯"
+      ],
+      "parameter_provenance": {
+        "half_life_days": 365.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-12-02T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "ec8db413d9eabe9469094952ee23b417be36f95e3f71e0945adc419cb34ff625",
+        "model_definition": {
+          "league": "德国杯",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+          "prior_method": "none",
+          "calibration_method": "unknown",
+          "selection_protocol": {
+            "selection_basis": "固定 365 天，未调参",
+            "calibration_policy": "unknown",
+            "selection_method": "fixed_untuned",
+            "evaluation_method": "weekly_walk_forward_fixed_parameters"
+          }
+        },
+        "source_variant": "current"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "ad82f3b2f02afdb79585aae36ddad919ee3a3e46b93c644ce362eb0d7fc2a18c",
+      "artifact_sha256": "ad82f3b2f02afdb79585aae36ddad919ee3a3e46b93c644ce362eb0d7fc2a18c",
+      "artifact_name": "意大利杯.pkl",
+      "sources": [
+        "apif",
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 251,
+        "fd": 1930,
+        "jc": 137
+      },
+      "league": "意大利杯",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 2318,
+      "last_available_utc": "2026-12-23T04:22:12.555409+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9408973252804141,
+      "model_definition_id": "1c95aa07fdbd5503c2a07ee92a7d83924e29e55d61967a48bd3db63e5a37044b",
+      "model_definition": {
+        "league": "意大利杯",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+        "prior_method": "none",
+        "calibration_method": "unknown",
+        "selection_protocol": {
+          "selection_basis": "固定 365 天，未调参",
+          "calibration_policy": "unknown",
+          "selection_method": "fixed_untuned",
+          "evaluation_method": "weekly_walk_forward_fixed_parameters"
+        }
+      },
+      "source_variant": "current",
+      "p2_ready": false,
+      "p2_label": "P2 实验",
+      "paper_eligible": false,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 365.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": null,
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {},
+      "bet_allowed": false,
+      "pooled": true,
+      "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+      "prediction_leagues": [
+        "意大利杯",
+        "意超杯"
+      ],
+      "training_leagues": {
+        "意大利杯": 240,
+        "意甲": 2060,
+        "意超杯": 18
+      },
+      "training_league_scope": [
+        "意大利杯",
+        "意甲",
+        "意超杯"
+      ],
+      "parameter_provenance": {
+        "half_life_days": 365.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-12-02T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "1c95aa07fdbd5503c2a07ee92a7d83924e29e55d61967a48bd3db63e5a37044b",
+        "model_definition": {
+          "league": "意大利杯",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+          "prior_method": "none",
+          "calibration_method": "unknown",
+          "selection_protocol": {
+            "selection_basis": "固定 365 天，未调参",
+            "calibration_policy": "unknown",
+            "selection_method": "fixed_untuned",
+            "evaluation_method": "weekly_walk_forward_fixed_parameters"
+          }
+        },
+        "source_variant": "current"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "048d10284aef5881d7304768f185906de49cd2b6b1a9702004baf0b64f7a98ef",
+      "artifact_sha256": "048d10284aef5881d7304768f185906de49cd2b6b1a9702004baf0b64f7a98ef",
+      "artifact_name": "英格兰杯赛.pkl",
+      "sources": [
+        "apif",
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 766,
+        "fd": 4907,
+        "jc": 208
+      },
+      "league": "英格兰杯赛",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 5881,
+      "last_available_utc": "2026-12-28T06:24:10.039193+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9646318653290257,
+      "model_definition_id": "cc1340973ca0733381d3913f11195d6e07a73f91f287231efce666a9e26da97c",
+      "model_definition": {
+        "league": "英格兰杯赛",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+        "prior_method": "none",
+        "calibration_method": "unknown",
+        "selection_protocol": {
+          "selection_basis": "固定 365 天，未调参",
+          "calibration_policy": "unknown",
+          "selection_method": "fixed_untuned",
+          "evaluation_method": "weekly_walk_forward_fixed_parameters"
+        }
+      },
+      "source_variant": "current",
+      "p2_ready": false,
+      "p2_label": "P2 实验",
+      "paper_eligible": false,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 365.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": null,
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {},
+      "bet_allowed": false,
+      "pooled": true,
+      "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+      "prediction_leagues": [
+        "英社区盾",
+        "英联赛杯",
+        "英足总杯"
+      ],
+      "training_leagues": {
+        "英冠": 3034,
+        "英社区盾": 14,
+        "英联赛杯": 389,
+        "英超": 2069,
+        "英足总杯": 375
+      },
+      "training_league_scope": [
+        "英冠",
+        "英社区盾",
+        "英联赛杯",
+        "英超",
+        "英足总杯"
+      ],
+      "parameter_provenance": {
+        "half_life_days": 365.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-12-02T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "cc1340973ca0733381d3913f11195d6e07a73f91f287231efce666a9e26da97c",
+        "model_definition": {
+          "league": "英格兰杯赛",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+          "prior_method": "none",
+          "calibration_method": "unknown",
+          "selection_protocol": {
+            "selection_basis": "固定 365 天，未调参",
+            "calibration_policy": "unknown",
+            "selection_method": "fixed_untuned",
+            "evaluation_method": "weekly_walk_forward_fixed_parameters"
+          }
+        },
+        "source_variant": "current"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "7963e6ee184f8a51c2cc435f1dc659ab52b1a5b6c9a1d49a8e243539a7e01a19",
+      "artifact_sha256": "7963e6ee184f8a51c2cc435f1dc659ab52b1a5b6c9a1d49a8e243539a7e01a19",
+      "artifact_name": "西班牙杯赛.pkl",
+      "sources": [
+        "apif",
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 207,
+        "fd": 1956,
+        "jc": 115
+      },
+      "league": "西班牙杯赛",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 2278,
+      "last_available_utc": "2026-12-22T04:16:36.918652+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9495171202809481,
+      "model_definition_id": "8001ff910972495a1a28e918e29d9a5ca99ffdb04d923c97ca607f854f653140",
+      "model_definition": {
+        "league": "西班牙杯赛",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+        "prior_method": "none",
+        "calibration_method": "unknown",
+        "selection_protocol": {
+          "selection_basis": "固定 365 天，未调参",
+          "calibration_policy": "unknown",
+          "selection_method": "fixed_untuned",
+          "evaluation_method": "weekly_walk_forward_fixed_parameters"
+        }
+      },
+      "source_variant": "current",
+      "p2_ready": false,
+      "p2_label": "P2 实验",
+      "paper_eligible": false,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 365.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": null,
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {},
+      "bet_allowed": false,
+      "pooled": true,
+      "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+      "prediction_leagues": [
+        "西国王杯",
+        "西超杯"
+      ],
+      "training_leagues": {
+        "西国王杯": 181,
+        "西甲": 2071,
+        "西超杯": 26
+      },
+      "training_league_scope": [
+        "西国王杯",
+        "西甲",
+        "西超杯"
+      ],
+      "parameter_provenance": {
+        "half_life_days": 365.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-12-02T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "8001ff910972495a1a28e918e29d9a5ca99ffdb04d923c97ca607f854f653140",
+        "model_definition": {
+          "league": "西班牙杯赛",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+          "prior_method": "none",
+          "calibration_method": "unknown",
+          "selection_protocol": {
+            "selection_basis": "固定 365 天，未调参",
+            "calibration_policy": "unknown",
+            "selection_method": "fixed_untuned",
+            "evaluation_method": "weekly_walk_forward_fixed_parameters"
+          }
+        },
+        "source_variant": "current"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "6d3d68110cc28bbdf859d43392643e2df88bd8322ab9e305f36f2ecbc0d46bc6",
+      "artifact_sha256": "6d3d68110cc28bbdf859d43392643e2df88bd8322ab9e305f36f2ecbc0d46bc6",
+      "artifact_name": "日联赛杯.pkl",
+      "sources": [
+        "apif",
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 3029,
+        "fd": 1897,
+        "jc": 69
+      },
+      "league": "日联赛杯",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 4995,
+      "last_available_utc": "2026-12-23T14:23:59.850053+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9861861861861861,
+      "model_definition_id": "c8e49a50e7b6b75d962630f9553492aadfbf91c75bab777927c3016d4e14b4f4",
+      "model_definition": {
+        "league": "日联赛杯",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+        "prior_method": "none",
+        "calibration_method": "unknown",
+        "selection_protocol": {
+          "selection_basis": "固定 365 天，未调参",
+          "calibration_policy": "unknown",
+          "selection_method": "fixed_untuned",
+          "evaluation_method": "weekly_walk_forward_fixed_parameters"
+        }
+      },
+      "source_variant": "current",
+      "p2_ready": false,
+      "p2_label": "P2 实验",
+      "paper_eligible": false,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 365.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": null,
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {},
+      "bet_allowed": false,
+      "pooled": true,
+      "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+      "prediction_leagues": [
+        "日联赛杯"
+      ],
+      "training_leagues": {
+        "日职": 4518,
+        "日联赛杯": 477
+      },
+      "training_league_scope": [
+        "日职",
+        "日联赛杯"
+      ],
+      "parameter_provenance": {
+        "half_life_days": 365.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-12-02T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "c8e49a50e7b6b75d962630f9553492aadfbf91c75bab777927c3016d4e14b4f4",
+        "model_definition": {
+          "league": "日联赛杯",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+          "prior_method": "none",
+          "calibration_method": "unknown",
+          "selection_protocol": {
+            "selection_basis": "固定 365 天，未调参",
+            "calibration_policy": "unknown",
+            "selection_method": "fixed_untuned",
+            "evaluation_method": "weekly_walk_forward_fixed_parameters"
+          }
+        },
+        "source_variant": "current"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "d525331e88a6fe94ca5f29e1945ff93d3ea7443f1fe82041c6b90195c30889c0",
+      "artifact_sha256": "d525331e88a6fe94ca5f29e1945ff93d3ea7443f1fe82041c6b90195c30889c0",
+      "artifact_name": "韩国杯.pkl",
+      "sources": [
+        "apif",
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 2352,
+        "jc": 30
+      },
+      "league": "韩国杯",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 2382,
+      "last_available_utc": "2026-12-12T08:52:46.184613+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9798488664987406,
+      "model_definition_id": "6f46e777811997f45dbc1f9f0e4d7ae6622bbb280043890165edfef5b25cfded",
+      "model_definition": {
+        "league": "韩国杯",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+        "prior_method": "none",
+        "calibration_method": "unknown",
+        "selection_protocol": {
+          "selection_basis": "固定 365 天，未调参",
+          "calibration_policy": "unknown",
+          "selection_method": "fixed_untuned",
+          "evaluation_method": "weekly_walk_forward_fixed_parameters"
+        }
+      },
+      "source_variant": "current",
+      "p2_ready": false,
+      "p2_label": "P2 实验",
+      "paper_eligible": false,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 365.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": null,
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {},
+      "bet_allowed": false,
+      "pooled": true,
+      "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+      "prediction_leagues": [
+        "韩国杯"
+      ],
+      "training_leagues": {
+        "韩国杯": 131,
+        "韩职": 2251
+      },
+      "training_league_scope": [
+        "韩国杯",
+        "韩职"
+      ],
+      "parameter_provenance": {
+        "half_life_days": 365.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-12-02T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "6f46e777811997f45dbc1f9f0e4d7ae6622bbb280043890165edfef5b25cfded",
+        "model_definition": {
+          "league": "韩国杯",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+          "prior_method": "none",
+          "calibration_method": "unknown",
+          "selection_protocol": {
+            "selection_basis": "固定 365 天，未调参",
+            "calibration_policy": "unknown",
+            "selection_method": "fixed_untuned",
+            "evaluation_method": "weekly_walk_forward_fixed_parameters"
+          }
+        },
+        "source_variant": "current"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "992e37065b2db7d645d5c848a37f14d96cac242fe0b0aa0f20d74d1a1d1d30d5",
+      "artifact_sha256": "992e37065b2db7d645d5c848a37f14d96cac242fe0b0aa0f20d74d1a1d1d30d5",
+      "artifact_name": "亚冠精英.pkl",
+      "sources": [
+        "apif",
+        "fd",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 7251,
+        "fd": 1897,
+        "jc": 133
+      },
+      "league": "亚冠精英",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 9281,
+      "last_available_utc": "2026-12-29T16:02:10.239021+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9824372373666631,
+      "model_definition_id": "710036224a47061e38197dfe03934eccfa76baf7cd5e1fce6a87d112614ee713",
+      "model_definition": {
+        "league": "亚冠精英",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+        "prior_method": "none",
+        "calibration_method": "unknown",
+        "selection_protocol": {
+          "selection_basis": "固定 365 天，未调参",
+          "calibration_policy": "unknown",
+          "selection_method": "fixed_untuned",
+          "evaluation_method": "weekly_walk_forward_fixed_parameters"
+        }
+      },
+      "source_variant": "current",
+      "p2_ready": false,
+      "p2_label": "P2 实验",
+      "paper_eligible": false,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 365.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": null,
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {},
+      "bet_allowed": false,
+      "pooled": true,
+      "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+      "prediction_leagues": [
+        "亚冠精英"
+      ],
+      "training_leagues": {
+        "亚冠精英": 200,
+        "日职": 4518,
+        "澳超": 2312,
+        "韩职": 2251
+      },
+      "training_league_scope": [
+        "亚冠精英",
+        "日职",
+        "沙职",
+        "澳超",
+        "韩职"
+      ],
+      "parameter_provenance": {
+        "half_life_days": 365.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-12-02T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "710036224a47061e38197dfe03934eccfa76baf7cd5e1fce6a87d112614ee713",
+        "model_definition": {
+          "league": "亚冠精英",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "fd",
+            "jc"
+          ],
+          "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+          "prior_method": "none",
+          "calibration_method": "unknown",
+          "selection_protocol": {
+            "selection_basis": "固定 365 天，未调参",
+            "calibration_policy": "unknown",
+            "selection_method": "fixed_untuned",
+            "evaluation_method": "weekly_walk_forward_fixed_parameters"
+          }
+        },
+        "source_variant": "current"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "30885c745c801f63ad57738f6a90b316a1fbcbf4ef94f0e8464a8407f19da56f",
+      "artifact_sha256": "30885c745c801f63ad57738f6a90b316a1fbcbf4ef94f0e8464a8407f19da56f",
+      "artifact_name": "欧国联.pkl",
+      "sources": [
+        "apif",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 7102
+      },
+      "league": "欧国联",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 7102,
+      "last_available_utc": "2026-12-13T23:30:00+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9981695297099409,
+      "model_definition_id": "131c5d850e964ce45ccf848047cc8e21987a67b8008c47331ae56adecbf5efe2",
+      "model_definition": {
+        "league": "欧国联",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "jc"
+        ],
+        "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+        "prior_method": "none",
+        "calibration_method": "unknown",
+        "selection_protocol": {
+          "selection_basis": "T129 senior men's international corpus with fixed two-year decay",
+          "calibration_policy": "unknown",
+          "selection_method": "fixed_untuned",
+          "evaluation_method": "daily_paired_nations_league_replay"
+        }
+      },
+      "source_variant": "current",
+      "p2_ready": false,
+      "p2_label": "P2 实验",
+      "paper_eligible": false,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 730.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": null,
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {},
+      "bet_allowed": false,
+      "pooled": true,
+      "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+      "prediction_leagues": [
+        "欧国联"
+      ],
+      "training_leagues": {
+        "世界杯": 360,
+        "世预赛亚洲区": 681,
+        "世预赛南美区": 269,
+        "世预赛欧洲区": 740,
+        "世预赛洲际附加赛": 14,
+        "东亚锦": 66,
+        "亚洲杯": 166,
+        "国际友谊赛": 2604,
+        "国际足联系列赛": 24,
+        "欧国联": 726,
+        "欧洲杯": 477,
+        "欧预赛": 239,
+        "美洲杯": 144,
+        "金杯赛": 175,
+        "非洲杯": 417
+      },
+      "training_league_scope": [
+        "世界杯",
+        "世预赛亚洲区",
+        "世预赛南美区",
+        "世预赛欧洲区",
+        "世预赛洲际附加赛",
+        "东亚锦",
+        "亚洲杯",
+        "国际友谊赛",
+        "国际足联系列赛",
+        "欧国联",
+        "欧洲杯",
+        "欧预赛",
+        "美洲杯",
+        "金杯赛",
+        "非洲杯"
+      ],
+      "national_team_training": "senior_men_apif_v1",
+      "national_training_scope_sha256": "36ca51cc49f48ceea3b4b419d82f7787c70ee7f05752339c704c6eef9bce9025",
+      "model_label": "国家队模型",
+      "parameter_provenance": {
+        "half_life_days": 730.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-11-08T21:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "131c5d850e964ce45ccf848047cc8e21987a67b8008c47331ae56adecbf5efe2",
+        "model_definition": {
+          "league": "欧国联",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "jc"
+          ],
+          "fitting_method": "pooled_dc_full_gradient_al_slsqp_v1",
+          "prior_method": "none",
+          "calibration_method": "unknown",
+          "selection_protocol": {
+            "selection_basis": "T129 senior men's international corpus with fixed two-year decay",
+            "calibration_policy": "unknown",
+            "selection_method": "fixed_untuned",
+            "evaluation_method": "daily_paired_nations_league_replay"
+          }
+        },
+        "source_variant": "current"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "7e55772f5fe3edb2be2002fe838bbd3faaf2142f40e5a54b8c0ad1e20b544eaf",
+      "artifact_sha256": "7e55772f5fe3edb2be2002fe838bbd3faaf2142f40e5a54b8c0ad1e20b544eaf",
+      "artifact_name": "韩职.pkl",
+      "sources": [
+        "apif",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 2221,
+        "jc": 30
+      },
+      "league": "韩职",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 2251,
+      "last_available_utc": "2026-12-12T08:52:46.184613+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9786761439360284,
+      "model_definition_id": "7fc7f0a46acdda2e2b01766a69eb1b1d9e3de6cb1d52f23fb12cc12adfb6c18c",
+      "model_definition": {
+        "league": "韩职",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "current",
+      "p2_ready": false,
+      "p2_label": "P2 实验",
+      "paper_eligible": true,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 90.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": "1f5a99bfad007629272d2272fc0dfb10d4a11b9e0dcad775bb22f7dbc4d5f44f",
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": false,
+        "reasons": [
+          "empty_season_evidence",
+          "evaluation_n_below_500",
+          "closing_paired_n_below_500_or_mismatch",
+          "uniform_gain_below_0.05",
+          "closing_gap_above_0.05"
+        ],
+        "seasons": [
+          "2024",
+          "2025"
+        ],
+        "metrics": {
+          "model": {
+            "n": 464,
+            "log_loss": 1.0901271886001285
+          },
+          "uniform": {
+            "n": 464,
+            "log_loss": 1.0986122886681096
+          },
+          "closing": {
+            "n": 0,
+            "log_loss": null
+          },
+          "closing_paired_model": {
+            "n": 0,
+            "log_loss": null
+          }
+        },
+        "uniform_log_loss_gain": 0.008485100067981088,
+        "closing_log_loss_gap": null,
+        "as_of_utc": "2026-11-14T00:00:00+00:00",
+        "bet_allowed": false
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 90.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-01-01T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "7fc7f0a46acdda2e2b01766a69eb1b1d9e3de6cb1d52f23fb12cc12adfb6c18c",
+        "model_definition": {
+          "league": "韩职",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "current"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "35f4d9d0c4b920bd23bb2c7ae18f04498253f1397727ec37a4d8984b097c5cca",
+      "artifact_sha256": "35f4d9d0c4b920bd23bb2c7ae18f04498253f1397727ec37a4d8984b097c5cca",
+      "artifact_name": "澳超.pkl",
+      "sources": [
+        "apif",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 2279,
+        "jc": 33
+      },
+      "league": "澳超",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 2312,
+      "last_available_utc": "2026-12-29T16:02:10.239021+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9805363321799307,
+      "model_definition_id": "85bc5aef2132bf3ff87b5cc2bd7bec9184cd13ea16241f9dbd3666d7582b4344",
+      "model_definition": {
+        "league": "澳超",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "current",
+      "p2_ready": false,
+      "p2_label": "P2 实验",
+      "paper_eligible": true,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 365.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": "1f5a99bfad007629272d2272fc0dfb10d4a11b9e0dcad775bb22f7dbc4d5f44f",
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": false,
+        "reasons": [
+          "empty_season_evidence",
+          "evaluation_n_below_500",
+          "closing_paired_n_below_500_or_mismatch",
+          "uniform_gain_below_0.05",
+          "closing_gap_above_0.05"
+        ],
+        "seasons": [
+          "2425",
+          "2526"
+        ],
+        "metrics": {
+          "model": {
+            "n": 339,
+            "log_loss": 1.0951642960448449
+          },
+          "uniform": {
+            "n": 339,
+            "log_loss": 1.0986122886681096
+          },
+          "closing": {
+            "n": 0,
+            "log_loss": null
+          },
+          "closing_paired_model": {
+            "n": 0,
+            "log_loss": null
+          }
+        },
+        "uniform_log_loss_gain": 0.003447992623264673,
+        "closing_log_loss_gap": null,
+        "as_of_utc": "2026-11-14T00:00:00+00:00",
+        "bet_allowed": false
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 365.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-07-01T00:00:00+00:00",
+        "draw_calibration": true,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "85bc5aef2132bf3ff87b5cc2bd7bec9184cd13ea16241f9dbd3666d7582b4344",
+        "model_definition": {
+          "league": "澳超",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "current"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "ca7aa8a0b3d3c9001fb1d067361348e0a55ec14dd786d3b389fd2b5182d39a3c",
+      "artifact_sha256": "ca7aa8a0b3d3c9001fb1d067361348e0a55ec14dd786d3b389fd2b5182d39a3c",
+      "artifact_name": "沙职.pkl",
+      "sources": [
+        "apif",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 2614,
+        "jc": 12
+      },
+      "league": "沙职",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 2626,
+      "last_available_utc": "2026-12-21T20:11:15.858387+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9813404417364814,
+      "model_definition_id": "eaf9fb695cb66517df34f798f6ed3f2377d60f77b6edc8c035e669a521dbb8ed",
+      "model_definition": {
+        "league": "沙职",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "current",
+      "p2_ready": false,
+      "p2_label": "P2 实验",
+      "paper_eligible": true,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 270.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": "1dd8b10efce1fc56fb85ddc988fae7e7def8c908d37df16e0dae9ff62417994f",
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": false,
+        "reasons": [
+          "empty_season_evidence",
+          "closing_paired_n_below_500_or_mismatch",
+          "closing_gap_above_0.05"
+        ],
+        "seasons": [
+          "2425",
+          "2526"
+        ],
+        "metrics": {
+          "model": {
+            "n": 612,
+            "log_loss": 0.9253741829640701
+          },
+          "uniform": {
+            "n": 612,
+            "log_loss": 1.0986122886681096
+          },
+          "closing": {
+            "n": 0,
+            "log_loss": null
+          },
+          "closing_paired_model": {
+            "n": 0,
+            "log_loss": null
+          }
+        },
+        "uniform_log_loss_gain": 0.1732381057040394,
+        "closing_log_loss_gap": null,
+        "as_of_utc": "2026-11-17T21:00:00+00:00",
+        "bet_allowed": false
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 270.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-07-01T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "eaf9fb695cb66517df34f798f6ed3f2377d60f77b6edc8c035e669a521dbb8ed",
+        "model_definition": {
+          "league": "沙职",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "current"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "81a56b3cde85b1c7e7a3c38b85037547ab47945145ce47211d93d490e65cec55",
+      "artifact_sha256": "81a56b3cde85b1c7e7a3c38b85037547ab47945145ce47211d93d490e65cec55",
+      "artifact_name": "德乙.pkl",
+      "sources": [
+        "apif",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 4731,
+        "jc": 13
+      },
+      "league": "德乙",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 4744,
+      "last_available_utc": "2026-12-20T15:28:37.165247+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9888279932546374,
+      "model_definition_id": "2111fe3aadf87b5534f2fd5f8370a8469862264b9089a34d2feffe9cc11d10fc",
+      "model_definition": {
+        "league": "德乙",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "current",
+      "p2_ready": false,
+      "p2_label": "P2 实验",
+      "paper_eligible": true,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 540.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": "5f2eb263016233afd55c8d2b880ec21753881e49916b0ae3b4645751c5f325c1",
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": false,
+        "reasons": [
+          "empty_season_evidence",
+          "closing_paired_n_below_500_or_mismatch",
+          "uniform_gain_below_0.05",
+          "closing_gap_above_0.05"
+        ],
+        "seasons": [
+          "2425",
+          "2526"
+        ],
+        "metrics": {
+          "model": {
+            "n": 616,
+            "log_loss": 1.0682187191331456
+          },
+          "uniform": {
+            "n": 616,
+            "log_loss": 1.0986122886681096
+          },
+          "closing": {
+            "n": 0,
+            "log_loss": null
+          },
+          "closing_paired_model": {
+            "n": 0,
+            "log_loss": null
+          }
+        },
+        "uniform_log_loss_gain": 0.03039356953496397,
+        "closing_log_loss_gap": null,
+        "as_of_utc": "2026-11-18T07:55:00+00:00",
+        "bet_allowed": false
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 540.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-07-01T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "2111fe3aadf87b5534f2fd5f8370a8469862264b9089a34d2feffe9cc11d10fc",
+        "model_definition": {
+          "league": "德乙",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "current"
+      }
+    },
+    {
+      "model_name": "dixon-coles",
+      "model_version": "a82caeefc31c0b0edadb0202c79ff8e24753b96503b7b97c786e3bdb0bc36a14",
+      "artifact_sha256": "a82caeefc31c0b0edadb0202c79ff8e24753b96503b7b97c786e3bdb0bc36a14",
+      "artifact_name": "荷乙.pkl",
+      "sources": [
+        "apif",
+        "jc"
+      ],
+      "training_source_counts": {
+        "apif": 3900,
+        "jc": 21
+      },
+      "league": "荷乙",
+      "model_as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+      "training_games": 3921,
+      "last_available_utc": "2026-12-19T23:36:18.277805+00:00",
+      "availability_basis": "mixed",
+      "assumed_training_share": 0.9824024483550114,
+      "model_definition_id": "22a49cd9833a3c6c78ceb8715947b2704aa91d12452749b96799ff38355d0758",
+      "model_definition": {
+        "league": "荷乙",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "apif",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "current",
+      "p2_ready": false,
+      "p2_label": "P2 实验",
+      "paper_eligible": true,
+      "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+      "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+      "half_life_days": 730.0,
+      "parameter_source": "params.json",
+      "training_database_sha256": "826fd10e9f5488f0463cfc1dff3a2ea93ffa79fdcef55f8ac7ae791ea1fc6573",
+      "evaluation_database_sha256": "e1da97a554d7ef2ba40fe611a7c1c5eb962b8efba2117709bbdb6e9e96385710",
+      "training_policy": {
+        "history_scope": "cumulative",
+        "strict_availability": false,
+        "replay_known_after": null
+      },
+      "p2_evidence": {
+        "p2_ready": false,
+        "reasons": [
+          "empty_season_evidence",
+          "closing_paired_n_below_500_or_mismatch",
+          "closing_gap_above_0.05"
+        ],
+        "seasons": [
+          "2425",
+          "2526"
+        ],
+        "metrics": {
+          "model": {
+            "n": 772,
+            "log_loss": 1.0362056884586097
+          },
+          "uniform": {
+            "n": 772,
+            "log_loss": 1.0986122886681093
+          },
+          "closing": {
+            "n": 0,
+            "log_loss": null
+          },
+          "closing_paired_model": {
+            "n": 0,
+            "log_loss": null
+          }
+        },
+        "uniform_log_loss_gain": 0.06240660020949962,
+        "closing_log_loss_gap": null,
+        "as_of_utc": "2026-11-18T20:15:03.926952+00:00",
+        "bet_allowed": false
+      },
+      "bet_allowed": false,
+      "parameter_provenance": {
+        "half_life_days": 730.0,
+        "source": "params.json",
+        "params_path": "/home/runner/work/FOOTBALL/FOOTBALL/app/data/model/params.json",
+        "params_sha256": "5f4dc2a668409de106e8113907e7fdbe46593c8ff058d30350a3eeeb9a2b2e66",
+        "selection_as_of_utc": "2026-07-01T00:00:00+00:00",
+        "draw_calibration": false,
+        "draw_calibration_source": "params.json",
+        "model_definition_id": "22a49cd9833a3c6c78ceb8715947b2704aa91d12452749b96799ff38355d0758",
+        "model_definition": {
+          "league": "荷乙",
+          "model_family": "dixon-coles",
+          "training_sources": [
+            "apif",
+            "jc"
+          ],
+          "fitting_method": "penaltyblog_slsqp",
+          "prior_method": "weakest_quartile_half_shrinkage",
+          "calibration_method": "draw_log_odds_intercept",
+          "selection_protocol": {
+            "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+            "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+            "selection_method": "monthly_walk_forward_season_S",
+            "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+          }
+        },
+        "source_variant": "current"
+      }
+    }
+  ],
+  "predictions": [
+    {
+      "match_id": "jc:2043771",
+      "status": "predicted",
+      "reason": null,
+      "source": "jc",
+      "league": "英超",
+      "jc_num": "周三002",
+      "home": "曼联",
+      "away": "桑德兰",
+      "kickoff_utc": "2026-12-30T19:30:00.000000Z",
+      "kickoff_beijing": "2026-12-31T03:30:00+08:00",
+      "market_reference": {
+        "prices": {
+          "a": 5.4,
+          "d": 4.1,
+          "h": 1.41
+        },
+        "snapshot_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.6230476994512453,
+          "d": 0.2142676234698185,
+          "a": 0.16268467707893625
+        },
+        "type": "P3",
+        "source": "stored_had_snapshot",
+        "execution_verified": false,
+        "method_version": "market-reference-v1",
+        "operator": "竞彩官方",
+        "supplier": "中国体育彩票（竞彩官网）",
+        "source_quote_time": "来源未提供",
+        "collected_utc": "2026-12-29T10:45:59.747374Z",
+        "snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "return_rate": 0.8784972562262557,
+        "first_capture_utc": "2026-12-29T04:30:55.682654Z",
+        "opening_odds": "来源未提供初盘"
+      },
+      "market_missing_reason": null,
+      "model_name": "dixon-coles",
+      "model_version": "afecf92f8cf3f9ef5a18771da841c02f549199ceb9314ea8915b922dc30c73bd",
+      "p2_ready": true,
+      "p2_label": "可用（旧规，考核中）",
+      "model_definition_id": "7e4e9c413e585517157d163f2d900a8a867bcea97e6cb4c8b3028ce8afaa2e0e",
+      "model_definition": {
+        "league": "英超",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "legacy",
+      "paper_eligible": true,
+      "probability_type": "P2",
+      "model_probabilities": {
+        "h": 0.4688044796203652,
+        "d": 0.29117828133721735,
+        "a": 0.24001723904241729
+      },
+      "score_matrix": [
+        [
+          0.08872550316530751,
+          0.06391593575788958,
+          0.03976403636872245,
+          0.014033101672522221,
+          0.0037143099745699827,
+          0.0007864889122383415,
+          0.00013877965968305756,
+          2.0989990513950736e-05,
+          2.777836751683846e-06,
+          3.2677488777866664e-07
+        ],
+        [
+          0.09985330234312488,
+          0.13908337002452867,
+          0.06224049761626048,
+          0.021965255818053208,
+          0.005813808713345741,
+          0.0012310485991278786,
+          0.00021722430282462542,
+          3.285449803019719e-05,
+          4.347997776642561e-06,
+          5.114830756929854e-07
+        ],
+        [
+          0.08691339643258633,
+          0.09201766019423088,
+          0.05260944642003849,
+          0.017190514057816405,
+          0.004550020325011784,
+          0.0009634469283881356,
+          0.00017000473212503903,
+          2.5712685293945435e-05,
+          3.4028429954044142e-06,
+          4.002984110846897e-07
+        ],
+        [
+          0.045346947790730466,
+          0.04801009054903868,
+          0.02541481738929802,
+          0.009686977267154099,
+          0.002373966990061304,
+          0.0005026771401649657,
+          8.869974052654632e-05,
+          1.3415558998300324e-05,
+          1.775428759965042e-06,
+          2.0885515804516373e-07
+        ],
+        [
+          0.01774478180297171,
+          0.0187869001694476,
+          0.009945110114503695,
+          0.003509722707401882,
+          0.0010033104967812915,
+          0.0001967033417713836,
+          3.470922781589084e-05,
+          5.249662409217207e-06,
+          6.947456772105019e-07,
+          8.172742353111971e-08
+        ],
+        [
+          0.0055549896356983305,
+          0.005881223950057438,
+          0.003113308702544587,
+          0.0010987158636420918,
+          0.0002908103558841105,
+          6.65062415366073e-05,
+          1.0865695781510039e-05,
+          1.6434025843717611e-06,
+          2.1748957407322074e-07,
+          2.5584704039114614e-08
+        ],
+        [
+          0.001449154188695448,
+          0.0015342603462500074,
+          0.0008121823158770497,
+          0.0002866267626767432,
+          7.586495618951661e-05,
+          1.606407307925618e-05,
+          3.06144853124508e-06,
+          4.287215449603395e-07,
+          5.6737446500415515e-08,
+          6.6743924752895344e-09
+        ],
+        [
+          0.00032404039307825847,
+          0.000343070688793158,
+          0.0001816092993699506,
+          6.409162639079245e-05,
+          1.6963902403405476e-05,
+          3.592032232074653e-06,
+          6.338309453329276e-07,
+          1.0353756344929355e-07,
+          1.2686865628012974e-08,
+          1.492437987705335e-09
+        ],
+        [
+          6.340036486092085e-05,
+          6.712375156673954e-05,
+          3.553290295944778e-05,
+          1.2539894977613832e-05,
+          3.3190849808073552e-06,
+          7.028017462339046e-07,
+          1.2401266648428287e-07,
+          1.875652886784399e-08,
+          2.6809272220567984e-09,
+          2.920040679310155e-10
+        ],
+        [
+          1.1026351722013404e-05,
+          1.1673909058717814e-05,
+          6.179748122814692e-06,
+          2.1808911176394015e-06,
+          5.772427094688877e-07,
+          1.2222862221407864e-07,
+          2.156781402820125e-08,
+          3.262064576988333e-09,
+          4.317049530013654e-10,
+          5.484879157677296e-11
+        ]
+      ],
+      "metadata": {
+        "draw_calibration": true,
+        "draw_offset": 0.07699401896155843,
+        "calibration_training_rows": 2069,
+        "calibration_skipped_training_rows": 0,
+        "unknown_team_prior": false,
+        "home_unknown_team": false,
+        "away_unknown_team": false,
+        "prior_method": null,
+        "prior_rho_clipped": false,
+        "rho_clipped": false,
+        "rho_before": -0.09526331085313415,
+        "rho_after": -0.09526331085313415,
+        "rho_legal_interval": [
+          -0.6388772245023633,
+          0.6034383983217786
+        ],
+        "rho_clip_reason": null,
+        "rho_roundoff_steps": 0,
+        "half_life_days": 365.0,
+        "parameter_source": "params.json",
+        "as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+        "last_available_utc": "2026-12-28T06:24:10.039193+00:00",
+        "training_games": 2069,
+        "training_source_counts": {
+          "fd": 1934,
+          "jc": 135
+        },
+        "assumed_training_share": 0.9347510874818753,
+        "replayed_training_share": 0.0,
+        "replayed_eval_share": 0.0,
+        "replay_delay": null,
+        "availability_basis": "mixed",
+        "excluded_score_mass": 6.1026502818917194e-06
+      },
+      "team_strengths": {
+        "method": "dixon_coles_relative_to_fitted_average",
+        "home_attack_index": 122.28800528594464,
+        "home_defence_index": 99.53278674036756,
+        "away_attack_index": 85.83787269984025,
+        "away_defence_index": 115.70736766809466,
+        "home_expected_goals": 1.5652459684705835,
+        "away_expected_goals": 1.0587281589622795,
+        "home_default_strength": false,
+        "away_default_strength": false,
+        "fitted_teams": 29
+      },
+      "top_scores": [
+        {
+          "score": "1:1",
+          "probability": 0.13908337002452867
+        },
+        {
+          "score": "1:0",
+          "probability": 0.09985330234312488
+        },
+        {
+          "score": "2:1",
+          "probability": 0.09201766019423088
+        },
+        {
+          "score": "0:0",
+          "probability": 0.08872550316530751
+        },
+        {
+          "score": "2:0",
+          "probability": 0.08691339643258633
+        }
+      ],
+      "market": {
+        "prices": {
+          "a": 5.4,
+          "d": 4.1,
+          "h": 1.41
+        },
+        "snapshot_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.6230476994512453,
+          "d": 0.2142676234698185,
+          "a": 0.16268467707893625
+        },
+        "type": "P3",
+        "source": "stored_had_snapshot",
+        "execution_verified": false,
+        "method_version": "market-reference-v1",
+        "operator": "竞彩官方",
+        "supplier": "中国体育彩票（竞彩官网）",
+        "source_quote_time": "来源未提供",
+        "collected_utc": "2026-12-29T10:45:59.747374Z",
+        "snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "return_rate": 0.8784972562262557,
+        "first_capture_utc": "2026-12-29T04:30:55.682654Z",
+        "opening_odds": "来源未提供初盘"
+      },
+      "ev": {
+        "h": -0.33898568373528515,
+        "d": 0.19383095348259105,
+        "a": 0.29609309082905333
+      },
+      "experimental_blend": {
+        "model_name": "team-market-blend-v1",
+        "method_version": "log-linear-v1",
+        "market_dependent": true,
+        "paper_eligible": false,
+        "as_of_utc": "2026-12-29T16:20:27.755956+00:00",
+        "status": "generated",
+        "reason": null,
+        "model_version": "retrospective-v1",
+        "market_weight": 1.0,
+        "protocol_sha256": "0b50f7a83ceb5b04642b21436384bdabd27626420041a7f66366fcb10ce96a6d",
+        "market_snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "market_collected_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.6230476994512453,
+          "d": 0.2142676234698185,
+          "a": 0.16268467707893625
+        }
+      },
+      "half_full_time": {
+        "status": "experimental",
+        "probabilities": {
+          "hh": 0.28518131113787143,
+          "hd": 0.05440797142043125,
+          "ha": 0.01530328844342974,
+          "dh": 0.15861494907960408,
+          "dd": 0.18236233849635491,
+          "da": 0.09002711132755949,
+          "ah": 0.025008219402889286,
+          "ad": 0.054407971420431245,
+          "aa": 0.13468683927142852
+        },
+        "share": 0.4444628647214854,
+        "share_tier": "league",
+        "share_ht_matches": 2069,
+        "share_ht_goals": 2681,
+        "share_full_goals": 6032
+      },
+      "prospective_n": 39,
+      "prospective_verified": false
+    },
+    {
+      "match_id": "jc:2043772",
+      "status": "predicted",
+      "reason": null,
+      "source": "jc",
+      "league": "英超",
+      "jc_num": "周三003",
+      "home": "考文垂",
+      "away": "布伦特",
+      "kickoff_utc": "2026-12-30T19:30:00.000000Z",
+      "kickoff_beijing": "2026-12-31T03:30:00+08:00",
+      "market_reference": {
+        "prices": {
+          "a": 1.59,
+          "d": 3.75,
+          "h": 4.1
+        },
+        "snapshot_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.21404340100156158,
+          "d": 0.23402078509504065,
+          "a": 0.5519358139033977
+        },
+        "type": "P3",
+        "source": "stored_had_snapshot",
+        "execution_verified": false,
+        "method_version": "market-reference-v1",
+        "operator": "竞彩官方",
+        "supplier": "中国体育彩票（竞彩官网）",
+        "source_quote_time": "来源未提供",
+        "collected_utc": "2026-12-29T10:45:59.747374Z",
+        "snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "return_rate": 0.8775779441064024,
+        "first_capture_utc": "2026-12-29T04:30:55.682654Z",
+        "opening_odds": "来源未提供初盘"
+      },
+      "market_missing_reason": null,
+      "model_name": "dixon-coles",
+      "model_version": "afecf92f8cf3f9ef5a18771da841c02f549199ceb9314ea8915b922dc30c73bd",
+      "p2_ready": true,
+      "p2_label": "可用（旧规，考核中）",
+      "model_definition_id": "7e4e9c413e585517157d163f2d900a8a867bcea97e6cb4c8b3028ce8afaa2e0e",
+      "model_definition": {
+        "league": "英超",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "legacy",
+      "paper_eligible": true,
+      "probability_type": "P2",
+      "model_probabilities": {
+        "h": 0.16781058454930037,
+        "d": 0.22542684187877646,
+        "a": 0.6067625735719236
+      },
+      "score_matrix": [
+        [
+          0.04679011666073286,
+          0.06973721183325533,
+          0.086693944964903,
+          0.0642505205169074,
+          0.035712955977185865,
+          0.01588052783843571,
+          0.005884679605454573,
+          0.0018691059576409154,
+          0.0005194611517922285,
+          0.00012832749124703268
+        ],
+        [
+          0.030691844306248862,
+          0.10241290662152781,
+          0.09624478759993195,
+          0.07132883043721507,
+          0.039647357886199275,
+          0.017630043590746883,
+          0.00653297919422071,
+          0.002075020417720572,
+          0.0005766888130526194,
+          0.0001424649915666299
+        ],
+        [
+          0.021614609429309612,
+          0.04805698623467936,
+          0.057699726286822545,
+          0.03959346952062539,
+          0.022007601224056286,
+          0.009786149433249944,
+          0.003626350117053127,
+          0.0011518099646399102,
+          0.000320110547201284,
+          7.907999145330928e-05
+        ],
+        [
+          0.007998611261803701,
+          0.01778376577019321,
+          0.019769827199839315,
+          0.015824457691374944,
+          0.008144040148943094,
+          0.003621421211541507,
+          0.0013419518395818072,
+          0.0004262339407407359,
+          0.00011845875986055777,
+          2.926400832226296e-05
+        ],
+        [
+          0.002219949277594803,
+          0.004935739052975682,
+          0.005486954194166022,
+          0.004066485417987571,
+          0.0024412173333283054,
+          0.0010050959021872972,
+          0.0003724477811633098,
+          0.00011829775168000967,
+          3.287726203585006e-05,
+          8.121986680958709e-06
+        ],
+        [
+          0.0004929030436698465,
+          0.0010958992741526474,
+          0.00121828748524907,
+          0.0009028958723492837,
+          0.000501864892016051,
+          0.00024102607484274846,
+          8.269587363832754e-05,
+          2.6266060423484774e-05,
+          7.299852608596162e-06,
+          1.8033528946336651e-06
+        ],
+        [
+          9.120081139955348e-05,
+          0.00020277193313873918,
+          0.00022541716591033872,
+          0.00016706092044892722,
+          9.285900331236513e-05,
+          4.1291737040569915e-05,
+          1.652567165096892e-05,
+          4.859953805633306e-06,
+          1.3506763440621955e-06,
+          3.3367058561011084e-07
+        ],
+        [
+          1.4464023370037116e-05,
+          3.215868296233915e-05,
+          3.5750111273139786e-05,
+          2.6495082889197028e-05,
+          1.4727004874377453e-05,
+          6.5486769292839264e-06,
+          2.4266740980231814e-06,
+          8.324547418380084e-07,
+          2.142109692454725e-07,
+          5.2918598794201533e-08
+        ],
+        [
+          2.007185821416423e-06,
+          4.462690001673262e-06,
+          4.9610758103553514e-06,
+          3.676747012357233e-06,
+          2.04368000656135e-06,
+          9.087659183906454e-07,
+          3.3675179568920445e-07,
+          1.0695990772132229e-07,
+          3.210541215093152e-08,
+          7.343562608518724e-09
+        ],
+        [
+          2.475902416560874e-07,
+          5.504814173960106e-07,
+          6.119582679660715e-07,
+          4.535338340799103e-07,
+          2.5209186976777775e-07,
+          1.1209802846473769e-07,
+          4.153898337821793e-08,
+          1.3193710875033543e-08,
+          3.6667906490485116e-09,
+          9.783422805953028e-10
+        ]
+      ],
+      "metadata": {
+        "draw_calibration": true,
+        "draw_offset": 0.07699401896155843,
+        "calibration_training_rows": 2069,
+        "calibration_skipped_training_rows": 0,
+        "unknown_team_prior": false,
+        "home_unknown_team": false,
+        "away_unknown_team": false,
+        "prior_method": null,
+        "prior_rho_clipped": false,
+        "rho_clipped": false,
+        "rho_before": -0.09526331085313415,
+        "rho_after": -0.09526331085313415,
+        "rho_legal_interval": [
+          -0.4497703897568147,
+          0.4051374665452308
+        ],
+        "rho_clip_reason": null,
+        "rho_roundoff_steps": 0,
+        "half_life_days": 365.0,
+        "parameter_source": "params.json",
+        "as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+        "last_available_utc": "2026-12-28T06:24:10.039193+00:00",
+        "training_games": 2069,
+        "training_source_counts": {
+          "fd": 1934,
+          "jc": 135
+        },
+        "assumed_training_share": 0.9347510874818753,
+        "replayed_training_share": 0.0,
+        "replayed_eval_share": 0.0,
+        "replay_delay": null,
+        "availability_basis": "mixed",
+        "excluded_score_mass": 0.00011010204567318826
+      },
+      "team_strengths": {
+        "method": "dixon_coles_relative_to_fitted_average",
+        "home_attack_index": 88.93756786160631,
+        "home_defence_index": 70.12376083808986,
+        "away_attack_index": 126.99968900222265,
+        "away_defence_index": 118.64694017761519,
+        "home_expected_goals": 1.1101673552737215,
+        "away_expected_goals": 2.2233566788171353,
+        "home_default_strength": false,
+        "away_default_strength": false,
+        "fitted_teams": 29
+      },
+      "top_scores": [
+        {
+          "score": "1:1",
+          "probability": 0.10241290662152781
+        },
+        {
+          "score": "1:2",
+          "probability": 0.09624478759993195
+        },
+        {
+          "score": "0:2",
+          "probability": 0.086693944964903
+        },
+        {
+          "score": "1:3",
+          "probability": 0.07132883043721507
+        },
+        {
+          "score": "0:1",
+          "probability": 0.06973721183325533
+        }
+      ],
+      "market": {
+        "prices": {
+          "a": 1.59,
+          "d": 3.75,
+          "h": 4.1
+        },
+        "snapshot_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.21404340100156158,
+          "d": 0.23402078509504065,
+          "a": 0.5519358139033977
+        },
+        "type": "P3",
+        "source": "stored_had_snapshot",
+        "execution_verified": false,
+        "method_version": "market-reference-v1",
+        "operator": "竞彩官方",
+        "supplier": "中国体育彩票（竞彩官网）",
+        "source_quote_time": "来源未提供",
+        "collected_utc": "2026-12-29T10:45:59.747374Z",
+        "snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "return_rate": 0.8775779441064024,
+        "first_capture_utc": "2026-12-29T04:30:55.682654Z",
+        "opening_odds": "来源未提供初盘"
+      },
+      "ev": {
+        "h": -0.3119766033478686,
+        "d": -0.15464934295458832,
+        "a": -0.03524750802064136
+      },
+      "experimental_blend": {
+        "model_name": "team-market-blend-v1",
+        "method_version": "log-linear-v1",
+        "market_dependent": true,
+        "paper_eligible": false,
+        "as_of_utc": "2026-12-29T16:20:27.755956+00:00",
+        "status": "generated",
+        "reason": null,
+        "model_version": "retrospective-v1",
+        "market_weight": 1.0,
+        "protocol_sha256": "0b50f7a83ceb5b04642b21436384bdabd27626420041a7f66366fcb10ce96a6d",
+        "market_snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "market_collected_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.21404340100156158,
+          "d": 0.23402078509504065,
+          "a": 0.5519358139033977
+        }
+      },
+      "half_full_time": {
+        "status": "experimental",
+        "probabilities": {
+          "hh": 0.09388899308721071,
+          "hd": 0.04963085161644405,
+          "ha": 0.035597447681946934,
+          "dh": 0.0596855149126786,
+          "dd": 0.1261651386458883,
+          "da": 0.1732554318500916,
+          "ah": 0.014236076549410918,
+          "ad": 0.04963085161644406,
+          "aa": 0.39790969403988413
+        },
+        "share": 0.4444628647214854,
+        "share_tier": "league",
+        "share_ht_matches": 2069,
+        "share_ht_goals": 2681,
+        "share_full_goals": 6032
+      },
+      "prospective_n": 39,
+      "prospective_verified": false
+    },
+    {
+      "match_id": "jc:2043773",
+      "status": "predicted",
+      "reason": null,
+      "source": "jc",
+      "league": "英超",
+      "jc_num": "周三004",
+      "home": "水晶宫",
+      "away": "伯恩茅斯",
+      "kickoff_utc": "2026-12-30T19:30:00.000000Z",
+      "kickoff_beijing": "2026-12-31T03:30:00+08:00",
+      "market_reference": {
+        "prices": {
+          "a": 1.78,
+          "d": 3.45,
+          "h": 3.5
+        },
+        "snapshot_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.2512067413891843,
+          "d": 0.2548474188006218,
+          "a": 0.4939458398101939
+        },
+        "type": "P3",
+        "source": "stored_had_snapshot",
+        "execution_verified": false,
+        "method_version": "market-reference-v1",
+        "operator": "竞彩官方",
+        "supplier": "中国体育彩票（竞彩官网）",
+        "source_quote_time": "来源未提供",
+        "collected_utc": "2026-12-29T10:45:59.747374Z",
+        "snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "return_rate": 0.8792235948621451,
+        "first_capture_utc": "2026-12-29T04:30:55.682654Z",
+        "opening_odds": "来源未提供初盘"
+      },
+      "market_missing_reason": null,
+      "model_name": "dixon-coles",
+      "model_version": "afecf92f8cf3f9ef5a18771da841c02f549199ceb9314ea8915b922dc30c73bd",
+      "p2_ready": true,
+      "p2_label": "可用（旧规，考核中）",
+      "model_definition_id": "7e4e9c413e585517157d163f2d900a8a867bcea97e6cb4c8b3028ce8afaa2e0e",
+      "model_definition": {
+        "league": "英超",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "legacy",
+      "paper_eligible": true,
+      "probability_type": "P2",
+      "model_probabilities": {
+        "h": 0.33279321196859457,
+        "d": 0.28813091420314235,
+        "a": 0.3790758738282631
+      },
+      "score_matrix": [
+        [
+          0.07339896248739411,
+          0.07306562796764372,
+          0.061928407409759065,
+          0.03042885443606105,
+          0.011213535367111829,
+          0.003305898372051766,
+          0.0008121854295232687,
+          0.0001710307104865926,
+          3.151382062268551e-05,
+          5.161494810757464e-06
+        ],
+        [
+          0.06707867839266642,
+          0.1360736355414956,
+          0.08478212953297738,
+          0.04165815311975384,
+          0.015351717374654785,
+          0.004525889098804492,
+          0.001111909916155658,
+          0.0002341469522160906,
+          4.314350931767214e-05,
+          7.066264739119867e-06
+        ],
+        [
+          0.05341765741745357,
+          0.07874115562747014,
+          0.06267968598456235,
+          0.028515725509735957,
+          0.01050851576401539,
+          0.0030980492788053246,
+          0.0007611215473115441,
+          0.000160277633987792,
+          2.9532477488688635e-05,
+          4.8369802929242e-06
+        ],
+        [
+          0.024376872908253685,
+          0.03593312092253418,
+          0.026483896931592983,
+          0.014054508345236458,
+          0.004795507059246009,
+          0.001413778836139469,
+          0.0003473338990055503,
+          7.314187298073876e-05,
+          1.3476994035541589e-05,
+          2.207331050459264e-06
+        ],
+        [
+          0.00834319532408484,
+          0.012298421031647378,
+          0.009064342496875275,
+          0.004453813200314189,
+          0.0017726664703165789,
+          0.00048387801911110374,
+          0.00011887802725911091,
+          2.5033437838578912e-05,
+          4.612617625043234e-06,
+          7.554781192900068e-07
+        ],
+        [
+          0.002284424535593735,
+          0.0033673926670102243,
+          0.0024818796150092733,
+          0.001219484832433191,
+          0.0004494002995374083,
+          0.00014309299594046626,
+          3.254962537311588e-05,
+          6.85432827439924e-06,
+          1.2629665813459404e-06,
+          2.068551298119833e-07
+        ],
+        [
+          0.0005212426870152284,
+          0.0007683461522319853,
+          0.000566296491400415,
+          0.0002782528120004559,
+          0.0001025407563377642,
+          3.023036966915831e-05,
+          8.021345648115923e-06,
+          1.5639687071141231e-06,
+          2.881741481121399e-07,
+          4.7198636683377514e-08
+        ],
+        [
+          0.00010194274983239586,
+          0.00015027034725454254,
+          0.00011075420910818344,
+          5.441967342765698e-05,
+          2.00545483540951e-05,
+          5.9123458022420516e-06,
+          1.4525313770924544e-06,
+          3.303562335654213e-07,
+          5.636005227695672e-08,
+          9.23093777947454e-09
+        ],
+        [
+          1.744539336376525e-05,
+          2.5715662203296924e-05,
+          1.8953292389715033e-05,
+          9.312801658126578e-06,
+          3.431921204254781e-06,
+          1.0117757112918438e-06,
+          2.485707055013817e-07,
+          5.234423423849037e-08,
+          1.041678947631025e-08,
+          1.5796840966536281e-09
+        ],
+        [
+          2.6537051443470698e-06,
+          3.911736677770842e-06,
+          2.883079129724218e-06,
+          1.416616361301727e-06,
+          5.220465233900045e-07,
+          1.5390621202943667e-07,
+          3.7811320511297896e-08,
+          7.962340589241361e-09,
+          1.4671269993101654e-09,
+          2.5952561171525694e-10
+        ]
+      ],
+      "metadata": {
+        "draw_calibration": true,
+        "draw_offset": 0.07699401896155843,
+        "calibration_training_rows": 2069,
+        "calibration_skipped_training_rows": 0,
+        "unknown_team_prior": false,
+        "home_unknown_team": false,
+        "away_unknown_team": false,
+        "prior_method": null,
+        "prior_rho_clipped": false,
+        "rho_clipped": false,
+        "rho_before": -0.09526331085313415,
+        "rho_after": -0.09526331085313415,
+        "rho_legal_interval": [
+          -0.6783956495403268,
+          0.49552850820290206
+        ],
+        "rho_clip_reason": null,
+        "rho_roundoff_steps": 0,
+        "half_life_days": 365.0,
+        "parameter_source": "params.json",
+        "as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+        "last_available_utc": "2026-12-28T06:24:10.039193+00:00",
+        "training_games": 2069,
+        "training_source_counts": {
+          "fd": 1934,
+          "jc": 135
+        },
+        "assumed_training_share": 0.9347510874818753,
+        "replayed_training_share": 0.0,
+        "replayed_eval_share": 0.0,
+        "replay_delay": null,
+        "availability_basis": "mixed",
+        "excluded_score_mass": 5.3713846897007755e-06
+      },
+      "team_strengths": {
+        "method": "dixon_coles_relative_to_fitted_average",
+        "home_attack_index": 103.25273141373236,
+        "home_defence_index": 94.62005305904675,
+        "away_attack_index": 113.61311080172605,
+        "away_defence_index": 111.69838304135695,
+        "home_expected_goals": 1.3690345526246632,
+        "away_expected_goals": 1.4740660566994919,
+        "home_default_strength": false,
+        "away_default_strength": false,
+        "fitted_teams": 29
+      },
+      "top_scores": [
+        {
+          "score": "1:1",
+          "probability": 0.1360736355414956
+        },
+        {
+          "score": "1:2",
+          "probability": 0.08478212953297738
+        },
+        {
+          "score": "2:1",
+          "probability": 0.07874115562747014
+        },
+        {
+          "score": "0:0",
+          "probability": 0.07339896248739411
+        },
+        {
+          "score": "0:1",
+          "probability": 0.07306562796764372
+        }
+      ],
+      "market": {
+        "prices": {
+          "a": 1.78,
+          "d": 3.45,
+          "h": 3.5
+        },
+        "snapshot_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.2512067413891843,
+          "d": 0.2548474188006218,
+          "a": 0.4939458398101939
+        },
+        "type": "P3",
+        "source": "stored_had_snapshot",
+        "execution_verified": false,
+        "method_version": "market-reference-v1",
+        "operator": "竞彩官方",
+        "supplier": "中国体育彩票（竞彩官网）",
+        "source_quote_time": "来源未提供",
+        "collected_utc": "2026-12-29T10:45:59.747374Z",
+        "snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "return_rate": 0.8792235948621451,
+        "first_capture_utc": "2026-12-29T04:30:55.682654Z",
+        "opening_odds": "来源未提供初盘"
+      },
+      "ev": {
+        "h": 0.1647762418900811,
+        "d": -0.005948345999158833,
+        "a": -0.32524494458569175
+      },
+      "experimental_blend": {
+        "model_name": "team-market-blend-v1",
+        "method_version": "log-linear-v1",
+        "market_dependent": true,
+        "paper_eligible": false,
+        "as_of_utc": "2026-12-29T16:20:27.755956+00:00",
+        "status": "generated",
+        "reason": null,
+        "model_version": "retrospective-v1",
+        "market_weight": 1.0,
+        "protocol_sha256": "0b50f7a83ceb5b04642b21436384bdabd27626420041a7f66366fcb10ce96a6d",
+        "market_snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "market_collected_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.2512067413891843,
+          "d": 0.2548474188006218,
+          "a": 0.4939458398101939
+        }
+      },
+      "half_full_time": {
+        "status": "experimental",
+        "probabilities": {
+          "hh": 0.1950170307870569,
+          "hd": 0.05860173316405427,
+          "ha": 0.024464941397138396,
+          "dh": 0.11552104610853987,
+          "dd": 0.17092744787503397,
+          "da": 0.1288869309564427,
+          "ah": 0.022255135072997968,
+          "ad": 0.05860173316405428,
+          "aa": 0.22572400147468197
+        },
+        "share": 0.4444628647214854,
+        "share_tier": "league",
+        "share_ht_matches": 2069,
+        "share_ht_goals": 2681,
+        "share_full_goals": 6032
+      },
+      "prospective_n": 39,
+      "prospective_verified": false
+    },
+    {
+      "match_id": "jc:2043774",
+      "status": "predicted",
+      "reason": null,
+      "source": "jc",
+      "league": "英超",
+      "jc_num": "周三005",
+      "home": "纽卡斯尔",
+      "away": "诺丁汉",
+      "kickoff_utc": "2026-12-30T19:30:00.000000Z",
+      "kickoff_beijing": "2026-12-31T03:30:00+08:00",
+      "market_reference": {
+        "prices": {
+          "a": 3.22,
+          "d": 3.25,
+          "h": 1.92
+        },
+        "snapshot_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.4572384805613569,
+          "d": 0.2701224254393247,
+          "a": 0.27263909399931835
+        },
+        "type": "P3",
+        "source": "stored_had_snapshot",
+        "execution_verified": false,
+        "method_version": "market-reference-v1",
+        "operator": "竞彩官方",
+        "supplier": "中国体育彩票（竞彩官网）",
+        "source_quote_time": "来源未提供",
+        "collected_utc": "2026-12-29T10:45:59.747374Z",
+        "snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "return_rate": 0.8778978826778052,
+        "first_capture_utc": "2026-12-29T04:30:55.682654Z",
+        "opening_odds": "来源未提供初盘"
+      },
+      "market_missing_reason": null,
+      "model_name": "dixon-coles",
+      "model_version": "afecf92f8cf3f9ef5a18771da841c02f549199ceb9314ea8915b922dc30c73bd",
+      "p2_ready": true,
+      "p2_label": "可用（旧规，考核中）",
+      "model_definition_id": "7e4e9c413e585517157d163f2d900a8a867bcea97e6cb4c8b3028ce8afaa2e0e",
+      "model_definition": {
+        "league": "英超",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "legacy",
+      "paper_eligible": true,
+      "probability_type": "P2",
+      "model_probabilities": {
+        "h": 0.48527211334764914,
+        "d": 0.27795921869456613,
+        "a": 0.23676866795778465
+      },
+      "score_matrix": [
+        [
+          0.07527581407036121,
+          0.0555294227899386,
+          0.03706970712554593,
+          0.01384479678365197,
+          0.0038780667459440516,
+          0.0008690283820564691,
+          0.00016228239014743072,
+          2.5975387846014285e-05,
+          3.637983619144739e-06,
+          4.529047913141283e-07
+        ],
+        [
+          0.08904839346627695,
+          0.13212712046799982,
+          0.06257401795275083,
+          0.023370148557106164,
+          0.006546213525799343,
+          0.0014669281684930677,
+          0.00027393421696344454,
+          4.384670156420143e-05,
+          6.140950925919241e-06,
+          7.645075923204982e-07
+        ],
+        [
+          0.0841378788981711,
+          0.09427146250772085,
+          0.05703967101052524,
+          0.01972451644166151,
+          0.005525035324646848,
+          0.0012380943453343953,
+          0.00023120178090550375,
+          3.700682448818837e-05,
+          5.18299176446182e-06,
+          6.452480410063753e-07
+        ],
+        [
+          0.04734184641968176,
+          0.05304370823515399,
+          0.0297161517359662,
+          0.011986656927625646,
+          0.0031087707133586086,
+          0.0006966383407506064,
+          0.0001300902678665363,
+          2.0822623821076794e-05,
+          2.916313119856418e-06,
+          3.6306160863520815e-07
+        ],
+        [
+          0.019978371677908897,
+          0.022384570912212996,
+          0.012540286641026648,
+          0.004683547122877427,
+          0.0014169080437748639,
+          0.00029398303507679113,
+          5.4898402146729385e-05,
+          8.787196729061336e-06,
+          1.2306910660212744e-06,
+          1.532128615135338e-07
+        ],
+        [
+          0.0067447362548958365,
+          0.007557073690286474,
+          0.004233624607557171,
+          0.0015811744115319644,
+          0.0004429028465148983,
+          0.00010719270490904254,
+          1.853380491986388e-05,
+          2.966574319114155e-06,
+          4.154836432815286e-07,
+          5.172495328582397e-08
+        ],
+        [
+          0.0018975298171408903,
+          0.002126068702425635,
+          0.0011910664292602792,
+          0.00044483957245981885,
+          0.00012460403573950782,
+          2.792227433673292e-05,
+          5.6315287068004495e-06,
+          8.346009410223378e-07,
+          1.1689005646273496e-07,
+          1.4552035460070996e-08
+        ],
+        [
+          0.00045757833802726784,
+          0.0005126891680962075,
+          0.00028721877899245924,
+          0.00010727048946278082,
+          3.004754237331748e-05,
+          6.733294923499494e-06,
+          1.257375727093407e-06,
+          2.1736709195881724e-07,
+          2.818736089676974e-08,
+          3.509139166395903e-09
+        ],
+        [
+          9.654957294893405e-05,
+          0.00010817802356780997,
+          6.060350359719976e-05,
+          2.263420071917266e-05,
+          6.340067138702538e-06,
+          1.4207332283381856e-06,
+          2.653077722398421e-07,
+          4.246592791880338e-08,
+          6.423583800471008e-09,
+          7.404325331364633e-10
+        ],
+        [
+          1.8108510753585825e-05,
+          2.028950354980286e-05,
+          1.1366587785689271e-05,
+          4.245193993128722e-06,
+          1.1891215098421476e-06,
+          2.6646791029253105e-07,
+          4.9760226792055655e-08,
+          7.964765548837589e-09,
+          1.1155054457231365e-09,
+          1.4998780458505008e-10
+        ]
+      ],
+      "metadata": {
+        "draw_calibration": true,
+        "draw_offset": 0.07699401896155843,
+        "calibration_training_rows": 2069,
+        "calibration_skipped_training_rows": 0,
+        "unknown_team_prior": false,
+        "home_unknown_team": false,
+        "away_unknown_team": false,
+        "prior_method": null,
+        "prior_rho_clipped": false,
+        "rho_clipped": false,
+        "rho_before": -0.09526331085313415,
+        "rho_after": -0.09526331085313415,
+        "rho_legal_interval": [
+          -0.5924137259898667,
+          0.5287330121866675
+        ],
+        "rho_clip_reason": null,
+        "rho_roundoff_steps": 0,
+        "half_life_days": 365.0,
+        "parameter_source": "params.json",
+        "as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+        "last_available_utc": "2026-12-28T06:24:10.039193+00:00",
+        "training_games": 2069,
+        "training_source_counts": {
+          "fd": 1934,
+          "jc": 135
+        },
+        "assumed_training_share": 0.9347510874818753,
+        "replayed_training_share": 0.0,
+        "replayed_eval_share": 0.0,
+        "replay_delay": null,
+        "availability_basis": "mixed",
+        "excluded_score_mass": 1.1586802029950327e-05
+      },
+      "team_strengths": {
+        "method": "dixon_coles_relative_to_fitted_average",
+        "home_attack_index": 129.47365841943488,
+        "home_defence_index": 111.26164871550637,
+        "away_attack_index": 101.5459237702162,
+        "away_defence_index": 113.59684731006399,
+        "home_expected_goals": 1.6880095043866439,
+        "away_expected_goals": 1.1204402076954427,
+        "home_default_strength": false,
+        "away_default_strength": false,
+        "fitted_teams": 29
+      },
+      "top_scores": [
+        {
+          "score": "1:1",
+          "probability": 0.13212712046799982
+        },
+        {
+          "score": "2:1",
+          "probability": 0.09427146250772085
+        },
+        {
+          "score": "1:0",
+          "probability": 0.08904839346627695
+        },
+        {
+          "score": "2:0",
+          "probability": 0.0841378788981711
+        },
+        {
+          "score": "0:0",
+          "probability": 0.07527581407036121
+        }
+      ],
+      "market": {
+        "prices": {
+          "a": 3.22,
+          "d": 3.25,
+          "h": 1.92
+        },
+        "snapshot_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.4572384805613569,
+          "d": 0.2701224254393247,
+          "a": 0.27263909399931835
+        },
+        "type": "P3",
+        "source": "stored_had_snapshot",
+        "execution_verified": false,
+        "method_version": "market-reference-v1",
+        "operator": "竞彩官方",
+        "supplier": "中国体育彩票（竞彩官网）",
+        "source_quote_time": "来源未提供",
+        "collected_utc": "2026-12-29T10:45:59.747374Z",
+        "snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "return_rate": 0.8778978826778052,
+        "first_capture_utc": "2026-12-29T04:30:55.682654Z",
+        "opening_odds": "来源未提供初盘"
+      },
+      "ev": {
+        "h": -0.06827754237251371,
+        "d": -0.09663253924266002,
+        "a": -0.23760488917593336
+      },
+      "experimental_blend": {
+        "model_name": "team-market-blend-v1",
+        "method_version": "log-linear-v1",
+        "market_dependent": true,
+        "paper_eligible": false,
+        "as_of_utc": "2026-12-29T16:20:27.755956+00:00",
+        "status": "generated",
+        "reason": null,
+        "model_version": "retrospective-v1",
+        "market_weight": 1.0,
+        "protocol_sha256": "0b50f7a83ceb5b04642b21436384bdabd27626420041a7f66366fcb10ce96a6d",
+        "market_snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "market_collected_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.4572384805613569,
+          "d": 0.2701224254393247,
+          "a": 0.27263909399931835
+        }
+      },
+      "half_full_time": {
+        "status": "experimental",
+        "probabilities": {
+          "hh": 0.2991883051445434,
+          "hd": 0.05502186363996116,
+          "ha": 0.01639178343287155,
+          "dh": 0.15845135945473288,
+          "dd": 0.16791549141464393,
+          "da": 0.08662952399616425,
+          "ah": 0.027632448748372215,
+          "ad": 0.05502186363996117,
+          "aa": 0.1337473605287488
+        },
+        "share": 0.4444628647214854,
+        "share_tier": "league",
+        "share_ht_matches": 2069,
+        "share_ht_goals": 2681,
+        "share_full_goals": 6032
+      },
+      "prospective_n": 39,
+      "prospective_verified": false
+    },
+    {
+      "match_id": "jc:2043775",
+      "status": "predicted",
+      "reason": null,
+      "source": "jc",
+      "league": "英超",
+      "jc_num": "周三006",
+      "home": "富勒姆",
+      "away": "阿森纳",
+      "kickoff_utc": "2026-12-30T19:30:00.000000Z",
+      "kickoff_beijing": "2026-12-31T03:30:00+08:00",
+      "market_reference": {
+        "prices": {
+          "a": 1.35,
+          "d": 4.15,
+          "h": 6.35
+        },
+        "snapshot_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.13823946702856085,
+          "d": 0.2115230399111714,
+          "a": 0.6502374930602677
+        },
+        "type": "P3",
+        "source": "stored_had_snapshot",
+        "execution_verified": false,
+        "method_version": "market-reference-v1",
+        "operator": "竞彩官方",
+        "supplier": "中国体育彩票（竞彩官网）",
+        "source_quote_time": "来源未提供",
+        "collected_utc": "2026-12-29T10:45:59.747374Z",
+        "snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "return_rate": 0.8778206156313614,
+        "first_capture_utc": "2026-12-29T04:30:55.682654Z",
+        "opening_odds": "来源未提供初盘"
+      },
+      "market_missing_reason": null,
+      "model_name": "dixon-coles",
+      "model_version": "afecf92f8cf3f9ef5a18771da841c02f549199ceb9314ea8915b922dc30c73bd",
+      "p2_ready": true,
+      "p2_label": "可用（旧规，考核中）",
+      "model_definition_id": "7e4e9c413e585517157d163f2d900a8a867bcea97e6cb4c8b3028ce8afaa2e0e",
+      "model_definition": {
+        "league": "英超",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "legacy",
+      "paper_eligible": true,
+      "probability_type": "P2",
+      "model_probabilities": {
+        "h": 0.16085138272286487,
+        "d": 0.2810043055562472,
+        "a": 0.558144311720888
+      },
+      "score_matrix": [
+        [
+          0.10543918568117822,
+          0.1325240374942457,
+          0.11763901070750607,
+          0.06446927795462647,
+          0.026498147436344145,
+          0.008713009853188146,
+          0.002387479504750479,
+          0.0005607435791811517,
+          0.00011523834690364484,
+          2.1051216975505985e-05
+        ],
+        [
+          0.056983879460036205,
+          0.1314038963272174,
+          0.0913154633355967,
+          0.05004328030244526,
+          0.02056877728002118,
+          0.006763339193405244,
+          0.001853244054581465,
+          0.00043526853411493847,
+          8.945198517266282e-05,
+          1.634068172059061e-05
+        ],
+        [
+          0.026223574887722843,
+          0.04311363028895384,
+          0.0382776592875193,
+          0.019422661327087105,
+          0.007983097682799473,
+          0.0026249687430523177,
+          0.0007192760228952199,
+          0.0001689352351276425,
+          3.47178602710293e-05,
+          6.342100777459354e-06
+        ],
+        [
+          0.0067852148613695065,
+          0.01115542965506038,
+          0.009170204137344243,
+          0.005427733599385563,
+          0.002065585385250238,
+          0.0006791971347250458,
+          0.00018610896420000647,
+          4.3711121496775025e-05,
+          8.983067429766201e-06,
+          1.640985892723076e-06
+        ],
+        [
+          0.0013167295337897613,
+          0.0021648074510594675,
+          0.0017795572970382124,
+          0.0009752442946344838,
+          0.0004329265313767859,
+          0.0001318040688216828,
+          3.611605154323865e-05,
+          8.48252056947528e-06,
+          1.7432418030179607e-06,
+          3.1844748230194074e-07
+        ],
+        [
+          0.00020441818873270147,
+          0.00033607966309297455,
+          0.0002762707678923348,
+          0.00015140366124187895,
+          6.222989717386324e-05,
+          2.2099876865426426e-05,
+          5.6069053295986285e-06,
+          1.3168850900680718e-06,
+          2.706328997348652e-07,
+          4.943798697314365e-08
+        ],
+        [
+          2.644607644194095e-05,
+          4.347944043453274e-05,
+          3.574181872782438e-05,
+          1.9587458550609512e-05,
+          8.05083259878644e-06,
+          2.647241054421143e-06,
+          7.834350796096742e-07,
+          1.7036861530326833e-07,
+          3.501243406207437e-08,
+          6.395912177546272e-09
+        ],
+        [
+          2.9326225679493184e-06,
+          4.821463347882565e-06,
+          3.963433458679006e-06,
+          2.1720659819008467e-06,
+          8.927620481554643e-07,
+          2.9355427736287747e-07,
+          8.043773994806861e-08,
+          2.0404342020672565e-08,
+          3.882551520059847e-09,
+          7.092468493643006e-10
+        ],
+        [
+          2.84550366169086e-07,
+          4.6782329785798785e-07,
+          3.8456924333858185e-07,
+          2.1075407972649228e-07,
+          8.662409219681446e-08,
+          2.848337117330395e-08,
+          7.804819006095912e-09,
+          1.8331056394960337e-09,
+          4.0687244750900123e-10,
+          6.881773771249588e-11
+        ],
+        [
+          2.4541980280531687e-08,
+          4.0348955811856504e-08,
+          3.3168436623645566e-08,
+          1.8177177342360793e-08,
+          7.471179148825651e-09,
+          2.456641834869074e-09,
+          6.731522321320935e-10,
+          1.5810221249165502e-10,
+          3.249156706520435e-11,
+          6.410455994769628e-12
+        ]
+      ],
+      "metadata": {
+        "draw_calibration": true,
+        "draw_offset": 0.07699401896155843,
+        "calibration_training_rows": 2069,
+        "calibration_skipped_training_rows": 0,
+        "unknown_team_prior": false,
+        "home_unknown_team": false,
+        "away_unknown_team": false,
+        "prior_method": null,
+        "prior_rho_clipped": false,
+        "rho_clipped": false,
+        "rho_before": -0.09526331085313415,
+        "rho_after": -0.09526331085313415,
+        "rho_legal_interval": [
+          -0.6082432565285877,
+          0.7835817982390062
+        ],
+        "rho_clip_reason": null,
+        "rho_roundoff_steps": 0,
+        "half_life_days": 365.0,
+        "parameter_source": "params.json",
+        "as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+        "last_available_utc": "2026-12-28T06:24:10.039193+00:00",
+        "training_games": 2069,
+        "training_source_counts": {
+          "fd": 1934,
+          "jc": 135
+        },
+        "assumed_training_share": 0.9347510874818753,
+        "replayed_training_share": 0.0,
+        "replayed_eval_share": 0.0,
+        "replay_delay": null,
+        "availability_basis": "mixed",
+        "excluded_score_mass": 9.020301702800104e-06
+      },
+      "team_strengths": {
+        "method": "dixon_coles_relative_to_fitted_average",
+        "home_attack_index": 96.47836503439478,
+        "home_defence_index": 110.91962881713839,
+        "away_attack_index": 148.54547371965128,
+        "away_defence_index": 184.07580908872941,
+        "home_expected_goals": 0.7762345397704898,
+        "away_expected_goals": 1.644079057624537,
+        "home_default_strength": false,
+        "away_default_strength": false,
+        "fitted_teams": 29
+      },
+      "top_scores": [
+        {
+          "score": "0:1",
+          "probability": 0.1325240374942457
+        },
+        {
+          "score": "1:1",
+          "probability": 0.1314038963272174
+        },
+        {
+          "score": "0:2",
+          "probability": 0.11763901070750607
+        },
+        {
+          "score": "0:0",
+          "probability": 0.10543918568117822
+        },
+        {
+          "score": "1:2",
+          "probability": 0.0913154633355967
+        }
+      ],
+      "market": {
+        "prices": {
+          "a": 1.35,
+          "d": 4.15,
+          "h": 6.35
+        },
+        "snapshot_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.13823946702856085,
+          "d": 0.2115230399111714,
+          "a": 0.6502374930602677
+        },
+        "type": "P3",
+        "source": "stored_had_snapshot",
+        "execution_verified": false,
+        "method_version": "market-reference-v1",
+        "operator": "竞彩官方",
+        "supplier": "中国体育彩票（竞彩官网）",
+        "source_quote_time": "来源未提供",
+        "collected_utc": "2026-12-29T10:45:59.747374Z",
+        "snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "return_rate": 0.8778206156313614,
+        "first_capture_utc": "2026-12-29T04:30:55.682654Z",
+        "opening_odds": "来源未提供初盘"
+      },
+      "ev": {
+        "h": 0.02140628029019176,
+        "d": 0.16616786805842598,
+        "a": -0.24650517917680115
+      },
+      "experimental_blend": {
+        "model_name": "team-market-blend-v1",
+        "method_version": "log-linear-v1",
+        "market_dependent": true,
+        "paper_eligible": false,
+        "as_of_utc": "2026-12-29T16:20:27.755956+00:00",
+        "status": "generated",
+        "reason": null,
+        "model_version": "retrospective-v1",
+        "market_weight": 1.0,
+        "protocol_sha256": "0b50f7a83ceb5b04642b21436384bdabd27626420041a7f66366fcb10ce96a6d",
+        "market_snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "market_collected_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.13823946702856085,
+          "d": 0.2115230399111714,
+          "a": 0.6502374930602677
+        }
+      },
+      "half_full_time": {
+        "status": "experimental",
+        "probabilities": {
+          "hh": 0.08638730598661686,
+          "hd": 0.046372221483681204,
+          "ha": 0.023201144773073817,
+          "dh": 0.06524156136834983,
+          "dd": 0.18825986258888483,
+          "da": 0.1882249202762048,
+          "ah": 0.009222515367898388,
+          "ad": 0.046372221483681204,
+          "aa": 0.3467182466716089
+        },
+        "share": 0.4444628647214854,
+        "share_tier": "league",
+        "share_ht_matches": 2069,
+        "share_ht_goals": 2681,
+        "share_full_goals": 6032
+      },
+      "prospective_n": 39,
+      "prospective_verified": false
+    },
+    {
+      "match_id": "jc:2043776",
+      "status": "predicted",
+      "reason": null,
+      "source": "jc",
+      "league": "英超",
+      "jc_num": "周三007",
+      "home": "维拉",
+      "away": "利物浦",
+      "kickoff_utc": "2026-12-30T20:15:00.000000Z",
+      "kickoff_beijing": "2026-12-31T04:15:00+08:00",
+      "market_reference": {
+        "prices": {
+          "a": 2.17,
+          "d": 3.68,
+          "h": 2.46
+        },
+        "snapshot_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.3568728046262613,
+          "d": 0.2385617117882073,
+          "a": 0.4045654835855313
+        },
+        "type": "P3",
+        "source": "stored_had_snapshot",
+        "execution_verified": false,
+        "method_version": "market-reference-v1",
+        "operator": "竞彩官方",
+        "supplier": "中国体育彩票（竞彩官网）",
+        "source_quote_time": "来源未提供",
+        "collected_utc": "2026-12-29T10:45:59.747374Z",
+        "snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "return_rate": 0.8779070993806029,
+        "first_capture_utc": "2026-12-29T04:30:55.682654Z",
+        "opening_odds": "来源未提供初盘"
+      },
+      "market_missing_reason": null,
+      "model_name": "dixon-coles",
+      "model_version": "afecf92f8cf3f9ef5a18771da841c02f549199ceb9314ea8915b922dc30c73bd",
+      "p2_ready": true,
+      "p2_label": "可用（旧规，考核中）",
+      "model_definition_id": "7e4e9c413e585517157d163f2d900a8a867bcea97e6cb4c8b3028ce8afaa2e0e",
+      "model_definition": {
+        "league": "英超",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "legacy",
+      "paper_eligible": true,
+      "probability_type": "P2",
+      "model_probabilities": {
+        "h": 0.35653201812989105,
+        "d": 0.2757825469315908,
+        "a": 0.3676854349385184
+      },
+      "score_matrix": [
+        [
+          0.06015791825534961,
+          0.060208194230469504,
+          0.05449719181153014,
+          0.028118119989293106,
+          0.010880771725814992,
+          0.003368395707661146,
+          0.0008689709646598452,
+          0.000192150109333165,
+          3.717783190235835e-05,
+          6.394034283378185e-06
+        ],
+        [
+          0.059018242424582826,
+          0.12675319505260663,
+          0.08292886332841744,
+          0.04278759422519058,
+          0.01655736747828007,
+          0.0051257178212540284,
+          0.0013223208750619113,
+          0.0002923965368809909,
+          5.657383872805808e-05,
+          9.729859054706344e-06
+        ],
+        [
+          0.0526708685915706,
+          0.08152745602671939,
+          0.06814678682054666,
+          0.03255513206922603,
+          0.012597746957616304,
+          0.0038999252854059496,
+          0.0010060937406055645,
+          0.00022247121033836477,
+          4.304445774076052e-05,
+          7.403006695675208e-06
+        ],
+        [
+          0.02671657699308741,
+          0.04135368590327336,
+          0.03200498586007228,
+          0.017834784786171946,
+          0.006390034672533439,
+          0.001978183708394574,
+          0.0005103272758151102,
+          0.00011284547566207189,
+          2.183371188112077e-05,
+          3.7550737941884126e-06
+        ],
+        [
+          0.01016371343373573,
+          0.015732068260778193,
+          0.012175568180635692,
+          0.006282050059109663,
+          0.002625505241043244,
+          0.0007525549525528364,
+          0.00019414239294748806,
+          4.292949194874974e-05,
+          8.3061385750083e-06,
+          1.4285323294423763e-06
+        ],
+        [
+          0.003093242694670898,
+          0.004787925745544131,
+          0.0037055341606946424,
+          0.001911890332169228,
+          0.0007398375950115913,
+          0.0002473647888758225,
+          5.908564252878747e-05,
+          1.3065238234249884e-05,
+          2.5279050452945514e-06,
+          4.3476207991872495e-07
+        ],
+        [
+          0.0007845025041385588,
+          0.0012143048922349355,
+          0.0009397907358656856,
+          0.0004848900979574248,
+          0.0001876362455950757,
+          5.808715964186493e-05,
+          1.618454067722456e-05,
+          3.313581611166266e-06,
+          6.411226127437981e-07,
+          1.1026355642521477e-07
+        ],
+        [
+          0.00017054063779364762,
+          0.00026397408511154546,
+          0.0002042982790260006,
+          0.00010540879873453941,
+          4.078967859016286e-05,
+          1.262739277527588e-05,
+          3.2575856975810185e-06,
+          7.779815498508174e-07,
+          1.393717148185749e-07,
+          2.396986260585696e-08
+        ],
+        [
+          3.243915138884805e-05,
+          5.021146525807731e-05,
+          3.886031439512073e-05,
+          2.0050188765001232e-05,
+          7.758752259914636e-06,
+          2.4019020403761983e-06,
+          6.196371549509533e-07,
+          1.370164849148024e-07,
+          2.8632173881794984e-08,
+          4.559394241166868e-09
+        ],
+        [
+          5.4847718093215524e-06,
+          8.48969277435869e-06,
+          6.570454150937007e-06,
+          3.3900612501121186e-06,
+          1.311840287083443e-06,
+          4.0611064210317833e-07,
+          1.0476748786503586e-07,
+          2.3166578708079045e-08,
+          4.482345453513931e-09,
+          8.325959674971377e-10
+        ]
+      ],
+      "metadata": {
+        "draw_calibration": true,
+        "draw_offset": 0.07699401896155843,
+        "calibration_training_rows": 2069,
+        "calibration_skipped_training_rows": 0,
+        "unknown_team_prior": false,
+        "home_unknown_team": false,
+        "away_unknown_team": false,
+        "prior_method": null,
+        "prior_rho_clipped": false,
+        "rho_clipped": false,
+        "rho_before": -0.09526331085313415,
+        "rho_after": -0.09526331085313415,
+        "rho_legal_interval": [
+          -0.6460506822917242,
+          0.42455601752782274
+        ],
+        "rho_clip_reason": null,
+        "rho_roundoff_steps": 0,
+        "half_life_days": 365.0,
+        "parameter_source": "params.json",
+        "as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+        "last_available_utc": "2026-12-28T06:24:10.039193+00:00",
+        "training_games": 2069,
+        "training_source_counts": {
+          "fd": 1934,
+          "jc": 135
+        },
+        "assumed_training_share": 0.9347510874818753,
+        "replayed_training_share": 0.0,
+        "replayed_eval_share": 0.0,
+        "replay_delay": null,
+        "availability_basis": "mixed",
+        "excluded_score_mass": 1.0013172102252277e-05
+      },
+      "team_strengths": {
+        "method": "dixon_coles_relative_to_fitted_average",
+        "home_attack_index": 132.13487299764154,
+        "home_defence_index": 113.77349505531753,
+        "away_attack_index": 143.45075168466795,
+        "away_defence_index": 128.60137419534016,
+        "home_expected_goals": 1.5217089279611637,
+        "away_expected_goals": 1.5478661773914046,
+        "home_default_strength": false,
+        "away_default_strength": false,
+        "fitted_teams": 29
+      },
+      "top_scores": [
+        {
+          "score": "1:1",
+          "probability": 0.12675319505260663
+        },
+        {
+          "score": "1:2",
+          "probability": 0.08292886332841744
+        },
+        {
+          "score": "2:1",
+          "probability": 0.08152745602671939
+        },
+        {
+          "score": "2:2",
+          "probability": 0.06814678682054666
+        },
+        {
+          "score": "0:1",
+          "probability": 0.060208194230469504
+        }
+      ],
+      "market": {
+        "prices": {
+          "a": 2.17,
+          "d": 3.68,
+          "h": 2.46
+        },
+        "snapshot_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.3568728046262613,
+          "d": 0.2385617117882073,
+          "a": 0.4045654835855313
+        },
+        "type": "P3",
+        "source": "stored_had_snapshot",
+        "execution_verified": false,
+        "method_version": "market-reference-v1",
+        "operator": "竞彩官方",
+        "supplier": "中国体育彩票（竞彩官网）",
+        "source_quote_time": "来源未提供",
+        "collected_utc": "2026-12-29T10:45:59.747374Z",
+        "snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "return_rate": 0.8779070993806029,
+        "first_capture_utc": "2026-12-29T04:30:55.682654Z",
+        "opening_odds": "来源未提供初盘"
+      },
+      "ev": {
+        "h": -0.12293123540046802,
+        "d": 0.014879772708254357,
+        "a": -0.20212260618341504
+      },
+      "experimental_blend": {
+        "model_name": "team-market-blend-v1",
+        "method_version": "log-linear-v1",
+        "market_dependent": true,
+        "paper_eligible": false,
+        "as_of_utc": "2026-12-29T16:20:27.755956+00:00",
+        "status": "generated",
+        "reason": null,
+        "model_version": "retrospective-v1",
+        "market_weight": 1.0,
+        "protocol_sha256": "0b50f7a83ceb5b04642b21436384bdabd27626420041a7f66366fcb10ce96a6d",
+        "market_snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "market_collected_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.3568728046262613,
+          "d": 0.2385617117882073,
+          "a": 0.4045654835855313
+        }
+      },
+      "half_full_time": {
+        "status": "experimental",
+        "probabilities": {
+          "hh": 0.21243423381903115,
+          "hd": 0.05964683949710276,
+          "ha": 0.026102295308818427,
+          "dh": 0.11856890325467405,
+          "dd": 0.1564888679373853,
+          "da": 0.12166108692961101,
+          "ah": 0.02552888105618573,
+          "ad": 0.059646839497102755,
+          "aa": 0.21992205270008894
+        },
+        "share": 0.4444628647214854,
+        "share_tier": "league",
+        "share_ht_matches": 2069,
+        "share_ht_goals": 2681,
+        "share_full_goals": 6032
+      },
+      "prospective_n": 39,
+      "prospective_verified": false
+    },
+    {
+      "match_id": "jc:2043777",
+      "status": "predicted",
+      "reason": null,
+      "source": "jc",
+      "league": "英超",
+      "jc_num": "周三008",
+      "home": "伊普斯",
+      "away": "切尔西",
+      "kickoff_utc": "2026-12-30T20:15:00.000000Z",
+      "kickoff_beijing": "2026-12-31T04:15:00+08:00",
+      "market_reference": {
+        "prices": {
+          "a": 1.46,
+          "d": 4.05,
+          "h": 4.85
+        },
+        "snapshot_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.18117751597138176,
+          "d": 0.21696566727437072,
+          "a": 0.6018568167542475
+        },
+        "type": "P3",
+        "source": "stored_had_snapshot",
+        "execution_verified": false,
+        "method_version": "market-reference-v1",
+        "operator": "竞彩官方",
+        "supplier": "中国体育彩票（竞彩官网）",
+        "source_quote_time": "来源未提供",
+        "collected_utc": "2026-12-29T10:45:59.747374Z",
+        "snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "return_rate": 0.8787109524612015,
+        "first_capture_utc": "2026-12-29T04:30:55.682654Z",
+        "opening_odds": "来源未提供初盘"
+      },
+      "market_missing_reason": null,
+      "model_name": "dixon-coles",
+      "model_version": "afecf92f8cf3f9ef5a18771da841c02f549199ceb9314ea8915b922dc30c73bd",
+      "p2_ready": true,
+      "p2_label": "可用（旧规，考核中）",
+      "model_definition_id": "7e4e9c413e585517157d163f2d900a8a867bcea97e6cb4c8b3028ce8afaa2e0e",
+      "model_definition": {
+        "league": "英超",
+        "model_family": "dixon-coles",
+        "training_sources": [
+          "fd",
+          "jc"
+        ],
+        "fitting_method": "penaltyblog_slsqp",
+        "prior_method": "weakest_quartile_half_shrinkage",
+        "calibration_method": "draw_log_odds_intercept",
+        "selection_protocol": {
+          "selection_basis": "minimum season-S walk-forward model log loss; complete equal samples; tie: shorter half-life",
+          "calibration_policy": "enable in S+1 only if selected uncalibrated monthly S draw bias exceeds 3pp",
+          "selection_method": "monthly_walk_forward_season_S",
+          "evaluation_method": "weekly_walk_forward_season_S_plus_1"
+        }
+      },
+      "source_variant": "legacy",
+      "paper_eligible": true,
+      "probability_type": "P2",
+      "model_probabilities": {
+        "h": 0.16882608951478129,
+        "d": 0.22190786693104492,
+        "a": 0.6092660435541736
+      },
+      "score_matrix": [
+        [
+          0.04365015668490506,
+          0.0655995194426987,
+          0.08358242223979978,
+          0.06327456190077037,
+          0.035925647490639284,
+          0.016318117219311333,
+          0.006176667835343501,
+          0.002003972028780262,
+          0.0005689015500412684,
+          0.00014355887828605208
+        ],
+        [
+          0.028997952237375207,
+          0.09941191127818191,
+          0.09543051313422118,
+          0.07224394494346524,
+          0.04101822946545734,
+          0.01863126549689453,
+          0.007052231380604718,
+          0.002288041838084744,
+          0.000649545267873803,
+          0.00016390883456937698
+        ],
+        [
+          0.021124608446360545,
+          0.047976008912516264,
+          0.05883932028150633,
+          0.04124238417627742,
+          0.023416351075082244,
+          0.010636155181094542,
+          0.004025954509080387,
+          0.001306189751563707,
+          0.0003708102526585182,
+          9.35717329734167e-05
+        ],
+        [
+          0.008039697701078572,
+          0.01825892345130471,
+          0.02073388191920942,
+          0.016952466403890795,
+          0.00891189933219434,
+          0.00404795537748739,
+          0.0015322157233582684,
+          0.0004971155214300957,
+          0.0001411246198198135,
+          3.561194747739452e-05
+        ],
+        [
+          0.0022948380068979687,
+          0.0052117968932430606,
+          0.005918244942512344,
+          0.004480300354116843,
+          0.0027473922223702615,
+          0.001155441683987552,
+          0.0004373531204111693,
+          0.00014189583176039573,
+          4.028237793419607e-05,
+          1.0165015353725983e-05
+        ],
+        [
+          0.000524027810368735,
+          0.0011901173441625705,
+          0.0013514352338284557,
+          0.0010230796149030765,
+          0.0005808779467727839,
+          0.00028496295818980434,
+          9.986988073149365e-05,
+          3.240200911538964e-05,
+          9.198508235375042e-06,
+          2.3211881283847122e-06
+        ],
+        [
+          9.971842065192452e-05,
+          0.0002264700834614998,
+          0.00025716762443564055,
+          0.0001946841014554687,
+          0.00011053655988783493,
+          5.0207822746663064e-05,
+          2.0525496181608503e-05,
+          6.165850573202119e-06,
+          1.750404645394459e-06,
+          4.41704065354181e-07
+        ],
+        [
+          1.6264834838196595e-05,
+          3.693899762162752e-05,
+          4.194600064693601e-05,
+          3.175446156381534e-05,
+          1.8029355844229005e-05,
+          8.189278763353181e-06,
+          3.099772728216737e-06,
+          1.0861888472394422e-06,
+          2.8550434584929907e-07,
+          7.204530139344015e-08
+        ],
+        [
+          2.321303769767634e-06,
+          5.271903175380107e-06,
+          5.9864985041068065e-06,
+          4.531970479154215e-06,
+          2.5731347476954347e-06,
+          1.168767088885947e-06,
+          4.4239699886373e-07,
+          1.4353227904960582e-07,
+          4.400815078810683e-08,
+          1.0282245800977408e-08
+        ],
+        [
+          2.944840473405505e-07,
+          6.688014746251159e-07,
+          7.594561004241146e-07,
+          5.74932512715827e-07,
+          3.264316996003542e-07,
+          1.4827153051494847e-07,
+          5.6123140992333486e-08,
+          1.8208718311249854e-08,
+          5.169217894642951e-09,
+          1.4088211272541605e-09
+        ]
+      ],
+      "metadata": {
+        "draw_calibration": true,
+        "draw_offset": 0.07699401896155843,
+        "calibration_training_rows": 2069,
+        "calibration_skipped_training_rows": 0,
+        "unknown_team_prior": false,
+        "home_unknown_team": false,
+        "away_unknown_team": false,
+        "prior_method": null,
+        "prior_rho_clipped": false,
+        "rho_clipped": false,
+        "rho_before": -0.09526331085313415,
+        "rho_after": -0.09526331085313415,
+        "rho_legal_interval": [
+          -0.44031608558521496,
+          0.3856490316948938
+        ],
+        "rho_clip_reason": null,
+        "rho_roundoff_steps": 0,
+        "half_life_days": 365.0,
+        "parameter_source": "params.json",
+        "as_of_utc": "2026-12-29T16:19:26.147250+00:00",
+        "last_available_utc": "2026-12-28T06:24:10.039193+00:00",
+        "training_games": 2069,
+        "training_source_counts": {
+          "fd": 1934,
+          "jc": 135
+        },
+        "assumed_training_share": 0.9347510874818753,
+        "replayed_training_share": 0.0,
+        "replayed_eval_share": 0.0,
+        "replay_delay": null,
+        "availability_basis": "mixed",
+        "excluded_score_mass": 0.00013052064596263957
+      },
+      "team_strengths": {
+        "method": "dixon_coles_relative_to_fitted_average",
+        "home_attack_index": 81.05186946369221,
+        "home_defence_index": 73.46745171426141,
+        "away_attack_index": 135.912294085611,
+        "away_defence_index": 105.13576439395189,
+        "home_expected_goals": 1.1417533803989193,
+        "away_expected_goals": 2.2710957712819435,
+        "home_default_strength": false,
+        "away_default_strength": false,
+        "fitted_teams": 29
+      },
+      "top_scores": [
+        {
+          "score": "1:1",
+          "probability": 0.09941191127818191
+        },
+        {
+          "score": "1:2",
+          "probability": 0.09543051313422118
+        },
+        {
+          "score": "0:2",
+          "probability": 0.08358242223979978
+        },
+        {
+          "score": "1:3",
+          "probability": 0.07224394494346524
+        },
+        {
+          "score": "0:1",
+          "probability": 0.0655995194426987
+        }
+      ],
+      "market": {
+        "prices": {
+          "a": 1.46,
+          "d": 4.05,
+          "h": 4.85
+        },
+        "snapshot_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.18117751597138176,
+          "d": 0.21696566727437072,
+          "a": 0.6018568167542475
+        },
+        "type": "P3",
+        "source": "stored_had_snapshot",
+        "execution_verified": false,
+        "method_version": "market-reference-v1",
+        "operator": "竞彩官方",
+        "supplier": "中国体育彩票（竞彩官网）",
+        "source_quote_time": "来源未提供",
+        "collected_utc": "2026-12-29T10:45:59.747374Z",
+        "snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "return_rate": 0.8787109524612015,
+        "first_capture_utc": "2026-12-29T04:30:55.682654Z",
+        "opening_odds": "来源未提供初盘"
+      },
+      "ev": {
+        "h": -0.18119346585331086,
+        "d": -0.10127313892926815,
+        "a": -0.11047157641090655
+      },
+      "experimental_blend": {
+        "model_name": "team-market-blend-v1",
+        "method_version": "log-linear-v1",
+        "market_dependent": true,
+        "paper_eligible": false,
+        "as_of_utc": "2026-12-29T16:20:27.755956+00:00",
+        "status": "generated",
+        "reason": null,
+        "model_version": "retrospective-v1",
+        "market_weight": 1.0,
+        "protocol_sha256": "0b50f7a83ceb5b04642b21436384bdabd27626420041a7f66366fcb10ce96a6d",
+        "market_snapshot_id": "2026-12-29T10:45:59.747374Z",
+        "market_collected_utc": "2026-12-29T10:45:59.747374Z",
+        "probabilities": {
+          "h": 0.18117751597138176,
+          "d": 0.21696566727437072,
+          "a": 0.6018568167542475
+        }
+      },
+      "half_full_time": {
+        "status": "experimental",
+        "probabilities": {
+          "hh": 0.09474204297314565,
+          "hd": 0.04975972858150087,
+          "ha": 0.03658609527698499,
+          "dh": 0.059400107382419486,
+          "dd": 0.1223884097680432,
+          "da": 0.17179625887964312,
+          "ah": 0.014683939159215962,
+          "ad": 0.04975972858150087,
+          "aa": 0.400883689397545
+        },
+        "share": 0.4444628647214854,
+        "share_tier": "league",
+        "share_ht_matches": 2069,
+        "share_ht_goals": 2681,
+        "share_full_goals": 6032
+      },
+      "prospective_n": 39,
+      "prospective_verified": false
+    }
+  ],
+  "train_predict_seconds": 1464.040832
+}
