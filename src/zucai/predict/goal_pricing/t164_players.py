@@ -15,11 +15,13 @@ import pandas as pd
 from sqlalchemy import and_, create_engine, inspect, or_, select
 from sqlalchemy.orm import Session
 
-from zucai.models import Match, MatchLineup
+from zucai.models import Match, MatchEvent, MatchLineup
 from zucai.predict.base import utc
+from zucai.predict.goal_pricing import awarded_results
 from zucai.predict.goal_pricing.absence_history import SIDES, AbsenceHistory
 from zucai.predict.goal_pricing.history import (
     CONSERVATIVE,
+    _read_awarded,
     _read_fixtures,
     _read_links,
     effective_technical_time,
@@ -94,6 +96,8 @@ _POSITION = {
 _ZERO = (0.0, 0.0)
 _DAY = pd.Timedelta(days=1)
 _NANOSECOND = pd.Timedelta(nanoseconds=1)
+# Eleven players for ninety minutes make 990. Two of them sent off at kickoff still leave 810.
+MIN_SIDE_MINUTES = 800
 
 
 @lru_cache(maxsize=65536)
@@ -244,7 +248,7 @@ def _decode(row, *, full_metrics=False):
     )
 
 
-def _read_records(session, *, full_metrics=False):
+def _read_records(session, *, full_metrics=False, unread=(), no_lineups=()):
     records = defaultdict(list)
     if not inspect(session.connection()).has_table(MatchLineup.__tablename__):
         return records
@@ -278,10 +282,15 @@ def _read_records(session, *, full_metrics=False):
                     model.role == "player_stats",
                     model.eligible_90.is_(True),
                     model.extra_time_included.is_(False),
+                    model.match_id.not_in(unread),
                 ),
                 # Pregame lineups are attached to scheduled matches with
                 # period_basis=unknown. Their roster does not use a period.
-                and_(model.endpoint == "lineups", model.role.in_(("start", "team"))),
+                and_(
+                    model.endpoint == "lineups",
+                    model.role.in_(("start", "team")),
+                    model.match_id.not_in(no_lineups),
+                ),
             ),
             or_(
                 and_(model.side == "home", model.team_id == Match.home_team_id),
@@ -294,6 +303,115 @@ def _read_records(session, *, full_metrics=False):
         if (record := _decode(row, full_metrics=full_metrics)) is not None:
             records[row.match_id, row.side].append(record)
     return records
+
+
+def _read_booked(session):
+    """Who scored or was carded for each side, and when that was known."""
+    booked = defaultdict(list)
+    model = MatchEvent
+    if not inspect(session.connection()).has_table(model.__tablename__):
+        return booked
+    query = (
+        select(
+            model.match_id,
+            model.provider_fixture_id,
+            model.side,
+            model.player_id,
+            model.captured_utc,
+            model.available_utc,
+            model.availability_basis,
+            Match.kickoff_utc,
+        )
+        .join(Match, Match.match_id == model.match_id)
+        .where(
+            model.provider == "apif",
+            model.endpoint == "events",
+            # Own goals credit the other club, and missed penalties are not goals.
+            or_(
+                and_(model.event_type == "Goal", model.detail.in_(("Normal Goal", "Penalty"))),
+                and_(
+                    model.event_type == "Card",
+                    model.detail.in_(
+                        ("Yellow Card", "Red Card", "Second Yellow Card", "Yellow Red Card")
+                    ),
+                ),
+            ),
+            or_(
+                and_(model.side == "home", model.team_id == Match.home_team_id),
+                and_(model.side == "away", model.team_id == Match.away_team_id),
+            ),
+            model.player_id > 0,
+        )
+    )
+    for row in session.execute(query.execution_options(yield_per=4096)):
+        captured = _capture_time(row.captured_utc)
+        if captured <= _capture_time(row.kickoff_utc):
+            # A replay can keep the same fixture id. Match the event filter in history.
+            continue
+        published = _capture_time(row.available_utc) if row.available_utc else None
+        known = _historical_time(row.kickoff_utc, captured, published, row.availability_basis)
+        if known is not None:
+            booked[row.match_id].append((row.provider_fixture_id, row.side, row.player_id, known))
+    return booked
+
+
+def _is_swapped(pages, events):
+    """Freeze the decision at first visibility. Later revisions cannot change an earlier fold."""
+    first = min(
+        (row.effective for page in pages for row in page if row.effective is not None), default=None
+    )
+    if first is None:
+        return False
+    squads = {
+        side: {row.player for row in page if row.effective == first}
+        for side, page in zip(SIDES, pages, strict=True)
+    }
+    fixtures = {row.fixture for page in pages for row in page if row.effective == first}
+    if len(fixtures) != 1:
+        return False
+    other = False
+    for fixture, side, player, known in events:
+        if fixture not in fixtures or known > first:
+            continue
+        if player in squads[side]:
+            return False
+        if player in squads["away" if side == "home" else "home"]:
+            other = True
+    return other
+
+
+def _turn_swapped(records, booked):
+    """Test the two roles independently. Team rows, including coaches, keep their side."""
+    turned = set()
+    for match, events in booked.items():
+        for role in ("start", "player_stats"):
+            pages = [
+                [row for row in records.get((match, side), ()) if row.role == role]
+                for side in SIDES
+            ]
+            if not _is_swapped(pages, events):
+                continue
+            for side, page in zip(SIDES, reversed(pages), strict=True):
+                rest = [row for row in records.get((match, side), ()) if row.role != role]
+                records[match, side] = rest + page
+            turned.add((match, role))
+    return turned
+
+
+def _turn_captures(captures, records, turned):
+    """The stored receipts of a swapped line-up name its players under the same wrong clubs."""
+    fixtures = {
+        row.fixture
+        for match, role in turned
+        if role == "start"
+        for side in SIDES
+        for row in records[match, side]
+        if row.role == "start"
+    }
+    for fixture in fixtures:
+        home, away = ((fixture, side) for side in SIDES)
+        captures[home], captures[away] = captures.get(away, []), captures.get(home, [])
+    return captures
 
 
 def _blank_census():
@@ -602,6 +720,7 @@ class PlayerHistory:
         self.cache_token = object()
         self._revision_clocks = {}
         self._match_cache = {}
+        self.swapped_pages = ()
 
     def _available_from(self, *, players_only):
         available = {}
@@ -665,17 +784,31 @@ class PlayerHistory:
                     else None
                 )
                 fixtures = _read_fixtures(session)
-                records = _read_records(session, full_metrics=full_metrics)
-                return cls(
+                listed = awarded_results.bind(*_read_awarded(session))
+                unread = awarded_results.unread_pages(listed)
+                no_lineups = {
+                    e.match_id
+                    for e in listed
+                    if e.reason is None and (e.wrong or e.kind == "swapped_pages")
+                }
+                records = _read_records(
+                    session, full_metrics=full_metrics, unread=unread, no_lineups=no_lineups
+                )
+                # Resolve the original receipt clocks before moving either side.
+                captures = _read_lineup_captures(
+                    path.parent / "state/audit/stats_ingest_audit.csv", records, fixtures
+                )
+                turned = _turn_swapped(records, _read_booked(session))
+                history = cls(
                     records,
                     fixtures,
                     _read_links(session, fixtures),
                     absences,
-                    _read_lineup_captures(
-                        path.parent / "state/audit/stats_ingest_audit.csv", records, fixtures
-                    ),
+                    _turn_captures(captures, records, turned),
                     full_metrics=full_metrics,
                 )
+                history.swapped_pages = tuple(sorted(turned))
+                return history
         finally:
             engine.dispose()
 
@@ -765,7 +898,11 @@ class PlayerHistory:
             old = versions.get(row.player)
             if old is None or (row.version, row.captured) > (old.version, old.captured):
                 versions[row.player] = row
-        return tuple(versions[player].appearance for player in sorted(versions))
+        squad = tuple(versions[player].appearance for player in sorted(versions))
+        if self.full_metrics and sum(p.minutes for p in squad) < MIN_SIDE_MINUTES:
+            # The page stopped halfway, or lists only some of those who played.
+            return ()
+        return squad
 
     def _match_appearances(self, members, kickoff, cutoff, *, counts=None):
         sides = tuple(self._appearances(members, side, kickoff, cutoff) for side in SIDES)

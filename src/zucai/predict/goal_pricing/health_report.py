@@ -197,6 +197,11 @@ LABELS = {
     "not_played": "没踢",
     "abandoned": "没踢满",
     "overturned": "踢完改判",
+    "extra_time": "加时算进了比分",
+    "unknown_90": "九十分钟比分查不到",
+    "wrong_team": "记错了队",
+    "swapped_pages": "两队写反的页",
+    "xi": "首发名单",
     "problems": "要处理条数",
     "problem_counts": "各项要处理条数",
     "adjustments": "官方调整",
@@ -519,6 +524,13 @@ def _awarded(awarded):
     ]
 
 
+def _swapped(pages):
+    return [
+        "",
+        f"两队写反、读的时候调过来的：首发名单 {pages['xi']} 页，球员数据 {pages['players']} 页。",
+    ]
+
+
 def render(doc):
     audit = doc["red_lines"]
     archive = doc["archive"]
@@ -732,4 +744,5 @@ def render(doc):
                     f"  - 人数超过 {_ABSENCE_LIMIT}：{row['match_id']} {_label(side)}，原数 {raw}"
                 )
     lines.extend(["", *_hand_lists(lists), *_awarded(doc["awarded_results"])])
+    lines.extend(_swapped(doc["swapped_pages"]))
     return "\n".join(lines) + "\n"
