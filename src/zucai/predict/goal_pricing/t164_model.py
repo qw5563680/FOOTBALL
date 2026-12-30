@@ -664,6 +664,8 @@ class CandidateFold(FormCandidateFold):
                         },
                         neutral_venue=bool(row.get("neutral_venue")),
                     )
+                    if row.get("away_ground"):
+                        entry["away_ground"] = True
                 rows.append(entry)
             self._target_inputs[key] = rows
         return self._target_inputs[key]

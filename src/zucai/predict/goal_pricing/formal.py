@@ -17,7 +17,7 @@ from zucai.forecast_kickoff import REASONS
 from zucai.models import Match, Odds
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing import MODEL_NAME, MODEL_VERSION, daily
-from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE
+from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE, PROMOTION_PLAYOFFS
 from zucai.predict.goal_pricing.technical import (
     TechnicalRestoreError,
     _LocalRelease,
@@ -104,7 +104,7 @@ def _model_metadata(document, history, model, version):
         "league": FORMAL_TRAINING_KEY,
         "sources": sorted(sources),
         "training_source_counts": dict(sources),
-        "prediction_leagues": sorted(model.league_index),
+        "prediction_leagues": sorted(model.league_index.keys() - {PROMOTION_PLAYOFFS}),
         "model_as_of_utc": document["as_of_utc"],
         "training_games": document["training_matches"],
         "last_available_utc": max(row["available_utc"] for row in history).isoformat(),

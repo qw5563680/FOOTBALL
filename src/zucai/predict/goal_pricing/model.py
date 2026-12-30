@@ -35,6 +35,7 @@ LEGACY_METRIC_PROFILE = "legacy"
 FULL_METRIC_PROFILE = "full-v1"
 METRIC_PROFILES = (LEGACY_METRIC_PROFILE, FULL_METRIC_PROFILE)
 TEAM_BLANK_METRICS = ("yellow_cards", "red_cards", "offsides")
+PROMOTION_PLAYOFFS = "升降级附加赛"
 STAT_TIERS = ("xg", "api", "fd")
 _EARNED_RIDGE = (1, 3, 10)
 _ABSENCE_FEATURES = ("own", "opponent")
@@ -466,6 +467,19 @@ def _valid_share(report):
     return report if report and 0 < report["share"] < 1 else None
 
 
+def _rate_column(row):
+    """A promotion play-off joins two divisions: neither league's scoring level learns from it."""
+    return PROMOTION_PLAYOFFS if row.get("promotion_playoff") else row["league"]
+
+
+def at_home(row):
+    """Which listed side plays on its own ground: the first, the second or neither."""
+    if row.get("neutral_venue", False):
+        return False, False
+    away = bool(row.get("away_ground", False))
+    return not away, away
+
+
 def prepare(rows, cutoff, *, earned=None, coach_changes=None):
     """Materialize compact numerical arrays once for a weekly cutoff."""
     cutoff = utc(cutoff)
@@ -476,15 +490,15 @@ def prepare(rows, cutoff, *, earned=None, coach_changes=None):
     if not np.isfinite(actual).all() or (actual < 0).any() or (actual % 1).any():
         raise ValueError("进球定价训练要求有效的常规时间比分")
     teams = sorted({row[f"{side}_id"] for row in rows for side in ("home", "away")})
-    league_names = sorted({row["league"] for row in rows})
+    league_names = sorted({_rate_column(row) for row in rows})
     team_index = {team: index for index, team in enumerate(teams)}
     league_index = {league: index for index, league in enumerate(league_names)}
     home = np.array([team_index[r["home_id"]] for r in rows])
     away = np.array([team_index[r["away_id"]] for r in rows])
     if (home == away).any():
         raise ValueError("进球定价训练要求不同的主客队身份")
-    league = np.array([league_index[r["league"]] for r in rows])
-    venues = np.array([not r.get("neutral_venue", False) for r in rows], dtype=float)
+    league = np.array([league_index[_rate_column(r)] for r in rows])
+    grounds = np.array([at_home(r) for r in rows], dtype=float)
     # Flatten sides in home block / away block order for indexed likelihoods.
     context = np.asarray([_context_values(r) for r in rows]).transpose(1, 0, 2).reshape(-1, 4)
     absences = None
@@ -510,7 +524,7 @@ def prepare(rows, cutoff, *, earned=None, coach_changes=None):
         np.r_[home, away],
         np.r_[away, home],
         np.tile(league, 2),
-        np.r_[venues, np.zeros(len(rows))],
+        grounds.T.ravel(),
         actual,
         earned.targets(rows),
         weight_inputs,
@@ -868,8 +882,11 @@ class GoalPricing:
             + strength(self.attack, away_id, fallback[0])
             + strength(self.defense, home_id, fallback[1])
         )
-        if not fixture.get("neutral_venue", False):
+        first, second = at_home(fixture)
+        if first:
             base_home += advantage
+        elif second:
+            base_away += advantage
         logs = [base_home, base_away] + self.match_factors.linear(_context_values(fixture))
         if self.absence_factors is not None:
             adjustment = self.absence_factors.adjustment(_absence_values(fixture))
