@@ -199,6 +199,7 @@ python -m zucai.predict.goal_pricing.t164_replay --db "$DB" --archive "$ARCHIVE"
 所有步骤共用原库、整份归档、选参依据、还原回执、数据与代码提交、截止时刻、版本、来源、试跑设置和运行环境。
 有数据前提回执时每步都传同一份 `--data-readiness`。带 `--checkpoint` 时每周写完立即读回，
 近况的键会按文字排成 20、6，不带时按数字排成 6、20，值相同。旧续跑目录没有核过伤停凭证，不能混用。
+用 `python -m zucai.predict.goal_pricing.t164_report <已完成的回放目录> --out <回放目录外的新目录>` 另存胜平负和比分单选命中率表（`single_pick.json` 和 `single_pick.md`），原产物不变。
 
 T180 在已恢复技术行的数据库副本上重标统计时段可运行 `zucai stats relabel-periods --db <副本> --raw-archives <已下载的原件包目录>`。
 
