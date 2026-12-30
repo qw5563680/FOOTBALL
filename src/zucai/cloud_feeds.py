@@ -1053,8 +1053,9 @@ def main():
             "standings",
             "people",
             "fixture-batch",
+            "odds",
         ),
-        help="仅 probe：赛季权限、桥接元数据、球队资料、技术数据或积分榜",
+        help="仅 probe：赛季权限、桥接元数据、球队资料、技术数据、积分榜或让球盘",
     )
     parser.add_argument("--per-scope", type=int, help="仅 stats probe：每联赛季最多抽样场数")
     parser.add_argument("--from", dest="first", help="仅 backfill：起始年或赛季，如 2021 / 2122")
@@ -1085,6 +1086,12 @@ def main():
         help="仅 Actions 手动 backfill：只补独立 API 与后到竞彩的链接，不采集",
     )
     args = parser.parse_args()
+    if args.probe_kind == "odds":
+        allowed = {"--archive", "--run-id", "--source", "--probe-kind"}
+        if args.source not in (None, "apif") or any(
+            arg.split("=", 1)[0] not in allowed for arg in sys.argv[1:] if arg.startswith("--")
+        ):
+            parser.error("odds probe 不接受其他参数")
     if args.run_id is None and args.command != "market-sample":
         parser.error("--run-id 必填（market-sample 除外）")
     if (args.match_id is not None or args.out is not None) and args.command != "market-sample":
@@ -1202,6 +1209,7 @@ def main():
         "standings",
         "people",
         "fixture-batch",
+        "odds",
     }:
         from zucai.cloud_probe import require_probe_actions
 
@@ -1304,6 +1312,13 @@ def main():
         if target.exists() or target.parent != Path("data").resolve():
             parser.error("fixture-batch probe 须在全新隔离目录中运行")
         archive_fixture_batch_probe(archive, target, args.run_id)
+        return
+    if args.command == "probe" and args.probe_kind == "odds":
+        from zucai.cloud_odds_probe import archive_odds_probe
+
+        if target.exists() or target.parent != Path("data").resolve():
+            parser.error("odds probe 须在全新隔离目录中运行")
+        archive_odds_probe(archive, target, args.run_id)
         return
     if args.command == "probe" and args.probe_kind == "people":
         from zucai.cloud_people_probe import archive_people_probe
