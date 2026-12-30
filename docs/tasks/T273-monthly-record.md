@@ -107,6 +107,10 @@
 - 比分、总进球、半全场和赔率比，等所有者看过这张表、觉得要再加。
 - 「为什么错」由每周一的复盘去看，不在这张表里自动写原因。
 - 十四场、任九只写花多少、回多少，不算税，不和别的挑法比。
+- 审查窗口看 #600 时提的三处（评论 8224483991 第 3 条，2026-12-31 记），谁下一张动到这几份文件谁顺手做，不单开一张：
+  1. `scoreboard/monthly_sfc.py` 第 171 行只接 `_Unreadable`：存档里哪一期的 `manifest.json` 坏了一份，整张月表这一次都不更新。改成 `except (_Unreadable, OSError, ValueError, KeyError, TypeError):`，只丢十四场那一块（审查窗口试过）。
+  2. `tests/test_t273_monthly.py` 的 `test_replay_and_failed_publication_keep_last_record` 守不住「回看时不写」：在 `assert len(original) >= 3` 后面加 `command.run(root, replay_days=1)`、`assert _outputs(root) == original` 两行。
+  3. 日报那一小节写「到现在」。月表几天没更新成的话，会把旧数写成「到现在」：`monthly.json` 的 `as_of_utc` 和出日报差一天以上时，写明数到哪一刻。
 
 ## 写单时量过的数
 
