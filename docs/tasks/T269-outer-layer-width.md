@@ -24,7 +24,7 @@
 ## 写单时查过的三样（`AGENTS.md`）
 
 1. **会不会改到同一个文件**（Claude 拿附二的参考改法一张一张试过，主干 `b3e3e8c4`）：
-   - 开着的 PR #497、#572、#578、#579、#580、#583、#585、#586，没有一张动本单这几个文件（查的是各 PR 的文件清单）。
+   - 开着的 PR #497、#572、#578、#579、#580、#583、#585、#586、#589、#590，没有一张动本单这几个程序文件和测试文件（查的是各 PR 的文件清单）；`docs/ARCHITECTURE.md` 有八张也动（#572、#578、#579、#580、#583、#585、#586、#590），各在各的段落，本单只在讲 `t164_model.Trial` 配置的那一段加一句，谁后合并谁先把主干合进来。
    - **T268**（附二）改同四个文件：`t164_selection.py`、`t164_replay.py`、`t182_selection_audit.py`、`version_parameters.py`，都是挨着加行，两份参考改法叠着贴得上。本单排在 T268 合并以后开工，免得两边同时改。
    - **T263-1**（附一）撞四处：`t164_model.py` 第 70 行、`t164_replay.py` 第 404 行、`version_parameters.py` 第 84 行、`tests/test_t164_replay.py` 第 41 行，都是「候选多一个可有可无的字段」。谁后合并，谁先把主干合进来、两边都留。
    - T264、T259 的参考改法和本单叠得上；T260、T267、T216-2、T261-1 不动这几个文件。
@@ -101,13 +101,16 @@
    - 选拔头一轮就是这个开关，头一轮四个候选（两个候选各真、假）；关掉明显更准就选关，一样准就保持开着；后面几轮都在定下来的那一边挑。
    - 主干那份 `goal_pricing_t164-pre.json` 不改就读得进，读出来开关是真；参数文件里写 `widen: false` 通得过；写成 0、字符串、空值报错。
    - 对照表里那一项：用是假、不用是真，两边共用一次学的结果。
+   - 走真的那条选拔路（`freeze_then_replay`，不是直接调 `tune_trials`）：大考口径头一轮试真、假两档，老口径只试真。
+   - 开关只管「拉开」：开关为假时换一个 `rho`，比分表照样会变。
+   - 外面没学出修正的比赛（比如只有联赛老比赛时来一场欧冠），开关真、假出的一模一样。
 3. `pytest -q` 全绿，`ruff check src tests`、`ruff format --check src tests` 通过。
 
 ### 乙、整库（核对窗口合并前做，断网）
 
 1. **正式预测**：最新那一批，改前改后逐字节一样；`t148-v1`、参数指纹 `e37857b8…` 不变。
 2. **后台那份 `t164-pre`**：同一批，改前改后逐字节一样（开关默认真）。
-3. **开关为假真的生效**：挑一个 2025-08 以前的老周次（用手上的整库，写明是哪一份），拿试做脚本 `trial-scripts/T269/try_w.py` 在 PR 头上出两个候选各开着、关掉四份。要看到：开着的两份和主干出的逐场一样；关掉以后，平均主胜低下来（Claude 的 14 周见附一第一节）、比分那一科的平均损失变小。方向不对算没过。库不是同一份，逐场的数不要求和 Claude 的一样。
+3. **开关为假真的生效**：周次写死 2024-08-26（Claude 用的那一周，460 场；用手上的整库，写明是哪一份），拿试做脚本 `trial-scripts/T269/try_w.py` 在 PR 头上出两个候选各开着、关掉四份。判过不过只看两样：开着的两份和主干出的逐场一样；关掉以后，**两个候选的平均主胜都低下来**（Claude 这一周：`t164-b` 43.5 → 42.0，`t164-a` 43.1 → 41.7，真的主胜 42.6），没低算没过。比分那一科把四个平均损失贴出来（Claude 这一周：`t164-b` 2.9955 → 2.9885，`t164-a` 3.0189 → 2.9942），和这几个数差得多就查原因，**不拿它判过没过**：单看一周，比分那一科靠运气会反（Claude 的 14 周里 `t164-b` 有 3 周是反的；审查窗口满 100 场的 79 周里 17 周是反的），平均主胜则是 82 周周周都低下来。库不是同一份，逐场的数不要求和 Claude 的一样。
 4. **用时**：同一折，头一轮多打两个候选的分，多用多久；贴数。Claude 在本机看到的：系数学好以后，同一折里多出一个候选的预测是 1 到 5 秒。
 5. 体检命令（`python -m zucai.predict.goal_pricing.health_check`）改前改后输出一样。
 6. 整套测试没过的 0。
@@ -121,7 +124,7 @@
 
 - **里面那个「拉开」的数本身偏大，本单没动。** 审查窗口查的（附一第二节）：它是在里面那一步见过赛果的比赛上学的，19 个月平均 1.257；换成没见过赛果的底去学，只有 1.113。这也是上面那「另一种改法」更差的原因。本单只去掉外面多拉的那一遍；里面这个数要不要单修，等 T268 装上以后量了再问。
 - **五大联赛的主胜还是猜高一截**，是里面那一步带来的（审查窗口那 21,047 场里的五大 2,652 场：里面那一步自己报 45.1，`t164-b` 现在报 45.2，关掉开关报 43.5，真的 41.5）。和上一条是同一件事，一起量。五大的胜平负，关掉开关看不出变差，也看不出变好（附一）。
-- **T263-1 的第五样**（上场位置那一组）是在现在的做法下量的，本单装上以后在新做法下重量一遍，再定它的写法。
+- **T263-1 的五样**（场上那些人的分、替补席和红牌、阵型、录像裁判、缺的人平时踢多少）都是在现在的做法下量的。本单装上以后，五样都要在新做法下重看一遍，再定各自的写法；审查窗口在量「关掉开关以后各值多少」，数出来补进 T263-1 的单子。
 - 新模型后台那份（`t164-pre`）一直是「开着」的老做法，它的数不代表大考以后的新模型。
 - 数据补齐以后（队名大单、各国联赛比分、接口写错的名单）不用另量：开关由大考自己挑。
 
@@ -223,17 +226,18 @@
 
 ### 四、没试过的
 
-- 整套 `pytest -q` 没在参考改法上跑完；跑过的是直接用到这几个文件的 24 个测试文件（324 条里过了 313 条；没过的 11 条在没改过的主干上同样不过，见附二）。
+- 整套 `pytest -q` 没在参考改法上跑完；跑过的是直接用到这几个文件的 24 个测试文件（326 条里过了 315 条；没过的 11 条在没改过的主干上同样不过，见附二）。
 - 没在整库上出过每天那两份预测的「改前改后逐字节比」（验收乙第 1、2 条），那是核对窗口的事。
 - 没量过大考头一轮多花多少机器时间（验收乙第 4 条）。
 - 挑参数那一段和留出那一段一场没碰。
 
-## 附二：参考改法（审查窗口写的 168 行，Claude 加了三处；主干 `b3e3e8c4` 上贴得上）
+## 附二：参考改法（审查窗口写的 168 行，Claude 加了三处，审查窗口又补了三样测试；主干 `b3e3e8c4` 上贴得上）
 
 - 审查窗口的 168 行（SHA-256 `c881500733e8bdb4183c44783baef45e1d9ad28a2333b0f09321b8f3f62963da`）：开关、出预测那一行、选拔头一轮、老口径固定成真、参数文件、`tests/test_t269_width.py` 头两条测试、两个老测试各加一个字段。
 - Claude 加的三处：`t182_selection_audit.py` 对照表那一项；`fit` 里「开关真假记成同一份」那一行；`tests/test_t269_width.py` 后两条测试（对照表那一项；开关关掉以后换一个「拉开」不一样的里层比分表不变、开着会变，两个候选都测，顺带验开关真假共用一次学的结果）。
-- 整份 273 行，SHA-256 `5706c1efd863c05d874b9f6058aa50e7359c252855bf0c414bcc67da28463549`（把下面代码块里的内容原样存成文件、末尾带一个换行，算出来就是这个数）。8 个文件，加 146 行、减 9 行。`docs/ARCHITECTURE.md` 那一句没带，要自己写。
-- Claude 在本机试过的（断网，主干 `b3e3e8c4` 的整树副本）：`ruff check src tests`、`ruff format --check src tests` 都过；直接用到这几个文件的 24 个测试文件 324 条，过 313 条，没过的 11 条（`tests/test_t151_absences.py` 2 条、`tests/test_t203_kickoff.py` 9 条）在没改过的主干上同样不过，是本机不让测试里 `git commit`，和本单没关系。整套 `pytest -q` 没跑完过。
+- 审查窗口又补的三样测试（86 行，SHA-256 `aef57feff5895ae1a0dc2376b7761600d70883a544b78399340af68b186c36e1`，只动 `tests/test_t269_width.py`）：走真的 `freeze_then_replay`，大考口径头一轮试真、假两档，老口径只试真；开关为假时换一个 `rho` 比分表照样变；外面没学出修正的比赛开关真假出的一样。它拿前一版故意改坏 19 处，拦住 14 处；没拦住的里面有一处会让本单白做（把大考口径也固定成「开着」，测试照样全过），补完这三样就拦得住。这三样只动测试文件，程序那几个文件和 Claude 对数时用的（附一第三节）一字不差。
+- 整份 315 行，SHA-256 `f1d27a45813a96f27cd3899e8b5b6aaf768671409b4ccf6c9f09b21dd8513e9d`（把下面代码块里的内容原样存成文件、末尾带一个换行，算出来就是这个数）。8 个文件，加 188 行、减 9 行。`docs/ARCHITECTURE.md` 那一句没带，要自己写。
+- Claude 在本机试过的（断网，主干 `b3e3e8c4` 的整树副本）：`ruff check src tests`、`ruff format --check src tests` 都过；直接用到这几个文件的 24 个测试文件 326 条，过 315 条，没过的 11 条（`tests/test_t151_absences.py` 2 条、`tests/test_t203_kickoff.py` 9 条）在没改过的主干上同样不过，是本机不让测试里 `git commit`，和本单没关系。整套 `pytest -q` 没跑完过。
 - 可以照搬，也可以写得更简单；验收照本单，不照这份改法。
 
 ```diff
@@ -384,15 +388,15 @@ index 6fe2fec..0c25b90 100644
  def test_fixed_sections_do_not_reuse_selection_rows():
 diff --git a/tests/test_t269_width.py b/tests/test_t269_width.py
 new file mode 100644
-index 0000000..9930f7d
+index 0000000..41caa2f
 --- /dev/null
 +++ b/tests/test_t269_width.py
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,164 @@
 +"""T269: the recent-form layer already sets the gap. The selection may keep it as it is."""
 +
 +import json
 +from dataclasses import asdict, replace
-+from datetime import timedelta
++from datetime import UTC, datetime, timedelta
 +from pathlib import Path
 +
 +import pytest
@@ -401,9 +405,14 @@ index 0000000..9930f7d
 +from test_t164_model import Corpus, Personnel
 +from zucai.predict.goal_pricing.absence_replay import BASELINE
 +from zucai.predict.goal_pricing.known_schedule import MotivationSchedule
-+from zucai.predict.goal_pricing.model import fit
++from zucai.predict.goal_pricing.model import (
++    FULL_METRIC_PROFILE,
++    LEGACY_METRIC_PROFILE,
++    fit,
++)
 +from zucai.predict.goal_pricing.selection import select_parameters
 +from zucai.predict.goal_pricing.t164_model import VARIANTS, CandidateFold, Trial
++from zucai.predict.goal_pricing.t164_replay import freeze_then_replay
 +from zucai.predict.goal_pricing.t164_selection import (
 +    AXES,
 +    FULL_BASE_COORDINATES,
@@ -445,6 +454,36 @@ index 0000000..9930f7d
 +    # Nothing gained: the present way stays.
 +    chosen, _, _ = tune_trials(Trial, lambda trials: [3.0] * len(trials))
 +    assert all(t.widen for t in chosen.values())
++
++
++@pytest.mark.parametrize(
++    ("profile", "tried"), [(FULL_METRIC_PROFILE, [True, False]), (LEGACY_METRIC_PROFILE, [True])]
++)
++def test_the_real_selection_tries_both_settings_and_old_profiles_only_the_present(
++    tmp_path, profile, tried
++):
++    class Replay:
++        trial_type = Trial
++        metric_profile = profile
++
++        def prepare_technical(self):
++            return {}
++
++        def fixtures(self, start, end):
++            return [dict(match_id="one", kickoff_utc=start + timedelta(days=1))]
++
++        def score_base(self, folds, candidates):
++            return [3.0] * len(candidates)
++
++        def score_candidates(self, folds, parameters, candidates):
++            return [3.0 - 0.007 * (not t.widen) for t in candidates]
++
++    end = datetime(2026, 12, 6, tzinfo=UTC)
++    selected, _, _ = freeze_then_replay(Replay(), tmp_path, end, select_only=True)
++    first = selected["candidate_rounds"][:2]
++    assert [r["coordinate"] for r in first] == ["widen", "widen"]
++    assert all([t["config"]["widen"] for t in r["trials"]] == tried for r in first)
++    assert {c["widen"] for c in selected["candidates"].values()} == {tried[-1]}
 +
 +
 +def test_files_frozen_before_the_switch_keep_the_present_way():
@@ -498,8 +537,8 @@ index 0000000..9930f7d
 +            personnel=Personnel(),
 +        )
 +
-+    def price(model, widen):
-+        return folded(model).predict(replace(trial, widen=widen), [target])[0]
++    def price(model, widen, match=target):
++        return folded(model).predict(replace(trial, widen=widen), [match])[0]
 +
 +    wider = replace(baseline, dispersion=baseline.dispersion * 1.5)
 +    kept, plain = price(baseline, True), price(baseline, False)
@@ -510,4 +549,11 @@ index 0000000..9930f7d
 +    assert kept["score_matrix"] != plain["score_matrix"]
 +    assert price(wider, True)["score_matrix"] != kept["score_matrix"]
 +    assert price(wider, False)["score_matrix"] == plain["score_matrix"]
++    # The low-score adjustment is not part of the switch.
++    lower = replace(baseline, rho=baseline.rho - 0.05)
++    assert price(lower, False)["score_matrix"] != plain["score_matrix"]
++    # No cup match to learn from: the inner layer answers alone, whatever the switch says.
++    cup = dict(target, league="欧冠")
++    alone = [price(baseline, widen, cup) for widen in (True, False)]
++    assert alone[0] == alone[1] and "fallback" in alone[0]["t164_fit"]
 ```
