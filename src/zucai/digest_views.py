@@ -15,7 +15,16 @@ from zucai.digest_context import (
     settled_since,
     week_start,
 )
-from zucai.digest_display import BEIJING, _instant, _link, _match, _number, _probabilities, _text
+from zucai.digest_display import (
+    BEIJING,
+    _formal_by,
+    _instant,
+    _link,
+    _match,
+    _number,
+    _probabilities,
+    _text,
+)
 from zucai.digest_odds import batch_odds_lines, collection_lines, odds_time, same_collection_attempt
 from zucai.formal_model import DIXON_COLES, GOAL_PRICING, frozen_formal_model
 from zucai.market_blend import MODEL_NAME as BLEND_MODEL_NAME
@@ -249,6 +258,7 @@ def jc_sales_day_section(
             timestamp = prediction["generated_utc"]
             probability, generated = _probabilities(prediction), _local(timestamp)
             status = "可用" if prediction.get("p2_ready") is True else "实验"
+            status += _formal_by(prediction)
             if note := prior_label(prediction):
                 status += f"；{_text(note)}"
             upset = upset_cell(prediction)
