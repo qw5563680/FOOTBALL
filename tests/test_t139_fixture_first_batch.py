@@ -157,7 +157,7 @@ def test_recent_collects_nine_and_tail_starts_with_two_complete_old_fixtures(bat
     assert second["release_usage"] == {"tag": "stats-raw-202611", "used": 10}
 
 
-def test_empty_circuit_persists_one_audit_receipt_and_skips_the_next_fixture(batch):
+def test_empty_circuit_persists_one_audit_receipt_and_skips_the_next_fixture(batch, without_halves):
     database, archive, release, client = batch
     _accepted_fixtures(database, archive)
     selection = plan("2", "2026", "statistics", NOW)

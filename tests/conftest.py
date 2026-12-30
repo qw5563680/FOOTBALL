@@ -88,6 +88,14 @@ def frozen_team_aliases(request, alias_tables, monkeypatch):
     monkeypatch.setattr(Path, "open", read_fixture)
 
 
+@pytest.fixture
+def without_halves(monkeypatch):
+    """Keep exact pre-T75-2 request and publication assertions with the new phase off."""
+    from zucai import stats_halves
+
+    monkeypatch.setattr(stats_halves, "COLLECT_HALVES", False)
+
+
 @pytest.fixture(autouse=True)
 def sample_world_season_pages(request, monkeypatch):
     """Keep each synthetic catalogue paired with its own list of World pages."""
