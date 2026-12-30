@@ -58,8 +58,6 @@ def annotate_coverage(coverage, database):
             captured_rows=sum(r["captured_rows"] for r in injury_groups),
             backfilled_rows=sum(r["backfilled_rows"] for r in injury_groups),
             rows=injury_groups,
-            empty_interface_leagues=["日职", "韩职", "中超", "葡超", "欧冠", "欧罗巴", "欧协联"],
-            empty_interface_basis="DATA_SOURCES T30/T38 已归档实测；非本次新增探测",
         )
     coverage["availability_basis_counts"] = dict(sorted(totals.items()))
     coverage["availability_rows"] = [
