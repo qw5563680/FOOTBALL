@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import select
 
-from zucai.kickoff_moves import previous_kickoffs, proof_kickoff, within_link_window
+from zucai.kickoff_moves import previous_kickoffs
 from zucai.models import FdStatsLink, Match, Team
 from zucai.result_source_links import _archive_context, _stored_rows, _validate_rows
 from zucai.sources.apif_stats import instant
@@ -201,25 +201,8 @@ def _attach_result_groups(db, matches):
     rows = _stored_rows(db)
     if not rows:
         return
-    current, teams = _archive_context(db)
-    _validate_rows(rows, current, teams)
     groups = {}
-    for row in rows:
-        left, right = row["provider_match_id"], row["counterpart_id"]
-        if not within_link_window(current[left]["kickoff_utc"], current[right]["kickoff_utc"]):
-            continue
-        if any(
-            current[key][field] != row[field]
-            for key in (left, right)
-            for field in ("league", "home_team_id", "away_team_id")
-        ) or any(
-            not proof_kickoff(current[key]["kickoff_utc"], row[field], previous.get(key, ()))
-            for key, field in (
-                (left, "provider_kickoff_utc"),
-                (right, "counterpart_kickoff_utc"),
-            )
-        ):
-            continue
+    for left, right in _validate_rows(rows, *_archive_context(db)):
         members = groups.get(left, frozenset({left})) | groups.get(right, frozenset({right}))
         for member in members:
             groups[member] = members

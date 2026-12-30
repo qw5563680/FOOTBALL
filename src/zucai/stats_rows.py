@@ -369,6 +369,7 @@ def _apply(
     redirects=None,
     diagnostics=None,
     period_relabel=None,
+    team_corrections=None,
     fd_seasons=None,
 ):
     failures = RowFailures(diagnostics)
@@ -420,7 +421,10 @@ def _apply(
                         _mark_seen(seen[table], row_id)
                         if _scope(db, table, values, fd_seasons, cache) != scope:
                             raise ValueError("技术数据分片联赛、供应商赛季或身份校验失败")
-                        _redirect(table, row, values, shard, scoped, redirects, diagnostics)
+                        if team_corrections and (new := team_corrections.corrected(table, row)):
+                            row[:] = new
+                        else:
+                            _redirect(table, row, values, shard, scoped, redirects, diagnostics)
                         if row_id in existing:
                             _verify_existing(
                                 table, row, existing[row_id], verify_only, period_relabel
@@ -550,6 +554,7 @@ def publish_rows(
     raw_archives=(),
     shard_cache=None,
     period_relabel=None,
+    team_corrections=None,
 ):
     """Publish a full-history snapshot; no prior row may disappear or change its ID."""
     database, out = Path(database), Path(out)
@@ -604,6 +609,7 @@ def publish_rows(
                 verify_only=True,
                 redirects=redirects,
                 period_relabel=period_relabel,
+                team_corrections=team_corrections,
                 fd_seasons=fd_seasons,
             )
             for shard in previous["row_shards"]:

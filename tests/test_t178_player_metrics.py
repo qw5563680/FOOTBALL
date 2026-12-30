@@ -107,7 +107,7 @@ def _player(player_id, minutes, *, substitute, captain, position="F", low=False)
 
 def _team(team_id, player_start, counts, *, low=False):
     starters = [
-        _player(pid, 43 + index % 7, substitute=False, captain=index == 1, low=low)
+        _player(pid, 83 + index % 7, substitute=False, captain=index == 1, low=low)
         for index, pid in enumerate(range(player_start, player_start + 11))
     ]
     replaces = [

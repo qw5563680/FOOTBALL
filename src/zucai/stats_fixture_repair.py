@@ -26,12 +26,12 @@ from zucai.stats_storage import transaction
 RETRY_REASONS = {"多对一", "候选不全", "同窗冲突"}
 _RELEASE_LOCATION = re.compile(
     r"release:(stats-raw-[0-9-]+)/(stats-raw-[A-Za-z0-9_.-]+\.zip)#"
-    r"(api-football/[0-9-]{10}/[A-Za-z0-9_.-]+\.json)"
+    r"((?:api-football|football-data-org)/[0-9-]{10}/[A-Za-z0-9_.-]+\.json)"
 )
 
 
 @contextmanager
-def fixture_originals(raw_archives, release):
+def fixture_originals(raw_archives, release, *, include_fdorg=False):
     """Read archived bytes through the current Release transport or a local equivalent."""
     descriptors = {(asset["tag"], asset["name"]): asset for asset in raw_archives}
     cached = {}
@@ -42,6 +42,8 @@ def fixture_originals(raw_archives, release):
             if match is None:
                 return None
             tag, name, member = match.groups()
+            if not include_fdorg and not member.startswith("api-football/"):
+                return None
             key = tag, name
             if key not in cached:
                 cached[key] = None
@@ -79,6 +81,8 @@ def _local_original(root, location):
     match = _RELEASE_LOCATION.fullmatch(location)
     if match:
         member = match[3]
+        if not member.startswith("api-football/"):
+            return None
     else:
         path = PurePosixPath(location)
         if not path.parts or "api-football" not in path.parts or ".." in path.parts:

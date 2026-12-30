@@ -2,13 +2,15 @@
 
 import hashlib
 import json
+import os
 import re
 from collections import defaultdict
+from dataclasses import replace
 from datetime import timedelta
 
 from sqlalchemy import func, select
 
-from zucai.models import ApifFixtureIndex, MatchKickoffMove
+from zucai.models import ApifFixtureIndex, Match, MatchKickoffMove, Result
 from zucai.sources.apif_stats import instant
 
 TABLE = MatchKickoffMove.__tablename__
@@ -16,6 +18,9 @@ MOVE_FILE = f"state/{TABLE}.jsonl"
 COLUMNS = tuple(MatchKickoffMove.__table__.columns.keys())
 WINDOW = timedelta(hours=3)
 REFUSAL = "已完场的比赛开球改动超过三小时，不自动改"
+CLAIM_REFUSAL = "认领没有跟到新时间，也不是同场已取消的竞彩"
+FD_REFUSAL = "不留用联赛的新时间已有 fd 或 fdorg 同场"
+TEAM_CHANGED = "接口改了这一场的球队或主客，等清单核对"
 _STATUSES = ("scheduled", "finished", "cancelled")
 
 
@@ -24,16 +29,44 @@ def _utc(value):
 
 
 def move_kickoff(
-    session, match, kickoff, status, *, writer, captured_utc, raw_sha256="", raw_location=""
+    session,
+    match,
+    kickoff,
+    status,
+    *,
+    writer,
+    captured_utc,
+    raw_sha256="",
+    raw_location="",
+    status_only=False,
+    released_claims=(),
+    refusal="",
 ):
     """Validate the observation even for inserts. Caller owns the transaction and status."""
     if not isinstance(writer, str) or not writer.strip() or not captured_utc:
         raise ValueError("写入开球须提供 writer 和 captured_utc")
     captured = _utc(captured_utc)
     new = _utc(kickoff)
-    if match is None or instant(match.kickoff_utc) == instant(new):
+    if match is None:
         return
     old = _utc(match.kickoff_utc)
+    if old == new and not (status_only and status != match.status):
+        return
+    if refusal:
+        if refusal not in (CLAIM_REFUSAL, FD_REFUSAL):
+            raise ValueError("改期记录原因无效")
+        prior = session.scalar(
+            select(MatchKickoffMove)
+            .where(
+                MatchKickoffMove.match_id == match.match_id,
+                MatchKickoffMove.applied == 0,
+                MatchKickoffMove.raw_sha256 == (raw_sha256 or ""),
+                MatchKickoffMove.new_kickoff_utc == new,
+            )
+            .limit(1)
+        )
+        if prior is not None:
+            return prior
     refused = match.status == "finished" and abs(instant(new) - instant(old)) > WINDOW
     if (
         refused
@@ -66,14 +99,14 @@ def move_kickoff(
         captured_utc=captured,
         raw_sha256=raw_sha256 or "",
         raw_location=raw_location or "",
-        applied=int(not refused),
-        reason=REFUSAL if refused else "",
+        applied=int(not (refused or refusal)),
+        reason=REFUSAL if refused else refusal,
         moved_index_fixtures=[],
-        released_claims=[],
+        released_claims=sorted(released_claims),
     )
     session.add(move)
-    if refused:
-        return
+    if not move.applied or old == new:
+        return move
     session.info.pop("t181_linked_scores", None)
     match.kickoff_utc = new
     moved = []
@@ -97,6 +130,167 @@ def move_kickoff(
         index.kickoff_utc = new
         moved.append(index.provider_fixture_id)
     move.moved_index_fixtures = moved
+    return move
+
+
+def _archived_location(location):
+    """Keep a stable member name, never a runner's temporary directory."""
+    path = str(location).replace("\\", "/")
+    if path.startswith("release:"):
+        return path
+    if "state/catalogue/" in path:
+        return "state/catalogue/" + path.split("state/catalogue/", 1)[1]
+    member = re.search(r"(?:^|/)((?:api-football|football-data-org)/.+)$", path)
+    if not member:
+        return path.rsplit("/", 1)[-1]
+    run = os.environ.get("GITHUB_RUN_ID")
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT")
+    if run and attempt:
+        if os.environ.get("GITHUB_JOB") == "collect" and member[1].startswith("api-football/"):
+            return f"state/catalogue/{run}-{attempt}/backfill/{member[1]}"
+        return f"stats-raw-{run}-{attempt}.zip#{member[1]}"
+    return member[1]
+
+
+def validate_schedule_identity(match, game, sides, source):
+    """Check the stored owner without changing either team's identity."""
+    if (
+        match.source != source
+        or match.league != game.league
+        or match.result_provider not in (None, source)
+    ):
+        raise ValueError("既有比赛的来源、联赛或主客身份冲突，须人工复核")
+    pair = match.home_team_id, match.away_team_id
+    if pair != tuple(side.team.id if side.team else None for side in sides):
+        raise ValueError(TEAM_CHANGED)
+    return pair
+
+
+def schedule_observation(
+    session,
+    match,
+    game,
+    sides,
+    *,
+    source,
+    seen,
+    raw_sha256,
+    raw_location,
+    retain,
+    replay,
+    link_only=False,
+):
+    """Prepare the own row inside the importer's savepoint, before checking new targets.
+
+    Every later identity/link check can still roll the move and releases back together.
+    Only the two explicit refusals commit a record without accepting the observation.
+    """
+    if not match:
+        return game, None
+    old = instant(match.kickoff_utc)
+    cancelled = game.status in {"PST", "CANC", "ABD", "POSTPONED", "CANCELLED"}
+    if cancelled:
+        if match.status == "finished" and game.kickoff_utc != old:
+            raise ValueError("已有比分的比赛不能按其他时间的延期通知取消")
+        game = replace(game, kickoff_utc=old)
+    # A replay or stale page must still pass the original counterpart and score gates.
+    if match.result_checked_utc and seen <= instant(match.result_checked_utc):
+        return game, None
+    # Without a resolved team we cannot move anything. Preserve T175's duplicate
+    # classification before _persist checks the own row for a changed team.
+    if (
+        source == "apif"
+        and not retain
+        and any(side.team is None and side.binding is None for side in sides)
+    ):
+        return game, None
+    pair = validate_schedule_identity(match, game, sides, source)
+    new = game.kickoff_utc
+    large = abs(new - old) > WINDOW
+    if large and (
+        (match.counterpart_id or "").startswith("fd:")
+        or (match.status == "finished" and not cancelled)
+    ):
+        # Leave an existing FD link to the importer's original conflict checks. A finished match
+        # keeps its clock there, and move_kickoff records the refusal for the owner (T210-3).
+        return game, None
+    if not large and not link_only and (not cancelled or match.status == "finished"):
+        return game, None
+    unsettled = match.status in ("scheduled", "cancelled") and not session.get(
+        Result, match.match_id
+    )
+    finished = game.status in {"FT", "AET", "PEN", "FINISHED"}
+    eligible = finished or (game.status in {"NS", "TIMED"} and seen < new)
+    releases = []
+    refusal = ""
+    if link_only:
+        if large or old == new or not (unsettled and eligible and match.status == "scheduled"):
+            return game, None
+        last = session.scalar(
+            select(func.max(MatchKickoffMove.captured_utc)).where(
+                MatchKickoffMove.match_id == match.match_id
+            )
+        )
+        if last and seen <= instant(last):
+            return game, None
+        status = match.status
+    elif cancelled:
+        if not unsettled:
+            raise ValueError("已有比分的比赛不能由延期通知取消")
+        if match.status == "cancelled":
+            return game, None
+        status = "cancelled"
+    else:
+        if not (unsettled and eligible and not match.counterpart_id):
+            raise ValueError("原比赛、采到时刻或接口状态不符合跨三小时改期条件")
+        status = "finished" if finished else "scheduled"
+        for claim in session.scalars(select(Match).where(Match.counterpart_id == match.match_id)):
+            if (
+                claim.source != "jc"
+                or claim.league != match.league
+                or (claim.home_team_id, claim.away_team_id) != pair
+            ):
+                refusal = CLAIM_REFUSAL
+            elif abs(instant(claim.kickoff_utc) - new) > WINDOW:
+                if claim.status != "cancelled":
+                    refusal = CLAIM_REFUSAL
+                else:
+                    releases.append(claim)
+        if (
+            source == "apif"
+            and not retain
+            and session.scalar(
+                select(Match.match_id)
+                .where(
+                    Match.source.in_(("fd", "fdorg")),
+                    Match.league == match.league,
+                    Match.home_team_id == pair[0],
+                    Match.away_team_id == pair[1],
+                    Match.kickoff_utc.between(new - WINDOW, new + WINDOW),
+                )
+                .limit(1)
+            )
+        ):
+            refusal = FD_REFUSAL
+    move = move_kickoff(
+        session,
+        match,
+        new,
+        status,
+        writer="reschedule_replay" if replay and not link_only else f"{source}_schedule",
+        captured_utc=seen,
+        raw_sha256=raw_sha256,
+        raw_location=_archived_location(raw_location),
+        status_only=cancelled,
+        refusal=refusal,
+        released_claims=[] if refusal else [claim.match_id for claim in releases],
+    )
+    if refusal:
+        return game, move
+    for claim in releases:
+        claim.counterpart_id = None
+    session.flush()
+    return game, move
 
 
 def has_moves_table(db):
@@ -149,6 +343,7 @@ def _validate(rows, matches):
         key = row["match_id"]
         seq = row["seq"]
         moved = row["moved_index_fixtures"]
+        released = row["released_claims"]
         if (
             not isinstance(key, str)
             or not re.fullmatch(r"[^:\s]+:\S+", key)
@@ -166,7 +361,10 @@ def _validate(rows, matches):
             or not isinstance(moved, list)
             or any(not isinstance(x, str) or not re.fullmatch("[1-9][0-9]*", x) for x in moved)
             or len(set(moved)) != len(moved)
-            or row["released_claims"] != []
+            or not isinstance(released, list)
+            or any(not isinstance(x, str) or not re.fullmatch(r"jc:[^:\s]+", x) for x in released)
+            or len(set(released)) != len(released)
+            or (released and not row["applied"])
         ):
             raise ValueError("改期记录字段无效")
         if (key, seq) in keys:
@@ -178,10 +376,15 @@ def _validate(rows, matches):
         old, new = row["old_kickoff_utc"], row["new_kickoff_utc"]
         refused = row["old_status"] == "finished" and abs(instant(new) - instant(old)) > WINDOW
         if (
-            old == new
-            or row["applied"] != int(not refused)
-            or row["reason"] != (REFUSAL if refused else "")
-            or (refused and moved)
+            (old == new and (row["old_status"] == row["new_status"] or not row["applied"] or moved))
+            or (row["applied"] and (refused or row["reason"]))
+            or (
+                not row["applied"]
+                and (
+                    moved
+                    or row["reason"] not in ((REFUSAL,) if refused else (CLAIM_REFUSAL, FD_REFUSAL))
+                )
+            )
         ):
             raise ValueError("改期记录原因或执行结果无效")
         if key not in matches:

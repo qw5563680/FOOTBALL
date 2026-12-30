@@ -90,8 +90,9 @@ def advance(rows, catalog, *, at=NOON, ledger=(), results=None, **options):
     return daily_picks.advance(list(ledger), rows, catalog, results or {}, at, **options)
 
 
-def picked(ledger):
-    return {r["record_id"]: [leg["match_id"] for leg in r["legs"]] for r in ledger}
+def picked(ledger, kinds=tuple(daily_picks.KINDS)):
+    rows = [r for r in ledger if r["kind"] in kinds]
+    return {r["record_id"]: [leg["match_id"] for leg in r["legs"]] for r in rows}
 
 
 def test_picks_our_favourite_well_above_the_price_surest_first():
@@ -142,9 +143,9 @@ def test_ties_teams_and_withdrawn_matches():
         "2027-01-09:double": ["jc:11", "jc:12"],
     }
     ledger, _ = advance([rows[1], rows[2]], sale(11, 13))
-    assert ledger == []  # 同一支队不能占两场
+    assert picked(ledger) == {}  # 同一支队不能占两场
     gone = sale(11, 12) + sale(11, status="Refund", captured="2027-01-09T04:00:00Z")
-    assert advance(rows, gone)[0] == []
+    assert picked(advance(rows, gone)[0]) == {}
 
 
 def test_a_match_after_midnight_belongs_to_the_day_it_was_sold():
@@ -170,7 +171,7 @@ def test_a_pick_never_changes_and_an_empty_place_may_be_filled_later():
         *(match(n, HOME, PRICES, run="9002-1", generated="2027-01-09T11:10:00Z") for n in (5, 6)),
     ]
     again, _ = advance(ROWS[:1] + later, sale(1, 5, 6, single=(1, 5)), at=evening, ledger=ledger)
-    assert json.dumps(again[:1], sort_keys=True) == frozen
+    assert json.dumps(again[: len(ledger)], sort_keys=True) == frozen
     assert picked(again)["2027-01-09:double"] == ["jc:5", "jc:6"]
     changed = json.loads(json.dumps(again))
     changed[0]["legs"][0]["sp"] = 9.9
@@ -380,7 +381,7 @@ def test_latest_catalog_as_of_decision_uses_only_the_had_flags():
     ledger, _ = advance(ROWS, catalog)
     assert picked(ledger) == {"2027-01-09:single": ["jc:2"], "2027-01-09:double": ["jc:2", "jc:3"]}
     moved = sale(2, captured="2027-01-09T04:00:00Z", day="2027-01-10")
-    assert not advance(ROWS, moved + catalog)[0]
+    assert picked(advance(ROWS, moved + catalog)[0]) == {}
 
 
 @pytest.mark.parametrize("change", [{"published_utc": None}, {"status": "excluded"}])
@@ -513,10 +514,10 @@ def test_later_model_keeps_old_decision_bytes_and_starts_its_own_counts(tmp_path
     daily_picks.update(tmp_path, {}, new_rows, {}, NOON + timedelta(minutes=1))
     assert (tmp_path / daily_picks.LEDGER).read_bytes().startswith(original)
     ledger, state = daily_picks.read(tmp_path)
-    assert len(ledger) == 2
+    assert len(picked(ledger)) == 2
     versions = state["models"][MODEL.name]
-    assert set(versions[MODEL.version]) == {"single"}
-    assert set(versions["t164-v2"]) == {"double"}
+    assert set(versions[MODEL.version]) == {"single", "every"}
+    assert set(versions["t164-v2"]) == {"double", "every"}
 
 
 def test_a_later_ledger_is_invisible_to_an_earlier_report(tmp_path, monkeypatch):
@@ -548,3 +549,179 @@ def test_two_equal_favourites_are_no_favourite():
     # 主胜高出 11 个点，但和客胜并列第一
     row = match(1, (0.4, 0.2, 0.4), (3.2, 3.3, 2.1))
     assert not advance([row], sale(1, single=(1,)))[0]
+
+
+EVERY = (daily_picks.EVERY,)
+
+
+def test_every_accepted_match_is_kept_once_in_its_first_numbers():
+    ledger, _ = advance(ROWS, sale(1, 2, 3, 4))
+    assert picked(ledger, EVERY) == {f"every:jc:{n}": [f"jc:{n}"] for n in (2, 1, 3)}
+    evening = dict(run="9002-1", generated="2027-01-09T11:10:00Z")
+    moved = [match(1, (0.95, 0.03, 0.02), PRICES, **evening), match(5, HOME, PRICES, **evening)]
+    later, _ = advance(moved, sale(1, 5), at=NOON + timedelta(hours=7), ledger=ledger)
+    assert later[: len(ledger)] == ledger
+    assert list(picked(later[len(ledger) :], EVERY)) == ["every:jc:5"]
+    # 改了销售日，还是同一场，不再记第二次
+    tomorrow = [match(1, HOME, PRICES, generated="2027-01-10T04:10:00Z")]
+    tomorrow[0].update(kickoff_utc="2027-01-10T15:00:00Z")
+    tomorrow[0]["market"]["snapshot_utc"] = "2027-01-10T03:20:00Z"
+    on_sale = sale(1, day="2027-01-10", captured="2027-01-10T03:20:00Z")
+    again, today = advance(tomorrow, on_sale, at=NOON + timedelta(days=1), ledger=later)
+    assert today["candidates"] == 1 and again == later
+
+
+def test_whose_number_is_right_counts_only_matches_that_were_played():
+    ledger, _ = advance(ROWS, sale(1, 2, 3, 4))
+    results = {"jc:1": result(1, 0), "jc:2": result(0, 0), "jc:3": CANCELLED}
+    settled, _ = advance([], [], at=NOON + timedelta(hours=60), ledger=ledger, results=results)
+    models = daily_picks.summarize(settled)
+    row = models["goal-pricing"]["t164-v1"][daily_picks.EVERY]
+    assert (row["picked"], row["settled"], row["won"], row["lost"], row["void"]) == (3, 3, 1, 1, 1)
+    assert (row["expected_model"], row["expected_price"]) == (1.32, 1.05)  # 0.62 ＋ 0.70
+    assert daily_picks._claim_line(models, MODEL) == (
+        "- 谁算得准：高出十个点的，出了结果的一共 2 场，"
+        "我们以为能中 1.3 场，赔率觉得能中 1.1 场，真中 1 场。"
+    )
+    other = SimpleNamespace(name="goal-pricing", version="t164-v2")
+    assert "还没有一场出结果" in daily_picks._claim_line(models, other)
+
+
+def test_the_chapter_lists_every_match_by_kickoff(tmp_path, monkeypatch):
+    (tmp_path / "scoreboard").mkdir()
+    rows = [*ROWS, match(5, HOME, PRICES, kickoff="2027-01-09T12:00:00Z")]
+    monkeypatch.setattr(daily_picks, "audit_rows", lambda *_args: sale(1, 2, 3, 4, 5))
+    daily_picks.update(tmp_path, {}, rows, {}, NOON)
+    lines = daily_picks.section(tmp_path, NOON, MODEL)
+    assert lines[3] == "- 今天高出十个点的 4 场（下面大表里打 ★ 的就是）："
+    assert [line[4:9] for line in lines[4:8]] == ["周六005", "周六001", "周六002", "周六003"]
+    assert lines[4] == (
+        "  - 周六005 主5–客5 主胜（01-09 20:00 开球，赢面我们算七成、赔率算五成六，赔率 1.60）"
+    )
+    assert lines[8].startswith("- 单关：") and "昨天高出十个点的" not in "\n".join(lines)
+    assert daily_picks.marked(tmp_path, NOON) == {"jc:1", "jc:2", "jc:3", "jc:5"}
+    assert daily_picks.marked(tmp_path, NOON - timedelta(seconds=1)) == set()
+    midnight = NOON + timedelta(hours=12)
+    assert daily_picks.marked(tmp_path, midnight) == {"jc:1", "jc:2", "jc:3", "jc:5"}
+    known = {"jc:5": result(2, 0, available="2027-01-09T14:00:00Z")}
+    daily_picks.update(tmp_path, {}, [], known, midnight)
+    text = "\n".join(daily_picks.section(tmp_path, midnight, MODEL))
+    assert "- 昨天高出十个点的：主5–客5 主胜，中了；主1–客1 主胜，还没出结果；" in text
+    assert "今天高出十个点的" not in text
+
+
+@pytest.mark.parametrize(
+    ("catalog", "said"), [(sale(4), True), (None, False), (sale(4, status="Refund"), False)]
+)
+def test_none_is_only_said_after_looking(tmp_path, monkeypatch, catalog, said):
+    (tmp_path / "scoreboard").mkdir()
+    monkeypatch.setattr(daily_picks, "audit_rows", lambda *_args: catalog)
+    daily_picks.update(tmp_path, {}, ROWS, {}, NOON)
+    none = "- 今天高出十个点的：没有。"
+    assert (none in daily_picks.section(tmp_path, NOON, MODEL)) is said
+    lines = daily_picks.section(tmp_path, NOON + timedelta(days=1), MODEL)  # 今天还没挑过
+    assert "- 单关：今天没挑成。" in lines and none not in lines
+
+
+@pytest.mark.parametrize("why", [{}, {"double": "none_double"}])
+def test_the_day_it_is_installed_never_denies_a_pick_already_made(tmp_path, monkeypatch, why):
+    kept = set(daily_picks.KINDS) - set(why)
+    ledger, today = advance(ROWS, sale(1, 2, 3, 4, single=(1,)))
+    before = [row for row in ledger if row["kind"] in kept]
+    state = dict(as_of_utc=NOON.isoformat(), models=daily_picks.summarize(before))
+    state["today"] = {**today, "why": why}
+    monkeypatch.setattr(daily_picks, "read", lambda _archive: (before, state))
+    text = "\n".join(daily_picks.section(tmp_path, NOON, MODEL))
+    assert "- 单关：周六001" in text and "今天高出十个点的" not in text
+
+
+def test_the_big_table_puts_a_star_before_those_matches_only(digest_archive, tmp_path, monkeypatch):
+    from zucai import daily_digest
+    from zucai.digest_views import forecast_sections
+
+    row = {"status": "excluded", "reason": "样例", "league": "测试联赛", "forecast_path": "f"}
+    rows = [
+        {**row, "match_id": f"jc:{n}", "jc_num": f"周六{n:03d}", "home": "甲", "away": "乙"}
+        | {"kickoff_utc": "2027-01-09T15:00:00Z"}
+        for n in (1, 2)
+    ]
+    batch = {"batch_id": "b", "generated_utc": "2027-01-09T04:10:00Z", "predictions": rows}
+    batch.update(formal_model=MODEL.name, formal_model_version=MODEL.version)
+
+    def table(**options):
+        day, latest = NOON.date(), {row["match_id"]: row for row in rows}
+        batches = [(day.isoformat(), "f", batch)]
+        return forecast_sections(batches, day, "o/r", now=NOON, latest=latest, **options)
+
+    plain, stars = table(), table(marked={"jc:2"})
+    assert [a == b for a, b in zip(plain, stars, strict=True)].count(False) == 1
+    assert [x[:9] for x in stars if "周六" in x[:9]] == ["| 周六001 |", "| ★ 周六002"]
+
+    seen = []
+    monkeypatch.setattr(daily_picks, "marked", lambda *_args: {"jc:2"})
+    monkeypatch.setattr(
+        daily_digest, "_forecast_sections", lambda *_a, marked, **_k: seen.append(marked) or []
+    )
+    generate(digest_archive, tmp_path / "out", now=REPORT_TIME, run_id="offline-1")
+    assert seen == [{"jc:2"}]
+
+
+def test_a_broken_ledger_puts_no_star(tmp_path):
+    (tmp_path / "scoreboard").mkdir()
+    (tmp_path / daily_picks.LEDGER).write_bytes(b"{}\n")
+    assert daily_picks.marked(tmp_path, NOON) == set()
+
+
+def test_every_keeps_exact_bytes_and_one_row_across_batches_and_sale_days(tmp_path, monkeypatch):
+    (tmp_path / "scoreboard").mkdir()
+    monkeypatch.setattr(daily_picks, "audit_rows", lambda *_: sale(1, 2, 3, 4))
+    daily_picks.update(tmp_path, {}, ROWS, {}, NOON)
+    ledger = tmp_path / daily_picks.LEDGER
+    before = ledger.read_bytes()
+    assert len(before.splitlines()) == 4
+    newer = match(1, (0.80, 0.1, 0.1), PRICES)
+    more = match(5, HOME, PRICES)
+    same_match = dict(more, batch_id="9001-1-2027-01-10")
+    monkeypatch.setattr(daily_picks, "audit_rows", lambda *_: sale(1, 5))
+    daily_picks.update(tmp_path, {}, [newer, more, same_match], {}, NOON + timedelta(hours=1))
+    after = ledger.read_bytes()
+    assert after.startswith(before)
+    assert [json.loads(b)["record_id"] for b in after[len(before) :].splitlines()] == ["every:jc:5"]
+    tomorrow = NOON + timedelta(days=1)
+    moved = match(
+        1,
+        HOME,
+        PRICES,
+        generated="2027-01-10T04:10:00Z",
+        kickoff="2027-01-10T15:00:00Z",
+        snapshot="2027-01-10T03:20:00Z",
+    )
+    monkeypatch.setattr(
+        daily_picks,
+        "audit_rows",
+        lambda *_: sale(
+            1,
+            day="2027-01-10",
+            captured="2027-01-10T03:20:00Z",
+        ),
+    )
+    daily_picks.update(tmp_path, {}, [moved], {}, tomorrow)
+    assert ledger.read_bytes() == after
+    assert "- 今天高出十个点的：没有。" not in daily_picks.section(tmp_path, tomorrow, MODEL)
+
+
+def test_yesterday_shows_all_four_settlement_states(tmp_path, monkeypatch):
+    (tmp_path / "scoreboard").mkdir()
+    monkeypatch.setattr(daily_picks, "audit_rows", lambda *_: sale(1, 2, 3, 5))
+    rows = [*ROWS, match(5, HOME, PRICES)]
+    daily_picks.update(tmp_path, {}, rows, {}, NOON)
+    postponed = result(0, 0, kickoff="2027-01-11T15:00:00Z")
+    known = {"jc:1": result(2, 0), "jc:2": result(0, 0), "jc:3": postponed}
+    next_day = NOON + timedelta(days=1)
+    daily_picks.update(tmp_path, {}, [], known, next_day, pick=False)
+    text = daily_picks.section(tmp_path, next_day, MODEL)
+    assert (
+        "- 昨天高出十个点的：主1–客1 主胜，中了；主2–客2 主胜，没中；"
+        "主3–客3 客胜，作废，不算；主5–客5 主胜，还没出结果。"
+    ) in text
+    assert any("出了结果的一共 2 场" in line and "真中 1 场" in line for line in text)

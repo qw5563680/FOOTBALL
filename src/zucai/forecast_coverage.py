@@ -143,7 +143,7 @@ def _identity(session, match):
         )
 
 
-def _formal(candidates, identity, kickoff, generated, scope):
+def _formal(candidates, identity, kickoff, generated, scope, *, order_by="generated_utc"):
     if identity is None or kickoff is None:
         return None
     return max(
@@ -162,9 +162,24 @@ def _formal(candidates, identity, kickoff, generated, scope):
             <= generated
             and instant(row["published_utc"]) < min(kickoff, instant(row["kickoff_utc"]))
         ),
-        key=lambda row: instant(row["generated_utc"]),
+        key=lambda row: instant(row[order_by]),
         default=None,
     )
+
+
+def _earlier_model(rows, earlier, identity, kickoff, generated):
+    """Use the last pre-kickoff publication unless this model spoke again before kickoff."""
+    if not earlier or kickoff is None or kickoff > generated:
+        return None
+    sent = _formal(earlier, identity, kickoff, generated, "jc", order_by="published_utc")
+    if sent is None or any(
+        row.get("mode") == "prematch"
+        and instant(sent["as_of_utc"]) < instant(row["as_of_utc"])
+        and instant(row["generated_utc"]) < kickoff
+        for row in rows
+    ):
+        return None
+    return dict(sent, formal_by=frozen_formal_model(sent).fields())
 
 
 def _placeholder_candidate(session, row):
@@ -326,6 +341,8 @@ def _missing_reason(session, row, match, identity, skipped, exclusion, configure
 
 
 def _pool_label(row, forecast):
+    if by := forecast.get("formal_by"):
+        row["formal_by"] = by
     if forecast.get("jc_sale_status") == "not_yet_on_sale":
         row["jc_sale_status"] = forecast["jc_sale_status"]
     else:
@@ -346,7 +363,17 @@ def _pool_label(row, forecast):
 
 
 def _row(
-    session, source, scope, candidates, skipped, configured, generated, history, api, sale_end=None
+    session,
+    source,
+    scope,
+    candidates,
+    skipped,
+    configured,
+    generated,
+    history,
+    api,
+    sale_end=None,
+    earlier=(),
 ):
     match_id = source.get("match_id") or None
     gap = source.get("jc_backup_gap")
@@ -364,6 +391,8 @@ def _row(
         kickoff = min(kickoff, db_kickoff) if kickoff else db_kickoff
     rows = candidates.get(match_id, ())
     formal = _formal(rows, identity, kickoff, generated, scope)
+    if formal is None and earlier:
+        formal = _earlier_model(rows, earlier, identity, kickoff, generated)
     league = identity["league"] if identity else source.get("league") or None
     if league and scope == "sfc":
         league = _league_key(league)
@@ -577,9 +606,10 @@ def build_coverage(
                 }
             )
     current = {key: list(rows) for key, rows in candidates.items()}
+    earlier = defaultdict(list)
     for row in previous_rows:
-        if frozen_formal_model(row) == formal:
-            candidates[row["match_id"]].append(row)
+        rows = candidates if frozen_formal_model(row) == formal else earlier
+        rows[row["match_id"]].append(row)
     history = historical_baseline(session, as_of)
     api = _api_history(session, as_of, configured_leagues)
     skipped = {
@@ -611,6 +641,7 @@ def build_coverage(
             generated,
             history,
             api,
+            earlier=() if day == yesterday else earlier.get(row["match_id"], ()),
         )
         if day == yesterday:
             kickoff = instant(entry["kickoff_utc"])
@@ -620,6 +651,14 @@ def build_coverage(
             # Keep the current run's reason if no earlier publication qualifies.
             if kickoff <= generated and _formal(
                 candidates.get(entry["match_id"], ()), entry["identity"], kickoff, generated, "jc"
+            ):
+                continue
+            if _earlier_model(
+                candidates.get(entry["match_id"], ()),
+                earlier.get(entry["match_id"], ()),
+                entry["identity"],
+                kickoff,
+                generated,
             ):
                 continue
             carryover.setdefault(day, []).append(entry)
@@ -807,9 +846,8 @@ def latest_coverage(
         if frozen_formal_model(row) == selected:
             candidates[row["match_id"]].append(row)
     formal_paths = {
-        entry["path"] + "/forecast.json"
+        entry["path"] + "/forecast.json": frozen_formal_model(run)
         for run in manifest["runs"].values()
-        if selected.name == GOAL_PRICING and frozen_formal_model(run) == selected
         for entry in run.get("forecasts", {}).values()
     }
     for scope in ("jc", "sfc"):
@@ -841,6 +879,7 @@ def latest_coverage(
                             action="运行维护人核对新场次和下一班冻结结果",
                         )
                         row.pop("baseline_unavailable", None)
+                        row.pop("formal_by", None)
                         row.pop("p2_label", None)
                         row.pop("jc_sale_status", None)
                         continue
@@ -850,13 +889,19 @@ def latest_coverage(
                     path = row.get("formal_forecast_path")
                     sent = _time(publications.get(path, {}).get("published_utc"))
                     original = _time(row.get("formal_kickoff_utc")) or kickoff
+                    by = row.get("formal_by") if scope == "jc" else None
+                    model = frozen_formal_model(by) if by else selected
                     if not (
                         sent
                         and kickoff
                         and sent <= now
                         and sent < min(kickoff, original)
-                        and (selected.name != GOAL_PRICING or path in formal_paths)
+                        and (
+                            (not by and selected.name != GOAL_PRICING)
+                            or formal_paths.get(path) == model
+                        )
                     ):
+                        row.pop("formal_by", None)
                         alternative = _formal(
                             candidates.get(row["match_id"], ()),
                             row["identity"],

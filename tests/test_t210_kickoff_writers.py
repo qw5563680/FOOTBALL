@@ -19,6 +19,7 @@ WRITERS = Counter(
         ("sources/fdorg_ingest.py", "_persist", "upsert_match"): 1,
         ("sources/sfc.py", "_map_fixture", "move_kickoff"): 1,
         ("db.py", "upsert_match", "move_kickoff"): 1,
+        ("kickoff_moves.py", "schedule_observation", "move_kickoff"): 1,
         ("db.py", "upsert_match", "insert"): 2,
         ("kickoff_moves.py", "move_kickoff", "match.kickoff_utc"): 1,
         ("kickoff_moves.py", "move_kickoff", "index.kickoff_utc"): 1,
@@ -26,6 +27,8 @@ WRITERS = Counter(
         ("stats_link.py", "link_fixtures", "index_row.kickoff_utc"): 1,
         ("sources/sfc.py", "_map_fixture", "Match"): 2,
         ("sale_first_fixtures.py", "add_sale_first_fixtures", "Match"): 1,
+        # Two team columns only; the kickoff never changes there.
+        ("team_corrections.py", "_correct", "UPDATE matches"): 1,
     }
 )
 

@@ -77,7 +77,16 @@ def audit_rows(archive, feed, name, now, *, all_shards=False):
     return [row for row in rows if row.get("captured_utc") and instant(row["captured_utc"]) <= now]
 
 
-def frozen_rows(batches, matches, now, *, forecast_hashes=None, publications=None, kickoffs=None):
+def frozen_rows(
+    batches,
+    matches,
+    now,
+    *,
+    forecast_hashes=None,
+    publications=None,
+    kickoffs=None,
+    published_jc=None,
+):
     rows = []
     for _, path, batch in batches:
         for prediction in batch["predictions"]:
@@ -100,11 +109,41 @@ def frozen_rows(batches, matches, now, *, forecast_hashes=None, publications=Non
                 continue
             row = dict(row, kickoff_utc=corrected)
         latest[match_id] = row
+        # Keep the original freeze order for every other consumer. The sales table
+        # can borrow only a matching JC prediction, in actual publication order.
+        if published_jc is not None and match_id in matches and not row.get("sfc_only"):
+            match = matches[match_id]
+            sent = instant(row["published_utc"])
+            if (
+                all(row.get(k) == match.get(k) for k in ("source", "league", "home", "away"))
+                and instant(row["generated_utc"]) <= sent
+                and (
+                    match_id not in published_jc
+                    or sent > instant(published_jc[match_id]["published_utc"])
+                )
+            ):
+                published_jc[match_id] = row
     observations = {
         row["match_id"]: row
         for row in sorted(rows, key=lambda r: (instant(r["generated_utc"]), r["batch_id"]))
     }
     return latest, observations
+
+
+def earlier_model_rows(latest, current, exclusions, batch):
+    """Only fill gaps for matches already under way when coverage was written."""
+    if not batch:
+        return {}
+    frozen = instant(batch["generated_utc"])
+    return {
+        key: dict(row, formal_by=frozen_formal_model(row).fields())
+        for key, row in latest.items()
+        if key not in current
+        and instant(row["kickoff_utc"]) <= frozen
+        and not (
+            key in exclusions and instant(row["as_of_utc"]) < instant(exclusions[key]["as_of_utc"])
+        )
+    }
 
 
 def formal_report_context(batches, publications, now):

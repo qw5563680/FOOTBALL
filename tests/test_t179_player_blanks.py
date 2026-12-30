@@ -152,7 +152,7 @@ def test_latest_visible_played_rows_and_fold_census_preserve_cutoff_and_database
     _write_labels(database)
     # Two explicit zeros are ineligible (0 or >120 minutes). A played 120-minute
     # row remains eligible; today's provider period check already happened at ingest.
-    home = [(number, 45, None) for number in range(10, 21)] + [(21, 0, 0)]
+    home = [(number, 75, None) for number in range(10, 21)] + [(21, 0, 0)]
     away = [(31, 120, 2), *((number, 75, None) for number in range(32, 43)), (43, 121, 0)]
     _store(database, "players", "103", [_provider_side(1, home), _provider_side(3, away)], _PAST)
     corpus = load_corpus(database)

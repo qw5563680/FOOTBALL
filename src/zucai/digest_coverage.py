@@ -1,6 +1,14 @@
 """Display the frozen forecast coverage list outside all selection tables."""
 
-from zucai.digest_display import BEIJING, _instant, _link, _match, _number, _text
+from zucai.digest_display import (
+    BEIJING,
+    _formal_by,
+    _instant,
+    _link,
+    _match,
+    _number,
+    _text,
+)
 from zucai.forecast_coverage import coverage_summary
 
 
@@ -67,7 +75,7 @@ def sections(coverage, repository, *, formal_only=False):
                 )
                 status, formal, probabilities, gap = "正式预测", "—", "—", "—"
                 if row["formal"]:
-                    status = _text(row.get("p2_label") or status)
+                    status = _text(row.get("p2_label") or status) + _formal_by(row)
                     if row.get("jc_sale_status") == "not_yet_on_sale":
                         status += "；竞彩未开售"
                     formal = _ordered_probabilities(row.get("formal_probabilities"))

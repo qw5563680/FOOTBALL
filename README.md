@@ -25,7 +25,7 @@ SHA256、带时区的 fetched_at_utc）。原件缺失、请求范围不一致�
 - `stats ingest-fd`：九个主联赛季文件，每次一份 CSV，保存到已有 fd 比赛或经精确核验的竞彩比赛；不新建身份、不解析国别文件或赔率。T48 的额外统计关联保留原有 fdorg counterpart。
 - `stats replay-fd`：按显式清单定向重放已归档 CSV；先校验全部原件、sidecar 哈希和真实捕获时间，再逐文件事务处理。绕过历史调度的 ok 游标，不请求网络，也不修改游标。
 - `stats link`：以正式球队 ID 别名和同联赛季、主客、开球 ±3 小时的一对一证据建立索引；冲突写 `state/audit/stats_link_audit.csv`。
-- `stats ingest-apif`：按 `--endpoint statistics|statistics_half|events|lineups|players` 分别回放；`statistics_half` 读取带 `half=true` 的原件，只写半场表 `match_half_stats`（T75 步骤 A，仅离线、尚未进入归档与采集）；先用已归档 fixtures 页建立索引，导入时仍用该页核对所属比赛及 FT/AET 状态。
+- `stats ingest-apif`：按 `--endpoint statistics|statistics_half|events|lineups|players` 分别回放；`statistics_half` 读取带 `half=true` 的原件，只写半场表 `match_half_stats`（T75 步骤 A，仅供离线使用，补采与存档另用月文件）；先用已归档 fixtures 页建立索引，导入时仍用该页核对所属比赛及 FT/AET 状态。
 - `stats ingest-injuries`：离线回放伤停季页；默认全部标历史回填。只有原本的日常原件才加 `--daily`，且只有抓取早于开球的条目可记赛前捕获。未关联的记录保留空身份并写审计，不创建球队。
 - `--raw-location`：离线回放时可标注长期原件归档地址；上传由 T32 云端批次统一处理。
 
@@ -44,7 +44,7 @@ manifest v2 的 `technical_data.version=3` 增加伤停分片行数和 SHA256；
 旧归档没有该文件仍可恢复，T31/T32/T38 行分片格式不变。
 T66 修复后，先有统计关联、后导入赛果时，原本为空的竞彩 counterpart 可以补为该关联的同一 FD 编号；
 原有 fdorg 关系不替换，原统计证据不重写。后续新统计仍追加真实原件观察并逐行校验，不能因编号相同跳过证据。
-历史技术行 available_utc 留空、标 backfilled；伤停按下节的真实抓取时间区分。FT 与含加时分开；半场统计尚未采集（接口在 2024、2026 赛季的抽样上可提供，2022、2023 赛季抽样不可得，见 `docs/DATA_SOURCES.md` 与 T75），不补造数据。
+历史技术行 available_utc 留空、标 backfilled；伤停按下节的真实抓取时间区分。FT 与含加时分开；2024 赛季起有全场统计的 90 分钟完赛场次，日报后的补采按 T75-2 另问上下半场统计，按开球 UTC 月份存入 `state/half_statistics/`，不进入模型。范围与缺项见 `docs/DATA_SOURCES.md`。
 
 ## T33 技术特征实验（第一轮）
 
@@ -199,6 +199,7 @@ python -m zucai.predict.goal_pricing.t164_replay --db "$DB" --archive "$ARCHIVE"
 所有步骤共用原库、整份归档、选参依据、还原回执、数据与代码提交、截止时刻、版本、来源、试跑设置和运行环境。
 有数据前提回执时每步都传同一份 `--data-readiness`。带 `--checkpoint` 时每周写完立即读回，
 近况的键会按文字排成 20、6，不带时按数字排成 6、20，值相同。旧续跑目录没有核过伤停凭证，不能混用。
+用 `python -m zucai.predict.goal_pricing.t164_report <已完成的回放目录> --out <回放目录外的新目录>` 另存胜平负和比分单选命中率表（`single_pick.json` 和 `single_pick.md`），原产物不变。
 
 T180 在已恢复技术行的数据库副本上重标统计时段可运行 `zucai stats relabel-periods --db <副本> --raw-archives <已下载的原件包目录>`。
 
@@ -521,6 +522,7 @@ python -m zucai.market_blend_reestimate --archive <计分归档副本> --out <�
 `download_policy.scope` 可从 `related` 改为 `all`，但仍只能下载已核准映射。
 
 - [接口积分榜探路](docs/DATA_SOURCES.md#接口积分榜)由审查者在主干手动选 `operation=probe`、`options={"probe_kind":"standings","max_requests":200}`，赛事和年份留空。再次触发只取未存上、校验不符或临时出错的季，逐季结果见数据分支 `state/audit/standings_probe.json`。
+- [问一次接口有没有让球盘](docs/DATA_SOURCES.md#接口让球盘)由审查者在主干手动选 `operation=probe`、`options={"probe_kind":"odds"}`，赛事和年份留空。最多问 15 次，答案在运行摘要和本次附件里，不进数据分支。
 - Actions `operation=probe options={"probe_kind":"catalogue"}`：hosted runner 各请求一次 APIF `/leagues` 与 FDORG `/competitions`，不请求 `/status`、不导入比赛；FD使用核实DIV静态清单。
 - `operation=probe options={"probe_kind":"jc-catalogue"}`：自托管运行器枚举过去12完整北京时间月的逐日分页，汇总真实 `leagueId` /名称/场数；与90行来源名称精确对照，缺失或歧义交所有者决定。只列赛事，不导入赛果，不请求比分头信息。
 - `operation=probe options={"probe_kind":"jc-supplement","max_requests":5}`：同一自托管运行器与所有者本机代理，取回并归档「普查结束次日」到「触发时北京日期前一天」每天的官方按日页面到 `state/catalogue/supplement/jc/`；只归档原始页面与元数据，不导入比赛、不改开启检查规则。仅跳过分页完整且全部结算的日子；分页不全或未结算的日子不发布新页面，下次重取；旧页在新一天全部结算后移入 `supplement/superseded/<运行编号>/` 留底；到请求上限即停并在摘要写明还差哪几天及原因。
@@ -973,6 +975,7 @@ Actions 摘要第一行为「非购买建议 · BET 禁用 · P2 标签含义见
 **日报头一节（T258，只记账，不下注）**。北京时间每天 11:00 至 21:59，记分时从当天在售的竞彩胜平负中，
 最多挑一场单关和一组二串一。只看正式模型最看好的唯一结果，赢面比当天赔率去除抽水后高出至少 10 个百分点才入选。
 按模型赢面从高到低挑，单关须能单买，二串一须能过关且四队各异。挑定就不换，空位当天再试，回放只结账。
+够格的每一场也逐场列出、各记一笔（T265），下面大表里在编号前打 ★。
 日报按模型版本对照模型、赔率各自预计的命中次数和实际命中次数，并列出每 100 块收回多少。独立记账，不进模拟账户或转正统计。
 
 #### 每日并行实验（T34a）

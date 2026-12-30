@@ -35,6 +35,7 @@ from zucai.stats_direct import technical_season as _technical_season
 from zucai.stats_failures import REASON_CODES, archive_failure_code, reason_label
 from zucai.stats_link import CALENDAR_LEAGUES, provider_season
 from zucai.stats_match_identity import (
+    earlier_edition,
     linked_completed_matches,
     matches_provider_fixture,
     verified_match_groups,
@@ -481,6 +482,29 @@ def requeue_rejected_rows(cursor, rejected_rows):
         if (row["fixture_id"], row["endpoint"]) in rejected_rows:
             entry["outcome"] = "pending"
             entry["reason"] = ""
+            changed += 1
+    return changed
+
+
+def requeue_moved_fixtures(cursor, kickoffs):
+    """Start again where every attempt so far saw an earlier edition of the match."""
+    changed = 0
+    for key, entry in cursor["records"].items():
+        row, last = entry["unit"], entry.get("last_attempt_utc")
+        if row["endpoint"] not in DETAILS or not last:
+            continue
+        if row.get("phase") == "pregame" and entry["outcome"] == "missed":
+            continue
+        kickoff = kickoffs.get(row.get("match_id"))
+        if kickoff and earlier_edition(last, kickoff):
+            cursor["records"][key] = dict(
+                unit=row,
+                outcome="pending",
+                reason="KICKOFF_MOVED",
+                attempts=0,
+                received=False,
+                rejected_rows=0,
+            )
             changed += 1
     return changed
 
