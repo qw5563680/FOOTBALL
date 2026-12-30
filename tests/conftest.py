@@ -94,3 +94,15 @@ def without_halves(monkeypatch):
     from zucai import stats_halves
 
     monkeypatch.setattr(stats_halves, "COLLECT_HALVES", False)
+
+
+@pytest.fixture(autouse=True)
+def sample_world_season_pages(request, monkeypatch):
+    """Keep each synthetic catalogue paired with its own list of World pages."""
+    sample = getattr(request.module, "SAMPLE", None)
+    if isinstance(sample, Path) and (sample / "world_season_pages.json").is_file():
+        from zucai import cloud_season_pages_probe
+
+        monkeypatch.setattr(
+            cloud_season_pages_probe, "WORLD_PAGES", sample / "world_season_pages.json"
+        )

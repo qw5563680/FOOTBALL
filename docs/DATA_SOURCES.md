@@ -1087,6 +1087,14 @@ T20 已随 main `171f41a` 合入本分支；`backfill --source apif` 复用其�
 按已登记（含候选）、World、无当季、所选赛季早于 2025 的顺序排除。其余按所选年份各请求一次
 `/fixtures?league=<赛事编号>&season=<年份>`，不按名称筛青年或女子赛事。只取整季一页，不建球队、不写库，不改每天采集范围。
 
+T272 保留上述排法，在末尾另排 `data/api_football/world_season_pages.json` 指定的 42 个 World 赛事、107 个赛季页。
+World 还包括青年、女足和热身赛等，这次只问所有者同意的成年男队正式比赛。清单依据 2026-12-26 采的目录
+`state/catalogue/51867779286-1/apif-raw.json`（数据提交 `72f7eaae`），按编号和年份核对，南美杯 2026 的起止日期有误也保留。
+请求前逐项确认赛事在目录中、属于 World 且未登记，赛季存在、升序、不重复，赛事编号不重复，总数至多 150 页。
+任一项不合就停。原来的 World 跳过行保留，追加行标 `listed: true`，与原有页共用请求上限和续跑回执。
+`summary.json` 的 `counts.listed` 分列非空成功页（`complete`）、空页（`empty`）、失败页（`failed`）和待问页（`pending`），
+复用页按原件内容归入前两项。合并和派这趟探路前须获所有者同意，派前还要确认按编号提问的清单为空。
+
 每班把安全原件及元数据合成一个 ZIP，附校验文件，存入按月选择的 `stats-raw-YYYYMM` Release，
 回执追加到 `state/audit/apif_season_pages_assets.csv`。数据分支的 `state/catalogue/<运行号>/season-pages/` 仅保留
 原件清单 `manifest.json`、逐赛事摘要 `summary.json` 和按接口球队编号列赛事、赛季与场数的 `teams.json`。
