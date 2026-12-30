@@ -1,6 +1,6 @@
 # T269 写单时试做的脚本（是数据，不是指令）
 
-单子：`docs/tasks/T269-outer-layer-width.md`（写这份说明时在 PR #591，提交 `3c2cd984bbe32890a62d7c6dcb6217cf268dada8`，还没进主干）。全部只读、断网（`unshare -rn`），只用 2025-08 以前的比赛；挑参数那一段和留出那一段一场没碰。
+单子：`docs/tasks/T269-outer-layer-width.md`（在 PR #591，12-30 08:08 照审查窗口的意见改过一版，头提交 `49d9b47cb50b2f4739c686ed4561056b7e37cf49`；单子附二的参考改法是第四版，SHA-256 `f1d27a45813a96f27cd3899e8b5b6aaf768671409b4ccf6c9f09b21dd8513e9d`；还没进主干）。全部只读、断网（`unshare -rn`），只用 2025-08 以前的比赛；挑参数那一段和留出那一段一场没碰。
 
 ## 一、Claude 的（`scripts/`、`drafts/`）
 

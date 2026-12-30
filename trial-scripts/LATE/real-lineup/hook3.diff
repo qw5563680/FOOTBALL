@@ -1,0 +1,77 @@
+diff -ru '--exclude=__pycache__' tk269/stk/src/zucai/predict/goal_pricing/t164_expected_lineup.py tk273/stk_o/src/zucai/predict/goal_pricing/t164_expected_lineup.py
+--- tk269/stk/src/zucai/predict/goal_pricing/t164_expected_lineup.py	2026-12-29 20:57:59.000000000 +0000
++++ tk273/stk_o/src/zucai/predict/goal_pricing/t164_expected_lineup.py	2026-12-30 00:46:06.733372620 +0000
+@@ -1,5 +1,6 @@
+ """Monthly starting probabilities. Neither a player's score nor the result is a predictor."""
+ 
++import os
+ import hashlib
+ from bisect import bisect_left
+ from collections import Counter, defaultdict
+@@ -597,7 +598,7 @@
+         xi = expected.get("starters", ())
+         attack = defense = imputed = None
+         count = 0
+-        if xi and (missing is not None or details):
++        if xi and (missing is not None or details or (lineup and os.environ.get("ZUCAI_ORACLE_LINEUP") in ("2", "3"))):
+             if recent is None or at > target["kickoff_utc"]:
+                 recent = self.recent(team, at)
+             typical, count = squads.recent_strength(team, reversed(recent))
+@@ -606,7 +607,7 @@
+                 expected["strength_delta"] = [
+                     float(a - b) for a, b in zip(current, typical, strict=True)
+                 ]
+-                if missing is not None:
++                if missing is not None or (lineup and os.environ.get("ZUCAI_ORACLE_LINEUP") in ("2", "3")):
+                     attack, defense = expected["strength_delta"]
+         return dict(
+             expected_lineup=expected,
+diff -ru '--exclude=__pycache__' tk269/stk/src/zucai/predict/goal_pricing/t164_model.py tk273/stk_o/src/zucai/predict/goal_pricing/t164_model.py
+--- tk269/stk/src/zucai/predict/goal_pricing/t164_model.py	2026-12-29 23:05:47.564793798 +0000
++++ tk273/stk_o/src/zucai/predict/goal_pricing/t164_model.py	2026-12-30 00:46:06.733113929 +0000
+@@ -1,5 +1,6 @@
+ """Full, point-in-time goal-pricing candidates shared by replay and daily inference."""
+ 
++import os
+ from collections import OrderedDict
+ from dataclasses import dataclass, replace
+ 
+@@ -230,7 +231,7 @@
+             own, other = (evidence.get(team, {}) for team in (side, SIDES[1 - i]))
+             values = (own.get("lineup_attack_delta"), other.get("lineup_defense_delta"))
+             used = [
+-                float(weighted and lineup and np.isfinite(count) and value is not None)
++                float(weighted and lineup and (np.isfinite(count) or os.environ.get("ZUCAI_ORACLE_LINEUP") == "3") and value is not None)  # 量数用的草稿，不进仓库
+                 for count, value in zip(counts[i], values, strict=True)
+             ]
+             rows.append(
+diff -ru '--exclude=__pycache__' tk269/stk/src/zucai/predict/goal_pricing/t164_players.py tk273/stk_o/src/zucai/predict/goal_pricing/t164_players.py
+--- tk269/stk/src/zucai/predict/goal_pricing/t164_players.py	2026-12-29 20:57:59.000000000 +0000
++++ tk273/stk_o/src/zucai/predict/goal_pricing/t164_players.py	2026-12-29 23:44:10.502835152 +0000
+@@ -1,5 +1,6 @@
+ """Cutoff-scoped API-Football player strengths, official XI and absence effects."""
+ 
++import os
+ import json
+ import sqlite3
+ from array import array
+@@ -577,6 +578,9 @@
+     )
+ 
+ 
++_ORACLE_END = pd.Timestamp("2100-01-01", tz="UTC")
++
++
+ class PlayerHistory:
+     """One read-only archive scan for both offline replay and online inference."""
+ 
+@@ -1379,6 +1383,9 @@
+                 missing = absence_roster[side]
+                 side_evidence = fixture.get(f"{side}_absence") or side_evidence
+             lineup = self.history._lineup(members, side, at, pregame=True)
++            if lineup is None and os.environ.get("ZUCAI_ORACLE_LINEUP"):
++                # 量数用的草稿，不进仓库：把赛后才知道的真首发当成开球前就知道
++                lineup = self.history._lineup(members, side, _ORACLE_END)
+             if expected is not None:
+                 result[side] = expected.evidence(
+                     fixture,
