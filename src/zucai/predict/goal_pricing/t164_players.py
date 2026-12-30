@@ -98,6 +98,8 @@ _DAY = pd.Timedelta(days=1)
 _NANOSECOND = pd.Timedelta(nanoseconds=1)
 # Eleven players for ninety minutes make 990. Two of them sent off at kickoff still leave 810.
 MIN_SIDE_MINUTES = 800
+MOVED_PLAYERS = 6
+_OTHER = {"home": "away", "away": "home"}
 
 
 @lru_cache(maxsize=65536)
@@ -351,67 +353,100 @@ def _read_booked(session):
         published = _capture_time(row.available_utc) if row.available_utc else None
         known = _historical_time(row.kickoff_utc, captured, published, row.availability_basis)
         if known is not None:
-            booked[row.match_id].append((row.provider_fixture_id, row.side, row.player_id, known))
+            booked[row.match_id, row.provider_fixture_id].append(
+                (row.side, row.player_id, known, captured)
+            )
     return booked
 
 
-def _is_swapped(pages, events):
-    """Freeze the decision at first visibility. Later revisions cannot change an earlier fold."""
-    first = min(
-        (row.effective for page in pages for row in page if row.effective is not None), default=None
-    )
-    if first is None:
-        return False
-    squads = {
-        side: {row.player for row in page if row.effective == first}
-        for side, page in zip(SIDES, pages, strict=True)
-    }
-    fixtures = {row.fixture for page in pages for row in page if row.effective == first}
-    if len(fixtures) != 1:
-        return False
-    other = False
-    for fixture, side, player, known in events:
-        if fixture not in fixtures or known > first:
+def _swapped_since(page, events, captured):
+    """Decide once on the first capture of a run, never from a later partial revision."""
+    seen = max((row.effective for _, row in page if row.effective is not None), default=None)
+    if seen is None:
+        return None
+    squads = {side: {row.player for s, row in page if s == side} for side in SIDES}
+    since = None
+    for side, player, known, collected in events:
+        if known > seen and collected > captured:
             continue
         if player in squads[side]:
-            return False
-        if player in squads["away" if side == "home" else "home"]:
-            other = True
-    return other
+            return None
+        if player in squads[_OTHER[side]]:
+            since = max(since or seen, known)
+    return since
 
 
-def _turn_swapped(records, booked):
+def _swapped_versions(rows, events):
+    """The archive keeps only changes. Backfills can become visible before the original page."""
+    pages = defaultdict(list)
+    for side, row in rows:
+        pages[row.captured].append((side, row))
+    written = {}
+    turns = {}
+    since = None
+    for captured, page in sorted(pages.items()):
+        # Compare the original labels, including players unchanged in the last response.
+        moved = {row.player for side, row in page if written.get(row.player) == _OTHER[side]}
+        if not written or len(moved) >= MOVED_PLAYERS:
+            since = _swapped_since(page, events, captured)
+        if since is not None:
+            turns[captured] = since
+        written.update((row.player, side) for side, row in page)
+    return turns
+
+
+def _turn_captures(captures, fixture, rows):
+    """A receipt may repeat any older page without adding a single starter row."""
+    corrected = {side: [] for side in SIDES}
+    for side in SIDES:
+        for receipt in captures.get((fixture, side), ()):
+            # Never use another fixture's roster or a later change to place this receipt.
+            clubs = {s: set() for s in SIDES}
+            for club, row in rows:
+                if row.captured <= receipt.captured and row.player in receipt.starters:
+                    clubs[club].add(row.player)
+            other = _OTHER[side]
+            destination = other if len(clubs[other]) > len(clubs[side]) else side
+            corrected[destination].append(receipt)
+    for side in SIDES:
+        captures[fixture, side] = corrected[side]
+
+
+def _turn_swapped(records, booked, captures):
     """Test the two roles independently. Team rows, including coaches, keep their side."""
     turned = set()
-    for match, events in booked.items():
+    for (match, fixture), events in booked.items():
         for role in ("start", "player_stats"):
-            pages = [
-                [row for row in records.get((match, side), ()) if row.role == role]
+            rows = [
+                (side, row)
                 for side in SIDES
+                for row in records.get((match, side), ())
+                if row.role == role and row.fixture == fixture
             ]
-            if not _is_swapped(pages, events):
+            if not rows:
                 continue
-            for side, page in zip(SIDES, reversed(pages), strict=True):
-                rest = [row for row in records.get((match, side), ()) if row.role != role]
-                records[match, side] = rest + page
+            turns = _swapped_versions(rows, events)
+            if not turns:
+                continue
+            for side in SIDES:
+                records[match, side] = [
+                    row
+                    for row in records.get((match, side), ())
+                    if row.role != role or row.fixture != fixture
+                ]
+            corrected = []
+            for side, row in rows:
+                if (since := turns.get(row.captured)) is not None:
+                    side = _OTHER[side]
+                    # A late backfill must not reveal the correction before its evidence.
+                    if row.effective is not None and row.effective < since:
+                        row = replace(row, effective=since)
+                records[match, side].append(row)
+                corrected.append((side, row))
+            if role == "start":
+                _turn_captures(captures, fixture, corrected)
             turned.add((match, role))
     return turned
-
-
-def _turn_captures(captures, records, turned):
-    """The stored receipts of a swapped line-up name its players under the same wrong clubs."""
-    fixtures = {
-        row.fixture
-        for match, role in turned
-        if role == "start"
-        for side in SIDES
-        for row in records[match, side]
-        if row.role == "start"
-    }
-    for fixture in fixtures:
-        home, away = ((fixture, side) for side in SIDES)
-        captures[home], captures[away] = captures.get(away, []), captures.get(home, [])
-    return captures
 
 
 def _blank_census():
@@ -798,13 +833,13 @@ class PlayerHistory:
                 captures = _read_lineup_captures(
                     path.parent / "state/audit/stats_ingest_audit.csv", records, fixtures
                 )
-                turned = _turn_swapped(records, _read_booked(session))
+                turned = _turn_swapped(records, _read_booked(session), captures)
                 history = cls(
                     records,
                     fixtures,
                     _read_links(session, fixtures),
                     absences,
-                    _turn_captures(captures, records, turned),
+                    captures,
                     full_metrics=full_metrics,
                 )
                 history.swapped_pages = tuple(sorted(turned))
@@ -890,14 +925,19 @@ class PlayerHistory:
         ]
         return records if len({row.fixture for row in records}) == 1 else []
 
-    def _appearances(self, members, side, kickoff, cutoff):
+    def _latest_players(self, members, side, kickoff, cutoff):
+        # Version numbers start over on the opposite side of a corrected page.
         versions = {}
         for row in self._available(members, side, cutoff, player_stats=True):
             if row.captured <= kickoff:
                 continue
             old = versions.get(row.player)
-            if old is None or (row.version, row.captured) > (old.version, old.captured):
+            if old is None or (row.captured, row.version) > (old.captured, old.version):
                 versions[row.player] = row
+        return versions
+
+    def _appearances(self, members, side, kickoff, cutoff):
+        versions = self._latest_players(members, side, kickoff, cutoff)
         squad = tuple(versions[player].appearance for player in sorted(versions))
         if self.full_metrics and sum(p.minutes for p in squad) < MIN_SIDE_MINUTES:
             # The page stopped halfway, or lists only some of those who played.

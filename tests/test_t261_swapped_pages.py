@@ -246,3 +246,54 @@ def test_health_check_reports_list_and_automatic_changes_separately(archive, lis
     comparison = changes(old, doc)
     for kind in ("加时算进了比分", "九十分钟比分查不到", "记错了队", "两队写反的页"):
         assert f"按种类 / {kind} | 0 | 1 |" in comparison
+
+
+@pytest.mark.parametrize("role", ["start", "player_stats"])
+def test_a_goal_from_another_fixture_number_cannot_turn_this_page(archive, role):
+    (lineups if role == "start" else players)(archive, GUESTS, _HOME)
+    events(archive, event(1, _HOME[0]))
+    with closing(sqlite3.connect(archive)) as db:
+        db.execute("UPDATE match_events SET provider_fixture_id='999' WHERE match_id=?", (MATCH,))
+        assert db.total_changes == 1
+        db.commit()
+    past = read(archive)
+    assert past.swapped_pages == ()
+    assert squads(past, role) == [set(GUESTS), set(_HOME)]
+
+
+def test_an_inactive_wrong_team_entry_leaves_lineups_and_players_readable(archive, listed):
+    lineups(archive, _HOME, GUESTS)
+    players(archive, _HOME, GUESTS)
+    listed(misbooked(MATCH, away="A former name"))
+    past = read(archive)
+    for side, ids in zip(SIDES, (_HOME, GUESTS), strict=True):
+        assert past._lineup((MATCH,), side, CUTOFF).players == tuple(ids)
+        assert [p.player for p in past._appearances((MATCH,), side, KICKOFF, CUTOFF)] == list(ids)
+
+
+def test_an_inactive_wrong_team_entry_keeps_stats_and_events(world, listed, monkeypatch):
+    monkeypatch.setattr(test_t142_history, "TEAMS", (1, 2))
+    game = world.game("apif:cup", 6, 1, 2, (0, 3))
+    for side in SIDES:
+        _stat(world, game, "shots", side, 3, 9)
+    _event(world, game, 1, "home", 3, "Card", "Red Card", 20)
+    world.flush()
+    before = history.HistoryCorpus(world)
+    listed(misbooked("apif:cup", away="A former name"))
+    after = history.HistoryCorpus(world)
+    assert after.awarded[0].reason == "那一边已经不是清单里写的那支队"
+    for name in ("_statistics", "_full_statistics", "_events"):
+        saved = getattr(before, name)["apif:cup"]
+        assert saved and getattr(after, name)["apif:cup"] == saved
+
+
+def test_health_check_does_not_reverse_the_two_counts(archive, listed, tmp_path):
+    from test_t185_health_check import _run
+
+    lineups(archive, GUESTS, _HOME)
+    players(archive, _HOME, GUESTS)
+    events(archive, event(1, _HOME[0]))
+    doc = _run(archive, tmp_path)
+    assert doc["swapped_pages"] == {"xi": 1, "players": 0}
+    report = (tmp_path / "health.md").read_text(encoding="utf-8")
+    assert "两队写反、读的时候调过来的：首发名单 1 页，球员数据 0 页。" in report
