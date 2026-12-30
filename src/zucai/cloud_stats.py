@@ -80,12 +80,19 @@ def write_summary(report):
             output.write(f"比赛信息刷新跳过 API-Football 批量原件 {skipped} 页。\n\n")
         if report.get("mode") == "tail":
             stopped = STOP_LABELS.get(report.get("tail_stop"), "本轮已结束")
+            if report.get("tail_stop") == "halves_reserve":
+                stopped = "半场统计已为其他任务预留 2,500 次额度"
             output.write(
                 f"已保存 {report.get('checkpoints_committed', 0)} 批，"
                 f"完成 {report.get('saved_fixtures', 0)} 场，"
                 f"已保存请求计数 {report.get('saved_requests', 0)} 次。"
                 f"结束状态：{stopped}。\n\n"
             )
+            if halves := report.get("half_statistics"):
+                output.write(
+                    f"上下半场统计：这一趟问 {halves['requests']} 场，有数 {halves['ok']}，"
+                    f"还剩 {halves['remaining']} 场。\n\n"
+                )
         if (periods := report.get("period_relabel")) and not report.get("archive_failed"):
             by_status = periods["updated_by_status"]
             output.write(

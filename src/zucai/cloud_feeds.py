@@ -141,6 +141,7 @@ CATALOGUE_FILE = (
 STATE_FILE = (
     r"state/(?:(?:api_football_quota|nations_league|fd_collection|t68_cross_day_receipts|jc_fixture_backup)\.json|"
     r"stats_(?:rows_manifest|people_rows_manifest|coverage|backfill_cursor)\.json|"
+    rf"half_statistics/(?:{MONTH}\.jsonl|packages\.json)|"
     rf"audit/jc_(?:catalog|skipped)/{MONTH}\.csv|"
     r"audit/(?:jc|fd|fdorg|apif|sfc|stats|injuries)_[a-z_]+\.csv|"
     r"audit/standings_probe\.json|"
@@ -859,6 +860,16 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
         ):
             if key not in meta["files"]:
                 (dest.parent / key).unlink(missing_ok=True)
+        halves = dest.parent / "state/half_statistics"
+        if halves.is_symlink() or not halves.resolve().is_relative_to(dest.parent.resolve()):
+            raise ValueError("半场统计路径超出恢复目录")
+        for path in halves.glob("*"):
+            key = path.relative_to(dest.parent).as_posix()
+            if re.fullmatch(STATE_FILE, key):
+                if path.is_symlink():
+                    raise ValueError("半场统计不允许符号链接")
+                if key not in meta["files"]:
+                    path.unlink()
         for name in ("jc_catalog", "jc_skipped"):
             folder = dest.parent / "state/audit" / name
             for path in folder.glob("*.csv"):

@@ -302,7 +302,7 @@ def _interrupt(run, boundary):
     ],
 )
 def test_killed_collector_leaves_only_complete_checkpoints_and_resumes(
-    checkpoint_run, boundary, saved
+    checkpoint_run, boundary, saved, without_halves
 ):
     run = checkpoint_run
     _, _, release, client = run.batch
