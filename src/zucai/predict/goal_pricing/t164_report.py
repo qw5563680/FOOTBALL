@@ -1,11 +1,14 @@
 """Paired T164 evidence report. Price comparisons are read separately from team output."""
 
+import argparse
 import json
 from collections import defaultdict
 from datetime import timedelta
+from math import fsum
+from pathlib import Path
 
 from zucai.predict.base import utc
-from zucai.predict.goal_pricing.evaluation import BOOTSTRAP, BUCKETS, actual_buckets
+from zucai.predict.goal_pricing.evaluation import BOOTSTRAP, BUCKETS, _paired, actual_buckets
 from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE
 from zucai.predict.goal_pricing.t150_report import absence_summary, render_absences
 from zucai.predict.goal_pricing.t157_replay import MARKET_NAMES, _comparison, _measure
@@ -27,6 +30,9 @@ GROUP_NAMES = {
     "other_leagues": "无技术数据的赛事",
 }
 LABELS = {"blind": "闭眼基线", "market": "竞彩赔率"}
+PICK_POOLS = ("had", "crs")
+PICK_REFERENCES = ("t148-v1", "market")
+UNPAIRED_MATCHES = "球队回放与独立对照没有按相同比赛编号对齐"
 MARKET_FIELDS = {
     "market",
     "odds",
@@ -85,6 +91,71 @@ def _marks(row, references):
     }
 
 
+def _pick(probabilities, actual):
+    """Share one hit equally among the choices tied for the highest probability."""
+    best = max(probabilities.values())
+    tied = [choice for choice, p in probabilities.items() if p == best]
+    return (1 / len(tied) if actual in tied else 0.0), len(tied) > 1
+
+
+def _pick_marks(row, references, selected):
+    """Score a pool only where all three sources give it, so every line has the same games."""
+    sources = {
+        name: row["predictions"].get(name, {}).get("probabilities")
+        for name in (selected, "t148-v1")
+    }
+    sources["market"] = references.get("market")
+    return {
+        pool: {name: _pick(p[pool], actual) for name, p in sources.items()}
+        for pool, actual in actual_buckets(row).items()
+        if pool in PICK_POOLS and all(p and p.get(pool) for p in sources.values())
+    }
+
+
+def _pick_table(games, selected, *, intervals):
+    n = len(games)
+    sources = {}
+    for name in (selected, *PICK_REFERENCES):
+        hits = fsum(marks[name][0] for _, marks in games)
+        sources[name] = dict(
+            hits=hits,
+            accuracy=hits / n if n else None,
+            ties=sum(marks[name][1] for _, marks in games),
+        )
+    differences = {
+        name: _paired(
+            [(week, {"model": marks[selected], "reference": marks[name]}) for week, marks in games],
+            "reference",
+            intervals=intervals,
+        )
+        for name in PICK_REFERENCES
+    }
+    return dict(n=n, sources=sources, differences=differences)
+
+
+def _single_pick(rows, selected):
+    """Display only: how often the most probable choice came true, on one set of games."""
+    sizes = dict.fromkeys(BLOCK_NAMES, 0)
+    games = {name: {pool: [] for pool in PICK_POOLS} for name in BLOCK_NAMES}
+    for row, references in rows:
+        kickoff = utc(row["kickoff_utc"])
+        week = kickoff.date() - timedelta(days=kickoff.date().weekday())
+        marks = _pick_marks(row, references, selected)
+        for name in ("holdout" if kickoff < utc(FRESH_START) else "fresh", "combined"):
+            sizes[name] += 1
+            for pool, scores in marks.items():
+                games[name][pool].append((week, scores))
+    return {
+        name: {
+            pool: _pick_table(
+                items, selected, intervals=name != "fresh" or sizes[name] >= MIN_FRESH
+            )
+            for pool, items in pools.items()
+        }
+        for name, pools in games.items()
+    }
+
+
 def _table(rows, selected, references, intervals):
     return {
         pool: {
@@ -127,7 +198,7 @@ def summarize(predictions, references, *, primary):
         raise ValueError("T164 主候选无效")
     model_rows, comparison_rows = _read(predictions), _read(references)
     if model_rows.keys() != comparison_rows.keys():
-        raise ValueError("球队回放与独立对照没有按相同比赛编号对齐")
+        raise ValueError(UNPAIRED_MATCHES)
     blocks = {"holdout": [], "fresh": [], "combined": []}
     groups = {name: [] for name in GROUP_NAMES}
     leagues = defaultdict(list)
@@ -159,6 +230,10 @@ def summarize(predictions, references, *, primary):
         by_league={
             name: _block(rows, primary, intervals=False) for name, rows in sorted(leagues.items())
         },
+        single_pick=_single_pick(
+            ((row, comparison_rows[key]["comparisons"]) for key, row in model_rows.items()),
+            primary,
+        ),
     )
     if coverage := _roster_coverage(model_rows.values(), primary):
         report["roster_coverage"] = coverage
@@ -183,6 +258,44 @@ def _paired_rows(section, left, lines):
                 f"| {_number(pair['right']['log_loss'])} | {_number(pair['difference'])} "
                 f"| {limits} |"
             )
+
+
+def _pick_lines(report, selected):
+    lines = [
+        "",
+        "## 每场只猜一个，猜中几成（只作展示，不参与选参）",
+        "",
+        "单选命中率只统计有赛果、三家都给出该玩法概率的比赛，三行用同一批。",
+        "没有相应竞彩报价的比赛不进表，所以场数可能少于回放总场数。",
+        "每场只取概率最高的一项，平局照算。若有几项并列最高，猜中时按并列项数平分这一场。",
+        "最后两列用新模型的命中率减去该行的命中率，正数表示新模型猜中得多。差和区间都用百分点表示。",
+        "",
+        "| 范围 | 玩法 | 来源 | 场数 | 猜中 | 命中率 | 并列场数 | "
+        "新模型减它（百分点） | 95% 区间 |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for block in BLOCK_NAMES:
+        for pool in PICK_POOLS:
+            result = report[block][pool]
+            for name in (selected, *PICK_REFERENCES):
+                row = result["sources"][name]
+                pair = result["differences"].get(name, {})
+                gap, interval = pair.get("difference"), pair.get("interval")
+                cells = (
+                    BLOCK_NAMES[block],
+                    MARKET_NAMES[pool],
+                    f"新模型 {selected}" if name == selected else LABELS.get(name, name),
+                    f"{result['n']:,}",
+                    f"{row['hits']:.2f}" if result["n"] else "—",
+                    "—" if row["accuracy"] is None else f"{row['accuracy']:.1%}",
+                    str(row["ties"]) if result["n"] else "—",
+                    "—" if gap is None else f"{gap * 100:+.1f}",
+                    "—"
+                    if interval is None
+                    else "[{:+.1f}, {:+.1f}]".format(*(100 * edge for edge in interval)),
+                )
+                lines.append("| " + " | ".join(cells) + " |")
+    return lines
 
 
 def _cell(value):
@@ -367,6 +480,8 @@ def render(summary, manifest):
         _paired_rows(section["secondary"], secondary, lines)
         _paired_rows(section["parameter_only"], "t164-base", lines)
         _paired_rows(section["ablation"], primary, lines)
+    if "single_pick" in summary:
+        lines.extend(_pick_lines(summary["single_pick"], primary))
     lines.extend(
         (
             "",
@@ -415,3 +530,43 @@ def render(summary, manifest):
         lines.append(f"- `{name}` 的 SHA256 为 `{digest}`。")
     lines.append("")
     return "\n".join(lines)
+
+
+def _finished_run(folder):
+    """Read a finished run line by line. None of its files change."""
+    references = {}
+    with (folder / "references.jsonl").open(encoding="utf-8") as stream:
+        for row in map(json.loads, stream):
+            key = row["match_id"]
+            if key in references:
+                raise ValueError(UNPAIRED_MATCHES)
+            references[key] = {"market": row["comparisons"].get("market")}
+    with (folder / "predictions.jsonl").open(encoding="utf-8") as stream:
+        for row in map(json.loads, stream):
+            key = row["match_id"]
+            if key not in references:
+                raise ValueError(UNPAIRED_MATCHES)
+            yield row, references.pop(key)
+    if references:
+        raise ValueError(UNPAIRED_MATCHES)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Single-pick table of a finished T164 replay")
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args(argv)
+    out = args.out.resolve()
+    if out.is_relative_to(args.folder.resolve()):
+        parser.error("--out 不能放在产物目录里")
+    selected = json.loads((args.folder / "summary.json").read_bytes())["selected"]
+    report = _single_pick(_finished_run(args.folder), selected)
+    out.mkdir(parents=True)
+    text = json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
+    (out / "single_pick.json").write_text(text + "\n", encoding="utf-8", newline="\n")
+    table = "\n".join(_pick_lines(report, selected)).strip() + "\n"
+    (out / "single_pick.md").write_text(table, encoding="utf-8", newline="\n")
+
+
+if __name__ == "__main__":
+    main()

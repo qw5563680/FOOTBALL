@@ -26,7 +26,7 @@ from zucai.predict.goal_pricing.history import (
 )
 from zucai.predict.goal_pricing.model import _visible
 from zucai.stats_audit import iter_audit
-from zucai.stats_match_identity import matches_provider_fixture
+from zucai.stats_match_identity import earlier_edition, matches_provider_fixture
 
 # Order is part of the coefficient diagnostics. Only these documented inputs
 # are read from the nested player record.
@@ -194,6 +194,8 @@ def _decode(row, *, full_metrics=False):
     if row.role == "start" and (type(row.player_id) is not int or row.player_id <= 0):
         return None
     captured = _capture_time(row.captured_utc)
+    if earlier_edition(captured, _capture_time(row.kickoff_utc)):
+        return None
     published = _capture_time(row.available_utc) if row.available_utc else None
     available = max(captured, published) if published is not None else captured
     effective = _historical_time(row.kickoff_utc, captured, published, row.availability_basis)

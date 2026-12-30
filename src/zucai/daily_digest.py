@@ -19,6 +19,7 @@ from zucai.digest_context import (
     archived_matches,
     archived_sfc_issues,
     audit_rows,
+    earlier_model_rows,
     formal_report_context,
     frozen_exclusions,
     frozen_rows,
@@ -959,6 +960,7 @@ def generate(
         for row in catalog:
             if row["match_id"] in matches:
                 matches[row["match_id"]].setdefault("business_date", row["business_date"])
+    published_jc = {}
     latest, observations = frozen_rows(
         display_batches,
         matches,
@@ -966,6 +968,7 @@ def generate(
         forecast_hashes=(manifest or {}).get("files", {}),
         publications=publications,
         kickoffs=kickoffs,
+        published_jc=published_jc if current_batches is not display_batches else None,
     )
     current_latest = latest
     if current_batches is not display_batches:
@@ -1094,19 +1097,21 @@ def generate(
         raise ValueError("技术覆盖率快照格式无效")
     collection = daily_collection(feed.get("collection", {}))
     states = _collection_states(collection)
-    coverage_header, coverage_lines = coverage_sections(
-        latest_coverage(
-            archive,
-            manifest,
-            at,
-            feed=feed,
-            publications=publications,
-            forecast_rows=forecast_rows,
-            formal_model=selection,
-        ),
-        repository,
-        formal_only=goal_pricing,
+    sheet = latest_coverage(
+        archive,
+        manifest,
+        at,
+        feed=feed,
+        publications=publications,
+        forecast_rows=forecast_rows,
+        formal_model=selection,
     )
+    coverage_header, coverage_lines = coverage_sections(sheet, repository, formal_only=goal_pricing)
+    # Older runs may not have a coverage sheet. Never borrow the clock of a different run.
+    frozen_at = formal_batch
+    if sheet and sheet["coverage_as_of_utc"] == formal_batch.get("as_of_utc"):
+        frozen_at = sheet
+    earlier = earlier_model_rows(published_jc, current_latest, exclusions, frozen_at)
     if goal_pricing:
         experiment_lines = ["", "## 实验模型", "", "实验线在后台运行，成绩见每周成绩单。", ""]
         experiment_details = []
@@ -1170,7 +1175,7 @@ def generate(
         *jc_sales_day_section(
             sales_catalog,
             skipped,
-            current_latest,
+            current_latest | earlier,
             exclusions,
             today,
             window=window,
@@ -1190,6 +1195,7 @@ def generate(
             runs=(manifest or {}).get("runs", {}),
             catalog=catalog,
             sfc_issues=archived_sfc_issues(archive, feed, at),
+            marked=daily_picks.marked(archive, at),
         ),
         *absences_lines,
         *market_status_section(

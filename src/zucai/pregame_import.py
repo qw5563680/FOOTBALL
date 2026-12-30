@@ -16,6 +16,7 @@ from zucai.sources.api_football import API
 from zucai.sources.apif_stats import instant
 from zucai.sources.base import RawStore
 from zucai.stats_audit import AUDIT_FILE, iter_audit
+from zucai.stats_match_identity import earlier_edition
 from zucai.stats_release import sha256
 from zucai.stats_storage import ingest_apif, ingest_direct_lineup
 
@@ -174,9 +175,11 @@ def complete_lineups(db, database):
         AND l.captured_before_kickoff=1 AND l.captured_utc<m.kickoff_utc
         AND l.team_id=CASE l.side WHEN 'home' THEN m.home_team_id ELSE m.away_team_id END
     """):
-        kickoffs[fixture] = instant(kickoff)
+        stamp, kickoff = instant(stamp), instant(kickoff)
+        if earlier_edition(stamp, kickoff):
+            continue
+        kickoffs[fixture] = kickoff
         times = starters[fixture]
-        stamp = instant(stamp)
         times[key] = min(stamp, times.get(key, stamp))
     if not starters:
         return {}
@@ -186,7 +189,7 @@ def complete_lineups(db, database):
         if key not in starters or row["endpoint"] != "lineups" or row["outcome"] != "ingested":
             continue
         captured = instant(row["captured_utc"])
-        if captured >= kickoffs[key]:
+        if captured >= kickoffs[key] or earlier_edition(captured, kickoffs[key]):
             continue
         detail = json.loads(row["detail"])
         keys = set(detail.get("valid_keys", []))
