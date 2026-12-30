@@ -157,6 +157,23 @@ class StatsClient(ApiFootball):
         params = {"team": team_id}
         if page != 1:
             params["page"] = page
+        return self._fetch_tail(endpoint, params, "people-" + endpoint.replace("/", "-"))
+
+    def fetch_half_statistics(self, fixture_id):
+        from zucai.stats_halves import HALVES_RESERVE
+
+        if self.people_probe or self.batch_preflight is None:
+            raise ValueError("半场统计只允许在日报后的技术补采中请求")
+        if type(fixture_id) is not int or fixture_id < 1:
+            raise ValueError("半场统计比赛编号无效")
+        return self._fetch_tail(
+            "fixtures/statistics",
+            {"fixture": fixture_id, "half": "true"},
+            "stats-statistics-half",
+            remaining_after=HALVES_RESERVE,
+        )
+
+    def _fetch_tail(self, endpoint, params, name, *, remaining_after=0):
         self.last_http = None
         previous = self.limiter.preflight
 
@@ -173,7 +190,8 @@ class StatsClient(ApiFootball):
                     raise StatsStopped(self.stopped or "已达 max_requests，本批停止")
                 return self._request(
                     API + "/" + endpoint + "?" + urlencode(params),
-                    name="people-" + endpoint.replace("/", "-"),
+                    name=name,
+                    remaining_after=remaining_after,
                 )
         except QuotaExceeded as exc:
             raise StatsStopped(str(exc)) from exc

@@ -117,7 +117,9 @@ def seed_current(database):
         engine.dispose()
 
 
-def test_current_fixture_then_people_then_backlog_on_first_collection_and_refresh(batch, two_teams):
+def test_current_fixture_then_people_then_backlog_on_first_collection_and_refresh(
+    batch, two_teams, without_halves
+):
     database, archive, release, _ = batch
     seed_current(database)
     # A one-request budget can't be consumed by teams or older matches.

@@ -128,6 +128,8 @@ def mock_apis(
     paid=False,
     empty_fdorg=False,
     apif_days=3,
+    ahead=(),
+    fail_ahead=False,
 ):
     if fd:
         api.add(
@@ -151,6 +153,23 @@ def mock_apis(
                     "competitions": "PL,ELC,PD,SA,BL1,FL1,DED,PPL,BSA,CL",
                     "dateFrom": (CLOCK.date() - timedelta(days=3)).isoformat(),
                     "dateTo": (CLOCK.date() + timedelta(days=4)).isoformat(),
+                }
+            )
+        ],
+    )
+    api.add(
+        responses.GET,
+        "https://api.football-data.org/v4/matches",
+        status=403 if fail_fdorg or fail_ahead else 200,
+        json={"message": "denied"}
+        if fail_fdorg or fail_ahead
+        else {"resultSet": {"count": len(ahead)}, "matches": list(ahead)},
+        match=[
+            responses.matchers.query_param_matcher(
+                {
+                    "competitions": "PL,ELC,PD,SA,BL1,FL1,DED,PPL,BSA,CL",
+                    "dateFrom": (CLOCK.date() + timedelta(days=4)).isoformat(),
+                    "dateTo": (CLOCK.date() + timedelta(days=13)).isoformat(),
                 }
             )
         ],
@@ -215,7 +234,7 @@ def test_full_chain_restores_three_sources_closing_prices_and_reuses_quota(
     assert all(meta["collection"][key] == value for key, value in prior_sources.items())
     assert meta["collection"]["apif"]["run_id"] == "first"
     assert meta["collection"]["apif"]["requests"] == 3
-    assert meta["collection"]["fdorg"]["requests"] == 1
+    assert meta["collection"]["fdorg"]["requests"] == 2
     assert meta["collection"]["fd"]["inserted"] == 1
     assert meta["collection"]["fd"]["downloaded_files"] == 1
     assert "requests" not in meta["collection"]["fd"]
@@ -442,6 +461,7 @@ def test_later_fdorg_window_failure_preserves_first_window_and_other_sources(
         for start, end, fail in [
             ("2026-10-26", "2026-11-05", False),
             ("2026-11-05", "2026-11-10", True),
+            ("2026-11-10", "2026-11-15", False),
         ]:
             doc = (
                 {"message": "denied"}
@@ -472,7 +492,7 @@ def test_later_fdorg_window_failure_preserves_first_window_and_other_sources(
     meta = archive_info(environment)
     assert meta["collection_status"] == "partial"
     assert meta["collection"]["fdorg"]["inserted"] == 1
-    assert meta["collection"]["fdorg"]["requests"] == 2
+    assert meta["collection"]["fdorg"]["requests"] == 3
     assert meta["sources"]["fdorg"]["counts"]["results"] == 1
     assert meta["sources"]["apif"]["counts"]["results"] == 7
     assert meta["collection"]["apif"]["requests"] == 7
@@ -520,7 +540,7 @@ def test_fdorg_credential_reason_is_bounded(environment, tmp_path, monkeypatch, 
         work = run_apis(tmp_path, monkeypatch, environment, "credentials-" + kind, slot="late")
     report = archive_info(environment)["collection"]["fdorg"]
     reason = "环境凭据含非法字符" if kind == "invalid" else "环境凭据变量未设置/为空"
-    assert report["errors"] == ["2026-10-30: " + reason]
+    assert report["errors"] == [f"{day}: {reason}" for day in ("2026-10-30", "2026-11-06")]
     assert report["requests"] == 0
     assert reason in (work / "summary.md").read_text()
     assert reason in caplog.text

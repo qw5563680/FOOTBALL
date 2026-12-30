@@ -25,7 +25,7 @@ SHA256、带时区的 fetched_at_utc）。原件缺失、请求范围不一致�
 - `stats ingest-fd`：九个主联赛季文件，每次一份 CSV，保存到已有 fd 比赛或经精确核验的竞彩比赛；不新建身份、不解析国别文件或赔率。T48 的额外统计关联保留原有 fdorg counterpart。
 - `stats replay-fd`：按显式清单定向重放已归档 CSV；先校验全部原件、sidecar 哈希和真实捕获时间，再逐文件事务处理。绕过历史调度的 ok 游标，不请求网络，也不修改游标。
 - `stats link`：以正式球队 ID 别名和同联赛季、主客、开球 ±3 小时的一对一证据建立索引；冲突写 `state/audit/stats_link_audit.csv`。
-- `stats ingest-apif`：按 `--endpoint statistics|statistics_half|events|lineups|players` 分别回放；`statistics_half` 读取带 `half=true` 的原件，只写半场表 `match_half_stats`（T75 步骤 A，仅离线、尚未进入归档与采集）；先用已归档 fixtures 页建立索引，导入时仍用该页核对所属比赛及 FT/AET 状态。
+- `stats ingest-apif`：按 `--endpoint statistics|statistics_half|events|lineups|players` 分别回放；`statistics_half` 读取带 `half=true` 的原件，只写半场表 `match_half_stats`（T75 步骤 A，仅供离线使用，补采与存档另用月文件）；先用已归档 fixtures 页建立索引，导入时仍用该页核对所属比赛及 FT/AET 状态。
 - `stats ingest-injuries`：离线回放伤停季页；默认全部标历史回填。只有原本的日常原件才加 `--daily`，且只有抓取早于开球的条目可记赛前捕获。未关联的记录保留空身份并写审计，不创建球队。
 - `--raw-location`：离线回放时可标注长期原件归档地址；上传由 T32 云端批次统一处理。
 
@@ -44,7 +44,7 @@ manifest v2 的 `technical_data.version=3` 增加伤停分片行数和 SHA256；
 旧归档没有该文件仍可恢复，T31/T32/T38 行分片格式不变。
 T66 修复后，先有统计关联、后导入赛果时，原本为空的竞彩 counterpart 可以补为该关联的同一 FD 编号；
 原有 fdorg 关系不替换，原统计证据不重写。后续新统计仍追加真实原件观察并逐行校验，不能因编号相同跳过证据。
-历史技术行 available_utc 留空、标 backfilled；伤停按下节的真实抓取时间区分。FT 与含加时分开；半场统计尚未采集（接口在 2024、2026 赛季的抽样上可提供，2022、2023 赛季抽样不可得，见 `docs/DATA_SOURCES.md` 与 T75），不补造数据。
+历史技术行 available_utc 留空、标 backfilled；伤停按下节的真实抓取时间区分。FT 与含加时分开；2024 赛季起有全场统计的 90 分钟完赛场次，日报后的补采按 T75-2 另问上下半场统计，按开球 UTC 月份存入 `state/half_statistics/`，不进入模型。范围与缺项见 `docs/DATA_SOURCES.md`。
 
 ## T33 技术特征实验（第一轮）
 

@@ -246,7 +246,9 @@ def _link_index(database, root, member):
     assert result["linked"] == 1 and result["rejected"] == 0
 
 
-def test_tail_relabels_legacy_batch_and_trains_only_on_regulation_rows(batch, tmp_path):
+def test_tail_relabels_legacy_batch_and_trains_only_on_regulation_rows(
+    batch, tmp_path, without_halves
+):
     database, archive, release, _ = batch
     kickoff = datetime(2026, 2, 2, 19, tzinfo=UTC)
     members = [
@@ -325,7 +327,7 @@ def test_tail_relabels_legacy_batch_and_trains_only_on_regulation_rows(batch, tm
 
 @pytest.mark.parametrize("indexed", [False, True])
 def test_tail_requeries_standalone_after_current_before_history_under_same_cap(
-    batch, tmp_path, indexed
+    batch, tmp_path, indexed, without_halves
 ):
     database, archive, release, _ = batch
     legacy = [
