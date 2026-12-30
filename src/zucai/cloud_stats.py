@@ -72,6 +72,10 @@ def write_summary(report):
             f"fd 文件 {report.get('downloaded_files', 0)}；新增行 {report.get('inserted', 0)}；"
             f"剩余配额 {report.get('remaining_quota', '未知')}。\n\n"
         )
+        if corrections := report.get("team_corrections"):
+            output.write(f"换队已改 {cell('、'.join(corrections['changed']) or '无')}。\n\n")
+            for key, reason in corrections["skipped"].items():
+                output.write(f"- {cell(key)} 跳过，{cell(reason)}\n")
         if skipped := report.get("context_batch_pages_skipped"):
             output.write(f"比赛信息刷新跳过 API-Football 批量原件 {skipped} 页。\n\n")
         if report.get("mode") == "tail":
@@ -203,6 +207,7 @@ def main(argv=None):
         )
         if args.command == "tail" and os.environ.get("GITHUB_REF") == "refs/heads/main":
             from zucai.identity_retry import retry_before_stats
+            from zucai.reschedule_replay import replay_before_stats
             from zucai.season_refresh import refresh_before_stats
 
             refresh_before_stats(
@@ -221,6 +226,17 @@ def main(argv=None):
                 _publish_identity_retry,
                 now=lambda: datetime.now(UTC),
             )
+            replay_before_stats(
+                args.db,
+                args.archive,
+                args.run_id,
+                budget,
+                _publish_reschedule,
+                now=lambda: datetime.now(UTC),
+                release=release,
+            )
+        from zucai.team_corrections import read_decisions
+
         report = collect_batch(
             args.db,
             args.archive,
@@ -229,6 +245,10 @@ def main(argv=None):
             run_id=args.run_id,
             now=now,
             daily=args.command in {"daily", "tail"},
+            team_corrections=read_decisions()
+            if args.command in {"daily", "tail"}
+            and os.environ.get("GITHUB_REF") == "refs/heads/main"
+            else (),
             phase="tail" if args.command == "tail" else args.phase,
             tail_budget=budget,
             include_people=args.command == "tail"
@@ -270,6 +290,11 @@ def _publish_refresh(archive):
 def _publish_identity_retry(archive):
     publisher = Path(__file__).resolve().parents[2] / "scripts/publish-football-feeds.sh"
     publish_feed_checkpoint(archive, {"checkpoint": "identity-retry"}, publisher=publisher)
+
+
+def _publish_reschedule(archive):
+    publisher = Path(__file__).resolve().parents[2] / "scripts/publish-football-feeds.sh"
+    publish_feed_checkpoint(archive, {"checkpoint": "reschedule-replay"}, publisher=publisher)
 
 
 def _publish_tail(archive, receipt):

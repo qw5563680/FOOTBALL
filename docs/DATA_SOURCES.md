@@ -766,6 +766,8 @@ T192 将每场的 `stage` 原文和有效的整数 `matchday` 分开存入 `matc
 - `FINISHED` 的常规时间取 `fullTime`；`duration=EXTRA_TIME/PENALTY_SHOOTOUT` 必须取 `regularTime`，不得把加时或点球比分当 90 分钟，也不反推。
   缺少有效常规时间比分或半场比分超过常规时间比分的行拒绝；`AWARDED` 拒绝。
   `SCHEDULED/TIMED` 只建赛程；`POSTPONED/CANCELLED` 只处理已有本源赛程；其余进行中状态不产生赛果。
+  延期或取消页可能用当天零点占位。较新的通知给未赛行标取消，保留原开球，之后可凭开球前采到的 `TIMED` 恢复赛程。
+  同一编号事后改变两队或主客时拒收，留给人工核对。
 - `lastUpdated` 是修改时间，不是赛果发布时间，不能作为路线 B 的 published。季回填必须显式 `--assume-known-after 3h`；日常增量用真实采集时刻。
 - 默认配置 `data/football_data_org/competitions.json` 九联赛均为 `earliest_season=2023`，`verified_utc` 为各联赛实测拒绝边界的 UTC。
   `data/team_aliases/football_data_org.json` 正式保存 172 条 `auto_verified`，每条保留本源数字 ID、规范名和包含两端比赛 ID、UTC、原件 SHA256 的证据。
@@ -1702,6 +1704,9 @@ fdorg 临时身份复用同一逻辑；反向、多候选、占用及非 jc 冲�
 `FT/AET/PEN` 完赛；`NS/TBD` 和进行中状态存 scheduled、没有赛果；`PST/CANC/ABD` 存 cancelled；
 `AWD/WO` 进入拒绝清单，不写比分。MLS 2023 原件还有一条 `short="Canc"`，按实证显式等同 `CANC`，
 不任意容错未知状态。缺失或非法常规时间比分逐行拒绝。
+延期、取消或中止的较新通知给未赛行标取消，保留原开球。再收到已定新日期的赛前 `NS` 可恢复未赛。
+API-Football 事后会替换球队编号或对调主客，也可能改错。每天对这类变化拒收，人工逐场核原件后，
+只在技术数据还原齐全的日班和补采按 `data/team_corrections.json` 处理，不从队名推断身份。
 
 接口没标明、其实是判出来的比分，以及没踢满就停的比赛，靠所有者批准的
 `data/model/awarded_results.json` 清单逐场认定。不能单凭 3:0 或缺半场比分推断。

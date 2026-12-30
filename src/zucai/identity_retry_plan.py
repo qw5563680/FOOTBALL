@@ -10,6 +10,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
+from zucai.kickoff_moves import TEAM_CHANGED
 from zucai.league_registry import provider_config
 from zucai.season_refresh import BEIJING, PROGRESS, _evidence, _safe_path
 from zucai.sources.api_football import ApiFootball
@@ -28,6 +29,7 @@ REASONS = (
     "球队未绑定，三小时竞彩窗口暂缓入库",
     "既有比赛的来源、联赛或主客身份冲突，须人工复核",
     "既有付费行的身份或开球与观察不符",
+    TEAM_CHANGED,
 )
 # Bump when an import can resolve identities differently with unchanged evidence.
 RULE_VERSION = 1
@@ -213,6 +215,7 @@ class Neighborhood:
         self.teams = {}
         self.matches = defaultdict(list)
         self.links = defaultdict(list)
+        self.sides = {}
         with connect(database) as db:
             for key, name, aliases in db.execute("SELECT id,name,aliases FROM teams ORDER BY id"):
                 names = sorted(json.loads(aliases))
@@ -223,6 +226,7 @@ class Neighborhood:
             for league, at, *match in db.execute("""SELECT league,kickoff_utc,match_id,source,
                 home_team_id,away_team_id,counterpart_id FROM matches"""):
                 self.matches[league].append((datetime.fromisoformat(at).timestamp(), *match))
+                self.sides[match[0]] = match[2:4]
             for fixtures in self.matches.values():
                 fixtures.sort()
             for link in db.execute(
@@ -251,7 +255,7 @@ class Neighborhood:
                 if key != f"apif:{fid}":
                     teams.update((home, away))
                     neighbors.append((key, source, home, away, other, self.links[key]))
-            identities[fid] = bindings, sorted(neighbors)
+            identities[fid] = bindings, sorted(neighbors), self.sides.get(f"apif:{fid}")
         return digest([identities, [(key, self.teams[key]) for key in sorted(teams)]])
 
 

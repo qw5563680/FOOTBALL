@@ -8,6 +8,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 
 from zucai.db import upsert_match
+from zucai.kickoff_moves import schedule_observation, validate_schedule_identity
 from zucai.models import Match, Result, Team
 from zucai.sources.fd_counterpart import CounterpartConflict, fdorg_candidate
 from zucai.sources.fd_ingest import WINDOW, _canonical
@@ -384,14 +385,8 @@ def _persist(
     raw_location="",
 ):
     old = session.get(Result, key, populate_existing=True)
-    if existing and (
-        existing.source != "fdorg"
-        or existing.league != game.league
-        or (existing.home_team_id, existing.away_team_id)
-        != tuple(side.team.id if side.team else None for side in sides)
-        or existing.result_provider not in (None, "fdorg")
-    ):
-        raise ValueError("既有比赛的来源、联赛或主客身份冲突，须人工复核")
+    if existing:
+        validate_schedule_identity(existing, game, sides, "fdorg")
     live = game.status in LIVE
     # The schema uses scheduled for an unsettled fixture. A LIVE row can only have a past kickoff.
     status = "scheduled" if live else STORED_STATUS[game.status]
@@ -517,6 +512,7 @@ def import_fdorg_games(
     origin_sha256=None,
     origin_location="",
     round_audit_dir=None,
+    replay_match_ids=None,
 ):
     """Import one capture in the caller's transaction, with a savepoint per fixture."""
     if not isinstance(seen, datetime) or seen.utcoffset() is None:
@@ -544,6 +540,11 @@ def import_fdorg_games(
     rounds = []
     shootouts = []
     for game, invalid in rows:
+        if (
+            replay_match_ids is not None
+            and f"fdorg:{game.provider_match_id}" not in replay_match_ids
+        ):
+            continue
         audit = dict(
             competition_code=game.competition_code,
             league=game.league,
@@ -579,17 +580,26 @@ def import_fdorg_games(
                     outcome = "skipped"
                 else:
                     sides = index.sides(session, game, unknown)
+                    if game.status not in CANCELLED:
+                        _check_claims(game, per_team)
+                    game, move = schedule_observation(
+                        session,
+                        existing,
+                        game,
+                        sides,
+                        source="fdorg",
+                        seen=seen,
+                        raw_sha256=origin_sha256,
+                        raw_location=origin_location,
+                        retain=actual,
+                        replay=replay_match_ids is not None,
+                    )
+                    if move and not move.applied:
+                        counts["suspected_duplicates"] += 1
+                        suspected.append(dict(audit, candidates=[key], reason=move.reason))
+                        continue
                     target = _link_target(session, key, game, sides, existing, per_team)
-                    if target:
-                        if target.source == "fd" and existing:
-                            existing.counterpart_id = target.match_id
-                        match_id = target.match_id
-                        outcome = "linked_existing" if target.source == "jc" else "linked_fd"
-                        if target.source == "jc" and target.counterpart_id is None:
-                            if existing:
-                                outcome = "linked_late_jc"
-                            target.counterpart_id = key
-                    else:
+                    if target is None or move:
                         outcome, assumed, teams = _persist(
                             session,
                             key,
@@ -602,6 +612,18 @@ def import_fdorg_games(
                             raw_sha256=origin_sha256,
                             raw_location=origin_location,
                         )
+                        if move and outcome == "unchanged":
+                            outcome = "updated"
+                    if target and (not move or game.status not in CANCELLED):
+                        if target.source == "fd" and existing:
+                            existing.counterpart_id = target.match_id
+                        match_id = target.match_id
+                        if not move:
+                            outcome = "linked_existing" if target.source == "jc" else "linked_fd"
+                        if target.source == "jc" and target.counterpart_id is None:
+                            if existing and not move:
+                                outcome = "linked_late_jc"
+                            target.counterpart_id = key
                 if not teams and outcome != "skipped":
                     remember_stored_bindings(sides)
                 session.flush()
@@ -660,7 +682,14 @@ def import_fdorg_games(
     from zucai.match_rounds import store_rounds
     from zucai.match_shootouts import store_shootouts
 
-    store_rounds(session, rounds, seen, origin_sha256, round_audit_dir)
+    store_rounds(
+        session,
+        rounds,
+        seen,
+        origin_sha256,
+        round_audit_dir,
+        insert_only=replay_match_ids is not None,
+    )
     store_shootouts(session, shootouts, audit_dir=round_audit_dir)
     return dict(
         counts,
