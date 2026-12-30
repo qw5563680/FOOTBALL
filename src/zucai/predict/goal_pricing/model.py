@@ -70,6 +70,28 @@ class Parameters:
             raise ValueError("进球定价参数无效")
 
 
+@dataclass(frozen=True)
+class LevelParameters(Parameters):
+    """The full version adds three pulls toward a shared level. Zero switches one off.
+
+    The formal model keeps the five fields above, so its files and numbers stay as they are.
+    """
+
+    level_sd: float = 0.5
+    home_sd: float = 0.1
+    open_sd: float = 0.1
+
+    def __post_init__(self):
+        super().__post_init__()
+        widths = (self.level_sd, self.home_sd, self.open_sd)
+        if not np.isfinite(widths).all() or min(widths) < 0:
+            raise ValueError("进球定价参数无效")
+
+
+def read_parameters(values):
+    return (LevelParameters if "level_sd" in values else Parameters)(**values)
+
+
 def _finite(value):
     if isinstance(value, (int, float, np.number)) and np.isfinite(value):
         return float(value)
@@ -618,9 +640,21 @@ def _level_groups(data):
     return {team: group(i) for team, i in data.team_index.items()}
 
 
-def _fit_level_strength(data, parameters, weights, level_sd, *, minimize=minimize):
-    """Fit team deviations and group means jointly, with independent Gaussian priors."""
-    groups = _level_groups(data)
+def _fit_level_strength(
+    data, parameters, weights, level_sd, home_sd=0.0, open_sd=0.0, *, minimize=minimize
+):
+    """Fit team deviations and group means jointly, with independent Gaussian priors.
+
+    With home_sd, each competition's home advantage is pulled toward their common mean.
+    In a cup the weaker side often hosts, so its own few matches cannot tell a weak host
+    from a home disadvantage.
+
+    With open_sd, the mean of a team's attack and defense has that width of its own. It
+    says how many goals the team's matches see, and teams differ in it far less than in
+    strength. The width of half their difference stays shrink / sqrt(2).
+    """
+    # Without the group layer every team shares one group that the bounds hold at zero.
+    groups = _level_groups(data) if level_sd else dict.fromkeys(data.team_index, "")
     names = sorted(set(groups.values()))
     index = {name: i for i, name in enumerate(names)}
     n, g, k = len(groups), len(names), len(data.league_index)
@@ -630,7 +664,10 @@ def _fit_level_strength(data, parameters, weights, level_sd, *, minimize=minimiz
     attacks, defenses, leagues, at_home = data.attack, data.defense, data.leagues, data.home
     goal = mix_targets(data.actual, data.earned, parameters.mix).T.ravel()
     stop = 2 * (n + g)
-    penalty = np.repeat([parameters.shrink**-2, level_sd**-2], [2 * n, 2 * g])
+    group_penalty = level_sd**-2 if level_sd else 1.0
+    penalty = np.repeat([parameters.shrink**-2, group_penalty], [2 * n, 2 * g])
+    home_penalty = home_sd**-2 if home_sd else 0.0
+    open_penalty = (open_sd**-2 - 2 * parameters.shrink**-2) / 4 if open_sd else 0.0
     weight_sum = weights.sum()
     means = np.bincount(leagues, weights=weights * goal) / np.bincount(leagues, weights=weights)
     initial = np.r_[np.zeros(stop), np.log(np.maximum(means, 1e-5)), np.zeros(k)]
@@ -664,6 +701,8 @@ def _fit_level_strength(data, parameters, weights, level_sd, *, minimize=minimiz
 
     curvature = coordinate_sums(weights * np.exp(log_rates(initial)))
     curvature[:stop] += penalty
+    curvature[: 2 * n] += open_penalty
+    curvature[stop + k :] += home_penalty
     scales = np.sqrt(weight_sum / np.maximum(curvature, 1e-12))
 
     def likelihood(x):
@@ -671,12 +710,21 @@ def _fit_level_strength(data, parameters, weights, level_sd, *, minimize=minimiz
         log_rate = log_rates(x)
         rates = np.exp(log_rate)
         prior = penalty * x[:stop]
-        loss = (weights @ (rates - goal * log_rate) + 0.5 * (prior @ x[:stop])) / weight_sum
+        gap = x[stop + k :] - x[stop + k :].mean()
+        both = x[:n] + x[n : 2 * n]
+        loss = weights @ (rates - goal * log_rate) + 0.5 * (prior @ x[:stop])
+        loss += 0.5 * home_penalty * (gap @ gap) + 0.5 * open_penalty * (both @ both)
         gradient = coordinate_sums(weights * (rates - goal))
         gradient[:stop] += prior
-        return loss, gradient * scales / weight_sum
+        gradient[stop + k :] += home_penalty * gap
+        gradient[:n] += open_penalty * both
+        gradient[n : 2 * n] += open_penalty * both
+        return loss / weight_sum, gradient * scales / weight_sum
 
-    bounds = np.array([(-6, 6)] * stop + [(-14, 5)] * k + [(-6, 6)] * k)
+    group_bounds = (-6, 6) if level_sd else (0, 0)
+    bounds = np.array(
+        [(-6, 6)] * (2 * n) + [group_bounds] * (2 * g) + [(-14, 5)] * k + [(-6, 6)] * k
+    )
     result = minimize(
         likelihood,
         initial / scales,
@@ -689,7 +737,8 @@ def _fit_level_strength(data, parameters, weights, level_sd, *, minimize=minimiz
         raise ValueError(f"球队攻防拟合失败：{result.message}")
     x = result.x * scales
     levels = {name: (float(x[2 * n + i]), float(x[2 * n + g + i])) for name, i in index.items()}
-    return (*totals(x), x[stop : stop + k], x[stop + k :], log_rates(x)), groups, levels
+    strengths = (*totals(x), x[stop : stop + k], x[stop + k :], log_rates(x))
+    return (strengths, groups, levels) if level_sd else (strengths, {}, {})
 
 
 def _adjust_log_rates(log_rates, log_level, dispersion):
@@ -942,8 +991,12 @@ def _fit(
     level_sd,
     on_strength_iterations=None,
 ):
+    if level_sd is None:
+        level_sd = getattr(parameters, "level_sd", 0.0)
     if not np.isfinite(level_sd) or level_sd < 0:
         raise ValueError("联赛水平宽度须为非负有限数")
+    home_sd = getattr(parameters, "home_sd", 0.0)
+    open_sd = getattr(parameters, "open_sd", 0.0)
     if isinstance(rows, PreparedHistory):
         data = rows
         if data.cutoff != utc(cutoff):
@@ -962,9 +1015,9 @@ def _fit(
             return result
 
         options["minimize"] = record
-    if level_sd:
+    if level_sd or home_sd or open_sd:
         strengths, groups, levels = _fit_level_strength(
-            data, parameters, weights, level_sd, **options
+            data, parameters, weights, level_sd, home_sd, open_sd, **options
         )
     else:
         strengths = _fit_strength(data, parameters, weights, **options)
@@ -1017,7 +1070,7 @@ def fit(
     *,
     earned=None,
     coach_changes=None,
-    level_sd=0.0,
+    level_sd=None,
     on_strength_iterations=None,
 ):
     baseline, _ = _fit(
@@ -1033,7 +1086,7 @@ def fit(
     return baseline
 
 
-def fit_pair(rows, cutoff, parameters, *, earned=None, coach_changes=None, level_sd=0.0):
+def fit_pair(rows, cutoff, parameters, *, earned=None, coach_changes=None, level_sd=None):
     """Fit T142 and the fixed-penalty absence candidate with shared team strength."""
     baseline, absences = _fit(
         rows,

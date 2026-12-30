@@ -4,7 +4,7 @@ import logging
 import math
 from dataclasses import asdict, replace
 
-from zucai.predict.goal_pricing.model import Parameters
+from zucai.predict.goal_pricing.model import LevelParameters, Parameters
 
 LOG = logging.getLogger(__name__)
 COORDINATES = (
@@ -18,7 +18,9 @@ TOLERANCE = 0.0005
 
 
 def select_parameters(score_candidates, *, coordinates=COORDINATES):
-    start = current = Parameters()
+    # The full version starts with its three extra pulls on. They go only when clearly worse.
+    names = {name for name, _ in coordinates}
+    start = current = LevelParameters() if "level_sd" in names else Parameters()
     trials = []
     for index, (name, values) in enumerate((*coordinates, coordinates[0]), start=1):
         LOG.info("T142 选参第 %d 轮 %s，比较 %d 个值", index, name, len(values))

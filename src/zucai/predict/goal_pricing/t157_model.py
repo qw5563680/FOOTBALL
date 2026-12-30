@@ -75,8 +75,10 @@ def _current_baseline(model, fixture):
         level, advantage = model.log_league_rates[league], model.home_advantage[league]
     home = model.team_index.get(fixture["home_id"])
     away = model.team_index.get(fixture["away_id"])
-    attacks = np.array([model.attack[team] if team is not None else 0.0 for team in (home, away)])
-    defenses = np.array([model.defense[team] if team is not None else 0.0 for team in (away, home)])
+    # A team without history takes its competition's group level, as in GoalPricing.
+    unseen = model.group_strengths.get(fixture["league"], (0.0, 0.0))
+    attacks = np.array([model.attack[i] if i is not None else unseen[0] for i in (home, away)])
+    defenses = np.array([model.defense[i] if i is not None else unseen[1] for i in (away, home)])
     strength = attacks + defenses
     competition = np.array([level, level])
     baseline = level + attacks + defenses
