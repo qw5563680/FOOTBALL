@@ -359,7 +359,7 @@ def test_all_seasons_are_resolved_before_first_import(environment, tmp_path, mon
         ).fetchone() == (0,)
 
 
-def test_daily_cups_share_existing_one_fdorg_and_three_apif_requests(
+def test_daily_cups_share_the_two_fdorg_and_three_apif_requests(
     environment,
     tmp_path,
     monkeypatch,
@@ -383,6 +383,15 @@ def test_daily_cups_share_existing_one_fdorg_and_three_apif_requests(
             json=doc,
             match=[responses.matchers.query_param_matcher(doc["filters"])],
         )
+        api.get(
+            "https://api.football-data.org/v4/matches",
+            json={"resultSet": {"count": 0}, "matches": []},
+            match=[
+                responses.matchers.query_param_matcher(
+                    doc["filters"] | {"dateFrom": "2026-11-06", "dateTo": "2026-11-15"}
+                )
+            ],
+        )
         for offset in range(3):
             day = (CLOCK - timedelta(days=offset)).date().isoformat()
             stamp = datetime.fromisoformat(day + "T00:00:00+00:00")
@@ -405,9 +414,9 @@ def test_daily_cups_share_existing_one_fdorg_and_three_apif_requests(
                 match=[responses.matchers.query_param_matcher({"date": day})],
             )
         work = run_apis(tmp_path, monkeypatch, environment, "daily-cups", slot="late")
-        assert len(api.calls) == 4
+        assert len(api.calls) == 5
     report = archive_info(environment)["collection"]
-    assert report["fdorg"]["requests"] == 1 and report["apif"]["requests"] == 3
+    assert report["fdorg"]["requests"] == 2 and report["apif"]["requests"] == 3
     assert report["fdorg"]["cups"]["欧冠"]["matches_added"] == 1
     assert report["apif"]["cups"]["欧罗巴"]["matches_added"] == 3
     assert report["apif"]["cups"]["欧协联"]["matches_added"] == 3

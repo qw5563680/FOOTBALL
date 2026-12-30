@@ -31,6 +31,9 @@ from zucai.stats_schedule import FD_CODES
 
 LOG = logging.getLogger(__name__)
 COMPETITION_CODES = ",".join(daily_codes("fdorg"))
+# A forecast looks up to three days out, and reads each side's next match within eight days
+# of that one. The usual window stops at three, so the days after it are asked for as well.
+FDORG_AHEAD = 12
 _DEFAULT_FD_LEAGUES = LEAGUES_PATH
 _REQUEST_ADDRESS = re.compile(r"(?i)https?://[^\s<>\"']+|\?[^\s<>\"')\]}]+")
 _SECRET_FIELD = re.compile(
@@ -268,8 +271,9 @@ def collect_apis(database: Path, now, days=3, slot="auto", *, run_id=None):
     source = None
     try:
         source = FootballDataOrg(store=RawStore(raw))
+        ahead = FDORG_AHEAD if 0 < days < FDORG_AHEAD else None
         scopes = _requests(
-            COMPETITION_CODES, None, days, None, False, today, provider_config("fdorg")
+            COMPETITION_CODES, None, days, None, False, today, provider_config("fdorg"), ahead
         )
         for scope in scopes:
             start, end = (date.fromisoformat(scope[key]) for key in ("date_from", "date_to"))
@@ -281,6 +285,8 @@ def collect_apis(database: Path, now, days=3, slot="auto", *, run_id=None):
                 path = source.fetch_raw(**scope)
                 meta = source.store.load_metadata(path)
                 meta["window_anchor_date"] = today.isoformat()
+                if ahead is not None and start > today + timedelta(days=days):
+                    meta["window_ahead"] = ahead
                 _atomic_write(
                     path.with_suffix(path.suffix + ".meta.json"), json.dumps(meta).encode()
                 )

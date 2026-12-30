@@ -107,6 +107,16 @@ def test_the_rest_of_the_page_still_counts():
     assert home["red_minutes"] == (45,) and home["red_fraction"] == 0.5
 
 
+def test_a_coach_card_corrected_to_a_player_card_costs_a_player():
+    original = _card("a", "home", "B. Svensson")
+    corrected = _card("a", "home", "J. Lee", number=9)
+    corrected.version = 2
+    corrected.raw_sha256 = "1" * 64
+    corrected.captured_utc = corrected.available_utc = PAGE["captured_utc"] + pd.Timedelta(hours=1)
+    home, _ = _events(original, corrected)
+    assert home["red_minutes"] == (45,) and home["red_fraction"] == 0.5
+
+
 def test_only_red_cards_are_looked_up(monkeypatch):
     found, read = [], history._coach_cards
     monkeypatch.setattr(history, "_coach_cards", lambda session: found.append(read(session)) or ())

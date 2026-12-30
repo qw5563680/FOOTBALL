@@ -39,7 +39,7 @@ def test_scope_order_and_three_entry_paths():
         ("E0", "2425"),
     ]
     assert len(list(fd_units(plan("E0,E1", "2024", "fd", NOW)))) == 2
-    assert len(list(index_units(plan(None, None, "index", NOW)))) == 40
+    assert len(list(index_units(plan(None, None, "index", NOW)))) == 55
 
 
 @pytest.mark.parametrize(
@@ -83,7 +83,7 @@ def test_unsupported_scope_and_qualification_only():
     assert unsupported(item, cursor) == "权限错误待人工复核"
     items = list(injury_units(plan(None, "2024", "injuries", NOW)))
     enabled = {row["league_id"] for row in items if unsupported(row, empty_cursor()) is None}
-    assert enabled == INJURY_LEAGUES | {2, 3, 32, 235}
+    assert enabled == INJURY_LEAGUES | {2, 3, 32, 40, 71, 235}
 
 
 def test_coverage_preserves_missing_and_zero_and_failed_not_valid():
@@ -305,7 +305,7 @@ def test_started_jpn_provider_season_is_scoped_without_future_other_requests(dai
     default = plan(None, None, "index,fd,statistics", now)
     assert default["seasons"] == [2022, 2023, 2024, 2025, 2026]
     assert default["league_seasons"]["98"] == [2022, 2023, 2024, 2025, 2026, 2027]
-    assert len(list(index_units(default))) == 40
+    assert len(list(index_units(default))) == 55
     assert len(list(fd_units(default))) == 45
     assert all(row["season"] <= 2026 for row in index_units(default))
     assert all(row["season"] <= 2026 for row in fd_units(default))
@@ -346,7 +346,7 @@ def test_daily_injuries_use_each_leagues_current_provider_season_only():
     assert len(list(injury_units(selection))) == 10
     all_daily = list(injury_units(plan(None, None, "injuries", now), now=now))
     enabled = {row["league_id"] for row in all_daily if unsupported(row, empty_cursor()) is None}
-    assert enabled == INJURY_LEAGUES | {2, 3, 235}
+    assert enabled == INJURY_LEAGUES | {2, 3, 40, 235}
     calendar = {103, 113, 253}
     assert all(
         row["season"] == (2027 if row["league_id"] in calendar else 2026)

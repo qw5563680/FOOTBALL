@@ -20,8 +20,8 @@ def test_complete_default_scope_fits_500_request_budget():
     from zucai.cloud_stats_probe import DEFAULT_PER_SCOPE, stats_plan
 
     plan = stats_plan(None, None, DEFAULT_PER_SCOPE, NOW)
-    assert plan["per_scope"] == 1 and plan["request_budget"] == 344
-    assert len(plan["leagues"]) == 19 and len(plan["scopes"]) == 54
+    assert plan["per_scope"] == 1 and plan["request_budget"] == 401
+    assert len(plan["leagues"]) == 22 and len(plan["scopes"]) == 63
 
 
 @pytest.fixture

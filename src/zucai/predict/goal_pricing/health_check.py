@@ -376,6 +376,7 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False):
         with _measure(times, "players"):
             players = PlayerHistory.read(database, with_absences=False, full_metrics=True)
             census.player_inputs(players, rows, prepared, targets)
+            turned = Counter(role for _, role in players.swapped_pages)
         training = census.summary(rows, linked_inputs, archive["years"])
         del players, rows, linked_inputs, prepared
         gc.collect()
@@ -413,6 +414,7 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False):
         paths=comparisons,
         hand_lists=hand_lists,
         awarded_results=awarded,
+        swapped_pages=dict(xi=turned["start"], players=turned["player_stats"]),
     )
 
 

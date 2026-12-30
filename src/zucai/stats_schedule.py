@@ -12,10 +12,10 @@ from pathlib import Path
 from sqlalchemy import func, select, tuple_
 
 from zucai.db import get_engine, session_scope
-from zucai.league_registry import provider_entries
+from zucai.league_registry import provider_config, provider_entries
 from zucai.match_rounds import session_seasons
 from zucai.models import ApifFixtureIndex, Match, Odds
-from zucai.sources.api_football import APIF_INDEX_LEAGUE_IDS, LEAGUES
+from zucai.sources.api_football import APIF_INDEX_LEAGUE_IDS
 from zucai.sources.apif_stats import instant
 from zucai.sources.football_data import LEAGUES_PATH, read_json
 from zucai.sources.sporttery import BEIJING
@@ -531,7 +531,7 @@ def unsupported(row, cursor, context=None, *, permission_only=False):
 
 
 def index_units(selection):
-    leagues = read_json(LEAGUES)
+    leagues = provider_config("apif")
     if "index" in selection["endpoints"]:
         for lid in selection["leagues"]:
             if lid in APIF_INDEX_LEAGUE_IDS:

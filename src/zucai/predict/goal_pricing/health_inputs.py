@@ -167,14 +167,7 @@ def _dates_and_features(players, row, side, appearances, audit, census):
     kickoff = row["kickoff_utc"]
     at = audit.cutoff
     members = players._members(row, at)
-    records = players._available(members, side, at, player_stats=True)
-    latest = {}
-    for record in records:
-        if record.captured <= kickoff:
-            continue
-        old = latest.get(record.player)
-        if old is None or (record.version, record.captured) > (old.version, old.captured):
-            latest[record.player] = record
+    latest = players._latest_players(members, side, kickoff, at)
     for player in appearances:
         record = latest[player.player]
         audit.observe("players", record.effective, assumed=record.effective != record.available)

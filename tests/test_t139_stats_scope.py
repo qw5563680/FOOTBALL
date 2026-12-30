@@ -30,7 +30,7 @@ def test_catalogue_false_candidate_and_unknown_routes_do_not_request(tmp_path, m
     with responses.RequestsMock() as http:
         with pytest.raises(ValueError, match="目录标注不提供"):
             source.fetch("statistics", league_id=102, season=2025, fixture_id="102")
-        for league_id in (40, 999999):
+        for league_id in (916, 999999):
             with pytest.raises(ValueError, match="技术请求联赛季超出允许范围"):
                 source.fetch("statistics", league_id=league_id, season=2025, fixture_id="102")
         assert len(http.calls) == source.request_count == 0
@@ -45,8 +45,8 @@ def test_new_injury_scope_and_legacy_detail_request(tmp_path, monkeypatch):
         source.fetch("injuries", league_id=79, season=2025)
         # T30's established technical route remains available despite the historical catalogue flag.
         source.fetch("statistics", league_id=244, season=2024, fixture_id="102")
-        with pytest.raises(ValueError, match="T30 实测 unsupported"):
-            source.fetch("injuries", league_id=98, season=2025)
+        with pytest.raises(ValueError, match="目录标注不提供"):
+            source.fetch("injuries", league_id=98, season=2024)
         assert len(http.calls) == source.request_count == 2
 
 
@@ -58,6 +58,13 @@ def test_catalogue_keeps_season_ranges_and_t30_rules_separate():
     assert catalogue_supports(3, 2025, "players") is True
     assert "T30" in unsupported_reason(3, 2025, "players", round_name="Qualifying Round")
     assert unsupported_reason(3, 2025, "players", round_name="League Stage") is None
+
+
+@pytest.mark.parametrize("league_id", [94, 98, 169, 292, 848])
+def test_absence_pages_follow_the_catalogue_season_by_season(league_id):
+    # T30 only asked 2022, 2024 and 2026; the provider's own list has 2025.
+    asked = {year: unsupported_reason(league_id, year, "injuries") for year in range(2022, 2027)}
+    assert asked == dict.fromkeys(range(2022, 2027), "目录标注不提供") | {2025: None}
 
 
 def test_tail_preflight_rechecks_after_pacing_without_charging(tmp_path, monkeypatch):

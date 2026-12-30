@@ -123,10 +123,11 @@ def _team_strengths(row, model, mean_attack, mean_defense):
         "method": "goal_pricing_relative_to_fitted_average",
         "fitted_teams": len(model.team_index),
     }
+    unseen = model.group_strengths.get(row["league"], (0.0, 0.0))
     for side in ("home", "away"):
         index = model.team_index.get(row[f"{side}_id"])
-        attack = float(model.attack[index]) if index is not None else 0.0
-        defense = float(model.defense[index]) if index is not None else 0.0
+        attack = float(model.attack[index]) if index is not None else unseen[0]
+        defense = float(model.defense[index]) if index is not None else unseen[1]
         fields[f"{side}_attack_index"] = 100 * exp(attack - mean_attack)
         fields[f"{side}_defence_index"] = 100 * exp(mean_defense - defense)
         fields[f"{side}_expected_goals"] = row[f"expected_{side}_goals"]

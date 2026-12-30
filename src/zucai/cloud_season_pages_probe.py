@@ -35,6 +35,8 @@ ASSETS = "state/audit/apif_season_pages_assets.csv"
 ASSET_FIELDS = ("run_id", "tag", "name", "sha256", "size", "checksums_name", "checksums_sha256")
 LATEST = "state/catalogue/latest.json"
 QUESTIONS = CONFIG_ROOT / "api_football/fixture_questions.json"
+WORLD_PAGES = CONFIG_ROOT / "api_football/world_season_pages.json"
+MAX_WORLD_PAGES = 150
 LOG = logging.getLogger(__name__)
 
 
@@ -68,6 +70,49 @@ def _pick_season(seasons, current, catalogue_day):
         return max(started)
     earliest = min(current)
     return max((s["year"] for s in seasons if s["year"] < earliest), default=earliest)
+
+
+def _listed_pages(plan, originals, registered):
+    """Validate the entire World list before any question or season request."""
+    entries = read_json(WORLD_PAGES)
+    if not isinstance(entries, list):
+        raise ValueError("世界赛事清单须为列表")
+    catalogue = {row["league_id"]: row for row in plan}
+    seen = set()
+    pages = []
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"league_id", "name", "seasons"}:
+            raise ValueError("世界赛事清单字段无效")
+        code = entry["league_id"]
+        if type(code) is not int or code <= 0:
+            raise ValueError("世界赛事编号须为正整数")
+        if code in seen:
+            raise ValueError(f"世界赛事编号 {code} 重复")
+        seen.add(code)
+        if not isinstance(entry["name"], str) or not entry["name"].strip():
+            raise ValueError(f"世界赛事 {code} 名称无效")
+        if code not in catalogue:
+            raise ValueError(f"目录中没有赛事 {code}")
+        row = catalogue[code]
+        if row["country"] != "World" or str(code) in registered:
+            raise ValueError(f"赛事 {code} 不属于 World 或已登记")
+        years = entry["seasons"]
+        if (
+            not isinstance(years, list)
+            or not years
+            or any(type(year) is not int for year in years)
+            or years != sorted(set(years))
+        ):
+            raise ValueError(f"赛事 {code} 的赛季须为升序且不重复的整数列表")
+        if len(pages) + len(years) > MAX_WORLD_PAGES:
+            raise ValueError(f"世界赛事清单超过 {MAX_WORLD_PAGES} 页")
+        # Listed seasons need only exist, even when the catalogue dates are unusable.
+        available = {s["year"] for s in originals[str(code)]}
+        for year in years:
+            if year not in available:
+                raise ValueError(f"目录中没有赛事 {code} 的 {year} 赛季")
+            pages.append(dict(row, season=year, skip_reason=None, outcome="pending", listed=True))
+    return pages
 
 
 def season_plan(archive, files):
@@ -136,6 +181,7 @@ def season_plan(archive, files):
                 last_date=None,
             )
         )
+    plan.extend(_listed_pages(plan, originals, registered))
     LOG.info("取上一季的 %d 个、几季都标当季的 %d 个", previous, multiple)
     return dict(catalogue=key, raw_sha256=pointer["raw_sha256"], leagues=plan)
 
@@ -413,6 +459,17 @@ def _publish(archive, root, meta, before, keys):
         raise
 
 
+def _listed_counts(rows):
+    counts = dict(complete=0, empty=0, failed=0, pending=0)
+    for row in rows:
+        if row.get("listed"):
+            outcome = row["outcome"]
+            if outcome in ("complete", "reused"):
+                outcome = "complete" if row["fixtures"] else "empty"
+            counts[outcome] += 1
+    return counts
+
+
 def archive_season_pages_probe(archive, target, run_id, *, max_requests=300):
     from zucai.cloud_feeds import CATALOGUE_RUN_ID, MANIFEST, archive_info
 
@@ -457,8 +514,12 @@ def archive_season_pages_probe(archive, target, run_id, *, max_requests=300):
         release.session.close()
 
     for appearances in teams.values():
-        appearances.sort(key=lambda r: r["league_id"])
-    report["counts"] = Counter(r["outcome"] for r in report["leagues"])
+        appearances.sort(key=lambda r: (r["league_id"], r["season"]))
+    counts = Counter(r["outcome"] for r in report["leagues"])
+    report["counts"] = dict(counts)
+    listed = _listed_counts(report["leagues"])
+    if any(listed.values()):
+        report["counts"]["listed"] = listed
     # Old season readers expect every entry in pages to have a league and a season.
     manifest = dict(run_id=run_id, pages=[p for p in pages if "fixture_ids" not in p])
     if questions:
@@ -479,7 +540,6 @@ def archive_season_pages_probe(archive, target, run_id, *, max_requests=300):
                 f"### 本赛季赛程探路\n\n请求 {report['requests']} 次，"
                 f"剩余额度 {report['remaining_quota']} 次。\n\n"
             )
-            counts = report["counts"]
             if questions:
                 batches = Counter(q["outcome"] for q in questions)
                 output.write(

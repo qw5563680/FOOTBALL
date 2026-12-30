@@ -94,7 +94,7 @@ def test_legacy_provider_values_and_modes_remain_exact():
         94,
     }
     assert provider_ids("apif", "identity_only") == set()
-    assert provider_ids("apif", "index_only") == {2}
+    assert provider_ids("apif", "index_only") == {2, 40, 62, 71}
     assert provider_ids("apif", "nations") == {5}
     assert registry["providers"]["apif"]["2"]["access_status"] == "unverified"
     assert registry["providers"]["apif"]["2"]["verified_scope"] == "legacy_index_route_only"

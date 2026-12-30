@@ -135,7 +135,7 @@ def test_index_fetch_blocked_locally_before_client_creation(tmp_path, monkeypatc
 def test_index_only_never_enters_normal_or_identity_importer(tmp_path):
     config = read_json(LEAGUES)
     assert config["2"]["index_only"] is True
-    assert INDEX_REQUEST_LEAGUES == {2, 39, 140, 135, 78, 61, 88, 94}
+    assert INDEX_REQUEST_LEAGUES == {2, 39, 140, 135, 78, 61, 88, 94, 40, 62, 71}
     for identity in (False, True):
         client = ApiFootball(
             leagues=config, quota_path=tmp_path / "quota.json", identity_only=identity

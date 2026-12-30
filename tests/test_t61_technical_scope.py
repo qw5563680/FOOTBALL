@@ -17,7 +17,7 @@ assert 1001 not in ALLOWED_LEAGUES
 assert 1001 not in ALLOWED
 selection = plan(None, '2025', 'injuries', datetime(2026, 11, 14, tzinfo=UTC))
 list(injury_units(selection))
-assert len(ALLOWED_LEAGUES) == 19
+assert len(ALLOWED_LEAGUES) == 22
 """
     result = subprocess.run(
         [sys.executable, "-c", code],

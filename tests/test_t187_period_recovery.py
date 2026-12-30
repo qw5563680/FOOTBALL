@@ -163,7 +163,7 @@ def test_bad_or_contradictory_witness_never_licenses_an_update(replay, fault):
 
 @pytest.mark.parametrize("circuit", [False, True])
 def test_tail_consumes_one_answer_at_checkpoint_without_replacing_single_rows(
-    batch, tmp_path, circuit
+    batch, tmp_path, circuit, without_halves
 ):
     database, archive, release, _ = batch
     member = _fixture(3101, datetime(2026, 2, 3, 19, tzinfo=UTC))

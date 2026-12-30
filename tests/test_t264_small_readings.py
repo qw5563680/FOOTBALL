@@ -13,11 +13,15 @@ from sqlalchemy.orm import Session
 
 from test_t147_goal_pricing_daily import daily_database as daily_database
 from test_t147_goal_pricing_daily import technical_case as technical_case
+from test_t157_model import _row as form_game
+from test_t164_model import Corpus, Personnel
 from test_t185_health_check import _run
 from test_t213_hand_lists import game, section
 from test_train_output_t16 import training_db as training_db
 from zucai.models import Base, Match, MatchRound, Result, Team
-from zucai.predict.goal_pricing import formal, health_report, history, model, t157_model
+from zucai.predict.goal_pricing import formal, health_report, history, model, t157_model, t164_model
+from zucai.predict.goal_pricing.absence_replay import BASELINE
+from zucai.predict.goal_pricing.known_schedule import MotivationSchedule
 from zucai.predict.goal_pricing.national_targets import route_national_target
 from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
 from zucai.predict.goal_pricing.promotion_playoffs import PromotionPlayoffs
@@ -438,17 +442,48 @@ def test_the_exam_asks_a_match_with_two_rows_once_and_as_the_daily_forecast_does
     ]
 
 
-def test_bad_table_adjustments_cannot_block_formal_history(tmp_path):
+def _listed_matches(tmp_path, entries):
     path = tmp_path / "adjustments.json"
-    entries = [
-        {"kind": "points", "points": "bad"},
-        {"match_id": "missing-kind"},
-        {"kind": "playoff", "match_id": "fd:1"},
-    ]
     path.write_text(json.dumps({"adjustments": entries}), encoding="utf-8")
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
     with Session(engine) as session:
         playoffs = PromotionPlayoffs.read(session, path)
     engine.dispose()
-    assert playoffs.listed == {"fd:1"}
+    return playoffs.listed
+
+
+def test_bad_table_adjustments_cannot_block_formal_history(tmp_path):
+    entries = [
+        {"kind": "points", "points": "bad"},
+        {"match_id": "missing-kind"},
+        {"kind": "playoff"},
+        {"kind": "playoff", "match_id": ["fd:2"]},
+        {"kind": "playoff", "match_id": "fd:1"},
+    ]
+    assert _listed_matches(tmp_path, entries) == {"fd:1"}
+
+
+def test_non_mapping_adjustments_leave_the_valid_play_offs_in_place(tmp_path):
+    entries = [None, "bad", [], {"kind": "playoff", "match_id": "fd:2"}]
+    assert _listed_matches(tmp_path, entries) == {"fd:2"}
+
+
+def test_full_prediction_evidence_identifies_the_away_side_as_host():
+    past = [form_game(i) for i in range(24)]
+    target = form_game(25)
+    cutoff = target["kickoff_utc"] - timedelta(hours=5)
+    fold = t164_model.CandidateFold(
+        past,
+        model.fit(past, cutoff, BASELINE),
+        cutoff,
+        MotivationSchedule([], {}),
+        {},
+        technical=TechnicalFormHistory(past, Corpus()),
+        personnel=Personnel(),
+        full_profile=True,
+    )
+    trial = t164_model.Trial("t164-b", 6, False, 0, "both", "lineup", 3)
+    hosting, ordinary = fold.inputs(trial, [dict(target, away_ground=True), form_game(26)])
+    assert hosting["away_ground"] is True and hosting["neutral_venue"] is False
+    assert "away_ground" not in ordinary

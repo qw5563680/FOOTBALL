@@ -34,7 +34,9 @@ class PromotionPlayoffs:
             (
                 entry["match_id"]
                 for entry in entries
-                if isinstance(entry, dict) and entry.get("kind") == "playoff"
+                if isinstance(entry, dict)
+                and entry.get("kind") == "playoff"
+                and isinstance(entry.get("match_id"), str)
             ),
         )
 

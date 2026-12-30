@@ -13,10 +13,10 @@ from pathlib import Path
 
 import pandas as pd
 from sqlalchemy import create_engine, func, inspect, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from zucai.cross_day_decisions import load_decisions
-from zucai.models import Match, MatchEvent, MatchLineup, MatchStat, Result, Team
+from zucai.models import Match, MatchEvent, MatchLineup, MatchRound, MatchStat, Result, Team
 from zucai.predict import availability
 from zucai.predict.base import availability_sources, utc
 from zucai.predict.goal_pricing import awarded_results
@@ -102,8 +102,26 @@ class _Observation:
     missing_reason: str | None = None
 
 
+def _read_seasons(session):
+    """Keep only unambiguous seasons. Frozen databases may predate the table or column."""
+    schema = inspect(session.connection())
+    table = MatchRound.__tablename__
+    if not schema.has_table(table) or not any(
+        c["name"] == "season" for c in schema.get_columns(table)
+    ):
+        return {}
+    # A match can have two providers. Ignore blanks and fall back to dates on disagreement.
+    query = (
+        select(MatchRound.match_id, func.min(MatchRound.season))
+        .where(MatchRound.season.is_not(None))
+        .group_by(MatchRound.match_id)
+        .having(func.min(MatchRound.season) == func.max(MatchRound.season))
+    )
+    return dict(session.execute(query).all())
+
+
 def _read_fixtures(session):
-    matches = {}
+    matches, seasons = {}, _read_seasons(session)
     query = select(
         Match.match_id,
         Match.source,
@@ -126,6 +144,7 @@ def _read_fixtures(session):
             counterpart_id=row.counterpart_id,
             result_checked_utc=row.result_checked_utc,
             status=row.status,
+            season=seasons.get(row.match_id),
         )
     return matches
 
@@ -150,7 +169,7 @@ def _read_results(session, fixtures, links):
     )
     if frame.empty:
         return frame
-    frame = frame.drop(columns="status")  # Only the schedule reads it.
+    frame = frame.drop(columns=["status", "season"])  # Only the schedule reads them.
     for name in ("kickoff_utc", "available_utc"):
         frame[name] = pd.to_datetime(frame[name], utc=True, format="ISO8601")
     for name in ("ht_home_goals", "ht_away_goals"):
@@ -166,7 +185,7 @@ def _read_results(session, fixtures, links):
     def provider_identity_verified(row):
         pattern = re.compile(rf"{re.escape(row.source)}:{re.escape(row.league)}:team:[1-9][0-9]*")
         return all(
-            sum(bool(pattern.fullmatch(alias)) for alias in aliases[team]) == 1
+            sum(bool(pattern.fullmatch(alias)) for alias in aliases.get(team, ())) == 1
             for team in (row.home_id, row.away_id)
         )
 
@@ -182,15 +201,40 @@ def _read_results(session, fixtures, links):
     return source_eligible_history(frame)
 
 
-def _read_awarded(session, results):
+def _read_awarded(session):
+    """The approved list, and what the archive says about its matches."""
     entries = awarded_results.read_awarded_results()
     if not entries:
-        return ()
-    query = select(Match.match_id, Match.status, Result.home_goals, Result.away_goals)
+        return (), {}
+    home, away = aliased(Team), aliased(Team)
+    query = select(
+        Match.match_id, Match.status, home.name, away.name, Result.home_goals, Result.away_goals
+    )
+    query = query.join(home, home.id == Match.home_team_id)
+    query = query.join(away, away.id == Match.away_team_id)
     query = query.outerjoin(Result, Result.match_id == Match.match_id)
     query = query.where(Match.match_id.in_([entry.match_id for entry in entries]))
-    stored = {key: (status, (*score,)) for key, status, *score in session.execute(query)}
-    return awarded_results.bind(entries, stored, set() if results.empty else set(results.match_id))
+    return entries, {
+        key: (status, tuple(score), {"home": left, "away": right})
+        for key, status, left, right, *score in session.execute(query)
+    }
+
+
+def _set_apart(fixtures, team_names, entries):
+    """Give a wrongly booked side an id of nobody, so that nothing counts for the club named.
+
+    The opponent did play that day. For the opponent the match stays what it was.
+    """
+    if not entries:
+        return
+    stranger = min(0, min(team_names, default=0))
+    for entry in entries:
+        if entry.reason is not None:
+            continue
+        for side, name in entry.wrong:
+            stranger -= 1
+            team_names[stranger] = f"{name}（记错了队）"
+            fixtures[entry.match_id][f"{side}_id"] = stranger
 
 
 def _read_links(session, fixtures):
@@ -606,13 +650,18 @@ class HistoryCorpus:
     def __init__(self, session, *, with_absences=False, absence_root=None):
         fixtures = _read_fixtures(session)
         team_names = dict(session.execute(select(Team.id, Team.name)).all())
+        entries, stored = _read_awarded(session)
+        listed = awarded_results.bind(entries, stored)
+        _set_apart(fixtures, team_names, listed)
         for fixture in fixtures.values():
             for side in _SIDES:
                 fixture[side] = team_names[fixture[f"{side}_id"]]
         self._fixtures = fixtures
         self._links = _read_links(session, fixtures)
         self._results = _read_results(session, fixtures, self._links)
-        self.awarded = _read_awarded(session, self._results)
+        usable = set(self._results.match_id) if entries and not self._results.empty else set()
+        self.awarded = awarded_results.bind(entries, stored, usable)
+        unread = awarded_results.unread_pages(listed)
         self._playoffs = PromotionPlayoffs.read(session)
         self._statistics = _read_observations(
             session,
@@ -621,6 +670,7 @@ class HistoryCorpus:
             (MatchStat.stat_key, MatchStat.value),
             _stat_value,
             MatchStat.endpoint.in_(("csv", "statistics")),
+            MatchStat.match_id.not_in(unread),
         )
         bind = session.get_bind()
 
@@ -640,6 +690,7 @@ class HistoryCorpus:
                     _full_stat_value,
                     MatchStat.provider == "apif",
                     MatchStat.endpoint == "statistics",
+                    MatchStat.match_id.not_in(unread),
                     stat_provenance=True,
                 )
 
@@ -664,6 +715,7 @@ class HistoryCorpus:
             (MatchEvent.event_type, MatchEvent.detail, MatchEvent.elapsed, MatchEvent.extra),
             event_value,
             MatchEvent.endpoint == "events",
+            MatchEvent.match_id.not_in(unread),
         )
         self._coaches = _read_observations(
             session,
@@ -736,10 +788,12 @@ class HistoryCorpus:
         ]
 
     def _calendar(self, rows, cutoff, policy, metric_profile):
-        """An abandoned match teaches no strength, but both teams did play that day."""
+        """A match without a usable score teaches no strength, but both teams did play that day."""
         full_profile = metric_profile == FULL_METRIC_PROFILE
         abandoned = [
-            row for row, entry in self._published_awards(cutoff) if entry.kind == "abandoned"
+            row
+            for row, entry in self._published_awards(cutoff)
+            if entry.kind in ("abandoned", "unknown_90")
         ]
         for row in abandoned:
             self._add_technical(
@@ -753,7 +807,7 @@ class HistoryCorpus:
 
     def _published_results(self, cutoff, *, awards_only=False):
         """Select one visible result per group and pair it with any visible ruling."""
-        entries = {entry.match_id: entry for entry in self.awarded if entry.reason is None}
+        entries = {e.match_id: e for e in self.awarded if e.reason is None and e.score is not None}
         if awards_only and not entries:
             return [], []
         visible = self._eligible_results(cutoff)
