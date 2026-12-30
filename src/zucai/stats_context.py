@@ -11,8 +11,8 @@ from sqlalchemy import select
 
 from zucai.fixture_batch import batch_parameters
 from zucai.injuries_identity import KICKOFF_TOLERANCE
+from zucai.league_registry import provider_config
 from zucai.models import ApifFixtureIndex, Match
-from zucai.sources.api_football import LEAGUES
 from zucai.sources.apif_stats import envelope, fixture_identity, instant
 from zucai.sources.football_data import CONFIG_ROOT, read_json
 from zucai.stats_client import ALLOWED_LEAGUES
@@ -114,7 +114,7 @@ def refresh_context(
     """Return context updates and skipped technical batch pages, in that order."""
     batch_pages_skipped = 0
     aliases = read_json(CONFIG_ROOT / "team_aliases/api_football.json")
-    config = read_json(LEAGUES)
+    config = provider_config("apif")
     paths = sorted((Path(raw_root) / "api-football").rglob("*.json"))
     pages = []
     for path in paths:

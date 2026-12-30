@@ -10,6 +10,7 @@ from zucai.sources.football_data import CONFIG_ROOT, read_json
 
 LEGACY_DETAIL_LEAGUES = frozenset(
     {2, 3, 848, 98, 292, 188, 113, 103, 244, 119, 253, 169, 39, 140, 135, 78, 61, 88, 94}
+    | {40, 62, 71}  # T256: index-only leagues, scores stay with football-data
 )
 LEGACY_INJURY_LEAGUES = frozenset({39, 140, 135, 78, 61, 88, 119, 113, 103, 253, 188})
 INJURY_INDEX_SEASONS = {

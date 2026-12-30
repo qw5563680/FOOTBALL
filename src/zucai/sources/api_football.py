@@ -209,7 +209,9 @@ class ApiFootball(Source[ApiGame]):
             or type(season) is not int
             or not 2022 <= season <= datetime.now(UTC).year
         ):
-            raise LocalValidationError("索引请求仅限七个桥接联赛和欧冠，以及 2022 起的已开始赛季")
+            raise LocalValidationError(
+                "索引请求仅限登记为桥接或只建索引的联赛，以及 2022 起的已开始赛季"
+            )
         return {"league": str(league_id), "season": str(season)}
 
     def fetch_index_raw(self, *, league_id, season) -> Path:
