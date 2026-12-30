@@ -30,7 +30,7 @@ _DEFAULT_COMPETITIONS = COMPETITIONS
 ALIASES = CONFIG_ROOT / "team_aliases/football_data_org.json"
 
 
-def _requests(competition, seasons, days, assume, finished_only, today, competitions):
+def _requests(competition, seasons, days, assume, finished_only, today, competitions, ahead=None):
     codes = [code.strip() for code in competition.split(",")]
     if (
         not codes
@@ -40,6 +40,8 @@ def _requests(competition, seasons, days, assume, finished_only, today, competit
         raise ValueError("--competition 须给出不重复、已映射的联赛代码")
     if bool(seasons) == (days is not None):
         raise ValueError("请选择一种范围：--season 或 --days")
+    if ahead is not None and (type(days) is not int or type(ahead) is not int or ahead <= days):
+        raise ValueError("往后多看的天数须为大于 --days 的整数")
     if seasons:
         if not isinstance(assume, timedelta) or not timedelta(0) < assume <= timedelta(days=14):
             raise ValueError("赛季回填必须显式指定 --assume-known-after，正延时且不超过14天")
@@ -57,17 +59,24 @@ def _requests(competition, seasons, days, assume, finished_only, today, competit
     if type(days) is not int or days < 0:
         raise ValueError("--days 须为非负整数")
     try:
-        start = today - timedelta(days=days)
         end = today + timedelta(days=days + 1)  # v4 excludes dateTo
+        spans = [(today - timedelta(days=days), end)]
+        if ahead is not None:  # Asked for on their own, so the usual window keeps its URL.
+            spans.append((end, today + timedelta(days=ahead + 1)))
     except OverflowError as exc:
         raise ValueError("--days 日期范围溢出") from exc
     windows = []
-    while start < end:
-        stop = start + timedelta(days=min(10, (end - start).days))
-        windows.append(
-            dict(competition=",".join(codes), date_from=start.isoformat(), date_to=stop.isoformat())
-        )
-        start = stop
+    for start, end in spans:
+        while start < end:
+            stop = start + timedelta(days=min(10, (end - start).days))
+            windows.append(
+                dict(
+                    competition=",".join(codes),
+                    date_from=start.isoformat(),
+                    date_to=stop.isoformat(),
+                )
+            )
+            start = stop
     return windows
 
 
@@ -242,15 +251,18 @@ def fetch_fdorg(
     today = (
         _capture_time(replay_meta).date() if replay_meta is not None else datetime.now(UTC).date()
     )
+    ahead = None
     if replay_meta is not None and days is not None and "window_anchor_date" in replay_meta:
-        anchor = replay_meta["window_anchor_date"]
+        anchor, ahead = replay_meta["window_anchor_date"], replay_meta.get("window_ahead")
         try:
             today = date.fromisoformat(anchor)
         except (ValueError, TypeError):
             raise ValueError("归档窗口起算日期无效") from None
         if today.isoformat() != anchor or today > _capture_time(replay_meta).date():
             raise ValueError("归档窗口起算日期无效或晚于采集日期")
-    scopes = _requests(competition, seasons, days, assume, finished_only, today, competitions)
+    scopes = _requests(
+        competition, seasons, days, assume, finished_only, today, competitions, ahead
+    )
     if path is not None and days is None and len(scopes) != 1:
         raise ValueError("一次只可重放一个已归档的赛季查询")
     source = FootballDataOrg(store=RawStore(raw_root), competitions=competitions)
