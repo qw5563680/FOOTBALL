@@ -33,7 +33,7 @@ with threadpool_limits(limits=1):
             for dom in (True, False):
                 F = Q.copy(); F[:, at(off)] = 0; a, b = before & (L == dom), test & (L == dom); plus = np.zeros(n)
                 if borrow and not dom: plus = F[:, at(borrow)] @ lent; F[:, at(borrow)] = 0
-                c = _fit_correction(np.column_stack((train_[a], F[a])).astype(float), truth[a], W[a], (X["offset"] + plus)[a], X["strength"][a], A["shortage"][a], variant="t157-b", league=dom, ratio_columns=bound, form_columns=2 * bound).slopes
+                c = _fit_correction(np.column_stack((train_[a], F[a])).astype(float), truth[a], W[a], (X["offset"] + plus)[a], X["strength"][a], A["shortage"][a], variant="t157-b", league=dom, ratio_columns=bound, form_columns=2 * bound, positive_tail=8).slopes
                 rate[b] = (X["offset"] + plus)[b] + np.column_stack((exam_[b], F[b])) @ c; c = c[-k:].copy()
                 if dom: lent = c[at(borrow)].copy()
                 row["coef"][name, dom] = c
