@@ -346,11 +346,15 @@ def _read_observations(
     ).where(*conditions)
     if require_regular_time:
         query = query.where(model.eligible_90.is_(True), model.extra_time_included.is_(False))
+    # Every row of a page repeats its texts and clocks: keep one object of each.
+    texts, clocks = {}, {}
     for row in session.execute(query.execution_options(yield_per=4096)):
         match = fixtures[row.match_id]
         if row.team_id != match[f"{row.side}_id"]:
             continue
-        kickoff, captured = match["kickoff_utc"], utc(row.captured_utc)
+        kickoff, captured = match["kickoff_utc"], clocks.get(row.captured_utc)
+        if captured is None:
+            captured = clocks[row.captured_utc] = utc(row.captured_utc)
         if model is MatchLineup:
             if earlier_edition(captured, kickoff, include_boundary=True):
                 continue
@@ -359,34 +363,41 @@ def _read_observations(
         value = decode(row)
         if value is None:
             continue
-        assumption = dict(
-            kickoff=kickoff,
-            captured=captured,
-            available=row.available_utc,
-            basis=row.availability_basis,
+        assumption = kickoff, captured, row.available_utc, row.availability_basis
+        known = clocks.get(assumption)
+        if known is None:
+            known = clocks[assumption] = tuple(
+                effective_technical_time(*assumption, policy=policy) for policy in POLICIES
+            )
+        provider, fixture_id, key, side = (
+            texts.setdefault(text, text)
+            for text in (row.provider, row.provider_fixture_id, row.record_key, row.side)
         )
+        value = texts.setdefault(value, value)
+        snapshot = None
+        if stat_provenance:
+            snapshot = (
+                row.match_id,
+                provider,
+                fixture_id,
+                side,
+                row.endpoint,
+                captured,
+                row.raw_sha256,
+            )
+            snapshot = texts.setdefault(snapshot, snapshot)
         by_match[row.match_id].append(
             _Observation(
                 captured=captured,
                 version=row.version,
-                provider=row.provider,
-                fixture_id=row.provider_fixture_id,
-                key=row.record_key,
-                side=row.side,
+                provider=provider,
+                fixture_id=fixture_id,
+                key=key,
+                side=side,
                 value=value,
-                conservative=effective_technical_time(**assumption),
-                three_hours=effective_technical_time(**assumption, policy=THREE_HOURS),
-                snapshot=(
-                    row.match_id,
-                    row.provider,
-                    row.provider_fixture_id,
-                    row.side,
-                    row.endpoint,
-                    captured,
-                    row.raw_sha256,
-                )
-                if stat_provenance
-                else None,
+                conservative=known[0],
+                three_hours=known[1],
+                snapshot=snapshot,
                 missing_reason=row.missing_reason if stat_provenance else None,
             )
         )
@@ -463,6 +474,7 @@ def _events_by_side(rows):
 
 def _read_event_pages(root):
     pages = defaultdict(list)
+    members = {}
     if root is None:
         return pages
     for row in iter_audit(root / AUDIT_FILE):
@@ -482,7 +494,8 @@ def _read_event_pages(root):
             or not all(isinstance(key, str) for key in keys)
         ):
             continue
-        pages[row["provider_fixture_id"]].append((captured, frozenset(keys)))
+        keys = frozenset(keys)
+        pages[row["provider_fixture_id"]].append((captured, members.setdefault(keys, keys)))
     return dict(pages)
 
 
@@ -779,6 +792,11 @@ class HistoryCorpus:
         rulings = {}
         selected = []
         for row in visible.to_dict("records"):
+            # The fixture table already holds these texts and clocks: do not keep a second copy.
+            fixture = self._fixtures.get(row["match_id"], row)
+            for field in ("match_id", "source", "league", "kickoff_utc", "home", "away"):
+                if fixture.get(field) == row[field]:
+                    row[field] = fixture[field]
             members = groups.get(row["match_id"], (row["match_id"],))
             # A link can predate the listed source's score. The link alone proves no ruling.
             if row["match_id"] in entries:
@@ -1055,19 +1073,27 @@ class HistoryCorpus:
         earned_feature_names(extended=extended_technical, metric_profile=metric_profile)
         cutoff = utc(as_of)
         rows = self._known_results(cutoff)
-        if metric_profile == FULL_METRIC_PROFILE:
+        full_profile = metric_profile == FULL_METRIC_PROFILE
+        if full_profile:
             rows = _full_training_rows(rows)
+        options = dict(extended_technical=extended_technical, metric_profile=metric_profile)
+        observed = [self._statistics, self._events]
+        observed += [self._full_statistics, self._full_coaches] if full_profile else [self._coaches]
+        # Most rows have no technical page and no list; those share one read-only blank.
+        blank, unknown = {"member_ids": ()}, {}
+        self._add_technical(blank, cutoff, policy, **options)
+        del blank["member_ids"]
         for row in rows:
-            self._add_technical(
-                row,
-                cutoff,
-                policy,
-                extended_technical=extended_technical,
-                metric_profile=metric_profile,
-            )
+            if any(member in pages for member in row["member_ids"] for pages in observed):
+                self._add_technical(row, cutoff, policy, **options)
+            else:
+                row.update(blank)
             if self._absences is not None:
                 archive = self._absence_reader(metric_profile)
-                row.update(archive.cells(row, cutoff, mode="training"))
+                cells = archive.cells(row, cutoff, mode="training")
+                if cells["home_absence"]["source"] is None:
+                    cells = unknown.setdefault(cells["home_absence"]["reason"], cells)
+                row.update(cells)
         if not with_schedule:
             return rows
         schedule = self._calendar(rows, cutoff, policy, metric_profile)
