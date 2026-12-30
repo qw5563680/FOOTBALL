@@ -9,6 +9,7 @@ from datetime import timedelta
 from zucai import league_registry
 from zucai.identity_binding import _category_veto
 from zucai.identity_categories import apply_team_exceptions, load_categories
+from zucai.identity_cups import UNKNOWN_ROUND, CupEvidence
 from zucai.predict.goal_pricing.same_level_form import competition_kind
 from zucai.sources.apif_aliases import binding_scope_allows
 from zucai.sources.apif_identity_guard import (
@@ -24,12 +25,23 @@ from zucai.sources.fd_ingest import WINDOW, _canonical, normalize_team
 # Owner decision, 2026-12-19. Strictly less than 48 hours is a conflict.
 CLASH = timedelta(hours=48)
 AUTO = "程序自己认"
-CUP = "杯赛等轮次"
 CLASHED = "撞车"
 DUPLICATE = "同一赛事两个编号指向同一支球队"
 LATE = "认过以后出现撞车"
 MARK = "t209:"
 UNAPPROVED = "已有生效的球队ID关联，新别名未获核准"
+
+
+def same_national_side(origin, target):
+    """Between national competitions one provider ID is one side.
+
+    A youth side may also play in a senior competition (friendlies), never the other way
+    round. Senior men keep the owner's signed list (T204) and stay out of this rule.
+    """
+    first, second = origin.split("/"), target.split("/")
+    if not (first[0] == second[0] == "national" and first[1] == second[1]):
+        return False
+    return first[2] != "senior" or (first[1] == "women" and second[2] == "senior")
 
 
 def old_binding_reason(index, provider, league, key, owner):
@@ -161,7 +173,7 @@ def _decision(row, owners, aliases, categories, exceptions, provider):
         kind = exception.get("category", category["category"])
         if entry.get("binding_scope", {}).get("category", kind) != kind:
             return "来源对照与已批准球队类别冲突"
-        if kind != target["category"]:
+        if kind != target["category"] and not same_national_side(kind, target["category"]):
             if kind.split("/")[0] != target["category"].split("/")[0]:
                 return "国别不符，国家队与俱乐部类别不同"
             return "球队与目标赛事类别不同"
@@ -223,6 +235,10 @@ class Fixture:
     kickoff: str
     status: str
     counterpart: str | None = None
+    round_label: str | None = None
+    season: int | None = None
+    score: tuple[int, int] | None = None
+    penalties: tuple[int, int] | None = None
 
     def detail(self):
         return dict(
@@ -419,6 +435,7 @@ class ClubIndex:
                 self.incoming[pid].append(g)
                 if pid in keys and pid in self.active:
                     self.groups[g.league, pid].append(g)
+        self.cups = CupEvidence(db, provider, excluded, incoming, self.owners, self.temporary)
         self.decisions = {}
         duplicates = defaultdict(list)
         for (league, pid), games in sorted(self.groups.items()):
@@ -428,7 +445,7 @@ class ClubIndex:
                 continue
             row = self.decide(league, pid, games)
             self.decisions[league, pid] = row
-            if row["section"] in {"automatic", "cup_wait", "collision"}:
+            if row["section"] in {"automatic", "round_unknown", "eliminated", "collision"}:
                 duplicates[league, row["canonical_team_row_id"]].append(row)
         for rows in duplicates.values():
             if len(rows) > 1:
@@ -476,22 +493,45 @@ class ClubIndex:
         kind = competition_kind(league)
         location = self.geography.by_league(self.provider, league)
         if kind == "national" or location.kind == "national":
-            return label(row, "rejected", "国家队赛事不沿用俱乐部身份")
+            if not all(
+                same_national_side(source["team_category"], row["target_category"])
+                for source in row["sources"]
+            ):
+                return label(row, "rejected", "国家队赛事不沿用俱乐部身份")
+            return row
         if kind in {"cup", "uefa"} or location.kind == "continental":
-            return label(row, "cup_wait", CUP)
+            row["check_rounds"] = True
+            return row
         if kind != "league":
             return label(row, "rejected", "赛事种类未登记")
         return row
 
+    def _cup_check(self, row, games, *, monitored=False):
+        league, pid, tid = row["league"], row["provider_team_id"], row["canonical_team_row_id"]
+        temporary = self.temporary.get(pid)
+        problem = self.cups.check(
+            league,
+            pid,
+            {tid, temporary, pid},
+            [*self.by_team[tid], *self.by_team[temporary], *games],
+        )
+        if not problem:
+            return None
+        reason, row["evidence_matches"] = problem
+        section = "round_unknown" if reason == UNKNOWN_ROUND else "eliminated"
+        if monitored:
+            return label(row, "late_cup", "认过以后" + reason)
+        return label(row, section, reason)
+
     def decide(self, league, pid, games):
         row = self.authority(league, pid, [g.detail() for g in games])
-        if row.get("section") not in (None, "cup_wait"):
+        if row.get("section"):
             return row
         row.update(self.check(pid, row["canonical_team_row_id"], games))
-        if row.get("section") == "cup_wait":
-            return row
         if row["clash"]:
             return label(row, "collision", CLASHED)
+        if row.get("check_rounds") and self._cup_check(row, games):
+            return row
         row["source_entry"] = self.aliases[row["sources"][0]["league"]][pid]
         return label(row, "automatic", AUTO)
 
@@ -502,7 +542,7 @@ class ClubIndex:
                 "previous",
             }:
                 yield row
-        yield from (r for r in self.monitored() if r["section"] == "late_clash")
+        yield from (r for r in self.monitored() if r["section"] in {"late_clash", "late_cup"})
 
     def monitored(self):
         for (league, pid), tid in sorted(self.bound.items()):
@@ -527,11 +567,16 @@ class ClubIndex:
                 applied=True,
             )
             row.update(self.check(pid, tid, games))
-            yield (
-                label(row, "late_clash", LATE)
-                if row["clash"]
-                else label(row, "automatic", "程序自己认（已并）")
-            )
+            location = self.geography.by_league(self.provider, league)
+            if row["clash"]:
+                yield label(row, "late_clash", LATE)
+            elif (
+                competition_kind(league) in {"cup", "uefa"}
+                or (location and location.kind == "continental")
+            ) and self._cup_check(row, games, monitored=True):
+                yield row
+            else:
+                yield label(row, "automatic", "程序自己认（已并）")
 
 
 def capture_rules(session, provider, index, rows, statuses, excluded=()):
@@ -546,6 +591,10 @@ def capture_rules(session, provider, index, rows, statuses, excluded=()):
             str(g.away_provider_id),
             g.kickoff_utc.isoformat(),
             statuses.get(g.status, "scheduled"),
+            round_label=g.round_label,
+            season=g.season,
+            score=g.full if statuses.get(g.status) == "finished" else None,
+            penalties=g.penalties,
         )
         for g, invalid in rows
         if not invalid

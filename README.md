@@ -460,7 +460,7 @@ python -m zucai.cloud_feeds identity-evidence --archive ../cloud-data --run-id e
 python -m zucai.cloud_feeds market-sample --archive ../cloud-data --match jc:123456 [--out reports/market-sample.md]  # 只读：输出一场比赛的市场参考完整出处页（每家运营商每条快照、来源报价时间、首次采集/预测采用标记、球队模型与市场概率并排、必发各字段状态）；默认打印到标准输出，--out 写入文件（不超过 200 KB）
 zucai aliases proposals --provider apif --leagues 3,848,292,119,188,244,169 --archive ../cloud-data --out docs/aliases/2026-11-03-apif-proposed.md
 zucai aliases proposals --scope cups-history --archive ../cloud-data --out docs/aliases/2026-11-04-apif-cups-history.md  # 第二批历史清单，只读、不覆盖
-# 跨联赛同编号按 T209 核对，旧的 aliases propagate 继续停用
+# 跨赛事同编号按 T209、T237 核对，旧的 aliases propagate 继续停用
 zucai aliases evaluate --provider apif --leagues 3,848 --archive ../cloud-data --out work/identity-evaluation.json
 python -m zucai.scoreboard run --archive ../cloud-data  # 只读已有预测和赛果，更新记分板与虚拟账户
 python -m zucai.scoreboard weekly --archive ../cloud-data --period-end YYYY-MM-DD  # 周五日期。补出已记分的成绩单，--reissue 另存新版
@@ -833,7 +833,9 @@ Actions 摘要显示合并球队、重定向比赛、删除空临时行和冲突
 它不接受 source/leagues/seasons，检查全库两源临时身份；没有任何正式生效同源 ID 的 proposed 不处理。
 同一来源的同编号球队换到同国联赛，通过类别、范围、国别和 48 小时撞车检查后，入库和并队可直接认。
 football-data.co.uk 用归一后的原名核对。先批准排除和名称例外，再用 `zucai.identity_splits` 核对。
-杯赛和需人工确认的身份仍由 Claude 核对、所有者批准后走正式对照数据 PR。旧工具 `aliases propagate` 继续停用。
+杯赛、欧战和洲际俱乐部赛还要核对轮次和淘汰记录。少年队、女足国家队按同来源同编号、性别、年龄方向和撞车记录核对。
+程序能认但本赛事还有待并比赛的，新场、改期和赛果先留在临时身份下，全量并队时一起搬。
+需人工确认的身份由 Claude 核对、所有者批准后走正式对照数据 PR。旧工具 `aliases propagate` 继续停用。
 每天的待核清单和撞车证据见数据分支 `state/audit/apif_identity_review.csv`、`state/audit/fd_identity_review.csv` 和 [数据源说明](docs/DATA_SOURCES.md)。
 
 Actions → **Run workflow** 选择代码分支后使用以下参数（`days` 默认 3，`slot` 默认 auto）：

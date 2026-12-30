@@ -176,8 +176,10 @@ def test_no_mixed_stock_and_daily(db):
             game(provider_match_id=91002, kickoff_utc=WHEN - timedelta(days=7)),
             mapping=_origins(),
         )
-        assert result["inserted"] == 0 and "独立球队身份" in str(result["rejected"])
-        assert s.get(Match, "apif:91001").home_team_id != 1
+        assert result["inserted"] == 1 and not result["rejected"]
+        old = s.get(Match, "apif:91001").home_team_id
+        assert old != 1 and s.get(Match, "apif:91002").home_team_id == old
+        assert "apif:日职:team:551" not in s.get(Team, 1).aliases
 
 
 def test_fdorg_uses_id_not_raw_spelling(db, monkeypatch):

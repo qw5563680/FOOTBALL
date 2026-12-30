@@ -221,3 +221,53 @@ def test_missing_approved_id_cannot_create_from_same_label_or_other_source(team_
     before = _snapshot(db)
     apif_reconcile.reconcile(db, "different-id")
     assert _snapshot(db) == before
+
+
+@pytest.mark.parametrize("name", ["合成 B", "合成女", "合成 U21"])
+def test_creation_vetoes_category_marker_even_when_approved_names_match(team_archive, name):
+    db, install = team_archive
+    aliases = json.loads(apif_reconcile.ALIASES.read_bytes())
+    aliases["欧冠"]["91001"]["canonical"] = name
+    _write(apif_reconcile.ALIASES, aliases)
+    install(dict(FIRST, canonical=name))
+    before = db.read_bytes()
+    with pytest.raises(ValueError, match="规范名无效"):
+        apif_reconcile.reconcile(db, "category-marker")
+    assert db.read_bytes() == before
+
+
+@pytest.mark.parametrize("status", ["auto_verified", "proposed"])
+def test_creation_needs_owner_approved_alias(team_archive, status):
+    db, install = team_archive
+    aliases = json.loads(apif_reconcile.ALIASES.read_bytes())
+    aliases["欧冠"]["91001"]["status"] = status
+    _write(apif_reconcile.ALIASES, aliases)
+    install(FIRST)
+    before = db.read_bytes()
+    with pytest.raises(ValueError, match="与已批准的赛事对照不符"):
+        apif_reconcile.reconcile(db, "unapproved-alias")
+    assert db.read_bytes() == before
+
+
+def test_creation_checks_category_of_alias_scope(team_archive):
+    db, install = team_archive
+    aliases = json.loads(apif_reconcile.ALIASES.read_bytes())
+    aliases["欧冠"]["91001"]["binding_scope"]["category"] = "club/women/senior/first"
+    _write(apif_reconcile.ALIASES, aliases)
+    install(FIRST)
+    before = db.read_bytes()
+    with pytest.raises(ValueError, match="与已批准的赛事对照不符"):
+        apif_reconcile.reconcile(db, "category-mismatch")
+    assert db.read_bytes() == before
+
+
+def test_preview_does_not_even_read_first_team_approvals(team_archive, monkeypatch, tmp_path):
+    from zucai.identity_rehearsal import _Trial
+
+    db, _ = team_archive
+    monkeypatch.setattr(apif_reconcile, "FIRST_TEAM_APPROVALS", tmp_path / "missing.json")
+    aliases = json.loads(apif_reconcile.ALIASES.read_bytes())
+    before = db.read_bytes()
+    report = apif_reconcile.reconcile(db, "preview", _preview=_Trial(aliases, []))
+    assert "created_first_teams" not in report and not report["rekeyed_matches"]
+    assert db.read_bytes() == before

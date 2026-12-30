@@ -302,8 +302,8 @@ def test_health_and_proposal_commands_count_alias_only_owner_once(
     assert "重号 2 个" in report and "本赛事有批准仍有未排除存量的编号 0 个" in report
     assert before["database_sha256"] == after["database_sha256"]
     assert changes(before, after).splitlines()[2:] == [
-        "| 库内 / 球队 / 要人看 / 杯赛等轮次 / 组数 | 1 | 2 |",
-        "| 库内 / 球队 / 要人看 / 杯赛等轮次 / 编号数 | 1 | 2 |",
+        "| 库内 / 球队 / 要人看 / 轮次不知道 / 组数 | 1 | 2 |",
+        "| 库内 / 球队 / 要人看 / 轮次不知道 / 编号数 | 1 | 2 |",
         "| 库内 / 球队 / 重号球队数 | 1 | 2 |",
     ]
     with capsys.disabled():

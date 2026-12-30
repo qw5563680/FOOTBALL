@@ -346,6 +346,7 @@ def declined_evidence(decision, digest):
             "sources",
             "checked_matches",
             "closest_matches",
+            "evidence_matches",
             "closest_hours",
         )
         if key in decision
