@@ -487,7 +487,7 @@ def _half_full(row):
     return f"{probs}；占比 {half['share']:.4f}（{tier}，{half['share_ht_matches']} 场）"
 
 
-def _goal_table(rows, batch, frozen_rows, checked_at):
+def _goal_table(rows, batch, frozen_rows, checked_at, marked=()):
     lines = [
         "| 竞彩编号 | 北京开球 | 联赛 / 对阵 | "
         f"进球定价（实验，{_text(batch['formal_model_version'])}）"
@@ -501,7 +501,8 @@ def _goal_table(rows, batch, frozen_rows, checked_at):
             matchup += f"；{JC_BACKUP_LABEL}"
         if row.get("jc_sale_status") == "not_yet_on_sale":
             matchup += "；竞彩未开售"
-        cells = [_text(row.get("jc_num")), _local(row["kickoff_utc"]), matchup]
+        star = "★ " if row["match_id"] in marked else ""
+        cells = [star + _text(row.get("jc_num")), _local(row["kickoff_utc"]), matchup]
         if row["status"] != "predicted":
             cells.extend([f"未生成（{_text(row.get('reason'))}）", "—", "—", "—"])
         else:
@@ -543,7 +544,9 @@ def _goal_table(rows, batch, frozen_rows, checked_at):
     return lines
 
 
-def _batch_section(path, batch, repository, now, matches, displayed_ids, runs, *, display_rows):
+def _batch_section(
+    path, batch, repository, now, matches, displayed_ids, runs, *, display_rows, marked=()
+):
     lines = []
     lines.extend(
         [
@@ -576,7 +579,7 @@ def _batch_section(path, batch, repository, now, matches, displayed_ids, runs, *
     if displayed_ids is not None:
         displayed_ids.update(row["match_id"] for row in rows)
     if goal_pricing:
-        return [*lines, *_goal_table(rows, batch, frozen_rows, checked_at)]
+        return [*lines, *_goal_table(rows, batch, frozen_rows, checked_at, marked)]
     has_half = any(row.get("half_full_time") for row in rows)
     lines.extend(
         [
@@ -660,6 +663,7 @@ def forecast_sections(
     latest=None,
     kickoffs=None,
     exclusions=None,
+    marked=(),
 ):
     now = now or datetime.combine(today, time.min, BEIJING)
     matches = matches or {}
@@ -745,6 +749,7 @@ def forecast_sections(
                     displayed_ids,
                     runs,
                     display_rows=rows,
+                    marked=marked,
                 )
             )
             shown.update(row["match_id"] for row in rows)
