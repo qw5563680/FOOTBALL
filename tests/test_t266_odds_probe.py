@@ -456,3 +456,69 @@ def test_quota_is_reserved_again_before_each_send(env, monkeypatch):
     report = env.run()
     assert attempts == [1000] * 4 and len(env.asked) == report["requests"] == 3
     assert report["stopped"] and "配额" in env.summary.read_text()
+
+
+@pytest.mark.parametrize("endpoint,table", [("odds/bets", "玩法表"), ("odds/bookmakers", "公司表")])
+@pytest.mark.parametrize(
+    "bad", [{"id": 77}, {"id": 0, "name": "异常"}, None, {"id": True, "name": "异常"}]
+)
+def test_one_bad_name_does_not_hide_readable_rows(env, endpoint, table, bad):
+    def reply(path, asked):
+        rows, pages = offered(path, asked)
+        if path == endpoint:
+            rows.insert(0, bad)
+        return rows, pages
+
+    report = env.run(reply)
+    assert len(env.asked) == report["requests"] == 15
+    assert report["bet"] == 4 and report["bookmakers"]["1"] == "甲公司"
+    assert f"{table}有 1 行看不懂，跳过了。" in env.summary.read_text()
+    assert all(q["outcome"] == "ok" for q in report["questions"])
+
+
+@pytest.mark.parametrize("endpoint", ["odds/bets", "odds/bookmakers"])
+def test_no_readable_names_marks_only_that_table_unknown(env, endpoint):
+    def reply(path, asked):
+        if path == endpoint:
+            return [{"id": 0, "name": "Asian Handicap"}, {"id": 4}], 1
+        return offered(path, asked)
+
+    report = env.run(reply)
+    failed = [item for item in report["questions"] if item["outcome"] != "ok"]
+    assert [item["endpoint"] for item in failed] == [endpoint]
+    assert failed[0]["raw_sha256"] and "没有一行看得懂" in failed[0]["reason"]
+    if endpoint == "odds/bets":
+        assert len(env.asked) == 4 and all(path != "odds" for path, _ in env.asked)
+        assert not report["kinds_known"] and "还不知道" in env.summary.read_text()
+    else:
+        assert report["bookmakers"] is None and len(env.asked) == 15
+        assert "登记的公司 0 家" not in env.summary.read_text()
+
+
+def test_unknown_line_on_first_page_preserves_remaining_questions(env):
+    def reply(endpoint, asked):
+        rows, pages = offered(endpoint, asked)
+        if asked.get("date") == day(1) and "page" not in asked:
+            rows[0]["bookmakers"][0]["bets"][1]["values"][0]["value"] = "未知盘口"
+        return rows, pages
+
+    report = env.run(reply)
+    assert len(env.asked) == 15
+    assert [params["page"] for _, params in env.asked[-5:]] == list("23456")
+    assert report["questions"][2]["outcome"] == "error" and report["questions"][2]["raw_sha256"]
+    assert report["days"][day(1)]["read"] == 5
+    assert [r["fixture"] for r in report["days"][day(1)]["matches"]] == [2, 3, 4, 5, 6]
+
+
+def test_unreadable_prices_are_reported_as_unknown(env):
+    def reply(endpoint, asked):
+        if endpoint == "odds":
+            return [NO_FIELDS], 9 if asked["date"] == day(1) else 1
+        return offered(endpoint, asked)
+
+    report = env.run(reply)
+    assert report["requests"] == 15 and not report["days"]
+    assert len([q for q in report["questions"] if q["outcome"] == "error"]) == 11
+    text = env.summary.read_text()
+    assert "没拿到价" not in text and "有没有价还不知道" in text
+    assert "11 页没问成" in text and "哪几家有（场数）：没有" not in text

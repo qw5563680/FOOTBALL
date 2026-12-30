@@ -60,7 +60,15 @@ def _name(value):
 
 
 def _names(rows):
-    return {_number(row["id"]): _name(row["name"]) for row in rows}
+    readable = []
+    for row in rows:
+        try:
+            readable.append((_number(row["id"]), _name(row["name"])))
+        except (KeyError, TypeError, _Unrecognized):
+            continue
+    if rows and not readable:
+        raise _Unrecognized("没有一行看得懂")
+    return readable
 
 
 def _date(value):
@@ -140,13 +148,15 @@ class _Questions:
         item = dict(endpoint=endpoint, parameters=parameters, outcome="error", reason=None)
         self.asked.append(item)
         self.client.pages.clear()
-        answer = None, 0
+        answer, pages = None, 0
         try:
             url = f"{API}/{endpoint}" + (f"?{urlencode(parameters)}" if parameters else "")
             path = self.client._request(url, name="odds-probe", remaining_after=RESERVE)
             rows, pages = _rows(json.loads(path.read_bytes()), endpoint, parameters.get("page", 1))
-            answer = read(rows), pages
-            item.update(outcome="ok", results=len(rows), pages=pages)
+            # A bad line does not invalidate the page count needed for the next question.
+            item.update(results=len(rows), pages=pages)
+            answer = read(rows)
+            item["outcome"] = "ok"
         except QuotaExceeded as exc:
             item["reason"] = self.stopped = failure_reason(exc)
         except _Unrecognized as exc:
@@ -164,13 +174,21 @@ class _Questions:
             if meta["status_code"] != 200:
                 item["reason"] = f"HTTP {meta['status_code']}"
             item.update(http=meta["status_code"], raw_sha256=meta["sha256"])
-        return answer
+        return answer, pages
+
+    def names(self, endpoint):
+        pairs, _ = self.ask(endpoint, _names)
+        if pairs is None:
+            return None
+        item = self.asked[-1]
+        item["skipped"] = item["results"] - len(pairs)
+        return dict(pairs)
 
 
 def collect(client, now):
     asking = _Questions(client)
-    kinds, _ = asking.ask("odds/bets", _names)
-    books, _ = asking.ask("odds/bookmakers", _names)
+    kinds = asking.names("odds/bets")
+    books = asking.names("odds/bookmakers")
     handicaps = {key: name for key, name in (kinds or {}).items() if HANDICAP.search(str(name))}
     # The full-match line has the shortest name; half-time and team variants add words.
     bet = min(handicaps, key=lambda key: (len(handicaps[key]), key), default=None)
@@ -231,12 +249,20 @@ def summary_lines(report):
         yield f"玩法表里的亚洲让球盘：{kinds}；这次问的是 {report['bet']}。"
         found = [match for day in report["days"].values() for match in day["matches"]]
         priced = [match for match in found if match["lines"]]
-        yield f"问到 {len(found)} 场，有让球盘的 {len(priced)} 场。"
-        if not priced:
+        unread = sum(item["endpoint"] == "odds" for item in failed)
+        if found or not unread:
+            yield f"问到 {len(found)} 场，有让球盘的 {len(priced)} 场。"
+        if priced:
+            companies = Counter(name for m in priced for name in m["lines"])
+            yield "哪几家有（场数）：" + _counted(companies)
+            names = ("{1} {2}（{0}）".format(*match["league"]) for match in priced)
+            yield "哪些赛事有（场数）：" + _counted(Counter(names))
+        elif unread:
+            yield f"有这个名目，{unread} 页没问成，有没有价还不知道，请核对原件。"
+        elif report["stopped"]:
+            yield "有这个名目，因配额停止探测，有没有价还不知道。"
+        else:
             yield "有这个名目，这次没拿到价。"
-        yield "哪几家有（场数）：" + _counted(Counter(name for m in priced for name in m["lines"]))
-        names = ("{1} {2}（{0}）".format(*match["league"]) for match in priced)
-        yield "哪些赛事有（场数）：" + _counted(Counter(names))
         for day, item in report["days"].items():
             count = len(item["matches"])
             quoted = sum(bool(m["lines"]) for m in item["matches"])
@@ -244,7 +270,7 @@ def summary_lines(report):
                 f"{day} 的比赛：共 {item['pages']} 页，读了 {item['read']} 页、{count} 场。"
                 f"其中 {quoted} 场有让球盘。"
             )
-        yield "只统计读到的场次。场次少或没拿到价，不能据此认定过期。"
+        yield "只统计读到的场次。样本少时不能据此认定过期。"
         for match in priced[:1]:
             name, labels = next(iter(match["lines"].items()))
             yield f"盘口的写法（{name}，不带价）：" + "、".join(labels[:12])
@@ -263,6 +289,9 @@ def summary_lines(report):
         "odds/bookmakers": "公司表",
         "odds/mapping": "有赔率的比赛清单",
     }
+    for item in report["questions"]:
+        if skipped := item.get("skipped"):
+            yield f"{labels[item['endpoint']]}有 {skipped} 行看不懂，跳过了。"
     for item in failed:
         params = item["parameters"]
         name = labels.get(item["endpoint"], params.get("date"))
