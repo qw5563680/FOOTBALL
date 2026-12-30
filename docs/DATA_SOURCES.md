@@ -761,6 +761,8 @@ T192 将每场的 `stage` 原文和有效的整数 `matchday` 分开存入 `matc
 - `utcDate` 为 UTC ISO；`dateTo` **排他**。真实接口单次日期跨度最多 **10 天**，超出返回 HTTP 400 `Specified period must not exceed 10 days.`。
   `--days N` 的 `2N+1` 天自动拆成不超过 10 天的连续窗口，端点无重叠/无空档；如 UTC 2026-11-02 的 `--days 7` 为 `[2026-10-26,2026-11-05)`、`[2026-11-05,2026-11-10)`。
   每窗单独归档与提交；`--raw-file` 一次回放一窗，按原 `--days` 规划验证 URL、HTTP、SHA256。新增 sidecar 字段 `window_anchor_date` 保留起算 UTC 日期，采集跨午夜时仍可复原原窗口。
+  每天那条链（`cloud_apis.collect_apis`）除了照旧的窗口，另问一次往后第 4 到第 12 天（T267，`FDORG_AHEAD`）：预测最远出到第 3 天，模型要看每支队 8 天以内的下一场。
+  原来窗口的网址和原件说明保持不变。只有新增窗口的原件说明（`.meta.json`）记录 `window_ahead`，重放时用它复原窗口。以后的窗口问不成，只把这一趟记成部分成功，不记待补日期。手动 `--days 0` 只问当天。
 - 正常限速每 6 秒一次，429 按 `X-RequestCounter-Reset` 秒数等待后只重试一次；缺头默认 60 秒，非法重置值直接失败。
   **最大允许等待 900 秒（15 分钟）**，超过直接报错退出，不等待或提前重试，已归档响应保留。
 - `FINISHED` 的常规时间取 `fullTime`；`duration=EXTRA_TIME/PENALTY_SHOOTOUT` 必须取 `regularTime`，不得把加时或点球比分当 90 分钟，也不反推。
