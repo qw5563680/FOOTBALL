@@ -17,6 +17,8 @@ from zucai.predict.goal_pricing.model import (
 DIRECTORY = Path(__file__).resolve().parents[4] / "data/model"
 VERSION = re.compile(r"t164-(?:pre|v[1-9][0-9]*)")
 OWNER_PERSONNEL_MODE = "expected"
+# Inputs added by T263, always written in this order.
+EXTRAS = ("roster", "on_pitch", "shape", "video", "absent_minutes")
 TRIAL_FIELDS = {
     "variant",
     "shrinkage",
@@ -88,7 +90,10 @@ def validate_version_parameters(document, expected_version=None):
         or VERSION.fullmatch(document["model_version"]) is None
         or (expected_version is not None and document["model_version"] != expected_version)
         or not isinstance(trial, dict)
-        or trial.keys() - {"use_absence_counts"} != TRIAL_FIELDS
+        or trial.keys() - {"use_absence_counts", "extras"} != TRIAL_FIELDS
+        or not isinstance(trial.get("extras", []), list)
+        or trial.get("extras", []) != [item for item in EXTRAS if item in trial.get("extras", [])]
+        or (trial.get("extras") and trial["personnel_mode"] != "expected")
         or (
             "use_absence_counts" in trial
             and (

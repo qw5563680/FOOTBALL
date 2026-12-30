@@ -303,7 +303,7 @@ def _full_stat_value(row):
 
 
 def _event_value(row):
-    return row.event_type, row.detail or "", row.elapsed, row.extra
+    return row.event_type, row.detail or "", row.elapsed, row.extra, row.player_id, row.assist_id
 
 
 def _coach_value(row):
@@ -440,7 +440,7 @@ def _events_by_side(rows):
         for item, _ in rows:
             if item.side != side:
                 continue
-            kind, detail, elapsed, extra = item.value
+            kind, detail, elapsed, extra = item.value[:4]
             if kind == "Card" and elapsed is not None and elapsed < 0:
                 continue  # Outside play, including pages containing only these cards.
             has_play = True
@@ -667,7 +667,14 @@ class HistoryCorpus:
             session,
             fixtures,
             MatchEvent,
-            (MatchEvent.event_type, MatchEvent.detail, MatchEvent.elapsed, MatchEvent.extra),
+            (
+                MatchEvent.event_type,
+                MatchEvent.detail,
+                MatchEvent.elapsed,
+                MatchEvent.extra,
+                MatchEvent.player_id,
+                MatchEvent.assist_id,
+            ),
             _event_value,
             MatchEvent.endpoint == "events",
             MatchEvent.match_id.not_in(unread),
@@ -815,6 +822,22 @@ class HistoryCorpus:
     @cached_property
     def _event_pages(self):
         return self._event_page_loader()
+
+    def event_page(self, members, cutoff):
+        """The whole page the team statistics read, with the players' numbers."""
+        events = _select_provider(_latest(self._events, members, cutoff, CONSERVATIVE))
+        if events:
+            pages = self._event_pages.get(events[0][0].fixture_id, ())
+            events, _ = _whole_event_page(events, pages, cutoff)
+        return tuple(item for item, _ in events)
+
+    def event_clocks(self, members):
+        """Every moment from which event_page can answer differently for these matches."""
+        items = [item for member in members for item in self._events.get(member, ())]
+        clocks = {item.conservative for item in items if item.conservative is not None}
+        for fixture_id in {item.fixture_id for item in items}:
+            clocks.update(stamp for stamp, _ in self._event_pages.get(fixture_id, ()))
+        return clocks
 
     def _full_team_stats(self, members, cutoff, policy, numeric):
         latest = _latest(self._full_statistics, members, cutoff, policy)

@@ -2,13 +2,16 @@
 
 from collections import Counter, defaultdict
 from math import isfinite
+from statistics import fmean
 
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing import history, model
 from zucai.predict.goal_pricing.absence_history import SIDES
 from zucai.predict.goal_pricing.same_level_form import WINDOWS, FormHistory
+from zucai.predict.goal_pricing.t164_expected_lineup import ExpectedLineups
 from zucai.predict.goal_pricing.t164_model import _full_absence_counts
 from zucai.predict.goal_pricing.t164_players import FULL_PLAYER_FEATURES
+from zucai.predict.goal_pricing.t263_on_pitch import minutes_evidence
 
 TEAM = model.earned_feature_names(extended=True, metric_profile=model.FULL_METRIC_PROFILE)
 STANDINGS = (
@@ -129,7 +132,7 @@ def _technical_audit(corpus, row, audit):
         goals = Counter()
         for item, seen in events:
             audit.observe("events", seen, assumed=item.three_hours != item.conservative)
-            kind, detail, _, _ = item.value
+            kind, detail = item.value[:2]
             if kind == "Goal" and detail.lower() not in {
                 "missed penalty",
                 "cancelled goal",
@@ -393,6 +396,44 @@ class Census:
             year: {key: item.summary() for key, item in counters.items()}
             for year, counters in self.values.items()
         }
+
+
+def added_inputs(pitch, rows, cutoff):
+    """What the inputs of T263 read by year, and the on-pitch scores of this month."""
+    years = defaultdict(Counter)
+    for row in rows:
+        counts = years[str(row["kickoff_utc"].year)]
+        members = pitch.players._members(row, cutoff)
+        for side in SIDES:
+            lineup = pitch.players._lineup(members, side, cutoff)
+            counts["bench"] += bool(lineup and lineup.bench)
+        page = pitch.page(members, cutoff)
+        if page is not None:
+            counts["event_pages"] += 1
+            counts["video"] += page.video
+            counts["sent_off"] += sum(map(len, page.sent_off))
+            counts["stitched"] += pitch.game(row, members, page, cutoff) is not None
+    month = cutoff.normalize().replace(day=1)
+    known = (row for row in rows if row["available_utc"] < month)
+    return dict(
+        years=years,
+        month_utc=month.isoformat(),
+        on_pitch=pitch.scores(month, known).receipt,
+        absent_minutes=_absent_minutes(pitch.players, rows, cutoff),
+    )
+
+
+def _absent_minutes(players, rows, cutoff):
+    """Sides with a usable roster, and how many men who play every minute they miss on average."""
+    lineups, counts = ExpectedLineups(players, rows, cutoff, None, {}, {}), []
+    for row in rows:
+        missing, _ = players._absences.training_players(row, cutoff)
+        for side, absent in zip(SIDES, missing, strict=True):
+            if absent is not None:
+                recent = lineups.recent(row[f"{side}_id"], row["kickoff_utc"])
+                counts.append(minutes_evidence(absent, recent)["absent_minutes"])
+    counts = [count for count in counts if count is not None]
+    return dict(sides=len(counts), average=fmean(counts) if counts else None)
 
 
 def target_rows(rows, form_history, schedule, tables, trial, audit):

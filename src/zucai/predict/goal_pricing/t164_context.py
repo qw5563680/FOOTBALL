@@ -256,12 +256,30 @@ class PersonnelAdapter:
             self.cache["active_player_fit"] = fitted
         return fitted
 
+    def _pitch(self):
+        from zucai.predict.goal_pricing.t263_on_pitch import PitchHistory
+
+        # Pages and month-start scores belong to the archive, not to a fold or a trial.
+        if "pitch" not in self.cache:
+            self.cache["pitch"] = PitchHistory(self.corpus, self.players)
+        return self.cache["pitch"]
+
     def lineups(
-        self, history, expected_cutoff, regularization, half_life_days, shrinkage, captured
+        self,
+        history,
+        expected_cutoff,
+        regularization,
+        half_life_days,
+        shrinkage,
+        captured,
+        extras=(),
     ):
         from zucai.predict.goal_pricing.t164_expected_lineup import ExpectedLineups
 
+        roster = "roster" in extras
         key = ("expected", captured, half_life_days)
+        if extras:
+            key += (roster,)
         if key not in self._lineups:
             cache = self.cache.setdefault(key, {})
             positions = self.cache.setdefault(("positions", half_life_days), {})
@@ -291,6 +309,12 @@ class PersonnelAdapter:
                     positions[month] = squads.player_positions
                 return positions[month]
 
+            def scores_at(month):
+                return adapter._pitch().scores(month, adapter._snapshot(month)[0])
+
+            added = {}
+            if extras:
+                added = dict(roster=roster, pitch=self._pitch(), scores_at=scores_at)
             self._lineups[key] = ExpectedLineups(
                 self.players,
                 history,
@@ -299,6 +323,7 @@ class PersonnelAdapter:
                 cache,
                 positions,
                 captured_only=captured,
+                **added,
             )
         self.expected = self._lineups[key]
         return self.expected
@@ -312,6 +337,7 @@ class PersonnelAdapter:
         regularization,
         half_life_days,
         expected_cutoff=None,
+        extras=(),
         **kwargs,
     ):
         if expected_cutoff is not None:
@@ -322,6 +348,7 @@ class PersonnelAdapter:
                 half_life_days,
                 kwargs.get("shrinkage_minutes", 450),
                 kwargs.get("captured_training_only", False),
+                extras,
             )
             kwargs["expected"] = self.expected
             kwargs["lineup_cache"] = self.cache["expected", "squads"]

@@ -194,21 +194,23 @@ def render_absences(result, commit):
             )
     latest = result["monthly"][-1]["personnel"]["league"]
     yield ""
-    for key, meaning in (
+    for key, others, meaning in (
         (
             f"{mode}_own_attack",
+            ("own_today_attack", "own_absent_minutes"),
             "本队首发进攻变化不直接影响本队进球"
             if expected
             else "本队缺阵的进攻分不会直接扣减本队进球",
         ),
         (
             f"{mode}_other_defense",
+            ("other_today_defense", "other_absent_minutes"),
             "对手首发防守变化不直接影响本队进球"
             if expected
             else "对手缺阵的防守分不会直接增加本队进球",
         ),
     ):
-        if latest[key] == 0:
+        if latest[key] == 0 and not any(latest.get(name, 0) for name in others):
             yield f"最后一个月初联赛组 {key} 为 0，{meaning}。"
     yield ""
     yield "### 伤停带上减不带"

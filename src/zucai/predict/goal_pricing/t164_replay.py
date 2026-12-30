@@ -74,6 +74,7 @@ from zucai.predict.goal_pricing.t164_report import (
 )
 from zucai.predict.goal_pricing.t164_selection import (
     AXES,
+    EXTRA_AXES,
     FRESH_START,
     FULL_BASE_COORDINATES,
     HOLDOUT_START,
@@ -81,6 +82,7 @@ from zucai.predict.goal_pricing.t164_selection import (
     assert_window,
     choose_candidate,
     selection_edges,
+    trial_values,
     tune_trials,
 )
 from zucai.predict.goal_pricing.t182_selection_audit import (
@@ -405,7 +407,7 @@ def freeze_then_replay(
     )
     # Earlier replay profiles have no position evidence. Preserve their frozen design.
     axes = (
-        AXES
+        (*AXES, *EXTRA_AXES)
         if full
         else tuple(
             (key, ("weighted",) if key == "personnel_mode" else choices) for key, choices in AXES
@@ -431,7 +433,7 @@ def freeze_then_replay(
         base_trials=base_trials,
         parameters=asdict(parameters),
         candidate_rounds=rounds,
-        candidates={name: asdict(trial) for name, trial in selected.items()},
+        candidates={name: trial_values(trial) for name, trial in selected.items()},
         candidate_losses={name: losses[trial] for name, trial in selected.items()},
         primary=primary,
     )
