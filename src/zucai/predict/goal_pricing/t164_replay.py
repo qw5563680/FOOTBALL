@@ -50,9 +50,9 @@ from zucai.predict.goal_pricing.model import (
     FULL_METRIC_PROFILE,
     LEGACY_METRIC_PROFILE,
     AbsenceFitError,
-    Parameters,
     fit_pair,
     prepare,
+    read_parameters,
 )
 from zucai.predict.goal_pricing.neutral_venues import CONFIG as NEUTRAL_VENUES_PATH
 from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
@@ -1092,7 +1092,7 @@ class Replay:
         return [week for week in folds if not _same_team_ablation(first, week[0], trial)]
 
     def shard(self, phase, choice, end, window, feature):
-        parameters = Parameters(**choice["parameters"])
+        parameters = read_parameters(choice["parameters"])
         variants = {key: self.trial_type(**item) for key, item in choice["candidates"].items()}
         primary = choice["primary"]
         trial = variants[primary]
@@ -1526,7 +1526,7 @@ def run(
         def publish(choice, digest):
             nonlocal data_comparisons
             selected = choice["candidates"][choice["primary"]]
-            parameters = Parameters(**choice["parameters"])
+            parameters = read_parameters(choice["parameters"])
             trial = worker.trial_type(**selected)
             document = dict(
                 schema_version=1,

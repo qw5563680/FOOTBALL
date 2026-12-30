@@ -17,6 +17,9 @@ VARIANTS = ("t164-a", "t164-b")
 FULL_BASE_COORDINATES = (
     ("half_life_days", (*COORDINATES[0][1], 1095, 1460)),
     *COORDINATES[1:],
+    ("level_sd", (0.0, 0.15, 0.3, 0.5, 0.9)),
+    ("home_sd", (0.0, 0.05, 0.1, 0.2)),
+    ("open_sd", (0.0, 0.05, 0.1, 0.15)),
 )
 
 # Each coordinate is evaluated on the same selection matches and frozen once.
@@ -102,9 +105,19 @@ def choose_candidate(selected, losses):
 
 
 def selection_edges(parameters):
-    fields = {"half_life_days", "coach_discount", "season_discount"}
-    return [
-        dict(parameter=field, value=getattr(parameters, field))
-        for field, candidates in FULL_BASE_COORDINATES
-        if field in fields and getattr(parameters, field) in (min(candidates), max(candidates))
-    ]
+    fields = {
+        "half_life_days",
+        "coach_discount",
+        "season_discount",
+        "level_sd",
+        "home_sd",
+        "open_sd",
+    }
+    edges = []
+    for field, candidates in FULL_BASE_COORDINATES:
+        # A width of zero means switched off. The comparison table shows that case.
+        used = [value for value in candidates if value]
+        value = getattr(parameters, field)
+        if field in fields and value in (min(used), max(used)):
+            edges.append(dict(parameter=field, value=value))
+    return edges

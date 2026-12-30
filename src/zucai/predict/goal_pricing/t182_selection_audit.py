@@ -27,6 +27,9 @@ _MISSING_EVIDENCE = {
     "strict_training_weighted_absence": "缺可知时间早于训练截点的补录伤停名单",
     "coach_discount": "缺能确认换帅并定位折扣范围的教练历史",
     "season_discount": "缺截点前可用的旧赛季赛果",
+    "level_sd": "缺截点前可用的历史赛果",
+    "home_sd": "缺截点前可用的历史赛果",
+    "open_sd": "缺截点前可用的历史赛果",
     "half_life": "缺截点前可用的历史赛果",
 }
 
@@ -111,17 +114,21 @@ def comparison_plan(parameters, trial, base_trials, *, neutral_empty):
             replace(weighted, captured_training_only=True),
             False,
         )
-    for key, label in (("coach_discount", "换帅折扣"), ("season_discount", "换季折扣")):
-        scores = _last_round_scores(base_trials, key)
+    for key, label, off in (
+        ("coach_discount", "换帅折扣", 1.0),
+        ("season_discount", "换季折扣", 1.0),
+        ("level_sd", "联赛水平分层", 0.0),
+        ("home_sd", "各赛事主场往平均收", 0.0),
+        ("open_sd", "各队开放程度往平均收", 0.0),
+    ):
+        scores = {n: loss for n, loss in _last_round_scores(base_trials, key).items() if n != off}
         active = getattr(parameters, key)
-        tested = (
-            active if active != 1 else min((n for n in scores if n != 1), key=scores.__getitem__)
-        )
+        tested = active if active != off else min(scores, key=scores.__getitem__)
         result[key] = Comparison(
             f"{label}（{tested:g}／关闭）",
             replace(chosen, parameters=replace(parameters, **{key: tested})),
-            replace(chosen, parameters=replace(parameters, **{key: 1.0})),
-            active != 1,
+            replace(chosen, parameters=replace(parameters, **{key: off})),
+            active != off,
         )
     scores = _last_round_scores(base_trials, "half_life_days")
     for days in FULL_BASE_COORDINATES[0][1]:
@@ -193,6 +200,9 @@ def _availability(target, inputs, training, neutral_venues):
         "strict_training_weighted_absence": backfilled_training,
         "coach_discount": bool(teams & changed_teams),
         "season_discount": bool(teams & previous_season),
+        "level_sd": bool(teams & clubs),
+        "home_sd": bool(teams & clubs),
+        "open_sd": bool(teams & clubs),
         "half_life": bool(teams & clubs),
     }
 
