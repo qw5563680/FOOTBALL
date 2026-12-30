@@ -1,0 +1,29 @@
+1,2c1,2
+< """照经理那边的摆法再量一遍：没有 T263-1 那五样，只有主干现在的两格首发；考的那场赛前没有名单（底），和两道门都打开、真首发喂进去比。
+< 用法（PYTHONPATH=src，和 stack6.py 放一起）：late2.py <放 asof.npz、base_q268.pkl 的目录> <table_real.pkl> <第几份> <共几份> <输出>"""
+---
+> """接着 late2.py：把「知道真首发」的好处拆开看。同样那些比赛，两道门都打开，分别喂：只有「有没有球员分」那两格（值全填 0）、猜的 11 人、真的 11 人。
+> 用法（PYTHONPATH=src，和 stack6.py、late.py 放一起）：late3.py <放 asof.npz、base_q268.pkl 的目录> <table_real.pkl> <第几份> <共几份> <输出>"""
+14c14,23
+< train_, exam_, bound = columns(1, [0, 1], 3); res = []; every = np.ones(n, bool); T = swap(P, every, True); T2 = swap(P, every, False)
+---
+> def feed(who, values=True):
+>     """两道门都打开：这 11 人算得出首发实力差的，「有没有」写 1；values=False 时值留 0。"""
+>     F = np.zeros_like(P)
+>     for x in ("expected_own_attack", "expected_other_defense"):
+>         v = C[who][x]; ok = np.isfinite(C["real"][x]) & np.isfinite(v)
+>         if values: F[ok, names.index(x)] = v[ok]
+>         for f in FLAG[x]: F[ok, names.index(f)] = 1.0
+>     return F
+> train_, exam_, bound = columns(1, [0, 1], 3); res = []; every = np.ones(n, bool); T = feed("real"); TG = feed("guess"); TF = feed("real", False)
+> print("真的有数的行", int((T[:, at("lineup_own_known")[0]] == 1).sum()), "猜的有数的行", int((TG[:, at("lineup_own_known")[0]] == 1).sum()), flush=True)
+21c30
+<         SET = {"底：考的那场没有名单": (six(P), six(P, before)), "猜的，考的那场也有名单": (six(P), six(P)), "真的，照猜的学": (six(P), six(T)), "真的，学只用有名单的真首发": (six(T2), six(T)), "真的，学也用真的": (six(T), six(T))}
+---
+>         SET = {"底：考的那场没有名单": (six(P), six(P, before)), "只有「有没有」": (TF, TF), "猜的，门都打开": (TG, TG), "真的，门都打开": (T, T)}
+37,38c46,47
+<         res.append(row); pickle.dump(dict(names=names, months=res), open(out, "wb")); f = lambda c: np.round(np.asarray(c)[at("expected_own_attack", "expected_other_defense")], 3).tolist()
+<         print(row["month"], int(test.sum() // 2), "两边都有真首发", int(row["has"].all(1).sum()), "｜照猜的学：联赛", f(row["coef"]["底：考的那场没有名单"]), "非联赛", f(row["own"]["底：考的那场没有名单"]), "｜学只用有名单的真首发", f(row["coef"]["真的，学只用有名单的真首发"]), f(row["own"]["真的，学只用有名单的真首发"]), "｜学也用真的", f(row["coef"]["真的，学也用真的"]), f(row["own"]["真的，学也用真的"]), round(time.time() - t), "秒", flush=True)
+---
+>         res.append(row); pickle.dump(dict(names=names, months=res), open(out, "wb")); f = lambda c: np.round(np.asarray(c)[at("lineup_own_known", "lineup_other_known", "expected_own_attack", "expected_other_defense")], 3).tolist()
+>         print(row["month"], int(test.sum() // 2), "｜非联赛自己学的四格（两格有没有、两格值）：只有有没有", f(row["own"]["只有「有没有」"]), "猜的", f(row["own"]["猜的，门都打开"]), "真的", f(row["own"]["真的，门都打开"]), "｜联赛", f(row["coef"]["猜的，门都打开"]), f(row["coef"]["真的，门都打开"]), round(time.time() - t), "秒", flush=True)
