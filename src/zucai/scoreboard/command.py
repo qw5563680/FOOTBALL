@@ -20,7 +20,7 @@ from zucai.parlay import paper as parlay_paper
 from zucai.parlay.archive import load_documents
 from zucai.predict.experiments.global_rating_contract import RATING_RUN_KEY, RATING_VERSION
 from zucai.publication_history import publication_updates
-from zucai.scoreboard import baselines, team_market_blend
+from zucai.scoreboard import baselines, monthly, team_market_blend
 from zucai.scoreboard import paper as paper_accounts
 from zucai.scoreboard.experimental import (
     load_experiments,
@@ -462,6 +462,8 @@ def run(archive: Path, *, as_of=None, replay_days=None):
         pick=as_of is None and replay_days is None,
         latest_run=latest_run,
     )
+    if as_of is None and replay_days is None:
+        monthly.update(archive, forecasts, at)
     try:
         from zucai.web_research_score import update as update_web_research
 
