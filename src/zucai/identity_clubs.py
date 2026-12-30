@@ -10,6 +10,7 @@ from zucai import league_registry
 from zucai.identity_binding import _category_veto
 from zucai.identity_categories import apply_team_exceptions, load_categories
 from zucai.identity_cups import UNKNOWN_ROUND, CupEvidence
+from zucai.predict.goal_pricing.known_schedule import fdorg_round
 from zucai.predict.goal_pricing.same_level_form import competition_kind
 from zucai.sources.apif_aliases import binding_scope_allows
 from zucai.sources.apif_identity_guard import (
@@ -591,7 +592,9 @@ def capture_rules(session, provider, index, rows, statuses, excluded=()):
             str(g.away_provider_id),
             g.kickoff_utc.isoformat(),
             statuses.get(g.status, "scheduled"),
-            round_label=g.round_label,
+            round_label=(
+                fdorg_round(g.round_label, g.matchday) if provider == "fdorg" else g.round_label
+            ),
             season=g.season,
             score=g.full if statuses.get(g.status) == "finished" else None,
             penalties=g.penalties,

@@ -4,12 +4,17 @@ import csv
 import json
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import cached_property
 from pathlib import Path
 
-from zucai.predict.goal_pricing.known_schedule import _PHASE_ROUND, _SECTION_GROUP, _round_order
+from zucai.predict.goal_pricing.known_schedule import (
+    _PHASE_ROUND,
+    _SECTION_GROUP,
+    _round_order,
+    fdorg_round,
+)
 from zucai.sources.apif_stats import instant
 from zucai.sources.fd_ingest import WINDOW
 
@@ -107,6 +112,23 @@ class _Game:
     penalties: int | None
 
 
+def _once(games, same):
+    """Two sources may each store one match. Count it once, with the score either row has."""
+    kept = []
+    for game in games:
+        for i, other in enumerate(kept):
+            if abs(game.kickoff - other.kickoff) <= WINDOW or game.match_id in same(other.match_id):
+                kept[i] = replace(
+                    other,
+                    margin=game.margin if other.margin is None else other.margin,
+                    penalties=game.penalties if other.penalties is None else other.penalties,
+                )
+                break
+        else:
+            kept.append(game)
+    return kept
+
+
 def _lost(legs):
     if len({g.opponent for g in legs}) != 1 or any(g.margin is None for g in legs):
         return False
@@ -161,13 +183,16 @@ class CupEvidence:
         if "match_rounds" in self.tables:
             columns = {r[1] for r in self.db.execute("PRAGMA table_info(match_rounds)")}
             season = "r.season" if "season" in columns else "NULL"
-            for mid, provider, label, year, kickoff, status in self.db.execute(
-                f"SELECT m.match_id,r.provider,r.round_label,{season},m.kickoff_utc,m.status "
+            for mid, provider, label, matchday, year, kickoff, status in self.db.execute(
+                f"SELECT m.match_id,r.provider,r.round_label,r.matchday,{season},"
+                "m.kickoff_utc,m.status "
                 "FROM matches m JOIN match_rounds r USING(match_id) WHERE m.league=?",
                 (league,),
             ):
                 if mid in self.excluded or status == "cancelled":
                     continue
+                if label and provider == "fdorg":
+                    label = fdorg_round(label, matchday)
                 if label and (provider == "apif" or mid not in stages):
                     stages[mid] = (label, year)
                 if year is not None:
@@ -218,28 +243,33 @@ class CupEvidence:
             return frozenset([other])
         return frozenset(self.ids.get(other, ()))
 
+    def _linked(self, g, games, links):
+        linked = links.get(g.match_id, set()) | {g.counterpart}
+        return linked | {f.match_id for f in games if f.counterpart == g.match_id}
+
     def _stage(self, g, pid, team, games, stages, links):
         if g.match_id in stages:
             return stages[g.match_id]
-        linked = links.get(g.match_id, set()) | {g.counterpart}
-        linked.update(f.match_id for f in games if f.counterpart == g.match_id)
+        linked = self._linked(g, games, links)
         direct = {stages[key] for key in linked if key in stages}
         if direct:
             return next(iter(direct)) if len(direct) == 1 else (None, None)
-        if g.source == "apif" or self.provider != "apif":
+        if g.source == self.provider:
             return None, None
         opponent = self._opponents(g, team)
         # The same opponent can still be split across two different team rows.
         same = {
             stages[f.match_id]
             for f in games
-            if f.source == "apif"
+            if f.source == self.provider
             and f.match_id in stages
             and abs(instant(f.kickoff) - instant(g.kickoff)) <= WINDOW
             and opponent & self._opponents(f, team)
         }
         if same:
             return next(iter(same)) if len(same) == 1 else (None, None)
+        if self.provider != "apif":  # Only this provider's held rows are recorded.
+            return None, None
         return self.held.get((g.league, g.match_id, pid)), None
 
     def check(self, league, pid, team, fixtures):
@@ -283,7 +313,11 @@ class CupEvidence:
                     sign * (shootout[0] - shootout[1]) if shootout else None,
                 )
             )
+
+        def same(key):
+            return self._linked(matches[key], matches.values(), links)
+
         for games in editions.values():
-            if evidence := _reappearance(games):
+            if evidence := _reappearance(_once(games, same)):
                 return ELIMINATED, evidence
         return None

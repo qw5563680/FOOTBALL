@@ -369,3 +369,218 @@ def test_single_or_ambiguous_season_from_competition_dates(tmp_path, monkeypatch
         boundary("apif:b", "2024-08-11T12:00:00Z", 2023)
         boundary("apif:c", "2024-08-22T12:00:00Z", 2023)
     assert _read(database, aliases)["section"] == "automatic"
+
+
+@pytest.mark.parametrize(
+    "scores,pens,leg,reason",
+    [
+        # Only the provider row has the score. The lottery row of the same match has none.
+        ({"apif:91001": (0, 1)}, None, None, "淘汰了又出现"),
+        # Both rows have the level score, only one has the shootout.
+        ({"apif:91001": (1, 1), "jc:1": (1, 1)}, (3, 4), None, "淘汰了又出现"),
+        # One leg is stored twice. The aggregate is level, so nobody is known to be out.
+        ({"apif:91001": (0, 1), "jc:1": (0, 1)}, None, (0, 1), "程序自己认"),
+        # Won 1:0, lost the return 0:2.
+        ({"apif:91001": (1, 0), "jc:1": (1, 0)}, None, (2, 0), "淘汰了又出现"),
+    ],
+)
+@pytest.mark.parametrize("hours", [0, 5])
+def test_one_match_in_two_rows_counts_once(tmp_path, monkeypatch, scores, pens, leg, reason, hours):
+    database, aliases = _stock_cup(tmp_path, monkeypatch)
+    with sqlite3.connect(database) as con:
+        con.execute(
+            "INSERT INTO matches(match_id,source,league,home_team_id,away_team_id,"
+            "kickoff_utc,status,counterpart_id) SELECT 'jc:1','jc',league,1,2,"
+            "strftime('%Y-%m-%dT%H:%M:%SZ',kickoff_utc,?),status,"
+            "'apif:91001' FROM matches WHERE match_id='apif:91001'",
+            (f"+{hours} hours",),
+        )
+        con.execute("UPDATE matches SET counterpart_id='jc:1' WHERE match_id='apif:91001'")
+        con.execute("DELETE FROM results")
+        con.executemany(
+            "INSERT INTO results(match_id,home_goals,away_goals) VALUES(?,?,?)",
+            [(mid, *score) for mid, score in scores.items()],
+        )
+        if pens:
+            con.execute(
+                "INSERT INTO match_shootouts(match_id,provider,provider_match_id,home_penalties,"
+                "away_penalties,via,captured_utc) VALUES('apif:91001','apif','apif:91001',?,?,"
+                "'own_row','2024-08-20T00:00:00Z')",
+                pens,
+            )
+        if leg:
+            con.execute(
+                "INSERT INTO matches(match_id,source,league,home_team_id,away_team_id,"
+                "kickoff_utc,status) "
+                "VALUES('apif:back','apif','荷兰杯',4,3,'2024-08-24T20:00:00Z','finished')"
+            )
+            _round(con, "apif:back", "1st Round", 2024)
+            con.execute(
+                "INSERT INTO results(match_id,home_goals,away_goals) VALUES('apif:back',?,?)", leg
+            )
+    row = _read(database, aliases)
+    assert row["reason"] == reason
+    if reason != "程序自己认":
+        assert row["evidence_matches"][0] == "apif:91001"
+        assert row["evidence_matches"][-1] == "apif:91002"
+
+
+@pytest.mark.parametrize(
+    "label,matchday,known",
+    [
+        ("LEAGUE_STAGE", 1, True),
+        ("LAST_16", None, True),
+        ("PLAYOFFS", None, True),
+        (None, 1, False),
+    ],
+)
+def test_football_data_org_stage_names_are_readable(db, label, matchday, known):
+    page = fdorg.game(
+        league="欧冠",
+        competition_code="CL",
+        round_label=label,
+        matchday=matchday,
+        status="TIMED",
+        full=None,
+        half=None,
+    )
+    with session_scope(db) as s:
+        assert fdorg.ingest(s, page, mapping=_origin("德甲"))["inserted"] == 1
+        assert (s.get(Match, "fdorg:91001").home_team_id == 1) is known
+
+
+def test_stored_football_data_org_stage_names_are_readable(db):
+    def page(offset, label, matchday=None):
+        return fdorg.game(
+            league="欧冠",
+            competition_code="CL",
+            provider_match_id=91001 + offset,
+            kickoff_utc=WHEN + timedelta(days=offset),
+            round_label=label,
+            matchday=matchday,
+            status="TIMED",
+            full=None,
+            half=None,
+        )
+
+    with session_scope(db) as s:
+        assert fdorg.ingest(s, page(0, "LEAGUE_STAGE", 1), mapping={})["inserted"] == 1
+        assert s.get(Match, "fdorg:91001").home_team_id != 1
+    from zucai.identity_clubs import ClubIndex
+
+    with sqlite3.connect(db.url.database) as con:
+        row = ClubIndex(con, "fdorg", _origin("德甲")).decisions["欧冠", "551"]
+    assert row["section"] == "automatic"
+
+
+def _extra(con, mid, when, *, status="finished", teams=(5, 6)):
+    con.execute(
+        "INSERT INTO matches(match_id,source,league,home_team_id,away_team_id,"
+        "kickoff_utc,status) VALUES(?,'apif','荷兰杯',?,?,?,?)",
+        (mid, *teams, when, status),
+    )
+
+
+def test_a_cancelled_match_neither_blocks_nor_proves(tmp_path, monkeypatch):
+    database, aliases = _stock_cup(tmp_path, monkeypatch, first="1st Round", last="1st Round")
+    with sqlite3.connect(database) as con:
+        home, away = con.execute(
+            "SELECT home_team_id,away_team_id FROM matches WHERE match_id='apif:91002'"
+        ).fetchone()
+        for i, label in enumerate((None, "Final")):
+            when = f"2024-10-{10 + 7 * i}T20:00:00Z"
+            _extra(con, f"apif:off{i}", when, status="cancelled", teams=(home, away))
+            if label:
+                _round(con, f"apif:off{i}", label, 2024)
+    assert _read(database, aliases)["section"] == "automatic"
+
+
+@pytest.mark.parametrize("mine,other", [(2024, 2023), (2023, 2024)])
+def test_two_possible_seasons_never_prove_an_elimination(tmp_path, monkeypatch, mine, other):
+    database, aliases = _stock_cup(tmp_path, monkeypatch, season=mine)
+    with sqlite3.connect(database) as con:
+        con.execute("UPDATE match_rounds SET season=NULL WHERE match_id='apif:91001'")
+        con.execute("INSERT INTO teams VALUES (5,'东','[]'),(6,'西','[]')")
+        for mid, day, season in (("a", 10, mine), ("b", 11, other), ("c", 22, other)):
+            _extra(con, f"apif:{mid}", f"2024-08-{day}T12:00:00Z")
+            _round(con, f"apif:{mid}", "Group Stage - 1", season)
+    assert _read(database, aliases)["section"] == "automatic"
+
+
+def test_an_eliminated_group_is_never_offered_for_approval(tmp_path, monkeypatch):
+    from test_t186_identity_splits import NOW
+    from zucai.identity_splits import propose
+
+    database, aliases = _stock_cup(tmp_path, monkeypatch)
+    report = propose(database, NOW, aliases_path=aliases)
+    assert [row["reason"] for row in report["eliminated"]] == ["淘汰了又出现"]
+    assert not report["proposed"]
+
+
+@pytest.mark.parametrize("score,pens", [((0, 1), None), ((1, 1), (3, 4))])
+def test_an_unlinked_earlier_row_hides_no_result(tmp_path, monkeypatch, score, pens):
+    """The lottery row comes first, knows nothing and was never linked to the provider row."""
+    database, aliases = _stock_cup(tmp_path, monkeypatch)
+    with sqlite3.connect(database) as con:
+        con.execute(
+            "INSERT INTO matches(match_id,source,league,home_team_id,away_team_id,"
+            "kickoff_utc,status) SELECT 'jc:1','jc',league,1,2,"
+            "strftime('%Y-%m-%dT%H:%M:%SZ',kickoff_utc,'-1 hours'),status "
+            "FROM matches WHERE match_id='apif:91001'"
+        )
+        con.execute("UPDATE results SET home_goals=?,away_goals=?", score)
+        if pens:
+            con.execute(
+                "INSERT INTO match_shootouts(match_id,provider,provider_match_id,home_penalties,"
+                "away_penalties,via,captured_utc) VALUES('apif:91001','apif','apif:91001',?,?,"
+                "'own_row','2024-08-20T00:00:00Z')",
+                pens,
+            )
+    assert _read(database, aliases)["reason"] == "淘汰了又出现"
+
+
+def test_an_old_fdorg_binding_still_waits_for_the_provisional_row(db):
+    from test_t237_old_bindings import bind, entry
+
+    binding = "fdorg:欧冠:team:551"
+    with session_scope(db) as s:
+        home = bind(s, binding)
+        s.add(Team(name="fdorg:team:551"))
+        s.flush()
+        when = WHEN - timedelta(days=9)
+        apif.seed(s, "fdorg:other", home="fdorg:team:551", league="欧冠", when=when)
+        page = fdorg.game(league="欧冠", competition_code="CL")
+        result = fdorg.ingest(s, page, mapping={"英超": {"551": entry()}})
+        assert "须先核对存量比赛" in str(result["rejected"])
+        assert "t209:" + binding not in home.aliases
+
+
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("provider", ["apif", "fdorg"])
+def test_a_newcomer_the_lottery_listed_first(db, provider, known):
+    """The lottery row has no round. It may borrow the one on the page, if the opponent agrees."""
+    api = apif if provider == "apif" else fdorg
+    league, origin = ("荷兰杯", "荷甲") if provider == "apif" else ("欧冠", "德甲")
+    aliases = _origin(origin)
+    if known:
+        aliases[league] = {"552": dict(status="approved", canonical="东岸")}
+    more = dict(status="NS", round_label="1st Round")
+    if provider == "fdorg":
+        more = dict(status="TIMED", round_label="LEAGUE_STAGE", matchday=1, competition_code="CL")
+    with session_scope(db) as s:
+        s.add(
+            Match(
+                match_id="jc:9",
+                source="jc",
+                league=league,
+                home_team_id=1,
+                away_team_id=2,
+                kickoff_utc=WHEN,
+                status="scheduled",
+            )
+        )
+        s.flush()
+        api.ingest(s, api.game(league=league, full=None, half=None, **more), mapping=aliases)
+        linked = s.get(Match, "jc:9").counterpart_id
+        assert linked == (f"{provider}:91001" if known else None)
+        assert s.get(Match, f"{provider}:91001") is None
