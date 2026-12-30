@@ -70,6 +70,7 @@ from zucai.frozen_models import load_frozen_batch
 from zucai.identity_review import review_lines
 from zucai.prediction_disclosure import prior_footnote, prior_label
 from zucai.pregame_schedule import daily_line
+from zucai.scoreboard import monthly_render
 from zucai.scoreboard.command import read_state
 from zucai.scoreboard.paper import PAPER_PAUSE_NOTICE, paper_orders_paused, settled_on
 from zucai.scoreboard.score import (
@@ -1170,6 +1171,7 @@ def generate(
         f"记分板截点 UTC：{_text((summary or {}).get('as_of_utc'))}。",
         "缺失状态不推断为成功；以下均为已归档快照，不代表实时信息。",
         *daily_picks.section(archive, at, selection),
+        *monthly_render.section(archive, at, repository),
         "",
         *coverage_lines,
         *jc_sales_day_section(
