@@ -12,11 +12,11 @@ from math import isfinite
 from pathlib import Path
 
 import pandas as pd
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.orm import Session, aliased
 
 from zucai.cross_day_decisions import load_decisions
-from zucai.models import Match, MatchEvent, MatchLineup, MatchStat, Result, Team
+from zucai.models import Match, MatchEvent, MatchLineup, MatchRound, MatchStat, Result, Team
 from zucai.predict import availability
 from zucai.predict.base import availability_sources, utc
 from zucai.predict.goal_pricing import awarded_results
@@ -100,8 +100,26 @@ class _Observation:
     missing_reason: str | None = None
 
 
+def _read_seasons(session):
+    """Keep only unambiguous seasons. Frozen databases may predate the table or column."""
+    schema = inspect(session.connection())
+    table = MatchRound.__tablename__
+    if not schema.has_table(table) or not any(
+        c["name"] == "season" for c in schema.get_columns(table)
+    ):
+        return {}
+    # A match can have two providers. Ignore blanks and fall back to dates on disagreement.
+    query = (
+        select(MatchRound.match_id, func.min(MatchRound.season))
+        .where(MatchRound.season.is_not(None))
+        .group_by(MatchRound.match_id)
+        .having(func.min(MatchRound.season) == func.max(MatchRound.season))
+    )
+    return dict(session.execute(query).all())
+
+
 def _read_fixtures(session):
-    matches = {}
+    matches, seasons = {}, _read_seasons(session)
     query = select(
         Match.match_id,
         Match.source,
@@ -124,6 +142,7 @@ def _read_fixtures(session):
             counterpart_id=row.counterpart_id,
             result_checked_utc=row.result_checked_utc,
             status=row.status,
+            season=seasons.get(row.match_id),
         )
     return matches
 
@@ -148,7 +167,7 @@ def _read_results(session, fixtures, links):
     )
     if frame.empty:
         return frame
-    frame = frame.drop(columns="status")  # Only the schedule reads it.
+    frame = frame.drop(columns=["status", "season"])  # Only the schedule reads them.
     for name in ("kickoff_utc", "available_utc"):
         frame[name] = pd.to_datetime(frame[name], utc=True, format="ISO8601")
     for name in ("ht_home_goals", "ht_away_goals"):
