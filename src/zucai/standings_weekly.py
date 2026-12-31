@@ -5,15 +5,12 @@ import json
 import logging
 import os
 import re
-import sqlite3
 from collections import Counter
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session
 
 from zucai import cloud_standings_probe as probe
 from zucai.cloud_feeds import MANIFEST, archive_info, restore_feeds
@@ -22,7 +19,6 @@ from zucai.predict.goal_pricing import standings_check as check
 from zucai.predict.goal_pricing.league_standings import (
     ADJUSTMENTS_PATH,
     ZONES_PATH,
-    read_league_zones,
 )
 from zucai.predict.seasons import season_bounds, season_for
 from zucai.sources.base import _atomic_write
@@ -125,22 +121,16 @@ def collect(archive, run_id, now):
 
 def model_tables(database, cutoff):
     # This path runs with the scoreboard's plain installation, without the model engine.
-    from zucai.predict.goal_pricing import history, t164_context
-    from zucai.predict.goal_pricing.known_schedule import MotivationSchedule, read_schedule_rounds
+    from zucai.predict.goal_pricing import health_archive, t164_context
+    from zucai.predict.goal_pricing.health_check import table_inputs
+    from zucai.predict.goal_pricing.known_schedule import MotivationSchedule
     from zucai.predict.goal_pricing.manual_lists import TableCensus
-    from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
 
-    uri = database.resolve().as_uri() + "?mode=ro&immutable=1"
-    engine = create_engine("sqlite+pysqlite://", creator=lambda: sqlite3.connect(uri, uri=True))
-    try:
-        with Session(engine) as session:
-            rounds = read_schedule_rounds(session)
-            names, labels = check.club_labels(session.connection().connection.driver_connection)
-    finally:
-        engine.dispose()
-    zones = read_league_zones()
-    corpus = history.load_corpus(database, with_absences=False, date_late=True)
-    rows = t164_context.full_history(corpus, cutoff, neutral_venues=NeutralVenues.read())
+    database = database.resolve(strict=True)
+    with closing(health_archive.open_database(database)) as db:
+        names, labels = check.club_labels(db)
+    corpus, venues, zones, rounds = table_inputs(database, with_absences=False)
+    rows = t164_context.full_history(corpus, cutoff, neutral_venues=venues)
     schedule = MotivationSchedule(corpus._fixtures, zones, rounds, full_profile=True)
     official = corpus.official_results(cutoff, rows)
     return TableCensus(official, zones, schedule.rounds, cutoff=cutoff), names, labels

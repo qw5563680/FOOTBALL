@@ -234,7 +234,8 @@ def test_workflow_steps_are_bounded_and_independent_of_first_friday():
         assert "continue-on-error: true" in step and f"timeout-minutes: {minutes}" in step
         assert "zucai.standings_weekly " + operation in step and "40 2 * * *" not in step
         if operation == "collect":
-            assert "env.FEED_MODE == 'apis'" in step and "refs/heads/main" in step
+            assert "env.FEED_MODE == 'apis'" in step
+            assert "github.ref_type == 'branch'" in step and "github.ref_name == 'main'" in step
 
 
 def test_real_restore_and_check_without_model_or_changes_to_the_daily_archive(env, monkeypatch):

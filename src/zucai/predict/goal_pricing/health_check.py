@@ -313,6 +313,22 @@ def _counts(targets):
     return years
 
 
+def table_inputs(database, *, with_absences):
+    """Use the full model's history and round labels in both offline checks."""
+    corpus = history.load_corpus(
+        database, with_absences=with_absences, date_late=True, new_teams=True
+    )
+    venues = NeutralVenues.read()
+    zones = read_league_zones()
+    engine = _read_session(database)
+    try:
+        with Session(engine) as session:
+            rounds = read_schedule_rounds(session)
+    finally:
+        engine.dispose()
+    return corpus, venues, zones, rounds
+
+
 def inspect_inputs(database, batch_dir, parameters, *, paths=False, standings=None):
     times = {}
     start = perf_counter()
@@ -334,17 +350,7 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False, standings=No
             labels = standings_check.club_labels(db)
     with reads.observe():
         with _measure(times, "corpus"):
-            corpus = history.load_corpus(
-                database, with_absences=True, date_late=True, new_teams=True
-            )
-            venues = NeutralVenues.read()
-            zones = read_league_zones()
-            engine = _read_session(database)
-            try:
-                with Session(engine) as session:
-                    rounds = read_schedule_rounds(session)
-            finally:
-                engine.dispose()
+            corpus, venues, zones, rounds = table_inputs(database, with_absences=True)
         with _measure(times, "history"):
             rows = t164_context.full_history(corpus, cutoff, neutral_venues=venues)
             fixtures, excluded = _fixtures(batch, corpus, rows, cutoff)
