@@ -1184,6 +1184,9 @@ def collect_batch(
             nonlocal stopped, half_store
             try:
                 half_store = stats_halves.HalfStore(staged.parent / stats_halves.DIRECTORY)
+                with fixture_originals(half_store.packages, release) as read_original:
+                    if counts := stats_halves.reread(half_store, read_original):
+                        report["half_reread"] = counts
                 through = frozen.get("snapshot", {}).get("max_ids", {}).get("match_stats") or 0
                 fixtures = stats_halves.eligible_fixtures(
                     staged, selection, now, through_id=through
@@ -1446,6 +1449,7 @@ def collect_batch(
                 and checkpoint_number > 1
                 and not requests
                 and not match_or_fd
+                and not (half_store is not None and half_store.changed)
                 and not restored_scoped_snapshot
                 and not fresh_periods
                 # Preparing the next fixture can register pending work before a stop.
@@ -1466,12 +1470,12 @@ def collect_batch(
                 needs_release = (
                     requests or match_or_fd or restored_scoped_snapshot or previous is None
                 )
+            raw_archives = []
             if needs_release:
                 if destination is None:
                     destination = _select_release(release, source.now())
                 stage = "archive_upload"
                 tag = destination.tag
-                raw_archives = []
                 if raw_root.exists():
                     raw = timed(
                         "传原件",
@@ -1484,11 +1488,6 @@ def collect_batch(
                     )
                     if raw is not None:
                         raw_archives.append(raw)
-                if half_requests and half_store is not None:
-                    try:
-                        half_store.write(raw_archives[0] if raw_archives else None, install_halves)
-                    except Exception as exc:
-                        half_issue(exc)
                 if match_or_fd or restored_scoped_snapshot or previous is None:
                     timed(
                         "publish_rows",
@@ -1516,6 +1515,13 @@ def collect_batch(
                         raw_archives=raw_archives,
                         shard_cache=shard_cache,
                     )
+            # Re-reading an old page can change a month even in a zero-request checkpoint.
+            if half_store is not None and (half_requests or half_store.changed):
+                package = raw_archives[0] if half_requests and raw_archives else None
+                try:
+                    half_store.write(package, install_halves)
+                except Exception as exc:
+                    half_issue(exc)
             if destination is not None and (needs_release or publish_checkpoint is None):
                 report.update(release_tag=destination.tag, release_usage=destination.usage())
             if not manifest_only and quota_path.exists():

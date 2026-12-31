@@ -152,7 +152,8 @@ def test_non_error_breaks_the_streak(full, monkeypatch, outcome):
     if outcome == "none":
         middle.update(results=0, response=[])
     elif outcome == "refused":
-        set_stat(middle, "statistics_1h", "Total Shots", 999)
+        for label in ("Total Shots", "Offsides", "Goalkeeper Saves", "Corner Kicks"):
+            set_stat(middle, "statistics_1h", label, 999)
     with responses.RequestsMock() as http:
         for key in range(10000, 10039):
             if key != 10019:
