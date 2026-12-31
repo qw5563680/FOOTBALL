@@ -27,6 +27,7 @@ class Trial:
     player_half_life_days: int
     use_absence_counts: bool = True
     widen: bool = True
+    draws: bool = False
 
 
 def test_fixed_sections_do_not_reuse_selection_rows():

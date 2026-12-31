@@ -1,7 +1,8 @@
 """Full, point-in-time goal-pricing candidates shared by replay and daily inference."""
 
 from collections import OrderedDict
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
+from functools import cached_property
 
 import numpy as np
 import pandas as pd
@@ -19,6 +20,7 @@ from zucai.predict.goal_pricing.t157_model import (
 from zucai.predict.goal_pricing.t157_model import (
     CandidateFold as FormCandidateFold,
 )
+from zucai.predict.goal_pricing.t275_draws import DrawHistory
 
 VARIANTS = ("t164-a", "t164-b")
 FORM_MODES = ("goals", "earned", "both")
@@ -72,6 +74,8 @@ class Trial:
     use_absence_counts: bool = True
     # Pre-T269 configurations have no switch either. They widened every gap a second time.
     widen: bool = True
+    # Pre-T275 configurations leave the score table unchanged.
+    draws: bool = False
 
     def __post_init__(self):
         if (
@@ -85,6 +89,7 @@ class Trial:
             or self.personnel_mode not in PERSONNEL_MODES
             or type(self.use_absence_counts) is not bool
             or type(self.widen) is not bool
+            or type(self.draws) is not bool
             or (self.use_absence_counts and self.personnel_mode == "expected")
             or (not self.use_absence_counts and self.personnel_mode == "count")
             or type(self.regularization) not in (int, float)
@@ -338,6 +343,7 @@ class CandidateFold(FormCandidateFold):
         )
         self._target_batch_full = None
         self._target_inputs = {}
+        self._training_rates, self._draw_factors = {}, {}
 
     def _training_form(self, trial):
         key = (trial.shrinkage, trial.opponent_adjusted)
@@ -555,8 +561,8 @@ class CandidateFold(FormCandidateFold):
         )
 
     def fit(self, trial):
-        # The switch only changes how fitted rates are priced. Both settings share one fit.
-        trial = replace(trial, widen=True)
+        # The switches only change how fitted rates are priced. Every setting shares one fit.
+        trial = replace(trial, widen=True, draws=False)
         if trial not in self._fit:
             form, shortages, league, references = self._training_form(trial)
             features = np.column_stack(
@@ -592,7 +598,34 @@ class CandidateFold(FormCandidateFold):
                 for domestic, pick in ((True, league), (False, ~league))
                 if pick.any()
             }
+            rates = offset.copy()
+            for domestic, part in self._fit[trial].items():
+                pick = league == domestic
+                rates[pick] += part.changes(features[pick], strength[pick], shortages[pick])
+            self._training_rates[trial] = np.clip(rates, -40, 35).reshape(-1, 2)
         return self._fit[trial]
+
+    @cached_property
+    def _draw_history(self):
+        *_, weights, truth = self._training_baseline()
+        return DrawHistory(
+            self.rows,
+            truth.reshape(-1, 2),
+            weights[::2],
+            [_current_baseline(self.baseline, row)[0] for row in self.rows],
+            self.official,
+            self.schedule,
+        )
+
+    def draw_factors(self, trial):
+        if trial not in self._draw_factors:
+            self.fit(trial)
+            self._draw_factors[trial] = self._draw_history.factors(
+                self._training_rates[replace(trial, widen=True, draws=False)],
+                dispersion=self.baseline.dispersion if trial.widen else 1.0,
+                rho=self.baseline.rho,
+            )
+        return self._draw_factors[trial]
 
     def _trial_receipt(self, trial, part):
         if part is None:
@@ -604,7 +637,7 @@ class CandidateFold(FormCandidateFold):
             if self.full_profile
             else _PERSONNEL_FIELDS[trial.personnel_mode]
         )
-        return {
+        receipt = {
             "baseline_offset_coefficient": int(trial.variant == "t164-b"),
             "form_ratios": {
                 name: part.slopes[width * i : width * (i + 1)].tolist()
@@ -626,6 +659,9 @@ class CandidateFold(FormCandidateFold):
                 )
             ),
         }
+        if trial.draws:
+            receipt["draw_factors"] = asdict(self.draw_factors(trial))
+        return receipt
 
     def coefficients(self, trial):
         return {
@@ -680,6 +716,7 @@ class CandidateFold(FormCandidateFold):
 
     def _matrices(self, trial, targets, *, retain_evidence=False, use_absences=True):
         fitted = self.fit(trial)
+        draws = self.draw_factors(trial) if trial.draws else None
         inputs = self._inputs(trial, targets, all_evidence=retain_evidence)
         for row, entry in zip(targets, inputs, strict=True):
             at = min(self.cutoff, utc(row["kickoff_utc"]))
@@ -716,6 +753,12 @@ class CandidateFold(FormCandidateFold):
                     dispersion=self.baseline.dispersion if trial.widen else 1.0,
                     rho=self.baseline.rho,
                 )
+                if draws is not None:
+                    first = None if domestic else self._draw_history.decided_first_leg(row, at)
+                    matrix = draws.apply(matrix, entry["form"]["kind"], first is not None)
+                    if first is not None:
+                        fields = ("match_id", "home_goals", "away_goals")
+                        entry = {**entry, "decided_first_leg": {k: first[k] for k in fields}}
             yield matrix, domestic, entry, part
 
     def predict(self, trial, targets, *, use_absences=True):

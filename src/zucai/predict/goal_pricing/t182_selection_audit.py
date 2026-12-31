@@ -23,6 +23,7 @@ _MISSING_EVIDENCE = {
     "cup_status": "缺当时可核实的欧战或杯赛进度",
     "opponent_adjusted": "缺可以用于修正的同级别近况",
     "outer_width": "这一场没有走近况修正那一层",
+    "draws": "这一场没有走近况修正那一层",
     "neutral_venue": "缺这批比赛适用的已批准中立场条目",
     "strict_training_absence": "缺可知时间早于训练截点的补录伤停名单",
     "strict_training_weighted_absence": "缺可知时间早于训练截点的补录伤停名单",
@@ -100,6 +101,12 @@ def comparison_plan(parameters, trial, base_trials, *, neutral_empty):
         replace(chosen, trial=replace(trial, widen=False)),
         replace(chosen, trial=replace(trial, widen=True)),
         not trial.widen,
+    )
+    result["draws"] = Comparison(
+        "平局和比分松紧另外学的数",
+        replace(chosen, trial=replace(trial, draws=True)),
+        replace(chosen, trial=replace(trial, draws=False)),
+        trial.draws,
     )
     neutral_control = chosen if neutral_empty else replace(chosen, use_neutral_venues=False)
     result["neutral_venue"] = Comparison("中立场", chosen, neutral_control, not neutral_empty)
@@ -204,6 +211,7 @@ def _availability(target, inputs, training, neutral_venues):
         ),
         # Both arms share one fit. Matches without a fitted correction come out identical.
         "outer_width": True,
+        "draws": True,
         "neutral_venue": neutral_venues.classify(target) is not None,
         "strict_training_absence": backfilled_training,
         "strict_training_weighted_absence": backfilled_training,

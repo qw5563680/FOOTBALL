@@ -88,8 +88,9 @@ def validate_version_parameters(document, expected_version=None):
         or VERSION.fullmatch(document["model_version"]) is None
         or (expected_version is not None and document["model_version"] != expected_version)
         or not isinstance(trial, dict)
-        or trial.keys() - {"use_absence_counts", "widen"} != TRIAL_FIELDS
+        or trial.keys() - {"use_absence_counts", "widen", "draws"} != TRIAL_FIELDS
         or type(trial.get("widen", True)) is not bool
+        or type(trial.get("draws", False)) is not bool
         or (
             "use_absence_counts" in trial
             and (
