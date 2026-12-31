@@ -200,6 +200,20 @@ def _nine(report):
     return dict(lines=1, selections=[dict(seq=i, outcomes=["h"]) for i in range(1, 10)])
 
 
+def test_no_next_month_page_until_beijing_midnight(tmp_path):
+    _books(tmp_path, [_game(1)])
+    _freeze(tmp_path, "27001", end="2027-01-01T09:00:00Z")
+    page = tmp_path / "scoreboard/monthly/2027-01.md"
+    index = tmp_path / "scoreboard/monthly.md"
+    monthly.update(tmp_path, [], instant("2026-12-31T15:59:59Z"))
+    assert set(_read(tmp_path)["months"]) == {"2026-12"}
+    assert not page.exists() and "2027-01" not in index.read_text()
+    monthly.update(tmp_path, [], instant("2026-12-31T16:00:00Z"))
+    assert set(_read(tmp_path)["months"]) == {"2026-12", "2027-01"}
+    assert page.is_file() and "2027-01" in index.read_text()
+    assert "2027-01-01 至 2027-01-01" in page.read_text()
+
+
 def test_published_edition_and_real_grading(tmp_path, monkeypatch):
     monkeypatch.setattr(monthly_sfc, "pick_nine_multi_plan", _nine)
     _books(tmp_path, [])

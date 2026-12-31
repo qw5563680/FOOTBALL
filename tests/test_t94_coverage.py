@@ -3,15 +3,36 @@
 import json
 from datetime import datetime
 
+import pytest
+
 from forecast_publication_support import confirm_fixture
 from test_cloud_predict import NOW, ROOT
 from test_cloud_predict import scheduled_archive as scheduled_archive
 from test_digest_review_regressions import install
 from zucai import cloud_predict
 from zucai.forecast_archive import verify_forecasts
-from zucai.forecast_coverage import latest_coverage, read_coverage
+from zucai.forecast_coverage import _missing_reason, latest_coverage, read_coverage
 from zucai.forecast_publication import publication_times
 from zucai.scoreboard.score import load_forecasts
+
+
+@pytest.mark.parametrize(
+    ("key", "label", "action"),
+    [
+        ("match_status_not_selling", "发布状态不是在售", "核对发布状态"),
+        ("sell_status_not_1", "还没开卖", "核对竞彩入库"),
+        ("no_fixed_odds", "没有固定奖金", "核对官方售卖范围"),
+        ("no_selling_fixed_pool", "没有在售的玩法", "核对正在销售的玩法"),
+        ("no_valid_fixed_quotes", "报价不全", "核对原始报价字段和赛程入库"),
+    ],
+)
+def test_sync_skip_explains_why_and_keeps_the_action(key, label, action):
+    row = dict(captured_utc="2026-12-31T04:00:00Z", kickoff_utc="2026-12-31T16:00:00Z")
+    reason, follow_up = _missing_reason(
+        None, row, None, None, dict(row, reason=key), None, set(), "jc", None
+    )
+    assert reason == f"竞彩同步未收录（{label}）"
+    assert follow_up == f"采集维护人{action}"
 
 
 def _catalog(*matches):
