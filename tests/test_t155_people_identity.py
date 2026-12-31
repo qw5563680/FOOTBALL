@@ -623,4 +623,7 @@ def test_predictions_do_not_read_people_projections():
         r"\b(?:people_as_of|PlayerTransfer|TeamSquadSnapshot|CoachTenure|PeopleBase|"
         r"player_transfers|team_squad_snapshots|coach_tenures|stats_people_\w+)\b"
     )
-    assert paths and not [path for path in paths if banned.search(path.read_text(encoding="utf-8"))]
+    # T263-2 gives the new model one input from the stored transfer list. One file reads it.
+    allowed = source / "predict/goal_pricing/t263_transfers.py"
+    assert allowed in paths
+    assert [path for path in paths if banned.search(path.read_text(encoding="utf-8"))] == [allowed]

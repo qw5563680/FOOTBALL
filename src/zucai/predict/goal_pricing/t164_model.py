@@ -70,7 +70,15 @@ _EXTRA_VALUES = (
     "cancelled_for",
     "cancelled_against",
     "absent_minutes",
+    "left_minutes",
+    "joined_minutes",
 )
+# What a forecast reads instead when it must ignore today's absence list.
+_NOMINAL = {
+    "today_attack": "nominal_attack",
+    "today_defense": "nominal_defense",
+    "joined_minutes": "nominal_joined_minutes",
+}
 # Each entry reads one side's value: whose, which, and the sign that should raise own goals.
 _EXTRA_COLUMNS = {
     "on_pitch": (
@@ -87,6 +95,12 @@ _EXTRA_COLUMNS = {
     ),
     "video": (("own", "cancelled_for", 0), ("other", "cancelled_against", 0)),
     "absent_minutes": (("own", "absent_minutes", -1), ("other", "absent_minutes", 1)),
+    "transfers": (
+        ("own", "left_minutes", -1),
+        ("other", "left_minutes", 1),
+        ("own", "joined_minutes", 1),
+        ("other", "joined_minutes", -1),
+    ),
 }
 _MINUTES = ("own_absent_minutes", "other_absent_minutes")
 # Who plays this match and who misses it. Cups, European and national matches with a
@@ -287,7 +301,7 @@ def _extra_values(slot, absences=True):
     if isinstance(values, dict):
         names = _EXTRA_VALUES
         if not absences:
-            names = (name.replace("today", "nominal") for name in names)
+            names = (_NOMINAL.get(name, name) for name in names)
         values = map(values.get, names)
         return [np.nan if value is None else value for value in values]
     return [np.nan] * len(_EXTRA_VALUES) if values is None else values
@@ -618,7 +632,8 @@ class CandidateFold(FormCandidateFold):
                 key += (reader.history_key(at),)
                 if trial.extras:
                     marked = self.personnel.venues is not None
-                    key += ("extras", "roster" in trial.extras, marked)
+                    moved = "transfers" in trial.extras
+                    key += ("extras", "roster" in trial.extras, moved, marked)
             if key in cache:
                 cache.move_to_end(key)
                 self.personnel_cache_hits += 1
@@ -854,6 +869,7 @@ class CandidateFold(FormCandidateFold):
             trial.personnel_mode == "expected",
             bool(trial.extras),
             "roster" in trial.extras,
+            "transfers" in trial.extras,
             "absent_minutes" in trial.extras,
         )
         if key not in self._target_inputs:

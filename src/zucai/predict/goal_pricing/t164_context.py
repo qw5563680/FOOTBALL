@@ -280,10 +280,10 @@ class PersonnelAdapter:
     ):
         from zucai.predict.goal_pricing.t164_expected_lineup import ExpectedLineups
 
-        roster = "roster" in extras
+        roster, transfers = "roster" in extras, "transfers" in extras
         key = ("expected", captured, half_life_days)
         if extras:
-            key += (roster,)
+            key += (roster, transfers)
         if key not in self._lineups:
             cache = self.cache.setdefault(key, {})
             positions = self.cache.setdefault(("positions", half_life_days), {})
@@ -320,6 +320,8 @@ class PersonnelAdapter:
             added = {}
             if extras:
                 added = dict(roster=roster, pitch=self._pitch(), scores_at=scores_at)
+            if transfers:
+                added["transfers"] = self.players.transfers
             self._lineups[key] = ExpectedLineups(
                 self.players,
                 history,

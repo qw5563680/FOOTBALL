@@ -18,6 +18,7 @@ from zucai.models import Match, Odds
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing import MODEL_NAME, MODEL_VERSION, daily
 from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE, PROMOTION_PLAYOFFS
+from zucai.predict.goal_pricing.t263_transfers import TransfersMissing
 from zucai.predict.goal_pricing.technical import (
     TechnicalRestoreError,
     _LocalRelease,
@@ -234,20 +235,23 @@ def build_formal_batches(
 
         builder = t164_daily.build_attachments
         extra = dict(requested_version=requested_version, version_parameters=version_parameters)
-    documents = builder(
-        database,
-        batches,
-        run_id,
-        code_sha=code_sha,
-        formal_seconds=None,
-        technical=technical,
-        technical_restore_seconds=technical_restore_seconds,
-        generated_utc=generated_utc,
-        on_fitted=fitted,
-        exclusions=exclusions,
-        **({"absences": absences} if _supports_absences() else {}),
-        **extra,
-    )
+    try:
+        documents = builder(
+            database,
+            batches,
+            run_id,
+            code_sha=code_sha,
+            formal_seconds=None,
+            technical=technical,
+            technical_restore_seconds=technical_restore_seconds,
+            generated_utc=generated_utc,
+            on_fitted=fitted,
+            exclusions=exclusions,
+            **({"absences": absences} if _supports_absences() else {}),
+            **extra,
+        )
+    except TransfersMissing as exc:
+        raise FormalGoalPricingError("goal_pricing_transfers_missing", str(exc)) from exc
     formal = {}
     for batch in batches:
         batch_id = batch["batch_id"]
