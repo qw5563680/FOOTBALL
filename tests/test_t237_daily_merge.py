@@ -81,12 +81,14 @@ def test_sync_runs_merge_before_publishing_prediction_inputs(tmp_path, monkeypat
     archive = tmp_path / "archive"
     export_feeds(db, archive, date(2026, 11, 1), "trial")
     monkeypatch.setattr(rec, "DAILY_AUTO_MERGE", True)
-    monkeypatch.setattr(
-        "zucai.cloud_feeds.collect_jc", lambda *a, **k: ({"status": "complete"}, True)
-    )
-    monkeypatch.setattr(
-        "zucai.sources.sfc.collect_current_sfc", lambda *a, **k: {"status": "complete"}
-    )
+    summary = tmp_path / "steps.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+
+    def empty_collection(*args, **kwargs):
+        return dict(status="complete", inserted=0, rejected_rows=0, errors=[], requests=0)
+
+    monkeypatch.setattr("zucai.cloud_feeds.collect_jc", lambda *a, **k: (empty_collection(), True))
+    monkeypatch.setattr("zucai.sources.sfc.collect_current_sfc", empty_collection)
     monkeypatch.setattr("zucai.jc_fixture_backup.collect_backup", lambda *a, **k: None)
     monkeypatch.setattr("zucai.sfc_draws.collect", lambda *a, **k: None)
     if failure:
@@ -96,6 +98,8 @@ def test_sync_runs_merge_before_publishing_prediction_inputs(tmp_path, monkeypat
 
         monkeypatch.setattr(rec, "write_audit", fail)
     run_cloud_sync(monkeypatch, tmp_path / "work", archive, "2026-11-01")
+    text = summary.read_text()
+    assert "| jc | complete | 0 |" in text and "| sfc | complete | 0 |" in text
     fresh = tmp_path / "read" / "feeds.db"
     restore_feeds(archive, fresh)
     feed = archive_info(archive)
