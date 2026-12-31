@@ -587,6 +587,11 @@ class _LineupCapture:
 
 def _read_lineup_captures(path, records, fixtures):
     captures = defaultdict(list)
+    shared = {}
+
+    def player_ids(values):
+        return tuple(sorted(shared.setdefault(n, n) for n in map(int, values)))
+
     clocks, kickoffs = defaultdict(list), defaultdict(set)
     for (match, side), rows in records.items():
         for row in rows:
@@ -617,7 +622,10 @@ def _read_lineup_captures(path, records, fixtures):
                 continue
             prefix = f"{side}:bench:"
             bench = [key.removeprefix(prefix) for key in keys if key.startswith(prefix)]
-            fixture, sha256 = row["provider_fixture_id"], row["raw_sha256"]
+            fixture, sha256, location = (
+                shared.setdefault(row[field], row[field])
+                for field in ("provider_fixture_id", "raw_sha256", "raw_location")
+            )
             starts = kickoffs[fixture]
             kickoff = next(iter(starts)) if len(starts) == 1 else None
             clocks_for_capture = clocks.get((fixture, side, captured, sha256))
@@ -641,9 +649,9 @@ def _read_lineup_captures(path, records, fixtures):
                     effective,
                     kickoff,
                     sha256,
-                    row["raw_location"],
-                    tuple(sorted(int(player) for player in ids)),
-                    tuple(sorted(int(player) for player in bench if player.isdecimal())),
+                    location,
+                    player_ids(ids),
+                    player_ids(player for player in bench if player.isdecimal()),
                 )
             )
     return captures

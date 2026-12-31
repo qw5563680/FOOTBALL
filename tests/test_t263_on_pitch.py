@@ -893,3 +893,28 @@ def test_video_uses_regulation_and_stoppage_time_only():
         ]
     )
     assert page.video and page.cancelled == (1, 1)
+
+
+def test_bench_and_starters_reuse_the_same_player_number(monkeypatch):
+    from zucai.predict.goal_pricing import t164_players as players
+
+    def receipt(start, bench):
+        return {
+            "endpoint": "lineups",
+            "outcome": "ingested",
+            "provider_fixture_id": "123",
+            "raw_sha256": "a" * 64,
+            "raw_location": "lineups",
+            "captured_utc": NOW.isoformat(),
+            "detail": json.dumps(
+                {"valid_keys": ["home:team", f"home:start:{start}", f"home:bench:{bench}"]}
+            ),
+        }
+
+    rows = [receipt(52431, 67534), receipt(67534, 52431)]
+    monkeypatch.setattr(players, "iter_audit", lambda path: rows)
+    first, second = players._read_lineup_captures(None, {}, {})["123", "home"]
+    assert first.starters == second.bench == (52431,)
+    assert first.bench == second.starters == (67534,)
+    assert first.starters[0] is second.bench[0]
+    assert first.bench[0] is second.starters[0]

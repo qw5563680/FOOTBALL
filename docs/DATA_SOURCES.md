@@ -1145,7 +1145,19 @@ World 还包括青年、女足和热身赛等，这次只问所有者同意的�
 
 原件和小结 `state/odds_probe.json` 只在本次运行的附件里（原件以后由搬家流程存进长期库），
 数据分支只改额度文件，不写比赛库，模型和每天的采集都读不到。小结只记哪几家、哪些赛事、盘口的写法和页数，不抄价钱。
-字段的样子照接口说明写，离线测试全是造的回答。真实的字段、公司、赛事和保留天数等第一次真实运行后回填。
+字段的样子照接口说明写，离线测试全是造的回答。
+
+2026-12-30 21:41（北京时间）问了这一次（[运行 52762092593](https://github.com/qw5563680/FOOTBALL/actions/runs/52762092593)），12 次提问全问成，
+Claude 对着 12 份原件数的，回执在 [#589](https://github.com/qw5563680/FOOTBALL/pull/589#issuecomment-8223107768)：
+
+- **有。** 玩法表里整场让球盘是第 4 号；读到的 55 场，55 场都有公司给价。
+- 公司表登记 32 家，这 55 场里给价的 8 家：1xBet 55 场、Bet365 50、Marathonbet 49、Betano 45、BetVictor 44、Pinnacle 41、SBO 27、Betfair 17。
+- 读到 22 个赛事，过去几天每天只读了头一页，没读到的赛事不等于没有。
+- **踢完以后留六到七天**：过去第 6 天（7 页）还有，第 8 天、第 15 天一场都没有，那两天库里有踢完的比赛。
+- 踢完的比赛留的是开球前最后一次更新的价：29 场里最晚停在开球前 11 分钟，最早停在开球前 4 小时。没踢的比赛，价是问之前 1.4 到 5.5 小时更新的。
+- 一天 3 到 11 页，一页 10 场、扣一次额度。
+
+照旧没有接入：要不要每天存，由所有者另定。
 
 ### 批量逐场技术数据探测（T164-1，运行 397）
 
@@ -1229,7 +1241,7 @@ Actions 按赛事×季×端点汇总抽样数、有效响应数、有效率、�
 | `fixtures/events` | 54/54 联赛季 + 欧战联赛阶段有数据：`time.elapsed/extra`、`type`（Goal / Card / subst / Var，偶见 null）、`detail`、team、player、assist。场外的牌可给负分钟，见下文 T223 |
 | `fixtures/lineups` | 全部有数据：formation、coach、startXI / substitutes（player.id/name/number/pos/grid）；赛后抓取不证明赛前已知 |
 | `fixtures/players` | 国内 15 联赛有（games.minutes/rating/position、shots、passes、tackles、duels、dribbles、fouls、cards、penalty）；欧罗巴 / 欧协联**联赛阶段有、资格赛没有**；芬超 2022/2024、韩职 2024 为空 |
-| `injuries?league&season` | 每季一页 200–6000 条，`player.type`（Missing Fixture / Questionable）、`player.reason`、`fixture.id/date`、team；日职、韩职、中超、葡超、欧协联三季为空 |
+| `injuries?league&season` | 每季一页，含 `player.type`（Missing Fixture / Questionable）、`player.reason`、`fixture.id/date`、team。T30 有内容的页约 200–6000 条。日职、韩职、中超、葡超、欧协联当时问的 2022、2024、2026 均为空。目录标明这五个赛事的 2025 赛季有名单，12 月 12 日探测分别有 347、137、140、77、2 条（运行 `48934894008`） |
 | 欧战资格赛 | statistics 为空或仅牌数、players 为空；联赛阶段完整（欧罗巴 AC米兰–本菲卡 xG 0.96 / 0.64） |
 | 欧冠（apif 联赛 2） | 本任务只读元数据（coverage 全 true），联赛阶段未探测 |
 
@@ -1502,7 +1514,7 @@ T139 使用已存档的 API-Football `/leagues` 全量目录，原件路径为
 仓库的 `data/api_football/season_coverage.json` 是登记赛事各供应商赛季的裁剪结果，本版 SHA256 为
 `c9df7a7f96b023a3861b8b3f659533dd3de31596f973a61134b55d94456bcb35`。重建命令及原始证据见[覆盖表说明](../data/api_football/README.md)。
 T219 每日采集和日报后补采按场批量请求时，同场四项只看实际权限拒绝。独立作业和每日班的赛前首发也一样。
-T30 实测名单、目录标「不提供」、同赛事同季同端点连续 10 场「实测为空」只拦手动逐项补采。伤停仍单独按原名单和目录筛选。
+T30 实测名单、目录标「不提供」、同赛事同季同端点连续 10 场「实测为空」只拦手动逐项补采。T224 起伤停照目录逐季筛选，取消日职、韩职、中超、葡超、欧协联跨赛季的排除规则。
 首发中只有球队信息、没有首发和替补两栏表示没给阵容。有首发而无替补栏时按替补 0 人读取。
 有替补栏却无首发栏，或任一栏不是名单时，整份拒收并记审计。赛前采全仍须双方各有 11 名首发。
 技术采集继续沿用既有路径、robots 证据、限速与正式凭据使用规则。
