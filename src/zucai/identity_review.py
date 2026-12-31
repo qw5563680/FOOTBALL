@@ -56,7 +56,8 @@ def _write(path, decisions, today):
         row.update(
             first_seen=first.get(_group(row), today.isoformat()),
             count=len(decision["matches"]),
-            example=decision["matches"][0]["match_id"],
+            example="、".join(decision.get("evidence_matches", ()))
+            or decision["matches"][0]["match_id"],
         )
         rows.append(row)
         writer.writerow(dict(row, closest_matches=json.dumps(row.get("closest_matches", []))))

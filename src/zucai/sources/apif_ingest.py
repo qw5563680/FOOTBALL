@@ -206,6 +206,10 @@ class _Teams:
             )
             .limit(1)
         ):
+            # Only a new automatic decision may wait for reconciliation on
+            # the provisional row. Local approvals and old bindings still block.
+            if automatic and not previous:
+                return _Side(provisional, independent, None)
             raise ValueError(f"{binding} 在本联赛已有独立球队身份，须先核对存量比赛")
         return _Side(canonical, team, binding, automatic)
 
