@@ -623,6 +623,77 @@ def test_none_is_only_said_after_looking(tmp_path, monkeypatch, catalog, said):
     assert "- 单关：今天没挑成。" in lines and none not in lines
 
 
+def test_daily_history_starts_with_the_first_check_and_keeps_other_days(tmp_path, monkeypatch):
+    (tmp_path / "scoreboard").mkdir()
+    monkeypatch.setattr(daily_picks, "audit_rows", lambda *_: sale(4))
+    daily_picks.update(tmp_path, {}, ROWS, {}, NOON)
+    path = tmp_path / daily_picks.SUMMARY
+    original = json.loads(path.read_bytes())
+    original.pop("days", None)
+    path.write_text(json.dumps(original))
+    lines = daily_picks.section(tmp_path, NOON, MODEL)
+    assert "- 今天高出十个点的：没有。" in lines
+
+    daily_picks.update(tmp_path, {}, ROWS, {}, NOON)
+    _, state = daily_picks.read(tmp_path)
+    days = state.pop("days")
+    assert state == original
+    assert daily_picks.section(tmp_path, NOON, MODEL) == lines
+    assert days == {
+        "2027-01-09": {
+            "candidates": 0,
+            "why": original["today"]["why"],
+            "as_of_utc": NOON.isoformat(),
+        }
+    }
+
+    later = NOON + timedelta(hours=1)
+    monkeypatch.setattr(daily_picks, "audit_rows", lambda *_: sale(1, single=(1,)))
+    daily_picks.update(tmp_path, {}, ROWS, {}, later)
+    _, state = daily_picks.read(tmp_path)
+    assert state["days"] == {
+        "2027-01-09": {
+            "candidates": 1,
+            "why": {"double": "none_double"},
+            "as_of_utc": later.isoformat(),
+        }
+    }
+
+    tomorrow = NOON + timedelta(days=1)
+    daily_picks.update(tmp_path, {}, [], {}, tomorrow)
+    _, next_day = daily_picks.read(tmp_path)
+    assert next_day["days"] == state["days"] | {
+        "2027-01-10": {
+            "candidates": 0,
+            "why": {"single": "no_price", "double": "no_price"},
+            "as_of_utc": tomorrow.isoformat(),
+        }
+    }
+    daily_picks.update(tmp_path, {}, [], {}, tomorrow + timedelta(hours=1), pick=False)
+    daily_picks.update(tmp_path, {}, [], {}, tomorrow + timedelta(hours=11))
+    assert daily_picks.read(tmp_path)[1]["days"] == next_day["days"]
+
+
+def test_stand_in_day_never_reports_no_candidates(tmp_path, monkeypatch):
+    (tmp_path / "scoreboard").mkdir()
+    monkeypatch.setattr(daily_picks, "audit_rows", lambda *_: sale(1))
+    daily_picks.update(tmp_path, {}, [dict(ROWS[0], formal_fallback_reason="offline")], {}, NOON)
+    lines = daily_picks.section(tmp_path, NOON, MODEL)
+    assert "顶班" in "\n".join(lines)
+    assert "- 今天高出十个点的：没有。" not in lines
+
+
+def test_one_candidate_without_a_single_or_double_still_counts(tmp_path, monkeypatch):
+    (tmp_path / "scoreboard").mkdir()
+    monkeypatch.setattr(daily_picks, "audit_rows", lambda *_: sale(1))
+    daily_picks.update(tmp_path, {}, ROWS, {}, NOON)
+    ledger, state = daily_picks.read(tmp_path)
+    assert state["today"]["candidates"] == 1 and not picked(ledger)
+    lines = daily_picks.section(tmp_path, NOON, MODEL)
+    assert "今天高出十个点的 1 场" in "\n".join(lines)
+    assert "- 今天高出十个点的：没有。" not in lines
+
+
 @pytest.mark.parametrize("why", [{}, {"double": "none_double"}])
 def test_the_day_it_is_installed_never_denies_a_pick_already_made(tmp_path, monkeypatch, why):
     kept = set(daily_picks.KINDS) - set(why)

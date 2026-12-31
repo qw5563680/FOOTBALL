@@ -342,9 +342,18 @@ def update(archive, feed, forecasts, results, at, *, pick=True, latest_run=None)
             json.dumps(row, ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n"
             for row in ledger
         ).encode()
+        as_of = instant(at).isoformat()
+        days = (state or {}).get("days", {})
+        if today is not None:
+            days[today["sale_day"]] = {
+                "candidates": today["candidates"],
+                "why": today["why"],
+                "as_of_utc": as_of,
+            }
         state = {
             "schema_version": 1,
-            "as_of_utc": instant(at).isoformat(),
+            "as_of_utc": as_of,
+            "days": days,
             "bet_allowed": False,
             "ledger_sha256": hashlib.sha256(raw).hexdigest(),
             "today": today or (state or {}).get("today"),

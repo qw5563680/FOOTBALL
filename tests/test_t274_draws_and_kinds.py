@@ -6,6 +6,7 @@ from datetime import date
 
 import pytest
 
+from test_t257_exam_extras import run as run
 from zucai.predict.goal_pricing import exam_extras as exam
 
 NEW, OLD = "t164-b", "t148-v1"
@@ -47,7 +48,7 @@ def test_lines_are_inclusive_fixed_and_only_one_gets_a_verdict():
     games = [
         _game("1", 0.29, result="d"),
         _game("2", 0.1 + 0.19),  # 0.29000000000000004
-        _game("3", 0.28999999999999998, result="d"),
+        _game("3", 0.28999999999999992, result="d"),  # one step below 0.29
         _game("4", 0.2899),
         _game("5", 0.30, result="d"),
     ]
@@ -83,7 +84,7 @@ def test_equal_numbers_break_ties_by_id_and_resample_every_day():
     games = [_game(f"{i:02d}", 0.25, 0.25, day="2026-08-02") for i in range(17)]
     games += [
         _game("90", 0.33, 0.2, result="d"),
-        _game("9", 0.33, 0.2),  # "9" sorts before "90"
+        _game("9", 0.33, 0.2, result="a"),  # "9" sorts before "90"; an upset, but no draw
         _game("a", 0.2, 0.2, odds=(4, 2, 4), result="d"),
     ]
     table = exam._draws(games, (NEW, OLD))
@@ -143,6 +144,9 @@ def test_negative_gap_means_the_left_source_is_better_and_days_stay_whole():
     assert exam._gap({**named, "interval": [-1, 0]})[1] == "分不出"
     assert exam._gap({**named, "interval": [0.1, 1]})[1] == "赔率更准"
     assert exam._gap({**named, "matches": 0, "interval": None}) == ("—", "没有样本")
+    # One better and one worse on the same day cancel, whichever days are drawn.
+    mixed = exam._loss_gap([("d1", good, bad, "d"), ("d1", bad, good, "d")])
+    assert mixed["interval"] == pytest.approx([0, 0])
 
 
 def test_zero_chance_is_finite():
@@ -154,7 +158,9 @@ def test_every_kind_is_counted_once_and_named():
     leagues = dict(英超="league", 德国杯="cup", 欧冠="uefa", 欧国联="national", 亚冠精英="other")
     forecasts = {k: _forecast(k, _scores(0.3), _scores(0.2)) for k in [*leagues, ""]}
     games = [_game(k, 0.3, league=k) for k in leagues]
-    _, rows = exam._by_pair(forecasts, games, (NEW, OLD))
+    senses, rows = exam._by_pair(forecasts, games, (NEW, OLD))
+    assert senses[0]["draws"] == 0 and senses[0]["expected"] == pytest.approx([1.8, 1.2])
+    assert rows[1]["draws"] == 0 and rows[1]["expected"] == pytest.approx([0.3, 0.2])
     assert [row["kind"] for row in rows] == [*exam.KINDS] * 3
     counted = {(r["left"], r["right"], r["kind"]): r["matches"] for r in rows}
     for kind in exam.KINDS:
@@ -208,3 +214,15 @@ def test_report_keeps_the_earlier_parts_first_and_prints_every_new_row():
     assert len(rows) == 1 + 3 * 5 and {line.count("|") for line in rows} == {12}
     assert sum("没有样本" in line for line in rows) == 9
     assert "market" not in text
+
+
+def test_command_takes_the_competition_name_from_the_replay(run, tmp_path):
+    path = tmp_path / "replay/predictions.jsonl"
+    rows = [json.loads(line) | {"league": "德国杯"} for line in path.read_bytes().splitlines()]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    exam.main([*run, str(tmp_path / "out")])
+    report = json.loads((tmp_path / "out/exam_extras.json").read_bytes())
+    counted = {row["kind"]: row["matches"] for row in report["kinds"]}
+    assert counted == dict(league=0, cup=1, uefa=0, national=0, other=0)
+    # Three replayed games have an average closing price, only one was on official sale.
+    assert [report["draws"][key]["matches"] for key in ("jc", "closing")] == [1, 3]

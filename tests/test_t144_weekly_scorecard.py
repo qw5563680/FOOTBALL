@@ -22,7 +22,7 @@ from zucai.models import Match, Odds, Result, Team
 from zucai.predict.derive import crs, had, hafu, ttg
 from zucai.predict.goal_pricing.evaluation import BUCKETS
 from zucai.report.render import load_batch, write_report
-from zucai.scoreboard import command, weekly
+from zucai.scoreboard import command, weekly, weekly_render
 from zucai.scoreboard.score import record_key
 from zucai.scoreboard.weekly_metrics import archived_scores, summarize
 
@@ -330,6 +330,72 @@ def test_archived_half_time_losses_do_not_pair_with_a_corrected_label(weekly_arc
     assert set(model) == set(blind) == {"had", "crs", "ttg"}
 
 
+@pytest.mark.parametrize(("actual", "delta"), [("h", -0.0704), ("d", 0.0), ("a", 0.1)])
+def test_blind_outcome_uses_the_stored_three_year_frequencies(actual, delta):
+    result = dict(home_goals=int(actual == "h"), away_goals=int(actual == "a"))
+    score = dict(
+        actual=actual,
+        model=dict(log_loss=1.0039, probabilities=dict(h=0.6, d=0.3, a=0.1)),
+        uniform=dict(log_loss=math.log(3), probabilities=dict.fromkeys("hda", 1 / 3)),
+    )
+    block = dict(
+        actual=f"{result['home_goals']}:{result['away_goals']}",
+        model_log_loss=1.7,
+        model_hit=False,
+        baseline_log_loss=2.1,
+        baseline_hit=False,
+    )
+    model, blind = archived_scores(
+        score, {"score": dict(block, outcome_log_loss_difference=delta)}, result
+    )
+    assert model["had"]["log_loss"] == 1.0039
+    assert blind["had"] == dict(log_loss=pytest.approx(1.0039 - delta), hit=actual == "h")
+    for old in (
+        {},
+        {"score": block},
+        {"score": dict(block, actual="2:1", outcome_log_loss_difference=delta)},
+    ):
+        model, blind = archived_scores(score, old, result)
+        assert "had" in model and "had" not in blind
+
+
+def test_weekly_comparison_warns_only_for_unequal_counts():
+    period, cumulative = summarize([]), summarize([])
+    card = dict(
+        period_end_beijing=FRIDAY,
+        score_through_utc=GENERATION,
+        period=dict(matches=0, markets=period),
+        cumulative=dict(matches=0, markets=cumulative),
+        previous=None,
+    )
+    note = "场数不一样的两行不能直接比，同一批比赛的比较看下一张表。"
+    assert note not in weekly_render.render(card).decode()
+    for models in (period["had"]["models"], cumulative["had"]["models"]):
+        for row in models.values():
+            row["n"] = 50
+    assert note not in weekly_render.render(card).decode()
+    period["had"]["models"]["odds"]["n"] = 48
+    text = weekly_render.render(card).decode()
+    assert text.count(note) == 1
+    assert text.index("| 范围 | 来源") < text.index(note) < text.index("| 范围 | 同场比较")
+    assert "三年" in text and "频率" in text
+
+
+@pytest.mark.parametrize(
+    ("last", "phrase"),
+    [
+        (0.3, "比上期好"),
+        (-0.3, "比上期差"),
+        (0.2, "和上期比说不准"),
+        (-0.2, "和上期比说不准"),
+        (None, "场次太少，不下结论"),
+    ],
+)
+def test_weekly_progress_needs_last_week_outside_this_weeks_interval(last, phrase):
+    pair = dict(difference=-0.1, ci95=[-0.2, 0.2])
+    assert phrase in weekly_render._progress("had", pair, 0.5, {"formal_odds": {"had": last}})
+
+
 def test_paired_loss_uses_only_shared_matches_and_day_blocks():
     rows = [
         {
@@ -449,7 +515,7 @@ def test_previous_report_is_read_from_saved_json(weekly_archive, monkeypatch):
     monkeypatch.setattr(weekly, "summarize", summarized)
     next_card = weekly.run(archive, "2026-11-13")
     assert next_card.read_text().count("上期 +0.2500，本期 +0.1250，累计 +0.0625") == 4
-    assert "差距缩小" in next_card.read_text()
+    assert next_card.read_text().count("和上期比说不准，一周的起伏比这个差别大") == 4
     assert json.loads(next_card.with_suffix(".json").read_bytes())["previous"]["sha256"] == (
         hashlib.sha256(initial.with_suffix(".json").read_bytes()).hexdigest()
     )

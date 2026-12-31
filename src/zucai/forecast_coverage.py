@@ -210,11 +210,11 @@ def _placeholder_candidate(session, row):
 
 def _skip_action(reason):
     return {
-        "match_status_not_selling": "采集维护人核对发布状态",
-        "sell_status_not_1": "采集维护人核对竞彩入库",
-        "no_fixed_odds": "采集维护人核对官方售卖范围",
-        "no_selling_fixed_pool": "采集维护人核对正在销售的玩法",
-        "no_valid_fixed_quotes": "采集维护人核对原始报价字段和赛程入库",
+        "match_status_not_selling": ("发布状态不是在售", "采集维护人核对发布状态"),
+        "sell_status_not_1": ("还没开卖", "采集维护人核对竞彩入库"),
+        "no_fixed_odds": ("没有固定奖金", "采集维护人核对官方售卖范围"),
+        "no_selling_fixed_pool": ("没有在售的玩法", "采集维护人核对正在销售的玩法"),
+        "no_valid_fixed_quotes": ("报价不全", "采集维护人核对原始报价字段和赛程入库"),
     }[reason]
 
 
@@ -333,7 +333,8 @@ def _missing_reason(session, row, match, identity, skipped, exclusion, configure
         return reason, action
     if match is None:
         if scope == "jc" and skip_is_evidence(skipped, row):
-            return f"竞彩同步未收录（{skipped['reason']}）", _skip_action(skipped["reason"])
+            label, action = _skip_action(skipped["reason"])
+            return f"竞彩同步未收录（{label}）", action
         return "目录场次在本次数据快照中无已核实比赛", "采集维护人核对比赛入库及球队对应"
     if exclusion:
         return exclusion, "模型维护人核对冻结批次的排除依据"
