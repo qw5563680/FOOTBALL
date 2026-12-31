@@ -35,6 +35,8 @@ AXES = (
     ("regularization", (10, 3, 1)),
     ("player_shrinkage_matches", (5, 10, 3)),
     ("player_half_life_days", (180, 90, 365)),
+    # Start with draw corrections enabled. Keep them when the losses are tied.
+    ("draws", (True, False)),
 )
 
 

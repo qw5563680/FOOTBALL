@@ -42,6 +42,7 @@ class Trial:
     player_half_life_days: int
     use_absence_counts: bool = True
     widen: bool = True
+    draws: bool = False
 
 
 def _fixture(mid, kickoff):
