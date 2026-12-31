@@ -3,6 +3,7 @@
 ## 来源
 
 - 小毛病清单 C47 第 ② 条（「上线前修」）：还原技术数据一直没到 T188 定的 435 秒那条线。12-31 Claude 顺着第 621 班的日志往下看，推算将近一半时间花在一个接一个下小文件上。
+- 审查窗口 12-31 搭了一台假的 GitHub，53 种情形照主干和头一版参考改法各走一遍，找出两处和主干不一样的（公开地址给错了内容；别处报错时没等几条连接收完就删文件夹），参考改法照它给的换了，见 [#622 的评论](https://github.com/qw5563680/FOOTBALL/pull/622#issuecomment-8249415921)。
 - 所有者 12-30 17:45 点过头：单子写好、审查窗口看过、DeepSeek 审过进了主干的，Codex 窗口自己拿去写；只是写。
 
 **它帮我们比赔率多知道什么**：不多知道。它让 T197-2 第五步（国内联赛约 4.9 万场的技术数据）补得进来：补完以后行数大约翻一倍，不先提速，还原一次估要 15 分钟上下，碰上慢的机器会超过 20 分钟的上限，那一班就只能拿旧模型顶。
@@ -13,7 +14,7 @@
 
 改两处：
 
-1. **六个一起搬**，走公开的下载地址，不占接口的次数。哪一个搬不下来，就照老办法改走接口、一个一个搬。
+1. **六个一起搬**，走公开的下载地址，不占接口的次数。哪一个搬不下来，或者搬下来的内容不对，就照老办法改走接口、一个一个搬。
 2. **核对的时候，同一场比赛的主队、客队在接口里是几号，只查一次**，记下来用。现在是每一行都重查一遍。
 
 核对的东西一样不少：每个文件的大小、指纹，每一行的身份，最后整库的条数和快照，都照旧。搬出来的库一个字节不变，每天的预测一个数不变。不问体育接口，不花钱。
@@ -54,7 +55,7 @@
 
 - 核对里最大的是首发那张表：2,955,787 行、39,363 场，86.4 秒；同一场的主客编号只认一次以后 75.0 秒。
 - 下文件（同一台机器，从公开地址真下）：一条一条，每份 0.51 秒；六条一起，每份 0.09 秒。1,066 份，指纹全对。
-- **照参考改法真走一遍**（12-21 那份，316 个分片加 610 份回执，926 份全从公开地址下，一次没问接口）：283.5 秒，内存最多 755 MB。主干的程序用本机现成的文件、一份不用下：247.9 秒。也就是说，六条一起下，只比一份不用下多了半分钟出头。**两遍的库逐字节一样**：6,927,441,920 字节，SHA-256 `259cb8d806113c35dc5dd2a5c85dd564be39826ce9bc2b7f5a4ba8e318b76554`。
+- **照参考改法真走一遍**（12-21 那份，316 个分片加 610 份回执，926 份全从公开地址下，一次没问接口）：290.1 秒，内存最多 753 MB。主干的程序用本机现成的文件、一份不用下：247.9 秒。也就是说，六条一起下，只比一份不用下多了四十来秒。**两遍的库逐字节一样**：6,927,441,920 字节，SHA-256 `259cb8d806113c35dc5dd2a5c85dd564be39826ce9bc2b7f5a4ba8e318b76554`。
 
 **三、国内联赛补进来以后**（估的，没量过）：65 个赛事约 4.9 万场，行数最多再加六七百万，分片多两百来个。照上面的数推，现在的做法要 15 分钟上下；改完大约 10 分钟。
 
@@ -63,14 +64,15 @@
 1. **`stats_release.py`**
    - 加 `DOWNLOAD_WORKERS = 6`。
    - `job_technical.py` 里那个走公开地址的类搬到这里，叫 `PublicAssets`：不带凭据，不读环境变量里的代理和令牌。`job_technical.py` 照旧用原来的名字引它。
-   - 加 `fetch(release, assets)`：给它一串「库、文件名、放哪儿」，照原来的次序，一个一个交出来，交出来时文件已经在那儿了。规矩：
+   - 加 `fetch(release, assets)`：给它一串「库、文件名、放哪儿、SHA-256」，照原来的次序，一个一个交出来，交出来时文件已经在那儿了。规矩：
      - 缺 6 个以内的，照旧一个一个走接口；测试里、本机文件夹那种假库，也照旧。
      - 多于 6 个：六条连接一起从公开地址下。正在下的和下好等用的合起来最多 12 个，盘上不多堆。
-     - 有一个取不下来（先照 T227 等 2、5、10 秒重试），马上不再碰公开地址，它和后面的都改走接口、一个一个下，和现在一样。日志照实写（正在下的那几条各写一行，最多六行），只写错误的种类，不写地址。
+     - 公开地址有接口顶着，不久等：30 秒没有回话就算没取到，隔 2 秒只再问一次。一直不回话的话，约 62 秒就改走接口。接口那条照旧（等 120 秒，照 T227 隔 2、5、10 秒重试）。试跑只有公开地址这一条路，也照旧。
+     - 有一个取不下来，或者取下来的内容和清单上的 SHA-256 不符，马上不再碰公开地址，它和后面的都改走接口、一个一个下，和现在一样。哪种原因都这样，不只是断线。日志照实写（正在下的那几条各写一行，最多六行），只写错误的种类，不写地址。
      - 取到一半断了的，不许留下半截文件。
-     - 中途停下来（指纹不对、别处报错），排着的不再下，连接都收掉。
+     - 中途停下来（指纹不对、别处报错），排着的不再下，连接都收掉。收完才删临时文件夹：`restore_rows`、`publish_rows`、`_download_shards`、`prepare_receipts` 都用 `closing` 包住。
      - 两条路都取不到时，报的错和现在一样，写得出是哪个文件。
-2. **`stats_rows.py`、`injuries_archive.py`**：先列出缺哪些，交给 `fetch`；本机已有的照旧直接用，不重下。每一个的大小、SHA-256 照旧核；用完就删、有缓存就留，照旧；一个分片都没有的库照旧报错。
+2. **`stats_rows.py`、`injuries_archive.py`**：先列出缺哪些，交给 `fetch`；本机已有的照旧直接用，不重下。每一个的大小、SHA-256 照旧核（公开地址下来的，在下的时候已经先核过一遍指纹，交出来以后照旧再核）；用完就删、有缓存就留，照旧；一个分片都没有的库照旧报错。
 3. **`stats_direct.py`**：`DirectArchiveIdentity` 把每一场的主客接口编号记下来，`validate` 直接取。比赛那一行、球队表它本来就只读一次，所以不会记错。
 4. **文档**：`docs/ARCHITECTURE.md` 在 T227 那一段后面加一段；「预留技术还原次数」那一段补一句：平时不占次数，预留留给公开地址取不到的时候。
 5. **测试**：新文件照附二。
@@ -84,7 +86,7 @@
 
 ## 写单时查过的三样
 
-1. **会不会改到同一个文件**：开着的 #497、#579、#599、#607、#609、#611、#612、#614、#615、#618、#619、#620、#621，拿参考改法一张一张试并，一处都不多撞（#609、#614 和主干自己撞的那几处不算）。
+1. **会不会改到同一个文件**：开着的 #497、#579、#599、#607、#609、#611、#612、#614、#615、#619、#620，拿参考改法一张一张试并，一处都不多撞（#609、#614 和主干自己撞的那几处不算）。
    **T263-2 也改 `job_technical.py`，撞在导入那一行和那个类**：后合的一张这样并：类删掉，`from zucai.stats_release import PublicAssets as _PublicAttachments` 留着，`ReleaseStore` 也留在导入里（T263-2 的 `_release` 要用），T263-2 别的一行不动。
 2. **数法一不一样**：「还原多少秒」全用程序自己写的那一行，不用步骤的起止时刻。
 3. **拿不拿得到同一份数据**：测试用现有的样本和假的回答就够。真的附件由核对窗口下（本项目自己仓库公开的附件，不是体育接口）。
@@ -95,14 +97,14 @@
 
 **甲、Codex 交审时**
 
-1. `tests/test_t283_download_ahead.py` 全过；旧测试一条不改。下面这几份和它一起贴结果：`tests/test_stats_command.py`、`tests/test_stats_release.py`、`tests/test_stats_rows.py`、`tests/test_injuries_archive.py`、`tests/test_t153_technical_callers.py`、`tests/test_t154_trial_restore.py`、`tests/test_t188_streaming.py`、`tests/test_t188_daily.py`。整套看自动检查；`ruff check src tests`、`ruff format --check src tests` 不报错。
+1. `tests/test_t283_download_ahead.py` 全过；旧测试一条不改。下面这几份和它一起贴结果：`tests/test_stats_command.py`、`tests/test_stats_release.py`、`tests/test_stats_rows.py`、`tests/test_injuries_archive.py`、`tests/test_t153_technical_callers.py`、`tests/test_t154_trial_restore.py`、`tests/test_t188_streaming.py`、`tests/test_t188_daily.py`、`tests/test_t227_release_retry.py`。整套看自动检查；`ruff check src tests`、`ruff format --check src tests` 不报错。
 2. PR 里写明：有没有哪一处为了提速少核了东西（应当没有）。
 
 **乙、合并前核对（核对窗口）**
 
 1. 拿最新一份存档，主干和 PR 各还原一遍：主干用本机的分片，PR 真的走公开地址下（只下本项目自己仓库公开的附件，不带凭据）。两边的库逐字节一样（要是 SQLite 自己排页不一样，就改成每张技术表逐行一样，写明）。库一样，预测就不会变，不用再跑预测。
 2. 记下 PR 那一遍下文件用了多少秒、整个还原多少秒、内存最多多少；公开地址断掉的情形试一次（把第一份的地址改成取不到），看它改走接口、最后的库还是一样。
-3. 整套测试没过的 0；把参考改法逐处改坏，每一种都有测试抓住（Claude 改坏 20 种，抓住 19 种，漏的那一种只是多往前取一格，取到的还是对的；脚本 `trial-scripts/T283/breaks.py`）。
+3. 整套测试没过的 0；把参考改法逐处改坏，每一种都有测试抓住（Claude 改坏 34 种，抓住 33 种，漏的那一种只是多往前取一格，取到的还是对的；脚本 `trial-scripts/T283/breaks.py`）。
 4. 对着头提交写明「可以合并」「每天的预测没变」。
 
 **丙、合并以后（Claude）**
@@ -119,31 +121,33 @@
 
 ## 没试过的
 
+- 「30 秒、只再问一次」只有测试看着，没拿真卡住的地址试过。
 - GitHub 的机器上能省几分钟，没量过：上面的数是在 Claude 自己的机器上量的。
 - 公开地址一次开六条连接，GitHub 会不会嫌多：Claude 下 1,066 份、926 份各一遍，没碰上；试跑一直是一条一条下的，也没碰上。真嫌多了，程序会自己改走接口，只是慢回原来的样子。
 
-## 附一：程序和文档的参考改法（主干 `fd4553c9`；围栏里的内容连同末尾那个换行，SHA-256 `9511787ef94e077d30a1eb9bf0454cbdb4e766bc208821c5e6e78ad8a19d9298`）
+## 附一：程序和文档的参考改法（主干 `e1fa8932f4ac43a59b13b0130384016b946c761c`；围栏里的内容连同末尾那个换行，SHA-256 `2b4f5405e1a95ba29c12cfcd566ef3fbd92724a6386620b0fc7d3c937f943ac0`）
 
-附一、附二一起贴上去，树是 `4569c90c4de6825b8a6181b7b6fb62a6883bcae5`。
+附一、附二一起贴上去，树是 `6c5ac8b9ccfb838fb6eed1921b493e1c2ee226e9`。
 
 ````diff
 diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
-index d3c600689..bf392f99d 100644
+index 1fd6da9f8..170a38ddc 100644
 --- a/docs/ARCHITECTURE.md
 +++ b/docs/ARCHITECTURE.md
-@@ -1117,6 +1117,11 @@ HTTP 500–599 共用一组等待，依次等 2、5、10 秒，最多问 4 次
+@@ -1117,6 +1117,12 @@ HTTP 500–599 共用一组等待，依次等 2、5、10 秒，最多问 4 次
  开始接收正文后断流则从附件原地址重新下载，各跳重新计数。清单里没有文件时直接报缺失，不重列。
  4xx 不按此规则重试，已确认的限流按 T91 处理。
  
 +**还原时一次下六个（T283）**。一次还原要下一千多个小文件。缺的超过 6 个时，`stats_release.fetch` 从公开的下载地址
 +同时取 6 个，照清单的次序交给还原，正在下的和下好等用的合起来最多 12 个。公开地址不带凭据，不占每小时的接口额度。
-+有一个取不到（重试照 T227），余下的改走接口一个一个取。大小和 SHA256 照旧逐个核，半截的文件不留在缓存里。
++公开地址 30 秒没有回话就算没取到，隔 2 秒只再问一次。有一个取不到，或者内容和清单不符，它和余下的改走接口一个一个取，
++接口照旧按 T227 等和重试。大小和 SHA256 照旧逐个核，半截的文件不留在缓存里。
 +缺 6 个以内的照旧走接口。逐行核对时，同一场比赛的主客接口编号只认一次。
 +
  长期库按主机分别计时，数据接口按客户端计时。上一次请求结束后闲置超过 60 秒，下一次发送前先关闭旧连接池并记下闲置秒数，失败的请求也计时。
  指定 `shard_cache` 时，技术数据行包和人员档的分片上传核验通过后按 `<sha256>.jsonl.zst` 留在缓存中，已有文件保留。
  优先用硬链接，跨盘时复制。下一遍存档核对旧行时仍检查分片大小和 SHA256。
-@@ -1146,7 +1151,8 @@ Actions 保留 raw/state/stats_assets 90 天。T217 另存其中的原件。采
+@@ -1146,7 +1152,8 @@ Actions 保留 raw/state/stats_assets 90 天。T217 另存其中的原件。采
  只读抓取 `data/football-feeds` 最新一版的文件名及 `state/stats_rows_manifest.json`。
  一次冷还原要下载每个 `row_shards` 分片和每个 `injury_receipts` 回执，按两张清单涉及的不同
  `tag` 各查一次库、各列完附件。每库有 n 个附件时需 `n // 100 + 1` 页，正好整百也要查最后一页。
@@ -154,10 +158,14 @@ index d3c600689..bf392f99d 100644
  本轮剩余次数不足就正常收尾。开工前、每个日包开始前，以及处理完有新增文件的附件或遇到坏包后，
  分别查 `football-feeds.yml` 和 `football-stats-tail.yml` 各自最近 100 次运行，
 diff --git a/src/zucai/injuries_archive.py b/src/zucai/injuries_archive.py
-index 75fca1341..55f4a955f 100644
+index 75fca1341..fda9f16c5 100644
 --- a/src/zucai/injuries_archive.py
 +++ b/src/zucai/injuries_archive.py
-@@ -8,7 +8,7 @@ import shutil
+@@ -5,10 +5,11 @@ import gzip
+ import json
+ import re
+ import shutil
++from contextlib import closing
  from pathlib import Path
  
  from zucai.sources.base import _atomic_write
@@ -166,7 +174,7 @@ index 75fca1341..55f4a955f 100644
  
  RECEIPTS = "state/injuries_captures"
  
-@@ -88,7 +88,7 @@ def publish_receipts(directory, previous, release, tag):
+@@ -88,7 +89,7 @@ def publish_receipts(directory, previous, release, tag):
  def prepare_receipts(directory, block, stage, release):
      from zucai.injuries_storage import capture_receipt_paths
  
@@ -175,17 +183,22 @@ index 75fca1341..55f4a955f 100644
      check_published(directory, block)
      capture_stage = stage / "capture-validation"
      for asset in block.get("injury_receipts", []):
-@@ -99,7 +99,9 @@ def prepare_receipts(directory, block, stage, release):
+@@ -99,9 +100,12 @@ def prepare_receipts(directory, block, stage, release):
              verify_bytes(path, asset["sha256"], asset["size"])
              shutil.copyfile(path, staged)
              continue
 -        release.download(asset["tag"], asset["name"], staged)
+-        verify_bytes(staged, asset["sha256"], asset["size"])
+-        prepared.append((path, staged))
 +        missing.append((asset, path, staged))
-+    downloads = fetch(release, [(a["tag"], a["name"], staged) for a, _, staged in missing])
-+    for (asset, path, staged), _ in zip(missing, downloads, strict=True):
-         verify_bytes(staged, asset["sha256"], asset["size"])
-         prepared.append((path, staged))
++    assets = [(a["tag"], a["name"], staged, a["sha256"]) for a, _, staged in missing]
++    with closing(fetch(release, assets)) as downloads:
++        for (asset, path, staged), _ in zip(missing, downloads, strict=True):
++            verify_bytes(staged, asset["sha256"], asset["size"])
++            prepared.append((path, staged))
      audit_name = "state/audit/injuries_ingest_audit.csv"
+     if (Path(directory) / audit_name).exists():
+         target = capture_stage / audit_name
 diff --git a/src/zucai/job_technical.py b/src/zucai/job_technical.py
 index aa49551c5..42451e3b2 100644
 --- a/src/zucai/job_technical.py
@@ -256,7 +269,7 @@ index 39c5552ce..d4cf0a03c 100644
              row,
              _DIRECT_FIXTURE.fullmatch(match_id),
 diff --git a/src/zucai/stats_release.py b/src/zucai/stats_release.py
-index 49d5d2429..a9c57a85c 100644
+index 49d5d2429..6c64ddf16 100644
 --- a/src/zucai/stats_release.py
 +++ b/src/zucai/stats_release.py
 @@ -8,9 +8,13 @@ import re
@@ -282,7 +295,63 @@ index 49d5d2429..a9c57a85c 100644
  NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
  GITHUB_HOSTS = {"api.github.com", "uploads.github.com"}
  LOG = logging.getLogger(__name__)
-@@ -565,6 +571,73 @@ class ReleaseStore:
+@@ -190,6 +196,8 @@ class _ReleaseAction:
+ class ReleaseStore:
+     """Only github.com repositories and GitHub's API/upload hosts receive credentials."""
+ 
++    quick = False  # Give up early where another route can take over.
++
+     def __init__(self, repository=None, token=None, session=None, *, api=None):
+         repository = repository or os.environ.get("GITHUB_REPOSITORY", "")
+         if repository.startswith("https://"):
+@@ -214,6 +222,10 @@ class ReleaseStore:
+         self._releases = {}
+         self._asset_index = {}
+ 
++    def _patience(self):
++        """Seconds to wait for an answer, and between attempts."""
++        return (30, RETRY_WAITS[:1]) if self.quick else (120, RETRY_WAITS)
++
+     def _request(self, method, url, *, before_retry=None, **kwargs):
+         parsed = urlparse(url)
+         if parsed.scheme != "https" or parsed.username or parsed.password:
+@@ -226,6 +238,7 @@ class ReleaseStore:
+             headers.pop("Authorization", None)
+         # Request-level auth/header overrides also suppress a caller-supplied session token.
+         headers.setdefault("Authorization", None)
++        timeout, waits = self._patience()
+ 
+         def send():
+             # Some runners drop an idle connection without a reset. Reusing it hangs until timeout.
+@@ -241,7 +254,7 @@ class ReleaseStore:
+                     headers=headers,
+                     auth=(),
+                     allow_redirects=False,
+-                    timeout=120,
++                    timeout=timeout,
+                     **kwargs,
+                 )
+             finally:
+@@ -249,7 +262,8 @@ class ReleaseStore:
+ 
+         # Each GET hop (including a signed redirect) has one shared retry budget.
+         # A POST may already have succeeded. Only the caller can reconcile it.
+-        waits = RETRY_WAITS if method == "GET" else ()
++        if method != "GET":
++            waits = ()
+         for attempt, wait in enumerate((*waits, None), 1):
+             try:
+                 response = (
+@@ -432,7 +446,7 @@ class ReleaseStore:
+     def _download_asset(self, asset, dest):
+         # A transfer cut off half-way starts again from the asset's own address; the caller
+         # still verifies the hash of whatever arrives.
+-        for attempt, wait in enumerate((*RETRY_WAITS, None), 1):
++        for attempt, wait in enumerate((*self._patience()[1], None), 1):
+             try:
+                 return self._download_once(asset, dest)
+             except _DownloadInterrupted as interrupted:
+@@ -565,6 +579,79 @@ class ReleaseStore:
                  raise ValueError(f"Release asset 缺失：{tag}/{name}")
              return self._download_asset(assets[name], dest)
  
@@ -290,18 +359,21 @@ index 49d5d2429..a9c57a85c 100644
 +        """Save public copies in order, a few at a time. Yield False where the API is still needed.
 +
 +        These addresses take no credentials and spend no hourly quota. The first file that cannot
-+        be read turns them off, so the caller fetches the rest as it always did.
++        be read, or is not the listed one, turns them off. The caller fetches the rest as before.
 +        """
 +        threads, off = local(), Event()
 +
-+        def save(tag, name, dest):
++        def save(tag, name, dest, digest):
 +            if off.is_set():
 +                return False
 +            if not hasattr(threads, "store"):
 +                threads.store = PublicAssets(self.repository)
++                threads.store.quick = True
 +            try:
 +                threads.store.download(tag, name, dest)
-+            except (OSError, ValueError) as exc:
++                if sha256(dest) != digest:
++                    raise ValueError("公开地址的内容和清单不符")
++            except Exception as exc:  # Whatever went wrong here, the API copy still decides.
 +                off.set()
 +                Path(dest).unlink(missing_ok=True)  # A shard cache must never keep half a file.
 +                LOG.warning("公开地址取附件失败（%s），余下的改走接口逐个取", type(exc).__name__)
@@ -340,15 +412,18 @@ index 49d5d2429..a9c57a85c 100644
 +
 +
 +def fetch(release, assets):
-+    """Yield each (tag, name, destination) once its file is there, in the given order."""
++    """Yield each (tag, name, destination, sha256) once its file is there, in the given order.
++
++    Close it before removing the destination folder: it may still be reading ahead.
++    """
 +    store = getattr(release, "release", release)  # The technical reader wraps a store.
 +    if len(assets) <= DOWNLOAD_WORKERS or not isinstance(store, ReleaseStore):
-+        for tag, name, dest in assets:
++        for tag, name, dest, _ in assets:
 +            release.download(tag, name, dest)
 +            yield dest
 +        return
 +    with closing(store.public_ahead(assets)) as saved:
-+        for (tag, name, dest), done in zip(assets, saved, strict=True):
++        for (tag, name, dest, _), done in zip(assets, saved, strict=True):
 +            if not done:
 +                release.download(tag, name, dest)
 +            yield dest
@@ -357,9 +432,18 @@ index 49d5d2429..a9c57a85c 100644
  def publish_raw(raw_root, out, *, release, tag, run_id):
      """ZIP originals and sidecars; an empty source produces no archive or checksum."""
 diff --git a/src/zucai/stats_rows.py b/src/zucai/stats_rows.py
-index 4065bf0d7..ef0b2d830 100644
+index 4065bf0d7..e60e1ef02 100644
 --- a/src/zucai/stats_rows.py
 +++ b/src/zucai/stats_rows.py
+@@ -8,7 +8,7 @@ import os
+ import re
+ import sqlite3
+ from collections import Counter
+-from contextlib import ExitStack
++from contextlib import ExitStack, closing
+ from functools import wraps
+ from itertools import groupby, islice
+ from pathlib import Path
 @@ -34,6 +34,7 @@ from zucai.stats_direct import direct_row_season
  from zucai.stats_failures import SCOPED_AUDIT, ScopedIdentityRedirectError
  from zucai.stats_identity import approved_fd_merges, verify_fd_redirect
@@ -377,39 +461,105 @@ index 4065bf0d7..ef0b2d830 100644
 -        if tag is not None and shard["tag"] != tag:
 -            continue
 -        found = True
+-        if diagnostics is not None:
+-            diagnostics["asset"] = (shard["tag"], shard["name"])
+-        compressed = (cache or directory) / f"{shard['sha256']}.jsonl.zst"
+-        if cache is None or not compressed.exists():
+-            release.download(shard["tag"], shard["name"], compressed)
+-        if compressed.stat().st_size != shard["size"] or sha256(compressed) != shard["sha256"]:
+-            raise ValueError("技术数据分片 SHA256 或大小校验失败")
+-        yield shard, _read_shard(compressed, shard, diagnostics)
+-        if cache is None:
+-            compressed.unlink()
+-    if tag is not None and not found:
 +    shards = [
 +        (shard, (cache or directory) / f"{shard['sha256']}.jsonl.zst")
 +        for shard in block["row_shards"]
 +        if tag is None or shard["tag"] == tag
 +    ]
 +    missing = [
-+        (shard["tag"], shard["name"], compressed)
++        (shard["tag"], shard["name"], compressed, shard["sha256"])
 +        for shard, compressed in shards
 +        if cache is None or not compressed.exists()
 +    ]
-+    wanted = {compressed for _, _, compressed in missing}
-+    downloads = fetch(release, missing)
-+    for shard, compressed in shards:
-         if diagnostics is not None:
-             diagnostics["asset"] = (shard["tag"], shard["name"])
--        compressed = (cache or directory) / f"{shard['sha256']}.jsonl.zst"
--        if cache is None or not compressed.exists():
--            release.download(shard["tag"], shard["name"], compressed)
-+        if compressed in wanted:
-+            next(downloads)
-         if compressed.stat().st_size != shard["size"] or sha256(compressed) != shard["sha256"]:
-             raise ValueError("技术数据分片 SHA256 或大小校验失败")
-         yield shard, _read_shard(compressed, shard, diagnostics)
-         if cache is None:
-             compressed.unlink()
--    if tag is not None and not found:
++    wanted = {compressed for _, _, compressed, _ in missing}
++    with closing(fetch(release, missing)) as downloads:
++        for shard, compressed in shards:
++            if diagnostics is not None:
++                diagnostics["asset"] = (shard["tag"], shard["name"])
++            if compressed in wanted:
++                next(downloads)
++            if compressed.stat().st_size != shard["size"] or sha256(compressed) != shard["sha256"]:
++                raise ValueError("技术数据分片 SHA256 或大小校验失败")
++            yield shard, _read_shard(compressed, shard, diagnostics)
++            if cache is None:
++                compressed.unlink()
 +    if tag is not None and not shards:
          raise ValueError(f"技术数据清单没有 Release {tag}")
      if diagnostics is not None:
          diagnostics.pop("asset", None)
+@@ -476,11 +484,21 @@ def restore_rows(
+             # A stale copied audit cannot authorize anything in a different feed edition.
+             scoped_audit = False
+     transformed = None
+-    with TemporaryDirectory(prefix="stats-restore-", dir=database.parent) as temporary:
++    with (
++        TemporaryDirectory(prefix="stats-restore-", dir=database.parent) as temporary,
++        # A row that fails its check leaves files on their way. End them before their folder goes.
++        closing(
++            _download_shards(
++                block,
++                Path(temporary),
++                release,
++                tag,
++                shard_cache=shard_cache,
++                diagnostics=diagnostics,
++            )
++        ) as prepared,
++    ):
+         directory = Path(temporary)
+-        prepared = _download_shards(
+-            block, directory, release, tag, shard_cache=shard_cache, diagnostics=diagnostics
+-        )
+         receipts = prepare_receipts(database.parent, block, directory, release)
+         staged = directory / "rows.db"
+         with sqlite3.connect(database) as source, sqlite3.connect(staged) as db:
+@@ -600,18 +618,20 @@ def publish_rows(
+         snapshot = snapshot_rows.result()
+         verified_shards = {}
+         if previous and previous.get("row_shards"):
+-            prepared = _download_shards(previous, Path(temporary), release, shard_cache=shard_cache)
+-            _apply(
+-                db,
+-                prepared,
+-                database,
+-                scoped=scoped,
+-                verify_only=True,
+-                redirects=redirects,
+-                period_relabel=period_relabel,
+-                team_corrections=team_corrections,
+-                fd_seasons=fd_seasons,
+-            )
++            with closing(
++                _download_shards(previous, Path(temporary), release, shard_cache=shard_cache)
++            ) as prepared:
++                _apply(
++                    db,
++                    prepared,
++                    database,
++                    scoped=scoped,
++                    verify_only=True,
++                    redirects=redirects,
++                    period_relabel=period_relabel,
++                    team_corrections=team_corrections,
++                    fd_seasons=fd_seasons,
++                )
+             for shard in previous["row_shards"]:
+                 scope = (shard["league"], shard["provider_season"])
+                 verified_shards.setdefault(scope, []).append(shard)
 ````
 
-## 附二：新测试 `tests/test_t283_download_ahead.py`（整份；SHA-256 `43fcce1bf0bf998942ac6aa02d326528676abdcd37d3d4f0e860cb84609e3b0b`）
+## 附二：新测试 `tests/test_t283_download_ahead.py`（整份；SHA-256 `a90b2242547e55b2e0067be58fbab0758ea434495860a6408010d630e2f729e8`）
 
 ````python
 """T283: a restore reads its many small files several at a time, or exactly as it did before."""
@@ -420,17 +570,20 @@ import json
 import re
 import sqlite3
 import threading
+from collections import Counter
 from contextlib import closing
 
 import pytest
 import requests
 import responses
+import zstandard
 
-from test_stats_rows import rows
+from test_stats_rows import LocalRelease, publish, rows, seed
 from test_t188_streaming import _split
 from test_t188_streaming import archive as archive
 from zucai.injuries_archive import prepare_receipts
 from zucai.predict.goal_pricing import technical
+from zucai.stats_archive import ROWS_MANIFEST
 from zucai.stats_direct import DirectArchiveIdentity, direct_parser_version
 from zucai.stats_release import DOWNLOAD_WORKERS, PublicAssets, ReleaseStore, fetch, sha256
 from zucai.stats_rows import restore_rows
@@ -448,8 +601,11 @@ def store(monkeypatch):
     return ReleaseStore("owner/repo")
 
 
-def _assets(folder, count):
-    return [(TAG, f"{i}.gz", folder / f"{i}.gz") for i in range(count)]
+def _assets(folder, count, text="public {}"):
+    return [
+        (TAG, f"{i}.gz", folder / f"{i}.gz", hashlib.sha256(text.format(i).encode()).hexdigest())
+        for i in range(count)
+    ]
 
 
 def _public(answer):
@@ -485,7 +641,7 @@ def test_many_files_are_open_at_once_and_arrive_in_order_without_credentials(sto
     for dest in fetch(store, assets):
         assert dest.read_text() == f"public {len(seen)}"
         seen.append(dest)
-    assert seen == [dest for _, _, dest in assets]
+    assert seen == [dest for _, _, dest, _ in assets]
     assert _hosts() == ["github.com"] * 20
     assert PublicAssets(store.repository).token == ""
 
@@ -499,17 +655,25 @@ def test_a_handful_of_files_still_uses_the_ordinary_route(store, tmp_path):
 
 
 @pytest.mark.parametrize("broken", [0, 9])
-@pytest.mark.parametrize("failure", [404, 503, "connection"])
+@pytest.mark.parametrize("failure", [302, 404, 503, "connection", "content"])
 @responses.activate
 def test_first_unreadable_public_file_sends_the_rest_through_the_api(
     store, tmp_path, caplog, broken, failure
 ):
+    asked, earlier = set(), threading.Event()
+
     def answer(number):
+        asked.add(number)
+        if asked.issuperset(range(broken)):
+            earlier.set()
         if number != broken:
             return 200, {}, f"public {number}"
+        assert earlier.wait(20)  # An earlier file still in line would take the API too.
         if failure == "connection":
             raise requests.ConnectionError("refused")
-        return failure, {}, "no"
+        if failure == "content":
+            return 200, {}, "another file"
+        return failure, {}, "no"  # The redirect does not say where to.
 
     _public(answer)
     _api(40)
@@ -532,10 +696,59 @@ def test_no_public_access_costs_one_round_of_retries_then_reads_as_before(store,
     assert _hosts().count("api.github.com") == 62
 
 
+@pytest.mark.parametrize("cut", [False, True])
+@responses.activate
+def test_a_dead_public_address_is_left_early_while_the_api_keeps_its_patience(
+    store, tmp_path, monkeypatch, cut
+):
+    waits, original = [], requests.Response.iter_content
+
+    def content(response, *args, **kwargs):
+        if response.url.startswith(PUBLIC):
+            yield b"half a"
+            raise requests.ConnectionError("silent")
+        yield from original(response, *args, **kwargs)
+
+    if cut:
+        monkeypatch.setattr(requests.Response, "iter_content", content)
+    monkeypatch.setattr("zucai.stats_release.time.sleep", waits.append)
+    _public(lambda number: (200 if cut else 503, {}, "public"))
+    for _ in range(3):
+        responses.get(f"{API}/assets/0", status=503)
+    _api(20)
+    read = [dest.read_text() for dest in fetch(store, _assets(tmp_path, 20))]
+    assert read == [f"api {i}" for i in range(20)]
+    calls = [call.request for call in responses.calls]
+    public = [call for call in calls if call.url.startswith(PUBLIC)]
+    assert {call.req_kwargs["timeout"] for call in public} == {30}
+    assert {call.req_kwargs["timeout"] for call in calls if call not in public} == {120}
+    assert set(Counter(call.url for call in public).values()) == {2}
+    assert sorted(waits) == [2] * (len(public) // 2 + 1) + [5, 10]
+
+
+@responses.activate
+def test_a_trial_has_no_other_route_and_keeps_asking(tmp_path, monkeypatch):
+    waits, first = [], []
+
+    def answer(number):
+        if number == 0:
+            first.append(number)
+            if len(first) < 6:
+                return 503, {}, ""
+        return 200, {}, f"public {number}"
+
+    monkeypatch.setattr("zucai.stats_release.time.sleep", waits.append)
+    _public(answer)
+    read = [d.read_text() for d in fetch(PublicAssets("owner/repo"), _assets(tmp_path, 20))]
+    assert read == [f"public {i}" for i in range(20)] and waits == [2, 2, 5, 10]
+    asked = [call.request for call in responses.calls if call.request.url.endswith("/0.gz")]
+    assert [call.req_kwargs["timeout"] for call in asked] == [30] * 2 + [120] * 4
+
+
 @responses.activate
 def test_only_a_few_files_are_read_ahead_of_the_one_in_use(store, tmp_path):
     _public(lambda number: (200, {}, "public"))
-    files = fetch(store, _assets(tmp_path, 100))
+    files = fetch(store, _assets(tmp_path, 100, "public"))
     next(files)
     for _ in range(50):
         if len(responses.calls) > 2 * DOWNLOAD_WORKERS:
@@ -556,7 +769,7 @@ def test_stopping_early_drops_the_queue_and_ends_the_threads(store, tmp_path):
 
     _public(answer)
     before = threading.active_count()
-    files = fetch(store, _assets(tmp_path, 100))
+    files = fetch(store, _assets(tmp_path, 100, "public"))
     next(files)
     next(files)
     timer = threading.Timer(0.3, stopped.set)
@@ -574,7 +787,7 @@ def test_a_failed_public_copy_leaves_no_half_file_in_the_cache(store, tmp_path, 
             raise requests.ConnectionError("cut off")
 
     monkeypatch.setattr(PublicAssets, "download", download)
-    files = fetch(store, _assets(tmp_path, 20))
+    files = fetch(store, _assets(tmp_path, 20, "whole"))
     next(files)
     files.close()
     assert not (tmp_path / "5.gz").exists()
@@ -587,11 +800,11 @@ def test_technical_reader_still_names_the_file_that_neither_route_has(store, tmp
     _api(7)
     reader = technical._ReleaseReader(store, "a" * 64)
     with pytest.raises(technical.TechnicalRestoreError, match=f"{TAG}/7.gz") as caught:
-        list(fetch(reader, _assets(tmp_path, 8)))
+        list(fetch(reader, _assets(tmp_path, 8, "public")))
     assert caught.value.reason_code == "technical_restore_failed"
 
 
-@pytest.mark.parametrize("damage", [False, True])
+@pytest.mark.parametrize("damage", ["", "public", "public and api"])
 @responses.activate
 def test_restore_from_public_files_equals_the_local_one_and_still_checks_hashes(
     archive, store, tmp_path, monkeypatch, damage
@@ -599,24 +812,75 @@ def test_restore_from_public_files_equals_the_local_one_and_still_checks_hashes(
     database, block, local = archive
     _split(database, block, local)
     monkeypatch.setattr("zucai.stats_release.DOWNLOAD_WORKERS", 2)
-    for number, shard in enumerate(block["row_shards"]):
+    shards = block["row_shards"]
+    responses.get(f"{API}/tags/{shards[0]['tag']}", json={"id": 1})
+    responses.get(
+        f"{API}/1/assets", json=[{"id": i, "name": shard["name"]} for i, shard in enumerate(shards)]
+    )
+    for number, shard in enumerate(shards):
         body = (local.root / shard["tag"] / shard["name"]).read_bytes()
+        broken = b"x" + body[1:] if number == 2 else body
         responses.get(
-            f"{PUBLIC}/{shard['tag']}/{shard['name']}",
-            body=b"x" + body[1:] if damage and number == 2 else body,
+            f"{PUBLIC}/{shard['tag']}/{shard['name']}", body=broken if "public" in damage else body
         )
+        responses.get(f"{API}/assets/{number}", body=broken if "api" in damage else body)
     before = sha256(database)
-    if damage:
+    if "api" in damage:
         with pytest.raises(ValueError, match="SHA256"):
             restore_rows(database, release=store)
         assert sha256(database) == before
         return
     assert restore_rows(database, release=store)["match_stats"] == 3
     public = rows(database)
-    assert len(public) == 3 and set(_hosts()) == {"github.com"}
+    # A copy that is not the listed file costs a trip to the API, never the restore.
+    assert len(public) == 3 and ("api.github.com" in _hosts()) == bool(damage)
     # A second pass compares every stored value with the same files read locally.
     assert restore_rows(database, release=local)["match_stats"] == 0
     assert rows(database) == public
+
+
+@pytest.mark.parametrize("wrong", ["file", "row", "publish"])
+@responses.activate
+def test_an_error_ends_the_downloads_before_their_folder_goes(store, tmp_path, monkeypatch, wrong):
+    database, local = tmp_path / "input.db", LocalRelease(tmp_path / "local")
+    seed(database, versions=9)
+    block = publish(database, tmp_path / "published", local)
+    _split(database, block, local)
+    bad, late = block["row_shards"][1], threading.Event()
+    if wrong == "row":
+        data = zstandard.ZstdCompressor().compress(b"not a JSON line\n")
+        (local.root / bad["tag"] / bad["name"]).write_bytes(data)
+        bad.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+    if wrong == "file":
+        bad["sha256"] = "0" * 64
+    (tmp_path / ROWS_MANIFEST).write_text(json.dumps(block))
+    with closing(sqlite3.connect(database)) as db, db:
+        if wrong == "publish":
+            db.execute("UPDATE match_stats SET captured_utc='2026-12-30T00:00:00Z' WHERE id=2")
+        else:
+            db.execute("DELETE FROM match_stats")
+
+    def answer(request):
+        name = request.url.rsplit("/", 1)[1]
+        if name > bad["name"]:
+            late.wait(20)
+        return 200, {}, (local.root / bad["tag"] / name).read_bytes()
+
+    responses.add_callback(responses.GET, re.compile(re.escape(PUBLIC)), callback=answer)
+    monkeypatch.setattr(ReleaseStore, "download", lambda self, *file: local.download(*file))
+    monkeypatch.setattr("zucai.stats_release.DOWNLOAD_WORKERS", 3)
+    before, timer = threading.active_count(), threading.Timer(0.3, late.set)
+    timer.start()
+    # Left alone, a late file makes the folder again or hides this error behind its own.
+    with pytest.raises(ValueError) as caught:
+        if wrong == "publish":
+            publish(database, tmp_path / "published", store, run_id="two", previous=block)
+        else:
+            restore_rows(database, release=store)
+    timer.join()
+    assert threading.active_count() <= before  # Checked while the error is still held.
+    assert {"file": "SHA256", "row": "JSON 校验", "publish": "ID 冲突"}[wrong] in str(caught.value)
+    assert not [*tmp_path.rglob("stats-restore-*"), *tmp_path.rglob("stats-publish-*")]
 
 
 def test_a_library_without_shards_is_still_an_error(archive, store):
@@ -625,9 +889,12 @@ def test_a_library_without_shards_is_still_an_error(archive, store):
         restore_rows(database, release=store, tag="stats-raw-209901")
 
 
+@pytest.mark.parametrize("damaged", [False, True])
 @responses.activate
-def test_absence_receipts_are_read_together_and_kept_ones_are_not_read_again(store, tmp_path):
-    receipts = []
+def test_absence_receipts_are_read_together_and_kept_ones_are_not_read_again(
+    store, tmp_path, monkeypatch, damaged
+):
+    receipts, late = [], threading.Event()
     for number in range(9):
         doc = {"receipt_version": "t38-injury-capture-v3", "number": number}
         data = gzip.compress(json.dumps(doc).encode(), mtime=0)
@@ -639,9 +906,25 @@ def test_absence_receipts_are_read_together_and_kept_ones_are_not_read_again(sto
             kept = tmp_path / "data" / asset["relative_path"]
             kept.parent.mkdir(parents=True)
             kept.write_bytes(data)
-        else:
-            responses.get(f"{PUBLIC}/{TAG}/{asset['name']}", body=data)
+
+    def answer(request):
+        number = [asset["name"] for asset, _ in receipts].index(request.url.rsplit("/", 1)[1])
+        if damaged and number > 1:
+            late.wait(20)
+        return 200, {}, b"x" if damaged and number == 1 else receipts[number][1]
+
+    responses.add_callback(responses.GET, re.compile(re.escape(PUBLIC)), callback=answer)
     block = {"injury_receipts": [asset for asset, _ in receipts]}
+    if damaged:
+        monkeypatch.setattr(ReleaseStore, "download", lambda self, *file: file[2].write_text("x"))
+        before, timer = threading.active_count(), threading.Timer(0.3, late.set)
+        timer.start()
+        with pytest.raises(ValueError) as caught:
+            prepare_receipts(tmp_path / "data", block, tmp_path / "stage", store)
+        timer.join()
+        assert threading.active_count() <= before  # Checked while the error is still held.
+        assert "回执哈希" in str(caught.value)
+        return
     prepared = prepare_receipts(tmp_path / "data", block, tmp_path / "stage", store)
     assert [(path.name, staged.read_bytes()) for path, staged in prepared] == [
         (asset["name"], data) for i, (asset, data) in enumerate(receipts) if i != 4
