@@ -3,7 +3,6 @@
 import hashlib
 import json
 from collections import Counter
-from dataclasses import asdict
 
 import pandas as pd
 from sqlalchemy import select
@@ -13,7 +12,7 @@ from zucai.models import Match, Team
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.national_targets import route_national_target
 from zucai.predict.goal_pricing.replay import _read_session
-from zucai.predict.goal_pricing.t164_selection import HOLDOUT_START
+from zucai.predict.goal_pricing.t164_selection import HOLDOUT_START, trial_values
 from zucai.predict.goal_pricing.version_parameters import OWNER_PERSONNEL_MODE
 from zucai.stats_cursor import CURSOR_FILE, cursor_files, is_cursor_file, load_cursor
 from zucai.stats_match_identity import verified_match_groups
@@ -91,7 +90,7 @@ def example(context, trial, frozen):
         **_fit(context, trial),
         match_id=EXAMPLE,
         sides=sides,
-        configuration=asdict(trial),
+        configuration=trial_values(trial),
         matches=len(context.history),
     )
 
@@ -99,7 +98,15 @@ def example(context, trial, frozen):
 def check_strength(latest, sample):
     weights = latest["personnel"].get("league", {})
     mode = "expected" if "expected_own_attack" in weights else "weighted"
-    if not any(weights.get(f"{mode}_{key}", 0) > 0 for key in ("own_attack", "other_defense")):
+    names = (
+        f"{mode}_own_attack",
+        f"{mode}_other_defense",
+        "own_today_attack",
+        "other_today_defense",
+        "own_absent_minutes",
+        "other_absent_minutes",
+    )
+    if not any(weights.get(name, 0) > 0 for name in names):
         raise ValueError("最后月初联赛组伤停力度均为零或缺失，停止回放，交所有者决定")
     if all(side["with_absences"] == side["without_absences"] for side in sample["sides"].values()):
         raise ValueError("拜仁例子两队预期进球均未变化，停止回放，交所有者决定")

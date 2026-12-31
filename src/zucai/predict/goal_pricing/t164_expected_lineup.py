@@ -15,6 +15,11 @@ from scipy.special import expit
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.absence_history import SIDES
 from zucai.predict.goal_pricing.same_level_form import competition_kind
+from zucai.predict.goal_pricing.t263_on_pitch import (
+    minutes_evidence,
+    shape_evidence,
+    video_evidence,
+)
 
 START = utc("2023-01-01T00:00:00Z")
 FEATURES = (
@@ -38,6 +43,15 @@ FEATURES = (
     "line_F",
     "line_n",
 )
+# Only a trial with the "roster" input has these. Every other fit keeps the columns above.
+ROSTER_FEATURES = (
+    "bench_last",
+    "out_last",
+    "out_two",
+    "out_three",
+    "s_when_named",
+    "sent_off",
+)
 GROUPS = ("league", "uefa", "cup", "national_other")
 WEIGHTS = tuple(0.7**k for k in range(10))
 # Bit k means the game at distance k. Sum in exactly the original (newest
@@ -46,6 +60,10 @@ _WEIGHT_SUM = tuple(
     sum(weight for k, weight in enumerate(WEIGHTS) if mask & (1 << k))
     for mask in range(1 << len(WEIGHTS))
 )
+
+
+def feature_names(roster):
+    return (*FEATURES, *ROSTER_FEATURES) if roster else FEATURES
 
 
 def model_group(league):
@@ -62,6 +80,9 @@ class Game:
     minutes: dict
     missing: set
     names: dict | None = None
+    bench: tuple = ()
+    page: object = None
+    side: int = 0
 
     @property
     def starter_positions(self):
@@ -147,10 +168,51 @@ def candidates(games, kickoff, league, missing, positions):
     return result
 
 
+def _roster_columns(player, games, sent_off):
+    """Where a player was when he did not start. A page without a bench says nothing."""
+    played = bench = out = 0
+    for k, game in enumerate(games):
+        if player in game.starters:
+            played |= 1 << k
+        elif game.bench:
+            if player in game.bench:
+                bench |= 1 << k
+            else:
+                out |= 1 << k
+    named = _WEIGHT_SUM[played | bench]
+    return [
+        bool(bench & 1),
+        bool(out & 1),
+        out & 3 == 3,
+        out & 7 == 7,
+        _WEIGHT_SUM[played] / named if named else 0,
+        player in sent_off,
+    ]
+
+
+def _sent_off(games, league):
+    """A dismissal keeps a player out of the next match of the same competition only."""
+    for game in games:
+        if game.league == league:
+            return game.page.sent_off[game.side] if game.page is not None else ()
+    return ()
+
+
+def _pool(games, kickoff, league, missing, positions, roster):
+    pool = candidates(games, kickoff, league, missing, positions)
+    if not roster:
+        return pool
+    sent_off = _sent_off(games, league)
+    return {
+        player: (line, [*values, *_roster_columns(player, games, sent_off)])
+        for player, (line, values) in pool.items()
+    }
+
+
 def fit_logit(x, y):
     """Newton steps for summed binary cross entropy + ||slopes||² / 2."""
-    beta = np.zeros(len(FEATURES) + 1)
     design = np.column_stack((np.ones(len(y)), x))
+    beta = np.zeros(design.shape[1])
     penalty = np.eye(len(beta))
     penalty[0, 0] = 0
     for _ in range(100):
@@ -187,16 +249,25 @@ def formation(lines):
 
 
 def predict_lineup(
-    games, kickoff, league, missing, positions, beta, *, details=True, save_design=None
+    games,
+    kickoff,
+    league,
+    missing,
+    positions,
+    beta,
+    *,
+    details=True,
+    save_design=None,
+    roster=False,
 ):
-    """Only the first selection goes into strength. The second is for display and scoring."""
+    """The nominal selection also supplies the on-pitch comparison without absences."""
     if not clear(games):
         return dict(reason="看得清的场不足")
     if beta is None:
         return dict(reason="学把握的样本不够")
 
     def rank(excluded):
-        pool = candidates(games, kickoff, league, excluded, positions)
+        pool = _pool(games, kickoff, league, excluded, positions, roster)
         if not pool:
             return []
         features = np.asarray([values for _, values in pool.values()], dtype=float)
@@ -261,14 +332,32 @@ class ExpectedLineups:
     features always look back from the sample's kickoff, never the label clock.
     """
 
+    roster = False
+    # Whole event pages and month-start scores, read only for the added inputs.
+    pitch = scores_at = None
+
     def __init__(
-        self, players, rows, cutoff, positions, cache, position_cache, *, captured_only=False
+        self,
+        players,
+        rows,
+        cutoff,
+        positions,
+        cache,
+        position_cache,
+        *,
+        captured_only=False,
+        roster=False,
+        pitch=None,
+        scores_at=None,
     ):
         self.players = players
         self.cutoff = cutoff
         self.positions = positions
         self.position_cache = position_cache
         self.captured_only = captured_only
+        if pitch is not None:
+            self.roster, self.pitch, self.scores_at = roster, pitch, scores_at
+            self.pitch_receipts = {}
         # A new read of the archive gets a new token, even for the same path.
         # Only roll forward. Leave old readers their own tables on a reset.
         scope = players.cache_token, captured_only
@@ -387,6 +476,8 @@ class ExpectedLineups:
             stamp = (row.get(f"{side}_absence") or {}).get("available_utc")
             if stamp is not None and not pd.isna(stamp):
                 stamps.add(utc(stamp))
+        if self.pitch is not None:
+            stamps.update(self.pitch.clocks(self.players._members(row, self.cutoff)))
         return sorted(t for t in stamps if first <= t < self.cutoff)
 
     def _read(self, ref, at):
@@ -397,6 +488,7 @@ class ExpectedLineups:
             missing, _ = self.players._absences.training_players(
                 dict(row, member_ids=members), at, captured_only=self.captured_only
             )
+            page = self.pitch.page(members, at) if self.pitch is not None else None
             games = {}
             for side, absent in zip(SIDES, missing, strict=True):
                 lineup = self.players._lineup(members, side, at)
@@ -414,6 +506,9 @@ class ExpectedLineups:
                     lines,
                     {p.player: p.minutes for p in apps},
                     set(absent or ()),
+                    bench=lineup.bench if lineup else (),
+                    page=page,
+                    side=SIDES.index(side),
                 )
             self.games[key] = games
         return self.games[key]
@@ -457,7 +552,8 @@ class ExpectedLineups:
         games = self.recent(team, kickoff)
         if not clear(games):
             return None
-        pool = candidates(games, kickoff, row["league"], missing, self.positions(month_of(kickoff)))
+        lines = self.positions(month_of(kickoff))
+        pool = _pool(games, kickoff, row["league"], missing, lines, self.roster)
         if not pool:
             return None
         return tuple(pool), np.asarray([values for _, values in pool.values()], dtype=float)
@@ -524,8 +620,8 @@ class ExpectedLineups:
         return self.models[until]
 
     def receipts(self):
-        return dict(
-            fields=["intercept", *FEATURES],
+        receipt = dict(
+            fields=["intercept", *feature_names(self.roster)],
             months={
                 month.isoformat(): dict(
                     cutoff_utc=min(month, self.cutoff).isoformat(), groups=self.models_at(month)
@@ -533,6 +629,9 @@ class ExpectedLineups:
                 for month in sorted(self.used)
             },
         )
+        if self.pitch is not None:
+            receipt["on_pitch"] = dict(sorted(self.pitch_receipts.items()))
+        return receipt
 
     def predict(self, target, team, at, missing, positions, *, details=True):
         games = self.recent(team, min(at, target["kickoff_utc"]), names=details)
@@ -569,6 +668,7 @@ class ExpectedLineups:
             beta,
             details=details,
             save_design=save_design if not details and at == kickoff else None,
+            roster=self.roster,
         )
         result.update(month=month.isoformat(), group=group)
         return result
@@ -608,7 +708,7 @@ class ExpectedLineups:
                 ]
                 if missing is not None:
                     attack, defense = expected["strength_delta"]
-        return dict(
+        slot = dict(
             expected_lineup=expected,
             lineup_official=lineup is not None,
             lineup_attack_delta=attack,
@@ -622,13 +722,33 @@ class ExpectedLineups:
             absence_players_n=len(missing) if missing is not None else None,
             absence_evidence=absence,
         )
+        if self.pitch is not None:
+            if recent is None:
+                recent = self.recent(team, min(at, target["kickoff_utc"]))
+            scores, usual = self.scores_at(squads.cutoff), squads.teams.get(team, ())
+            slot["extras"] = dict(
+                **scores.evidence(team, xi, recent, usual),
+                **shape_evidence(recent),
+                **video_evidence(recent, scores.video_leagues),
+                **minutes_evidence(missing, recent),
+            )
+            if details:
+                self.pitch_receipts[squads.cutoff.isoformat()] = scores.receipt
+                # The eleven without the roster. Predictions that leave absences out read it.
+                nominal = expected.get("without_missing", xi) if xi else xi
+                plain = scores.evidence(team, nominal, recent, usual)
+                slot["extras"].update(
+                    nominal_attack=plain["today_attack"], nominal_defense=plain["today_defense"]
+                )
+        return slot
 
 
-def validate_models(receipt, rows, cutoff):
+def validate_models(receipt, rows, cutoff, *, roster=False):
     predicted = [row for row in rows if row.get("status") == "predicted"]
     if not predicted and receipt is None:
         return
-    if not isinstance(receipt, dict) or receipt.get("fields") != ["intercept", *FEATURES]:
+    fields = ["intercept", *feature_names(roster)]
+    if not isinstance(receipt, dict) or receipt.get("fields") != fields:
         raise ValueError("猜首发把握模型字段缺失")
     months = receipt["months"]
     for month, entry in months.items():
@@ -640,10 +760,12 @@ def validate_models(receipt, rows, cutoff):
             if (
                 not 0 <= group["positive"] <= group["rows"]
                 or (group["positive"] >= 2000) != (beta is not None)
-                or (beta is not None and (len(beta) != 20 or not np.isfinite(beta).all()))
+                or (beta is not None and (len(beta) != len(fields) or not np.isfinite(beta).all()))
                 or (group["last_kickoff_utc"] and utc(group["last_kickoff_utc"]) >= at)
             ):
                 raise ValueError("猜首发把握模型样本或系数无效")
+    if any(utc(month) > cutoff for month in receipt.get("on_pitch", ())):
+        raise ValueError("在场攻防分的月份晚于截点")
     for row in predicted:
         for side in SIDES:
             info = row["t164_inputs"]["personnel"][side]["expected_lineup"]

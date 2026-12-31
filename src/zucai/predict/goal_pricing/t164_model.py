@@ -1,5 +1,6 @@
 """Full, point-in-time goal-pricing candidates shared by replay and daily inference."""
 
+from array import array
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, replace
 from functools import cached_property
@@ -21,6 +22,7 @@ from zucai.predict.goal_pricing.t157_model import (
     CandidateFold as FormCandidateFold,
 )
 from zucai.predict.goal_pricing.t275_draws import DrawHistory
+from zucai.predict.goal_pricing.version_parameters import EXTRAS
 
 VARIANTS = ("t164-a", "t164-b")
 FORM_MODES = ("goals", "earned", "both")
@@ -57,6 +59,48 @@ _FULL_KNOWN = ("absence_own_known", "absence_other_known")
 _FULL_UNSEEN = ("absence_own_unseen", "absence_other_unseen")
 _FULL_WEIGHTED_KNOWN = ("weighted_own_known", "weighted_other_known")
 _FULL_LINEUP_KNOWN = ("lineup_own_known", "lineup_other_known")
+# "roster" only helps to guess the eleven and has no column of its own.
+_EXTRA_VALUES = (
+    "recent_attack",
+    "recent_defense",
+    "today_attack",
+    "today_defense",
+    "defenders",
+    "forwards",
+    "cancelled_for",
+    "cancelled_against",
+    "absent_minutes",
+)
+# Each entry reads one side's value: whose, which, and the sign that should raise own goals.
+_EXTRA_COLUMNS = {
+    "on_pitch": (
+        ("own", "recent_attack", 1),
+        ("other", "recent_defense", -1),
+        ("own", "today_attack", 1),
+        ("other", "today_defense", -1),
+    ),
+    "shape": (
+        ("own", "defenders", 0),
+        ("own", "forwards", 0),
+        ("other", "defenders", 0),
+        ("other", "forwards", 0),
+    ),
+    "video": (("own", "cancelled_for", 0), ("other", "cancelled_against", 0)),
+    "absent_minutes": (("own", "absent_minutes", -1), ("other", "absent_minutes", 1)),
+}
+_MINUTES = ("own_absent_minutes", "other_absent_minutes")
+# Who plays this match and who misses it. Cups, European and national matches with a
+# roster are far too few to learn it from, so they borrow what the leagues teach.
+_LEAGUE_TAUGHT = {
+    *_FULL_KNOWN,
+    *_FULL_LINEUP_KNOWN,
+    *_PERSONNEL_FIELDS["expected"],
+    *(
+        name + flag
+        for name in ("own_today_attack", "other_today_defense", *_MINUTES)
+        for flag in ("", "_known")
+    ),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,8 +120,11 @@ class Trial:
     widen: bool = True
     # Pre-T275 configurations leave the score table unchanged.
     draws: bool = False
+    # Configurations frozen before T263 have none of these.
+    extras: tuple = ()
 
     def __post_init__(self):
+        object.__setattr__(self, "extras", tuple(self.extras))
         if (
             self.variant not in VARIANTS
             or type(self.shrinkage) is not int
@@ -98,6 +145,8 @@ class Trial:
             or self.player_shrinkage_matches not in PLAYER_SHRINKAGE_MATCHES
             or type(self.player_half_life_days) is not int
             or self.player_half_life_days not in PLAYER_HALF_LIFE_DAYS
+            or self.extras != tuple(item for item in EXTRAS if item in self.extras)
+            or (self.extras and self.personnel_mode != "expected")
         ):
             raise ValueError("T164 候选配置无效")
 
@@ -182,10 +231,19 @@ def _personnel_columns(mode, counts, evidence, *, use_absences):
     return output
 
 
+def _extra_columns(trial):
+    return tuple(column for item in trial.extras for column in _EXTRA_COLUMNS.get(item, ()))
+
+
 def _full_personnel_fields(trial):
+    """Flags and free values first, then the signals that may only push one way."""
     mode = trial.personnel_mode
     if mode == "expected":
-        return _FULL_KNOWN + _FULL_LINEUP_KNOWN, _PERSONNEL_FIELDS[mode]
+        columns = [(f"{who}_{name}", sign) for who, name, sign in _extra_columns(trial)]
+        free = tuple(f"{name}_known" for name, _ in columns)
+        free += tuple(name for name, sign in columns if not sign)
+        signed = tuple(name for name, sign in columns if sign)
+        return _FULL_KNOWN + _FULL_LINEUP_KNOWN + free, _PERSONNEL_FIELDS[mode] + signed
     unknown = _FULL_KNOWN
     if mode != "count":
         unknown += _FULL_UNSEEN + _FULL_WEIGHTED_KNOWN
@@ -222,6 +280,56 @@ def _full_absence_counts(row, at, *, training):
     return _absence_values(clean)
 
 
+def _extra_values(slot, absences=True):
+    values = slot.get("extras")
+    if isinstance(values, dict):
+        names = _EXTRA_VALUES
+        if not absences:
+            names = (name.replace("today", "nominal") for name in names)
+        values = map(values.get, names)
+        return [np.nan if value is None else value for value in values]
+    return [np.nan] * len(_EXTRA_VALUES) if values is None else values
+
+
+def _full_extra_columns(columns, own, other, *, guessed, absences, listed):
+    """This match's eleven needs a guess and its missing men a roster; the rest need neither."""
+    sides = {
+        who: dict(zip(_EXTRA_VALUES, _extra_values(slot, absences), strict=True))
+        for who, slot in (("own", own), ("other", other))
+    }
+    flags, free, signed = [], [], []
+    for who, name, sign in columns:
+        value = sides[who][name]
+        known = bool(np.isfinite(value)) and (guessed or not name.startswith("today"))
+        known = known and (listed[who] or name != "absent_minutes")
+        flags.append(float(known))
+        (signed if sign else free).append((sign or 1) * float(value) if known else 0.0)
+    return [*flags, *free], signed
+
+
+def _against_usual(trial, columns, usual=None):
+    """Every roster misses someone. Only more or fewer than the usual listed side says anything."""
+    fields = sum(_full_personnel_fields(trial), ())
+    columns = np.asarray(columns, dtype=float)
+    own, other = map(fields.index, _MINUTES)
+    own_known, other_known = (fields.index(f"{name}_known") for name in _MINUTES)
+    if usual is None:
+        listed = columns[:, own_known] == 1
+        usual = -float(columns[listed, own].mean()) if listed.any() else 0.0
+    columns[:, own] += usual * columns[:, own_known]
+    columns[:, other] -= usual * columns[:, other_known]
+    return columns, usual
+
+
+def _league_taught(trial):
+    """Places, counted from the last column, of the slopes the other half borrows."""
+    # Versions frozen before T263 go on learning each half alone.
+    if not trial.extras:
+        return []
+    fields = sum(_full_personnel_fields(trial), ())
+    return [i - len(fields) for i, name in enumerate(fields) if name in _LEAGUE_TAUGHT]
+
+
 def _full_personnel_columns(trial, counts, evidence, *, use_absences, disabled):
     mode = trial.personnel_mode
     absent = trial.use_absence_counts and use_absences and "absence_count" not in disabled
@@ -238,8 +346,27 @@ def _full_personnel_columns(trial, counts, evidence, *, use_absences, disabled):
                 float(weighted and lineup and np.isfinite(count) and value is not None)
                 for count, value in zip(counts[i], values, strict=True)
             ]
+            # Without a roster both predictions read the same guess, so they stay identical.
+            free, signed = _full_extra_columns(
+                _extra_columns(trial),
+                own,
+                other,
+                guessed=lineup and "weighted_absence" not in disabled,
+                absences=use_absences,
+                listed={
+                    who: use_absences and "weighted_absence" not in disabled and np.isfinite(count)
+                    for who, count in zip(("own", "other"), counts[i], strict=True)
+                },
+            )
             rows.append(
-                [*used, *used, values[0] if used[0] else 0.0, -values[1] if used[1] else 0.0]
+                [
+                    *used,
+                    *used,
+                    *free,
+                    values[0] if used[0] else 0.0,
+                    -values[1] if used[1] else 0.0,
+                    *signed,
+                ]
             )
         return rows
     signals = _personnel_columns(mode, counts, evidence, use_absences=weighted)
@@ -333,6 +460,7 @@ class CandidateFold(FormCandidateFold):
         self.captured_training_only = captured_training_only
         self.personnel = personnel
         self._personnel_arrays = {}
+        self._usual_absent_minutes = {}
         self._training_player_absence_counts = {}
         self.personnel_cache_hits = 0
         self.personnel_cache_misses = 0
@@ -417,6 +545,8 @@ class CandidateFold(FormCandidateFold):
             roster.update(
                 expected_cutoff=self.cutoff, captured_training_only=self.captured_training_only
             )
+            if trial.extras:
+                roster["extras"] = trial.extras
         return self.personnel.features(
             row,
             at,
@@ -429,13 +559,16 @@ class CandidateFold(FormCandidateFold):
 
     def _personnel_columns(self, trial, row, at, evidence, *, use_absences, training=False):
         if self.full_profile:
-            return _full_personnel_columns(
+            columns = _full_personnel_columns(
                 trial,
                 _full_absence_counts(row, at, training=training),
                 evidence,
                 use_absences=use_absences,
                 disabled=self.disabled_features,
             )
+            if "absent_minutes" in trial.extras and not training:
+                columns, _ = _against_usual(trial, columns, self.usual_absent_minutes(trial))
+            return columns
         return _personnel_columns(
             trial.personnel_mode, _absence_values(row, at), evidence, use_absences=use_absences
         )
@@ -478,8 +611,12 @@ class CandidateFold(FormCandidateFold):
                     trial.player_half_life_days,
                     90 * trial.player_shrinkage_matches,
                     self.captured_training_only,
+                    trial.extras,
                 )
                 key += (reader.history_key(at),)
+                if trial.extras:
+                    marked = self.personnel.venues is not None
+                    key += ("extras", "roster" in trial.extras, marked)
             if key in cache:
                 cache.move_to_end(key)
                 self.personnel_cache_hits += 1
@@ -499,6 +636,8 @@ class CandidateFold(FormCandidateFold):
                 "absence_players_n": slot.get("absence_players_n"),
                 "absence_evidence": {"source": (slot.get("absence_evidence") or {}).get("source")},
             }
+            if trial.extras:
+                compact[side]["extras"] = array("d", _extra_values(slot))
         month = None
         if expected and any(not x["lineup_official"] for x in evidence.values()):
             month = at.normalize().replace(day=1)
@@ -508,7 +647,12 @@ class CandidateFold(FormCandidateFold):
         return compact
 
     def _training_personnel(self, trial):
-        key = (trial.personnel_mode, trial.player_parameters, trial.use_absence_counts)
+        key = (
+            trial.personnel_mode,
+            trial.player_parameters,
+            trial.use_absence_counts,
+            trial.extras,
+        )
         if key not in self._personnel_arrays:
             values = []
             roster_counts = dict(captured=0, backfilled=0)
@@ -549,15 +693,29 @@ class CandidateFold(FormCandidateFold):
                         training=True,
                     )
                 )
+            if "absent_minutes" in trial.extras:
+                values, self._usual_absent_minutes[key] = _against_usual(trial, values)
             self._personnel_arrays[key] = np.asarray(values)
             if self.full_profile and trial.personnel_mode != "count":
                 self._training_player_absence_counts[key] = roster_counts
         return self._personnel_arrays[key]
 
+    def usual_absent_minutes(self, trial):
+        """What a listed side misses on average in the rows this fold learns from."""
+        self._training_personnel(trial)
+        return self._usual_absent_minutes[
+            trial.personnel_mode, trial.player_parameters, trial.use_absence_counts, trial.extras
+        ]
+
     def training_player_absence_counts(self, trial):
         """Return the counted roster sources for this fitted personnel configuration."""
         return self._training_player_absence_counts.get(
-            (trial.personnel_mode, trial.player_parameters, trial.use_absence_counts)
+            (
+                trial.personnel_mode,
+                trial.player_parameters,
+                trial.use_absence_counts,
+                trial.extras,
+            )
         )
 
     def fit(self, trial):
@@ -581,12 +739,20 @@ class CandidateFold(FormCandidateFold):
                 if self.full_profile
                 else _PERSONNEL_FIELDS[trial.personnel_mode]
             )
-            self._fit[trial] = {
-                domestic: _fit_correction(
-                    features[pick],
+            taught, fitted = _league_taught(trial), {}
+            for domestic, pick in ((True, league), (False, ~league)):
+                if not pick.any():
+                    continue
+                design, start = features[pick], offset[pick]
+                if borrows := bool(taught) and not domestic:
+                    lent = fitted[True].slopes[taught] if fitted else np.zeros(len(taught))
+                    start = start + design[:, taught] @ lent
+                    design[:, taught] = 0
+                fitted[domestic] = part = _fit_correction(
+                    design,
                     truth[pick],
                     weights[pick],
-                    offset[pick],
+                    start,
                     strength[pick],
                     shortages[pick],
                     variant=trial.former_variant,
@@ -595,11 +761,11 @@ class CandidateFold(FormCandidateFold):
                     form_columns=2 * ratio_count,
                     positive_tail=len(positive_personnel),
                 )
-                for domestic, pick in ((True, league), (False, ~league))
-                if pick.any()
-            }
+                if borrows:
+                    part.slopes[taught] = lent
+            self._fit[trial] = fitted
             rates = offset.copy()
-            for domestic, part in self._fit[trial].items():
+            for domestic, part in fitted.items():
                 pick = league == domestic
                 rates[pick] += part.changes(features[pick], strength[pick], shortages[pick])
             self._training_rates[trial] = np.clip(rates, -40, 35).reshape(-1, 2)
@@ -637,7 +803,11 @@ class CandidateFold(FormCandidateFold):
             if self.full_profile
             else _PERSONNEL_FIELDS[trial.personnel_mode]
         )
+        usual = {}
+        if "absent_minutes" in trial.extras:
+            usual = {"usual_absent_minutes": self.usual_absent_minutes(trial)}
         receipt = {
+            **usual,
             "baseline_offset_coefficient": int(trial.variant == "t164-b"),
             "form_ratios": {
                 name: part.slopes[width * i : width * (i + 1)].tolist()
@@ -680,6 +850,9 @@ class CandidateFold(FormCandidateFold):
             3 if all_evidence else trial.motivation,
             all_evidence or trial.personnel_mode != "count",
             trial.personnel_mode == "expected",
+            bool(trial.extras),
+            "roster" in trial.extras,
+            "absent_minutes" in trial.extras,
         )
         if key not in self._target_inputs:
             rows = []
@@ -688,6 +861,10 @@ class CandidateFold(FormCandidateFold):
                 form = self._form_for(trial, row, at)
                 motive = self._motivation(row, at, key[3], form)
                 people = self._personnel(row, at, trial) if key[4] else {}
+                if trial.extras and not key[-1]:
+                    # The guess is shared. A version without this input shows what it always did.
+                    for slot in people.values():
+                        del slot["extras"]["absent_minutes"]
                 entry = {"form": form, "motivation": motive, "personnel": people}
                 if self.full_profile and all_evidence:
                     counts = _full_absence_counts(row, at, training=False)[0]

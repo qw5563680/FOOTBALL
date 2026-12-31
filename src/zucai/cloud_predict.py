@@ -1505,6 +1505,7 @@ def record_experiment_unavailable(archive, run_id, production_state, *, reason):
 
 
 def _goal_pricing_technical_source(archive, run, directory, *, restore):
+    from zucai.predict.goal_pricing.new_teams import PROVIDERS, SCORES
     from zucai.predict.goal_pricing.technical import TechnicalRestoreError
     from zucai.publication_history import git_read
     from zucai.stats_archive import ROWS_MANIFEST
@@ -1531,6 +1532,7 @@ def _goal_pricing_technical_source(archive, run, directory, *, restore):
                 *(key for key in sorted(files) if is_audit_file(key)),
                 "state/audit/injuries_ingest_audit.csv",
                 SCOPED_AUDIT,
+                *map(SCORES.format, PROVIDERS),
             ):
                 if key in files:
                     raw = git_read(archive, "show", f"{commit}:{key}")

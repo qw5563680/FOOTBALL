@@ -40,6 +40,7 @@ from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
 from zucai.predict.goal_pricing.replay import _read_session
 from zucai.predict.goal_pricing.t164_model import Trial
 from zucai.predict.goal_pricing.t164_players import PlayerHistory
+from zucai.predict.goal_pricing.t263_on_pitch import PitchHistory
 from zucai.predict.goal_pricing.technical_form import TechnicalFormHistory
 from zucai.predict.goal_pricing.version_parameters import read_version_parameters
 
@@ -333,7 +334,9 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False, standings=No
             labels = standings_check.club_labels(db)
     with reads.observe():
         with _measure(times, "corpus"):
-            corpus = history.load_corpus(database, with_absences=True, date_late=True)
+            corpus = history.load_corpus(
+                database, with_absences=True, date_late=True, new_teams=True
+            )
             venues = NeutralVenues.read()
             zones = read_league_zones()
             engine = _read_session(database)
@@ -381,15 +384,14 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False, standings=No
         size = len(rows)
         awarded = awarded_summary(corpus.awarded)
         del form, tables, schedule
-        if not paths:
-            del corpus
         gc.collect()
         with _measure(times, "players"):
-            players = PlayerHistory.read(
-                database, with_absences=False, full_metrics=True, date_late=True
-            )
+            players = PlayerHistory.read(database, full_metrics=True, date_late=True)
             census.player_inputs(players, rows, prepared, targets)
             turned = Counter(role for _, role in players.swapped_pages)
+            added = health_inputs.added_inputs(PitchHistory(corpus, players), rows, cutoff)
+        if not paths:
+            del corpus
         training = census.summary(rows, linked_inputs, archive["years"])
         del players, rows, linked_inputs, prepared
         gc.collect()
@@ -429,6 +431,7 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False, standings=No
         **({"official_standings": compared} if standings else {}),
         awarded_results=awarded,
         swapped_pages=dict(xi=turned["start"], players=turned["player_stats"]),
+        added_inputs=added,
     )
 
 

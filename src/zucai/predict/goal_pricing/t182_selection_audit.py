@@ -33,6 +33,18 @@ _MISSING_EVIDENCE = {
     "home_sd": "缺截点前可用的历史赛果",
     "open_sd": "缺截点前可用的历史赛果",
     "half_life": "缺截点前可用的历史赛果",
+    "roster": "缺至少三场看得清的首发，没法猜",
+    "on_pitch": "缺至少三场看得清的首发，没法和近来比",
+    "shape": "缺至少五场十一个人位置都全的首发",
+    "video": "缺至少五场事件记录，或这个赛事没有录像裁判的记录",
+    "absent_minutes": "缺截点前已核对的赛前伤停名单，或最近十场里有上场时间的不到五场",
+}
+_EXTRA_LABELS = {
+    "roster": "替补席和红牌停赛（只用来猜首发）",
+    "on_pitch": "在场时进几个丢几个",
+    "shape": "阵型变化",
+    "video": "被录像裁判取消的进球",
+    "absent_minutes": "缺的人平时踢多少分钟",
 }
 
 
@@ -144,6 +156,14 @@ def comparison_plan(parameters, trial, base_trials, *, neutral_empty):
             replace(chosen, parameters=replace(parameters, **{key: off})),
             active != off,
         )
+    if trial.personnel_mode == "expected":
+        for item, label in _EXTRA_LABELS.items():
+            pair = [
+                replace(trial, extras=tuple(e for e in _EXTRA_LABELS if e in kept))
+                for kept in ({*trial.extras, item}, {*trial.extras} - {item})
+            ]
+            use, without = (replace(chosen, trial=each) for each in pair)
+            result[item] = Comparison(label, use, without, item in trial.extras)
     scores = _last_round_scores(base_trials, "half_life_days")
     for days in FULL_BASE_COORDINATES[0][1]:
         reference = min((n for n in scores if n != days), key=scores.__getitem__)
@@ -184,7 +204,20 @@ def _availability(target, inputs, training, neutral_venues):
     weighted = any((slot or {}).get("absence_attack") is not None for slot in personnel.values())
     lineup = any((slot or {}).get("lineup_attack_delta") is not None for slot in personnel.values())
     backfilled_training = bool(teams & backfilled_absences)
+    extras = [(slot or {}).get("extras") or {} for slot in personnel.values()]
     return {
+        "roster": any(
+            ((slot or {}).get("expected_lineup") or {}).get("source") == "predicted"
+            for slot in personnel.values()
+        ),
+        "on_pitch": any(
+            values.get(name) is not None
+            for values in extras
+            for name in ("recent_attack", "today_attack")
+        ),
+        "shape": any(values.get("defenders") is not None for values in extras),
+        "video": any(values.get("cancelled_for") is not None for values in extras),
+        "absent_minutes": any(values.get("absent_minutes") is not None for values in extras),
         "absence_count": any(slot["known"] for slot in inputs["absence"].values()),
         "weighted_absence": weighted
         or any(

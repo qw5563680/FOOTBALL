@@ -11,6 +11,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from zucai.db import get_engine, init_db, session_scope
 from zucai.league_registry import provider_config
+from zucai.sources.apif_audit import audit_unattached_scores
 from zucai.sources.base import RawStore, _atomic_write
 from zucai.sources.cup_identity import (
     CUP_IDENTITY_CONFLICT,
@@ -351,6 +352,7 @@ def fetch_fdorg(
             result["rejected_rows"] = len(result["rejected"])
             _audit(Path(audit_dir) / "fdorg_rejected_rows.csv", result["rejected"], sha)
             _audit(Path(audit_dir) / "fdorg_suspected_duplicates.csv", result["suspected"], sha)
+            audit_unattached_scores(audit_dir, "fdorg", games, result["suspected"], sha)
             for key in totals:
                 totals[key] += result[key]
             _unmatched_teams(

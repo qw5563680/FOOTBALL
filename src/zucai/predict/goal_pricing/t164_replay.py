@@ -79,6 +79,7 @@ from zucai.predict.goal_pricing.t164_report import (
 )
 from zucai.predict.goal_pricing.t164_selection import (
     AXES,
+    EXTRA_AXES,
     FRESH_START,
     FULL_BASE_COORDINATES,
     HOLDOUT_START,
@@ -86,6 +87,7 @@ from zucai.predict.goal_pricing.t164_selection import (
     assert_window,
     choose_candidate,
     selection_edges,
+    trial_values,
     tune_trials,
 )
 from zucai.predict.goal_pricing.t182_selection_audit import (
@@ -417,7 +419,9 @@ def freeze_then_replay(
     )
     # Earlier replay profiles have no position evidence. Preserve their frozen design.
     fixed = {} if full else dict(personnel_mode=("weighted",), widen=(True,), draws=(False,))
-    axes = tuple((key, fixed.get(key, choices)) for key, choices in AXES)
+    # The draw factors are learned after every other input, so their round stays last.
+    choices = (*AXES[:-1], *EXTRA_AXES, AXES[-1]) if full else AXES
+    axes = tuple((key, fixed.get(key, values)) for key, values in choices)
     selected, losses, rounds = tune_trials(
         replay.trial_type,
         lambda subset: replay.score_candidates(folds, parameters, subset),
@@ -438,7 +442,7 @@ def freeze_then_replay(
         base_trials=base_trials,
         parameters=asdict(parameters),
         candidate_rounds=rounds,
-        candidates={name: asdict(trial) for name, trial in selected.items()},
+        candidates={name: trial_values(trial) for name, trial in selected.items()},
         candidate_losses={name: losses[trial] for name, trial in selected.items()},
         primary=primary,
     )

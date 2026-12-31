@@ -583,11 +583,16 @@ class _LineupCapture:
     sha256: str
     location: str
     starters: tuple
+    bench: tuple = ()
 
 
 def _read_lineup_captures(path, records, fixtures):
     captures = defaultdict(list)
     shared = {}
+
+    def player_ids(values):
+        return tuple(sorted(shared.setdefault(n, n) for n in map(int, values)))
+
     clocks, kickoffs = defaultdict(list), defaultdict(set)
     for (match, side), rows in records.items():
         for row in rows:
@@ -616,6 +621,8 @@ def _read_lineup_captures(path, records, fixtures):
             ids = [key.removeprefix(prefix) for key in keys if key.startswith(prefix)]
             if any(not player.isascii() or not player.isdecimal() for player in ids):
                 continue
+            prefix = f"{side}:bench:"
+            bench = [key.removeprefix(prefix) for key in keys if key.startswith(prefix)]
             fixture, sha256, location = (
                 shared.setdefault(row[field], row[field])
                 for field in ("provider_fixture_id", "raw_sha256", "raw_location")
@@ -644,7 +651,8 @@ def _read_lineup_captures(path, records, fixtures):
                     kickoff,
                     sha256,
                     location,
-                    tuple(sorted(shared.setdefault(int(player), int(player)) for player in ids)),
+                    player_ids(ids),
+                    player_ids(player for player in bench if player.isdecimal()),
                 )
             )
     return captures
@@ -664,6 +672,7 @@ class _Lineup:
     players: tuple
     evidence: dict
     positions: tuple = ()
+    bench: tuple = ()
 
 
 def _lineup_positions(rows, players, captured):
@@ -734,6 +743,7 @@ def _archived_lineup(rows, captures, cutoff, *, pregame, with_positions=False):
         capture.starters,
         _lineup_evidence(capture.starters, newest, capture.sha256, capture.location),
         _lineup_positions(rows, capture.starters, newest) if with_positions else (),
+        capture.bench,
     )
 
 

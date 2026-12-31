@@ -403,6 +403,9 @@ def test_existing_jc_result_is_not_duplicated_and_unbound_is_held(database, mode
     assert totals["held_unbound"] == int(mode == "unbound"), report["scopes"]
     assert totals["new_linked_jc"] == int(mode == "late")
     assert after["jc:1"][5] == (None if mode == "unbound" else "apif:9901")
+    # A held page still says how the match ended (T237-4).
+    kept = database.parent / "state/audit/apif_unattached_scores.csv"
+    assert kept.exists() == (mode == "unbound")
 
 
 @pytest.fixture

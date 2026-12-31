@@ -239,7 +239,7 @@ def build_attachments(
     trial = Trial(**config.trial)
     started = perf_counter()
     full = config.metric_profile == FULL_METRIC_PROFILE
-    corpus = load_corpus(Path(database), with_absences=True, date_late=full)
+    corpus = load_corpus(Path(database), with_absences=True, date_late=full, new_teams=True)
     zones = read_league_zones()
     engine = _read_session(Path(database).resolve())
     try:
@@ -367,10 +367,12 @@ def validate_attachment(document, batch, run_id):
     ):
         from zucai.predict.goal_pricing.t164_expected_lineup import validate_models
 
+        trial = document["version_parameters"]["selected_configuration"]
         validate_models(
             legacy.pop("expected_lineup_models", None),
             document["predictions"],
             utc(document["as_of_utc"]),
+            roster="roster" in trial.get("extras", ()),
         )
     legacy.update(schema_version=2, model_version=daily.MODEL_VERSION)
     variant = document.get("absence_variant")
