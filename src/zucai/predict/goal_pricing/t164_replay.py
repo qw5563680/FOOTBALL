@@ -1026,6 +1026,25 @@ class Replay:
             }
             for prediction in context.fold.predict(trial, targets, use_absences=False)
         ]
+        if self.metric_profile == FULL_METRIC_PROFILE:
+            # Display only. Every other prediction above keeps the rosters seen by the cutoff.
+            later = context.later_absences(targets)
+            changed = context.fold.predict(trial, list(later.values())) if later else []
+            rows = [dict(row, used=False) for row in predictions[primary]]
+            for index, row in zip(later, changed, strict=True):
+                rows[index] = dict(row, used=True)
+            predictions["later_absences"] = [
+                {
+                    key: row[key]
+                    for key in (
+                        "probabilities",
+                        "expected_home_goals",
+                        "expected_away_goals",
+                        "used",
+                    )
+                }
+                for row in rows
+            ]
         if trial.personnel_mode == "expected" and context.personnel.expected is not None:
             receipt = next(entry for entry in coefficients if entry["variant"] == primary)
             receipt["expected_lineup_models"] = context.personnel.expected.receipts()

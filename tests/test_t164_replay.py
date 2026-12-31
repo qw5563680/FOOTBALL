@@ -194,7 +194,9 @@ def test_real_shared_replay_compares_ablations_and_regenerates_sample(
     assert not audit["truncation_mismatches"] and not audit["outcome_mismatches"]
     assert audit["conditional_schedule_safe"] and audit["used_after_cutoff"] == 0
     assert len(audit["team_ablation_reused_cutoffs_utc"]) == len(_folds(fixtures))
-    assert "team_without_goals_prevented" in (tmp_path / "predictions.jsonl").read_text()
+    predictions = (tmp_path / "predictions.jsonl").read_text()
+    assert "team_without_goals_prevented" in predictions
+    assert ("later_absences" in predictions) == (profile == FULL_METRIC_PROFILE)
     assert "team_without_" not in (tmp_path / "references.jsonl").read_text()
     assert (_digest(BASELINE_FILE), _digest(training_db)) == (formal_hash, database_hash)
 

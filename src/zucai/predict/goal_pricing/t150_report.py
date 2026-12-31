@@ -70,7 +70,37 @@ def absence_summary(blocks, primary):
                 for player in slot["absence_players"] or ():
                     coverage["players"] += 1
                     coverage[player["strength_basis"]] += 1
-    return dict(blocks=summary, coverage=dict(coverage), team_matches=dict(teams))
+    result = dict(blocks=summary, coverage=dict(coverage), team_matches=dict(teams))
+    if any("later_absences" in row["predictions"] for row, _, _ in blocks["combined"]):
+        result["later"] = later_summary(blocks, primary)
+    return result
+
+
+def later_summary(blocks, primary):
+    """Compare the display-only row on the matches whose roster was found after the cutoff."""
+    summary = {}
+    for name, rows in blocks.items():
+        used = [
+            (week, scores)
+            for row, week, scores in rows
+            if (row["predictions"].get("later_absences") or {}).get("used")
+        ]
+        summary[name] = dict(
+            n=len(used),
+            weeks=len({week for week, _ in used}),
+            pools={
+                pool: _pair(
+                    (
+                        (week, scores[pool]["later_absences"], scores[pool][primary])
+                        for week, scores in used
+                        if {"later_absences", primary} <= scores.get(pool, {}).keys()
+                    ),
+                    minimum=2,
+                )
+                for pool in BUCKETS
+            },
+        )
+    return summary
 
 
 def weekly_impact(rows, switched):
@@ -230,6 +260,25 @@ def render_absences(result, commit):
                 f"| {label}（{block['n']} 场 / {block['weeks']} 周） | "
                 f"{MARKET_NAMES[pool]} | {pair_text(pair)} | {note} |"
             )
+    if later := result.get("later"):
+        yield ""
+        yield "### 只给看、不算数：后来才有的名单也用上"
+        yield ""
+        yield (
+            "正式成绩只认周一截点前拿到的名单。这里仅重算当时两队都没有名单、后来才有的比赛。"
+            "名单里可能有开球后才确认缺阵的人，成绩会偏乐观。结果不算数，不参与选参或挑候选。"
+            "每场差用换名单后的 Log Loss 减去正式值，负数表示损失降低。"
+        )
+        yield ""
+        yield "| 窗口 | 玩法 | 场数 / UTC 周数，每场差和 95% 区间 |"
+        yield "| --- | --- | --- |"
+        for key, label in (("holdout", "留出"), ("fresh", "全新"), ("combined", "合计")):
+            block = later[key]
+            for pool, pair in block["pools"].items():
+                yield (
+                    f"| {label}（{block['n']} 场 / {block['weeks']} 周） | "
+                    f"{MARKET_NAMES[pool]} | {pair_text(pair)} |"
+                )
     if not expected:
         c = Counter(result["coverage"])
         yield ""

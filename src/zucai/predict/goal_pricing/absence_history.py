@@ -583,9 +583,9 @@ class AbsenceHistory:
         if backfill is not None and (mode == OPTIMISTIC_REFERENCE or backfill.available < cutoff):
             if failed_capture is None or backfill.reason not in {"unusable", "fixture_absent"}:
                 return backfill, "backfilled", None
-        if self.full_profile and mode == "training":
+        if self.full_profile and backfill_allowed:
             daily = self.daily_backfills.get(fixture)
-            if daily is not None and daily.available < cutoff:
+            if daily is not None and (mode == OPTIMISTIC_REFERENCE or daily.available < cutoff):
                 return daily, "daily_backfilled", None
         if failed_capture is not None:
             return failed_capture
@@ -657,6 +657,11 @@ class AbsenceHistory:
     def players(self, row, cutoff):
         """Read a verified per-side roster from a page observed strictly before cutoff."""
         obs, cells = self._lookup(row, cutoff, "cutoff")
+        return (obs.player_ids if obs is not None else UNKNOWN_COUNTS), cells
+
+    def later_players(self, row, cutoff):
+        """Display only: the roster as it is known today, even if it was filled in later."""
+        obs, cells = self._lookup(row, cutoff, OPTIMISTIC_REFERENCE)
         return (obs.player_ids if obs is not None else UNKNOWN_COUNTS), cells
 
     def training_players(self, row, cutoff, *, captured_only=False):
