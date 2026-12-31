@@ -46,7 +46,16 @@ B=[
  ('比分清单不送过去','src/zucai/cloud_predict.py','                *map(SCORES.format, PROVIDERS),\n',''),
  ('几场候选也记比分','src/zucai/sources/apif_audit.py','if key in scores and len(candidates) == 1 and candidates[0].startswith("jc:"):','if key in scores and candidates and candidates[0].startswith("jc:"):'),
  ('接口后来改的比分不更新','src/zucai/sources/apif_audit.py','if key not in records or any(records[key][name] != row[name] for name in _SCORE_FIELDS)','if key not in records'),
- ('日报用别的班的清单','src/zucai/digest_aliases.py','            if row["run_id"] == feed_run\n',''),
+ ('日报用别的班的清单','src/zucai/digest_aliases.py','            if row["run_id"] in (runs or {feed_run})\n',''),
+ ('清单又和存档自己的班号比','src/zucai/digest_aliases.py','if row["run_id"] in (runs or {feed_run})','if row["run_id"] == feed_run'),
+ ('没有待核名单就不写','src/zucai/digest_aliases.py','    if LIST in feed["files"]:\n','    if candidates and LIST in feed["files"]:\n'),
+ ('名单以外的不写','src/zucai/digest_aliases.py','    if others:\n','    if False:\n'),
+ ('名单以外没认上的也写','src/zucai/digest_aliases.py','        if team_id not in named and row["reason"] in ("", SCORE)\n','        if team_id not in named\n'),
+ ('同一支队写两遍','src/zucai/digest_aliases.py','        if team_id not in named and row["reason"] in ("", SCORE)\n','        if row["reason"] in ("", SCORE)\n'),
+ ('有处置结论的就不提认了谁','src/zucai/digest_aliases.py','if row is not None and (not steps or row["reason"] in ("", SCORE)):','if row is not None and not steps:'),
+ ('有处置结论的没认上也写','src/zucai/digest_aliases.py','if row is not None and (not steps or row["reason"] in ("", SCORE)):','if row is not None:'),
+ ('两个赛事只写一处','src/zucai/digest_aliases.py','            row = program.get(team_id)\n','            row = None if team_id in named else program.get(team_id)\n'),
+ ('清单里不带队名','src/zucai/predict/goal_pricing/new_teams.py','                name=team.name,\n',''),
  ('日报把撤的写成认的','src/zucai/digest_aliases.py','    if row["reason"]:\n','    if False:\n'),
  ('采集不写清单','src/zucai/sources/apif_command.py','''                audit_unattached_scores(
                     audit_dir, "apif", games, [*result["suspected"], *result["held"]], sha
