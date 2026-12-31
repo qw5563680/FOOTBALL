@@ -206,6 +206,10 @@ class _Teams:
             )
             .limit(1)
         ):
+            # Only a new automatic decision may wait for reconciliation on
+            # the provisional row. Local approvals and old bindings still block.
+            if automatic and not previous:
+                return _Side(provisional, independent, None)
             raise ValueError(f"{binding} 在本联赛已有独立球队身份，须先核对存量比赛")
         return _Side(canonical, team, binding, automatic)
 
@@ -665,6 +669,7 @@ def import_apif_games(
     assume,
     aliases,
     retain_results=False,
+    link_only_if_matched=False,
     binding_replays=(),
     imported_utc=None,
     exclusions=None,
@@ -790,7 +795,9 @@ def import_apif_games(
                     suspected.append(dict(audit, candidates=[key], reason=move.reason))
                     continue
                 target = _link_target(session, key, game, sides, existing, per_team, retain=retain)
-                if retain:
+                # Stored-page gap filling may link an earlier source but must never
+                # create the parallel result row used by ordinary paid imports.
+                if retain and not (link_only_if_matched and target):
                     # A linked observation still has its own original score and
                     # clock. Existing counterpart/score fields are never replaced.
                     outcome, assumed, teams = _persist(

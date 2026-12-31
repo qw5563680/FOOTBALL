@@ -152,19 +152,23 @@ def _league(n=40, seed=1):
     return rows
 
 
-def test_fit_equals_a_dense_ridge_and_ignores_the_order_of_the_matches():
+@pytest.mark.parametrize(
+    "cycle", [((True, False),), ((True, False), (False, False), (False, True))]
+)
+def test_fit_equals_a_dense_ridge_and_ignores_the_order_of_the_matches(cycle):
     rows = _league()
-    fitted = fit_scores(NOW, rows)
+    grounds = [cycle[i % len(cycle)] for i in range(len(rows))]
+    fitted = fit_scores(NOW, rows, grounds)
     players = sorted({int(p) for _, game in rows for p in game.men.ravel() if p})
     column = {player: k for k, player in enumerate(players)}
     n = len(players)
     design, target, weight = [], [], []
-    for kickoff, game in rows:
+    for (kickoff, game), ground in zip(rows, grounds, strict=True):
         for minutes, goals, men in zip(game.minutes, game.goals, game.men, strict=True):
             sides = [[p for p in men[half] if p] for half in (slice(11), slice(11, 22))]
             for side, (own, other) in enumerate((sides, sides[::-1])):
                 line = np.zeros(3 + 2 * n)
-                line[:3] = 1, side == 0, len(own) - len(other)
+                line[:3] = 1, ground[side], len(own) - len(other)
                 line[[3 + column[p] for p in own]] = 1
                 line[[3 + n + column[p] for p in other]] = -1
                 design.append(line)
@@ -182,9 +186,11 @@ def test_fit_equals_a_dense_ridge_and_ignores_the_order_of_the_matches():
     assert fitted.receipt["home"] == pytest.approx(dense[1], abs=1e-9)
     assert fitted.receipt["extra_man"] == pytest.approx(dense[2], abs=1e-9)
     assert (fitted.receipt["matches"], fitted.receipt["stints"]) == (40, 120)
-    again = fit_scores(NOW, rows[::-1])
+    again = fit_scores(NOW, rows[::-1], grounds[::-1])
     np.testing.assert_allclose([again.total([p]) for p in players], got, rtol=0, atol=1e-12)
     assert fitted.total([players[0], 9999]) == fitted.total([players[0]])
+    if len(cycle) == 1:
+        assert fit_scores(NOW, rows).receipt == fitted.receipt
 
 
 def _scores():
@@ -646,6 +652,8 @@ def test_archive_pages_follow_their_own_clocks(injury_database):
     assert (fitted(utc(second))["matches"], fitted(utc(second))["stints"]) == (1, 3)
     assert fitted(later)["stints"] == 2
     assert fitted(utc(first)) == dict(matches=0, stints=0, players=0)
+    neutral = [dict(row, neutral_venue=True) for row in rows(later)]
+    assert fitted(later)["home"] != 0 == read().scores(later, neutral).receipt["home"]
 
     cutoff = utc("2024-08-25T00:00:00Z")
     added = added_inputs(pitch, rows(cutoff), cutoff)
@@ -722,6 +730,49 @@ def _small_fold(injury_database, **kwargs):
         **kwargs,
     )
     return context, corpus.fixture(_TARGET)
+
+
+@pytest.mark.parametrize("order", [(True, False), (False, True)])
+def test_month_scores_follow_the_neutral_list_of_their_fold(injury_database, order):
+    from test_t164_players import BASELINE, prepare_fold
+    from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
+
+    known, month = "2024-08-20T15:00:00Z", utc("2024-09-01T00:00:00Z")
+    _write(injury_database, "lineups", "103", _lineups([60, 61]), known)
+    goal = ("Goal", "Normal Goal", 9, 1, 10, None)
+    _write(injury_database, "events", "103", _events(goal), known)
+    cache, features, hits = {}, {}, []
+    first = _small_fold(injury_database, component_cache=cache)[0]
+    (past,) = (r for r in first.personnel._snapshot(month)[0] if r["match_id"] == "fd:older")
+    rule = None, instant(known).date(), frozenset((past["home"], past["away"]))
+    listed, home = NeutralVenues(fixtures=frozenset({rule})), {}
+    for uses_list in order:
+        # The replay's control without the list shares one archive cache with the chosen fold.
+        context = prepare_fold(
+            first.corpus,
+            first.cutoff,
+            parameters=BASELINE,
+            schedule=first.fold.schedule,
+            zones={},
+            players=first.personnel.players,
+            metric_profile=FULL_METRIC_PROFILE,
+            component_cache=cache,
+            feature_cache=features,
+            neutral_venues=listed if uses_list else NeutralVenues(),
+        )
+        lineups = context.personnel.lineups(
+            context.fold.rows, context.cutoff, 10, 180, 900, False, EXTRAS
+        )
+        receipt = lineups.scores_at(month).receipt
+        assert receipt["matches"] == 1
+        home[uses_list] = receipt["home"]
+        row = context.fold.rows[-1]
+        for extras in ((), EXTRAS):
+            context.fold._training_evidence(_trial(extras), row, row["kickoff_utc"])
+        hits.append(context.fold.personnel_cache_hits)
+    assert home[True] == 0 != home[False]
+    # Only the evidence that knows no added input is the same with and without the list.
+    assert hits == [0, 1]
 
 
 def test_added_inputs_leave_everything_else_of_a_fold_alone(injury_database):

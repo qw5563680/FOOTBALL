@@ -111,6 +111,7 @@
   1. `scoreboard/monthly_sfc.py` 第 171 行只接 `_Unreadable`：存档里哪一期的 `manifest.json` 坏了一份，整张月表这一次都不更新。改成 `except (_Unreadable, OSError, ValueError, KeyError, TypeError):`，只丢十四场那一块（审查窗口试过）。
   2. `tests/test_t273_monthly.py` 的 `test_replay_and_failed_publication_keep_last_record` 守不住「回看时不写」：在 `assert len(original) >= 3` 后面加 `command.run(root, replay_days=1)`、`assert _outputs(root) == original` 两行。
   3. 日报那一小节写「到现在」。月表几天没更新成的话，会把旧数写成「到现在」：`monthly.json` 的 `as_of_utc` 和出日报差一天以上时，写明数到哪一刻。
+  4. 每到月底，下个月那一页提前出来，标题是倒着写的（第 614 班的 `2027-01.md` 写着「2027-01-01 至 2026-12-31」，`scoreboard/monthly.py` 第 240 行）。那个月还没开始就别出这一页；进了那个月自己会对。（Claude 2026-12-31 补）
 
 ## 写单时量过的数
 

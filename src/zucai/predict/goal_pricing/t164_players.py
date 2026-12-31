@@ -21,6 +21,7 @@ from zucai.predict.goal_pricing import awarded_results
 from zucai.predict.goal_pricing.absence_history import SIDES, AbsenceHistory
 from zucai.predict.goal_pricing.history import (
     CONSERVATIVE,
+    _date_links,
     _read_awarded,
     _read_fixtures,
     _read_links,
@@ -820,7 +821,7 @@ class PlayerHistory:
         return self._known(rows, cutoff, players_only=False)
 
     @classmethod
-    def read(cls, database, *, with_absences=True, full_metrics=False):
+    def read(cls, database, *, with_absences=True, full_metrics=False, date_late=False):
         path = Path(database).resolve(strict=True)
         uri = path.as_uri() + "?mode=ro&immutable=1"
         engine = create_engine("sqlite+pysqlite://", creator=lambda: sqlite3.connect(uri, uri=True))
@@ -848,10 +849,11 @@ class PlayerHistory:
                     path.parent / "state/audit/stats_ingest_audit.csv", records, fixtures
                 )
                 turned = _turn_swapped(records, _read_booked(session), captures)
+                links = _read_links(session, fixtures)
                 history = cls(
                     records,
                     fixtures,
-                    _read_links(session, fixtures),
+                    _date_links(fixtures, links) if date_late else links,
                     absences,
                     captures,
                     full_metrics=full_metrics,

@@ -79,6 +79,7 @@ class LeagueZone:
     members: tuple[tuple[str, ...], ...] = ()
     leader: str = "league"
     adjustments: tuple[Adjustment, ...] = ()
+    shootout_points: tuple[int, int] | None = None
 
     @property
     def round_limit(self):
@@ -161,9 +162,20 @@ def _zone(entry, label):
     kind = entry.get("format")
     if (kind is not None and not isinstance(kind, str)) or kind not in _FORMATS:
         raise ValueError(f"{label} 赛制无效")
+    if "shootout_points" in entry:
+        points = entry["shootout_points"]
+        if not (
+            isinstance(points, list)
+            and len(points) == 2
+            and all(type(p) is int for p in points)
+            and 3 > points[0] > points[1] >= 0
+        ):
+            raise ValueError(f"{label} 点球积分无效")
+    required = _FIELDS | _FORMATS[kind]
     if (kind and "europe_ceiling" not in entry) or set(entry) - {
-        "europe_ceiling"
-    } != _FIELDS | _FORMATS[kind]:
+        "europe_ceiling",
+        "shootout_points",
+    } != required:
         raise ValueError(f"{label} 字段缺失或多余")
     teams, rounds = entry["teams"], entry["rounds"]
     europe, relegation = entry["europe_slots"], entry["relegation_slots"]
@@ -180,7 +192,7 @@ def _zone(entry, label):
     ):
         raise ValueError(f"{label} 赛制或出处无效")
     fields = dict(entry, europe_ceiling=ceiling)
-    for name in ("groups", "group_rounds", "tiebreak", "evidence"):
+    for name in ("groups", "group_rounds", "tiebreak", "evidence", "shootout_points"):
         if name in fields:
             fields[name] = tuple(fields[name])
     if "members" in fields:
@@ -291,8 +303,8 @@ class _Club:
     conceded: int = 0
     group: int | None = None
 
-    def add(self, scored, conceded):
-        points = 3 if scored > conceded else int(scored == conceded)
+    def add(self, scored, conceded, draw_points):
+        points = draw_points if scored == conceded else 3 * int(scored > conceded)
         return _Club(
             self.team,
             self.played + 1,
@@ -396,6 +408,8 @@ class _Game:
     conceded: int
     home_name: str | None
     away_name: str | None
+    home_penalties: int | None = None
+    away_penalties: int | None = None
 
     @property
     def identity(self):
@@ -416,6 +430,8 @@ class _Game:
             int(row["away_goals"]),
             row.get("home"),
             row.get("away"),
+            row.get("home_penalties"),
+            row.get("away_penalties"),
         )
 
 
@@ -561,8 +577,15 @@ class _Table:
             limit = zone.after if zone.after and not self.split else zone.games(club)
             if club.played >= limit:
                 return "球队场数超限"
-        self.clubs[home.team] = home.add(game.scored, game.conceded)
-        self.clubs[away.team] = away.add(game.conceded, game.scored)
+        home_draw = away_draw = 1
+        if zone.shootout_points and game.scored == game.conceded:
+            h, a = game.home_penalties, game.away_penalties
+            if h is None or a is None or h == a:
+                return "平局没有点球胜负"
+            won, lost = zone.shootout_points
+            home_draw, away_draw = (won, lost) if h > a else (lost, won)
+        self.clubs[home.team] = home.add(game.scored, game.conceded, home_draw)
+        self.clubs[away.team] = away.add(game.conceded, game.scored, away_draw)
         # With every pair capped and all clubs at 'after', every pair is at its cap.
         if (
             zone.after
@@ -643,6 +666,13 @@ class LeagueTables:
             if not zones[key].accepts(self._round(row)):
                 continue
             available = utc(row["available_utc"])
+            # Use the same event for the incremental table and the from-scratch census.
+            if (
+                zones[key].shootout_points
+                and row["home_goals"] == row["away_goals"]
+                and row.get("penalties_available_utc") is not None
+            ):
+                available = max(available, utc(row["penalties_available_utc"]))
             series[key].append((max(available, kickoff), row["match_id"], row))
         self._playoffs = {}
         for key, zone in zones.items():

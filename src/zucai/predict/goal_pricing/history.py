@@ -1,6 +1,7 @@
 """Cutoff-scoped score, team-stat, event and coach views for T142."""
 
 import json
+import logging
 import re
 import sqlite3
 from bisect import bisect_left, insort
@@ -16,7 +17,16 @@ from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.orm import Session, aliased
 
 from zucai.cross_day_decisions import load_decisions
-from zucai.models import Match, MatchEvent, MatchLineup, MatchRound, MatchStat, Result, Team
+from zucai.models import (
+    Match,
+    MatchEvent,
+    MatchLineup,
+    MatchRound,
+    MatchShootout,
+    MatchStat,
+    Result,
+    Team,
+)
 from zucai.predict import availability
 from zucai.predict.base import availability_sources, utc
 from zucai.predict.goal_pricing import awarded_results
@@ -33,6 +43,7 @@ from zucai.predict.goal_pricing.model import (
     earned_feature_names,
     same_coach,
 )
+from zucai.predict.goal_pricing.promotion_playoffs import PromotionPlayoffs
 from zucai.predict.pooled import SOURCES, _known_training_history, source_eligible_history
 from zucai.predict.seasons import season_bounds, season_for
 from zucai.predict.training_sources import actual_result_leagues
@@ -48,6 +59,7 @@ CONSERVATIVE = "conservative"
 THREE_HOURS = "three_hours"
 POLICIES = (CONSERVATIVE, THREE_HOURS)
 _SIDES = ("home", "away")
+_RED_CARDS = ("red card", "second yellow card", "yellow red card")
 _SOURCE_RANK = {source: rank for rank, source in enumerate(SOURCES)}
 _7_DAYS = pd.Timedelta(days=7)
 _14_DAYS = pd.Timedelta(days=14)
@@ -83,6 +95,11 @@ def effective_technical_time(kickoff, captured, available, basis, *, policy=CONS
             else kickoff.normalize() + pd.Timedelta(days=7 - kickoff.weekday(), hours=12)
         )
     return max(captured, utc(available)) if available is not None else None
+
+
+def _dated(kickoff, known):
+    """A fact stored more than seven days late counts as known like back-filled statistics."""
+    return effective_technical_time(kickoff, known, known, "captured")
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,7 +164,66 @@ def _read_fixtures(session):
     return matches
 
 
+def _read_shootouts(session, links):
+    if not inspect(session.connection()).has_table("match_shootouts"):
+        return {}
+    # Only a current, dated proof for this exact pair can release a linked score.
+    verified = {}
+    for left, right, seen in links:
+        if seen is not None:
+            pair = frozenset((left, right))
+            verified[pair] = min(seen, verified.get(pair, seen))
+    scores = defaultdict(dict)
+    for row in session.execute(
+        select(
+            MatchShootout.match_id,
+            MatchShootout.provider,
+            MatchShootout.provider_match_id,
+            MatchShootout.home_penalties,
+            MatchShootout.away_penalties,
+            MatchShootout.captured_utc,
+            MatchShootout.via,
+        )
+    ):
+        known = utc(row.captured_utc)
+        if row.via == "result_link":
+            proof = verified.get(frozenset((row.match_id, row.provider_match_id)))
+            if proof is None:
+                continue
+            known = max(known, proof)
+        scores[row.match_id][row.provider] = (row.home_penalties, row.away_penalties, known)
+
+    agreed = {}
+    for match_id, providers in scores.items():
+        if len({score[:2] for score in providers.values()}) != 1:
+            logging.getLogger(__name__).warning("%s 两个来源的点球数不一致，忽略点球胜负", match_id)
+            continue
+        agreed[match_id] = providers.get("apif") or providers["fdorg"]
+    return agreed
+
+
 def _read_results(session, fixtures, links):
+    frame = _read_scores(session, fixtures, links)
+    if frame.empty:
+        return frame
+    # Bound by the effective score clock, including any later identity verification.
+    scores = _read_shootouts(session, links)
+    columns = ("home_penalties", "away_penalties", "penalties_available_utc")
+    for name in columns:
+        frame[name] = None
+    if scores:
+        mask = frame.match_id.isin(scores) & frame.available_utc.notna()
+        for index, match_id, available in frame.loc[
+            mask, ["match_id", "available_utc"]
+        ].itertuples():
+            home, away, known = scores[match_id]
+            frame.at[index, "home_penalties"] = home
+            frame.at[index, "away_penalties"] = away
+            frame.at[index, "penalties_available_utc"] = max(available, known)
+    return frame
+
+
+def _read_scores(session, fixtures, links):
     fields = (
         "home_goals",
         "away_goals",
@@ -265,6 +341,45 @@ def _read_links(session, fixtures):
     return [(left, right, None) for left, right in sorted(legacy)] + timed
 
 
+def _date_links(fixtures, links):
+    """Date late same-match proofs. Without its proof a provider row lends no statistics."""
+    dated = []
+    for left, right, known in links:
+        if known is not None:
+            kickoff = max(fixtures[left]["kickoff_utc"], fixtures[right]["kickoff_utc"])
+            known = _dated(kickoff, known)
+        dated.append((left, right, known))
+    return dated
+
+
+def _date_results(fixtures, results):
+    """Date late results and late rulings on one match booked twice. Count them by league."""
+    if results.empty:
+        return results, {}
+    results = results.copy()
+    late = results.available_utc - results.kickoff_utc > _7_DAYS
+    # T126 already gives lottery rows with a football-data counterpart a clock of their own.
+    late &= ~(results.source.eq("jc") & results.counterpart_id.str.startswith("fd:", na=False))
+    rows = results.loc[late]
+    results.loc[late, "available_utc"] = [
+        _dated(row.kickoff_utc, row.available_utc) for row in rows.itertuples()
+    ]
+    if "penalties_available_utc" in results:
+        # A shootout belongs to its match. It cannot stay hidden for months after the score.
+        known = results.penalties_available_utc.notna()
+        results.loc[known, "penalties_available_utc"] = [
+            max(row.available_utc, _dated(row.kickoff_utc, row.penalties_available_utc))
+            for row in results.loc[known].itertuples()
+        ]
+    for row in results.attrs.get("cross_day_decisions", ()):
+        kickoff = max(fixtures[key]["kickoff_utc"] for key in row["match_ids"])
+        known = utc(row["effective_utc"])
+        dated = _dated(kickoff, known)
+        if dated != known:
+            row["effective_utc"] = dated.isoformat()
+    return results, rows.league.value_counts().to_dict()
+
+
 def _groups(fixtures, links, cutoff):
     groups = {}
     for left, right, known in links:
@@ -304,6 +419,40 @@ def _full_stat_value(row):
 
 def _event_value(row):
     return row.event_type, row.detail or "", row.elapsed, row.extra, row.player_id, row.assist_id
+
+
+def _coach_cards(session):
+    """The provider also books coaches: no player number, and eleven stay on the pitch."""
+    tables = inspect(session.connection())
+    if not all(tables.has_table(model.__tablename__) for model in (MatchEvent, MatchLineup)):
+        return frozenset()
+    cards = {}
+    query = select(
+        MatchEvent.provider_fixture_id,
+        MatchEvent.side,
+        MatchEvent.record_key,
+        MatchEvent.version,
+        MatchEvent.value,
+    ).where(
+        MatchEvent.event_type == "Card",
+        MatchEvent.player_id.is_(None),
+        func.lower(MatchEvent.detail).in_(_RED_CARDS),
+    )
+    for *card, value in session.execute(query):
+        player = value.get("player") if isinstance(value, dict) else None
+        name = coach_name_key(player.get("name")) if isinstance(player, dict) else ""
+        if name:
+            cards[tuple(card)] = name
+    names = defaultdict(set)
+    query = select(MatchLineup.provider_fixture_id, MatchLineup.side, MatchLineup.value).where(
+        MatchLineup.role == "team",
+        MatchLineup.provider_fixture_id.in_({fixture for fixture, *_ in cards}),
+    )
+    for fixture, side, value in session.execute(query):
+        coach = value.get("coach") if isinstance(value, dict) else None
+        if isinstance(coach, dict):
+            names[fixture, side].add(coach_name_key(coach.get("name")))
+    return frozenset(card for card, name in cards.items() if name in names[card[:2]])
 
 
 def _coach_value(row):
@@ -458,7 +607,7 @@ def _events_by_side(rows):
             detail = detail.casefold()
             penalties += kind == "Goal" and detail == "penalty"
             own_goals += kind == "Goal" and detail == "own goal"
-            if kind == "Card" and detail in ("red card", "second yellow card", "yellow red card"):
+            if kind == "Card" and detail in _RED_CARDS:
                 if elapsed is None:
                     unknown_red_time = True
                 else:
@@ -624,7 +773,7 @@ def _full_training_rows(rows):
 class HistoryCorpus:
     """One offline archive scan with independent training and target-time views."""
 
-    def __init__(self, session, *, with_absences=False, absence_root=None):
+    def __init__(self, session, *, with_absences=False, absence_root=None, date_late=False):
         fixtures = _read_fixtures(session)
         team_names = dict(session.execute(select(Team.id, Team.name)).all())
         entries, stored = _read_awarded(session)
@@ -636,9 +785,16 @@ class HistoryCorpus:
         self._fixtures = fixtures
         self._links = _read_links(session, fixtures)
         self._results = _read_results(session, fixtures, self._links)
+        self.dated_late = None
+        if date_late:
+            links, self._links = self._links, _date_links(fixtures, self._links)
+            self._results, leagues = _date_results(fixtures, self._results)
+            proofs = sum(old != new for old, new in zip(links, self._links, strict=True))
+            self.dated_late = dict(results=leagues, proofs=proofs)
         usable = set(self._results.match_id) if entries and not self._results.empty else set()
         self.awarded = awarded_results.bind(entries, stored, usable)
         unread = awarded_results.unread_pages(listed)
+        self._playoffs = PromotionPlayoffs.read(session)
         self._statistics = _read_observations(
             session,
             fixtures,
@@ -676,6 +832,14 @@ class HistoryCorpus:
                 return read(reader)
 
         self._full_statistics_loader = load_full_statistics
+        coach_cards = _coach_cards(session)
+
+        def event_value(row):
+            kind, detail, *when = _event_value(row)
+            # The row stays: a complete page is unfit for use when one of its rows is gone.
+            card = row.provider_fixture_id, row.side, row.record_key, row.version
+            return kind, "" if card in coach_cards else detail, *when
+
         self._events = _read_observations(
             session,
             fixtures,
@@ -688,7 +852,7 @@ class HistoryCorpus:
                 MatchEvent.player_id,
                 MatchEvent.assist_id,
             ),
-            _event_value,
+            event_value,
             MatchEvent.endpoint == "events",
             MatchEvent.match_id.not_in(unread),
         )
@@ -822,6 +986,8 @@ class HistoryCorpus:
                 continue
             best = min(rows, key=lambda row: (_SOURCE_RANK.get(row["source"], 99), row["match_id"]))
             selected.append(best)
+        if not awards_only:
+            self._playoffs.mark(selected)
         selected.sort(key=lambda row: (row["kickoff_utc"], row["match_id"]))
         if not rulings:
             return selected, []
@@ -1154,6 +1320,7 @@ class HistoryCorpus:
         }
         cropped._results = self._eligible_results(cutoff).copy(deep=True)
         cropped.awarded = self.awarded
+        cropped._playoffs = self._playoffs
         provenance = cropped._results.attrs
         if provenance.get("pending_fd_identity_overlaps"):
             retained = set(cropped._results.match_id)
@@ -1281,15 +1448,24 @@ class HistoryCorpus:
         return [dict(row, **archive.cells(row, cutoff, mode=mode)) for row in targets]
 
 
-def load_corpus(database, *, with_absences=False):
-    """Open the existing archive as an immutable read-only SQLite file."""
+def load_corpus(database, *, with_absences=False, date_late=False):
+    """Open the existing archive as an immutable read-only SQLite file.
+
+    Only the full version passes date_late. An early week, in the replay or in the training
+    rows of a daily run, then reads the old matches that this archive stored months later.
+    """
     path = Path(database).resolve(strict=True)
     uri = path.as_uri() + "?mode=ro&immutable=1"
     engine = create_engine("sqlite+pysqlite://", creator=lambda: sqlite3.connect(uri, uri=True))
     try:
         with Session(engine) as session:
             session.connection().exec_driver_sql("PRAGMA query_only=ON")
-            return HistoryCorpus(session, with_absences=with_absences, absence_root=path.parent)
+            return HistoryCorpus(
+                session,
+                with_absences=with_absences,
+                absence_root=path.parent,
+                date_late=date_late,
+            )
     finally:
         engine.dispose()
 

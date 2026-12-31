@@ -162,7 +162,9 @@ PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
 
 加 `--reference <已发布的goal_pricing.json>` 可核对技术清单、恢复行数和概率，并带回原用时和生成时刻以比较整份附件。
 
-T257 用 `python -m zucai.predict.goal_pricing.exam_extras <产物目录> --archive <数据分支检出目录> --database <feeds.db> --out <新文件夹>` 离线核算抓冷门、单关和二串一，默认只算 `t148-v1`，正式大考完成后才可加 `--model t164-v1` 同场比较。
+T257、T274 用 `python -m zucai.predict.goal_pricing.exam_extras <产物目录> --archive <数据分支检出目录> --database <feeds.db> --out <新文件夹>` 离线核算抓冷门、单关和二串一、平局、各类赛事，默认只算 `t148-v1`，正式大考完成后才可加 `--model t164-v1` 同场比较。
+
+T270 用 `python -m zucai.predict.goal_pricing.exam_handicap <产物目录> --database <feeds.db> --tables <九个联赛的原表目录> --out <新文件夹>` 离线对照让球盘，默认只算 `t148-v1`，正式大考完成后才可加 `--model t164-v1`。
 
 T148 比较同一场比赛有无缺阵人数时的概率：`PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m zucai.predict.goal_pricing.absence_replay --db <静态库> --out <新目录> --as-of <UTC截点>`。
 
@@ -454,6 +456,7 @@ python -m zucai.cloud_feeds backfill --archive ../cloud-data --run-id cups-cl-1 
 python -m zucai.cloud_feeds backfill --archive ../cloud-data --run-id cups-el-ecl-1 --source apif --leagues 3,848 --from 2025 --to 2026
 python -m zucai.cloud_feeds probe --probe-kind stats --archive ../cloud-data --run-id stats-1 --source apif --leagues 3,848 --seasons 2024 --per-scope 2  # 仅审查者在 Actions 探测技术数据，不入库
 python -m zucai.cloud_feeds backfill --relink-fdorg --archive ../cloud-data --run-id fd-links-1  # 仅审查者在 Actions 手动补链，不联网
+# T271 仅在所有者另批准后手动派 operation=stored-pages，leagues 先填 2，T264 装好后再填 61,78,88,94,135。先批四条队名，只读旧页，退代码不会删比赛。
 python -m zucai.cloud_feeds backfill --relink-jc --archive ../cloud-data --run-id jc-links-1  # 仅审查者在 Actions 手动补 API 先到、竞彩后到的链接，不联网
 python -m zucai.cloud_feeds reconcile --archive ../cloud-data --run-id identity-merge-1  # 审查者在 Actions 校正已核验的 APIF/FDORG 与显式批准的竞彩身份，不请求体育接口
 python -m zucai.cloud_feeds scoped-reconcile --archive ../cloud-data --run-id scoped-merge-1 --leagues 307,1  # 仅审查者在 Actions：按已核验 import 路线代码做范围身份合并；Actions 手动触发时 operation=reconcile 且 leagues 非空即此路径，为空走旧全量合并
@@ -462,7 +465,7 @@ python -m zucai.cloud_feeds identity-evidence --archive ../cloud-data --run-id e
 python -m zucai.cloud_feeds market-sample --archive ../cloud-data --match jc:123456 [--out reports/market-sample.md]  # 只读：输出一场比赛的市场参考完整出处页（每家运营商每条快照、来源报价时间、首次采集/预测采用标记、球队模型与市场概率并排、必发各字段状态）；默认打印到标准输出，--out 写入文件（不超过 200 KB）
 zucai aliases proposals --provider apif --leagues 3,848,292,119,188,244,169 --archive ../cloud-data --out docs/aliases/2026-11-03-apif-proposed.md
 zucai aliases proposals --scope cups-history --archive ../cloud-data --out docs/aliases/2026-11-04-apif-cups-history.md  # 第二批历史清单，只读、不覆盖
-# 跨联赛同编号按 T209 核对，旧的 aliases propagate 继续停用
+# 跨赛事同编号按 T209、T237 核对，旧的 aliases propagate 继续停用
 zucai aliases evaluate --provider apif --leagues 3,848 --archive ../cloud-data --out work/identity-evaluation.json
 python -m zucai.scoreboard run --archive ../cloud-data  # 只读已有预测和赛果，更新记分板与虚拟账户
 python -m zucai.scoreboard weekly --archive ../cloud-data --period-end YYYY-MM-DD  # 周五日期。补出已记分的成绩单，--reissue 另存新版
@@ -652,7 +655,13 @@ API 单源、单窗口或单日期失败时继续其他采集并标记 `partial`
 两者都保留成功回执、空响应补抓间隔与 unsupported 记录，不提供清空历史或强制重复请求。
 索引覆盖七个桥接联赛和四个只建索引的赛事，每个联赛每季一页 fixtures。fd 仅九个主联赛季文件，免费且不使用 API key。
 手动回填沿用按端点采集的顺序 `statistics → events → lineups → players`，之后再处理伤停。
-T139 的逐场请求覆盖[登记表](data/league_map.json)中已导入赛程或赛果的接口赛事。
+
+[T197-2](docs/tasks/T197-2-domestic-leagues-backfill.md) 第一步登记两批 241 个国内赛事（99 个联赛、142 个杯赛）。
+它们只供学习历史，类别待批，暂不问技术数据，未回填前也不刷新。登记不会自动下载或导入比赛。
+[离线生成登记和覆盖表](data/api_football/README.md)后，须按任务单另行探测、核对并批准球队编号，才能手动回填 2023 年起的整季比分。
+补过的季按[每周刷新规则](docs/SEASON_REFRESH.md)排在原有赛事后面。
+
+T139 的逐场请求覆盖 [登记表](data/league_map.json) 中允许采集技术数据的已导入赛事。
 T256 把英冠、法乙、巴甲加入原有 19 个赛事的逐场范围。对上已有比赛后，按接口编号取首发、球员、事件和技术统计。
 这三个联赛从 2023 季起补，伤停按各季目录标记取。比赛和比分保留原来源。
 [赛季覆盖表](data/api_football/README.md) 用已归档目录生成。新增范围按赛季跳过目录明确不提供的端点，既有实测拒采规则优先。
@@ -837,7 +846,9 @@ Actions 摘要显示合并球队、重定向比赛、删除空临时行和冲突
 它不接受 source/leagues/seasons，检查全库两源临时身份；没有任何正式生效同源 ID 的 proposed 不处理。
 同一来源的同编号球队换到同国联赛，通过类别、范围、国别和 48 小时撞车检查后，入库和并队可直接认。
 football-data.co.uk 用归一后的原名核对。先批准排除和名称例外，再用 `zucai.identity_splits` 核对。
-杯赛和需人工确认的身份仍由 Claude 核对、所有者批准后走正式对照数据 PR。旧工具 `aliases propagate` 继续停用。
+杯赛、欧战和洲际俱乐部赛还要核对轮次和淘汰记录。少年队、女足国家队按同来源同编号、性别、年龄方向和撞车记录核对。
+程序能认但本赛事还有待并比赛的，新场、改期和赛果先留在临时身份下，全量并队时一起搬。
+需人工确认的身份由 Claude 核对、所有者批准后走正式对照数据 PR。旧工具 `aliases propagate` 继续停用。
 每天的待核清单和撞车证据见数据分支 `state/audit/apif_identity_review.csv`、`state/audit/fd_identity_review.csv` 和 [数据源说明](docs/DATA_SOURCES.md)。
 
 Actions → **Run workflow** 选择代码分支后使用以下参数（`days` 默认 3，`slot` 默认 auto）：

@@ -115,7 +115,9 @@ def test_reject_columns_or_filename(tmp_path, name, trim):
 
 def test_refused_sum_and_broken_envelope():
     doc = json.loads(raw("epl2026"))
-    set_stat(doc, "statistics_1h", "Total Shots", 999)
+    # One item is only left blank (T278). A page with four of them is not used.
+    for label in ("Total Shots", "Offsides", "Goalkeeper Saves", "Corner Kicks"):
+        set_stat(doc, "statistics_1h", label, 999)
     row = sample(document=doc)
     assert row.outcome == "refused" and "上下半场相加不等于全场" in row.reason
     assert row[11:15] == ([], [], [], [])

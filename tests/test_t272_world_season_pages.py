@@ -47,11 +47,14 @@ def use_list(env, monkeypatch, entries):
     monkeypatch.setattr(probe, "WORLD_PAGES", path)
 
 
-def add_years(env, years):
+def add_years(env, years, *, include_history=False):
     def extend(doc):
         world = next(item for item in doc["response"] if item["league"]["id"] == 9001)
         # Explicitly approved years can have unusable dates, as for Sudamericana 2026.
         world["seasons"].extend(season(y, "2286-11-20", False, "1970-01-01") for y in years)
+        if include_history:
+            domestic = next(item for item in doc["response"] if item["league"]["id"] == 9004)
+            domestic["seasons"].extend(season(y, current=False) for y in (2022, 2023, 2023))
 
     change(env.archive, RAW, extend)
     digest = sha256((env.archive / RAW).read_bytes()).hexdigest()
@@ -120,22 +123,25 @@ def answer(year):
 
 
 def test_originals_then_listed_pages_resume_by_season_and_count_verified_outcomes(env, monkeypatch):
-    add_years(env, [2025, 2026])
+    add_years(env, [2025, 2026], include_history=True)
     use_list(env, monkeypatch, [listed(2024, 2025, 2026)])
     urls = [API + f"?league=9001&season={y}" for y in (2024, 2025, 2026)]
+    earlier = API + "?league=9004&season=2023"
     empty = answer(2024) | dict(results=0, response=[])
     with responses.RequestsMock() as http:
+        # History starts in 2023. Duplicate years only cost one page.
+        http.get(earlier, json=empty | dict(parameters=dict(league="9004", season="2023")))
         http.get(FIRST, body=(SAMPLE / "9004.json").read_bytes())
         http.get(SECOND, body=(SAMPLE / "9005.json").read_bytes())
         http.get(urls[0], json=empty)
-        first = env.run("first", "--max-requests", "3")
-        assert first["requests"] == 3 and first["stopped_reason"] == "max_requests"
+        first = env.run("first", "--max-requests", "4")
+        assert first["requests"] == 4 and first["stopped_reason"] == "max_requests"
         assert first["counts"]["listed"] == dict(complete=0, empty=1, failed=0, pending=2)
         http.get(urls[1], json=answer(2025))
         http.get(urls[2], json=answer(2026), status=503)
         second = env.run("second")
         assert second["requests"] == 2
-        assert [call.request.url for call in http.calls] == [FIRST, SECOND, *urls]
+        assert [call.request.url for call in http.calls] == [earlier, FIRST, SECOND, *urls]
         assert second["counts"]["listed"] == dict(complete=1, empty=1, failed=1, pending=0)
         reused, good, failed = second["leagues"][-3:]
         assert reused["outcome"] == "reused" and reused["fixtures"] == 0
@@ -148,7 +154,7 @@ def test_originals_then_listed_pages_resume_by_season_and_count_verified_outcome
         third = env.run("third")
         assert third["requests"] == 1 and http.calls[-1].request.url == urls[2]
         last = env.run("last")
-        assert last["requests"] == 0 and len(http.calls) == 6
+        assert last["requests"] == 0 and len(http.calls) == 7
         assert last["counts"]["listed"] == dict(complete=2, empty=1, failed=0, pending=0)
         assert all(r["outcome"] == "reused" for r in last["leagues"][-3:])
     index = env.archive / "state/catalogue/last/season-pages/teams.json"

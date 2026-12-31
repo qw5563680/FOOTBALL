@@ -6,6 +6,7 @@
   00:45:09「你要那些比赛确实具备平局的，对吧？容易出平局的你才选平，不是盲目的去选平，明白吗？／要以数据说话，要以你的模型预测去去说，而不是说为了选平而平。」
 - 每周外部检查，第 8 块第 4 条（12-31 00:56 所有者让转给 Claude 和审查窗口）：大考报告没有把平局单独拿出来看，也没有把各类赛事分开和赔率比。Claude 对着主干 `bc3055cd` 查过，说得对：
   `t164_report.py` 的分组表只和 `t148-v1` 比，没有赔率那一列，也没有运气范围；没有一处单独数平局。
+- 12-31 06:35 各类赛事那张表多三列（真平几场、两家各自预计平几场）：审查窗口在 #606 评论 8233273683 提的，改法是它写的。[T275](T275-draws-in-the-new-model.md) 改的就是各类比赛的平局，考完在这张表上看它灵不灵。
 - 开工照 AGENTS.md「自动往下走」的「写」：只给考完以后的报告加两节，不碰模型、考法、每天的预测。
 
 **它帮我们比赔率多知道什么**：它自己不给模型加东西。它量两件事：新模型认不认得出哪些场容易平；新模型是在哪一类比赛上比赔率差、差多少。下一张单子该修哪一类，看它。
@@ -34,7 +35,7 @@
    - 过线：这一家自己报的平局机会到了 27、28、29、30 的，各几场、真平几场、自己预计几场、赔率预计几场，同样这些场照它最看好的那一样猜能中几场。各家都列，赔率也列。到不到线照 `round(机会, 15) >= 线`。
    - **只有过 29 那一行下结论**，写「明显」线，算法就是 T257 的 `_skill`：照赔率的机会，纯靠运气平这么多场的可能不到二十分之一。别的三条线只供参考。
    - 一样多场：每家各挑自己报得最高的二十分之一（四舍五入；一样高的按 `match_id` 从小到大，照字符串比），比真平了几场。两两相减，运气范围照 T257 的 `_compare`。
-3. **各类赛事**：联赛、国内杯赛、欧战、国家队、别的，五行，三对同上。每场按胜平负的赛果取负对数扣分，差的写法和第 1 条一样。另写两家首选各中几场，并列的平分。
+3. **各类赛事**：联赛、国内杯赛、欧战、国家队、别的，五行，三对同上。每场按胜平负的赛果取负对数扣分，差的写法和第 1 条一样。另写两家首选各中几场，并列的平分；再写真平几场、两家各自预计平几场。
 4. 运气范围都用 T257 的 `_interval`：按天整块重抽 2,000 次、种子 3301。竞彩按竞彩日，全部比赛按开球的北京日期。
 5. 两节排在 T257 那两科后面。T257 原来的字和数一个不变。
 6. **文档**：`README.md` 那一行用法、`docs/ARCHITECTURE.md` 那一句，照附一。
@@ -96,13 +97,13 @@
 | 一样多场，赔率 | 73／21／24.0／24.0／34.0 | 114／38／35.0／35.0／46.5 |
 | 一样多场，`t148-v1` 减赔率（运气范围） | 4（−6 到 14） | −8（−22 到 5） |
 
-| 赛事，`t148-v1` 减赔率 | 场数 | 首选猜中，两家 | 每百场扣分差（运气范围） |
-| --- | ---: | --- | --- |
-| 联赛 | 1,123 | 586.0、602.0 | +1.9（+0.8 到 +3.0） |
-| 国内杯赛 | 67 | 39.0、44.5 | +2.2（−5.1 到 +10.0） |
-| 欧战 | 117 | 69.0、73.0 | +4.0（−1.8 到 +10.2） |
-| 国家队 | 108 | 61.0、64.0 | +6.9（+2.5 到 +10.6） |
-| 别的 | 53 | 24.0、31.0 | +23.1（+8.8 到 +42.0） |
+| 赛事，`t148-v1` 减赔率 | 场数 | 首选猜中，两家 | 真平 | 预计平，两家 | 每百场扣分差（运气范围） |
+| --- | ---: | --- | ---: | --- | --- |
+| 联赛 | 1,123 | 586.0、602.0 | 283 | 267.4、270.5 | +1.9（+0.8 到 +3.0） |
+| 国内杯赛 | 67 | 39.0、44.5 | 11 | 15.7、16.5 | +2.2（−5.1 到 +10.0） |
+| 欧战 | 117 | 69.0、73.0 | 16 | 26.4、25.5 | +4.0（−1.8 到 +10.2） |
+| 国家队 | 108 | 61.0、64.0 | 24 | 26.3、25.7 | +6.9（+2.5 到 +10.6） |
+| 别的 | 53 | 24.0、31.0 | 14 | 12.3、12.4 | +23.1（+8.8 到 +42.0） |
 
 写结论时照旧写明「每天的预测没变」：这条命令每天出预测的那条路不调用，拿主干和 PR 的 `git diff` 看一眼改了哪几个文件就能写。
 
@@ -123,17 +124,17 @@
 
 ## 试做
 
-- 参考改法和测试：附一 SHA-256 `905edb4e2797abf695945e7de7bd9f88e877602222666080e4ef4088760db991`，附二 SHA-256 `b6e8112b1cfbb0fe767dcc9e946a30c55473337b5e5b4d8af79a299a62c7a53a`。两份测试一共 30 条全过，`ruff` 两样都过。
-- 12-06 回放只留 `t148-v1` 一家来试，别的模型的数一眼没看。一遍不到 3 秒。12-31 03:32 把附一、附二贴在主干 `ec9b4acf` 上又试了一遍：贴得上，30 条测试全过，照数据提交 `0e54b370` 那份库出来的三个文件和下面验收的数一字不差。
+- 参考改法和测试：附一 SHA-256 `4d33f59dc35785349a94c49559d40868e927f5b0d6cdb00405390db8d0267533`，附二 SHA-256 `437fbbfbb2fba86c1bda4558ac5e6b0949d8286433b0143c3f920571ce20dc0f`。两份测试一共 30 条全过，`ruff` 两样都过。
+- 12-06 回放只留 `t148-v1` 一家来试，别的模型的数一眼没看。一遍不到 3 秒。12-31 03:32 把附一、附二贴在主干 `ec9b4acf` 上又试了一遍：贴得上，30 条测试全过，照数据提交 `0e54b370` 那份库出来的三个文件和上面验收的数一字不差。06:35 加了三列，贴在主干 `515ea696` 上再试：30 条全过；`exam_extras.json` 除了那三列一个数没变，`matches.jsonl` 逐字节一样，另写的那份脚本把新三列也逐格对过。
 - 脚本在试做脚本分支 `claude/trial-scripts-vu4wzz` 的 `trial-scripts/T274/`：`slim_replay.py`（瘦身）、`check274.py`（另写一遍逐格对）。
 
 ## 附一 参考改法
 
-程序、`README.md`、`docs/ARCHITECTURE.md` 三处，对着主干 `bc3055cd`；在 `ec9b4acf` 上也贴得上。
+程序、`README.md`、`docs/ARCHITECTURE.md` 三处，对着主干 `515ea696`。
 
 ````diff
 diff --git a/README.md b/README.md
-index 92000ac..d957e4b 100644
+index cdb5f80..0f27ac4 100644
 --- a/README.md
 +++ b/README.md
 @@ -162,7 +162,7 @@ PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
@@ -146,10 +147,10 @@ index 92000ac..d957e4b 100644
  T148 比较同一场比赛有无缺阵人数时的概率：`PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m zucai.predict.goal_pricing.absence_replay --db <静态库> --out <新目录> --as-of <UTC截点>`。
  
 diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
-index 8cca5d2..6dd3ac5 100644
+index 38bd779..c76181e 100644
 --- a/docs/ARCHITECTURE.md
 +++ b/docs/ARCHITECTURE.md
-@@ -3801,6 +3801,8 @@ T261-1 读取历史时，首发名单和球员统计按接口比赛编号分别
+@@ -3815,6 +3815,8 @@ T261-1 读取历史时，首发名单和球员统计按接口比赛编号分别
  有数且分量绝对值小于 0.001 时标「数据说没用」。 [字段口径与对账](DATA_SOURCES.md#t179-api-football-技术统计空值的口径)
  
  T257 的 `exam_extras` 只读已完成的回放、官方赛果页和静态库，按竞彩日核算抓冷门、单关和二串一，另按开球的北京日期用收盘平均价复核冷门，结果只供赛后对照，不参与选参、挑候选或记账。
@@ -159,7 +160,7 @@ index 8cca5d2..6dd3ac5 100644
  历史技术和球员行共用 t148-v1 的 `effective_technical_time` 保守口径。补采或赛后超过七天取得的行，
  按赛后下一个周一 12:00 UTC 计。赛后七天内采集的行取实际采集与可核发布时间中较晚的时间。
 diff --git a/src/zucai/predict/goal_pricing/exam_extras.py b/src/zucai/predict/goal_pricing/exam_extras.py
-index 798ad87..48a5f5a 100644
+index 798ad87..f52bd03 100644
 --- a/src/zucai/predict/goal_pricing/exam_extras.py
 +++ b/src/zucai/predict/goal_pricing/exam_extras.py
 @@ -1,4 +1,4 @@
@@ -246,7 +247,7 @@ index 798ad87..48a5f5a 100644
      overlap = {g.match_id for g in picks[left]} & {g.match_id for g in picks[right]}
      interval = _interval(by_day, sum) if picks[left] else None
      rival = "赔率" if right == MARKET else right
-@@ -377,6 +399,118 @@ def _upsets(games, models):
+@@ -377,6 +399,130 @@ def _upsets(games, models):
      )
  
  
@@ -357,15 +358,27 @@ index 798ad87..48a5f5a 100644
 +            split[competition_kind(league)].append(row)
 +        for kind in KINDS:
 +            part = split[kind]
-+            hits = [math.fsum(_first_choice(row[side], row[3]) for row in part) for side in (1, 2)]
-+            kinds.append(dict(kind=kind, left=left, right=right, hits=hits, **_loss_gap(part)))
++            kinds.append(
++                dict(
++                    kind=kind,
++                    left=left,
++                    right=right,
++                    hits=[
++                        math.fsum(_first_choice(row[side], row[3]) for row in part)
++                        for side in (1, 2)
++                    ],
++                    draws=sum(row[3] == "d" for row in part),
++                    expected=[math.fsum(row[side]["d"] for row in part) for side in (1, 2)],
++                    **_loss_gap(part),
++                )
++            )
 +    return senses, kinds
 +
 +
  def _mean_return(games):
      if not games:
          return None
-@@ -518,7 +652,7 @@ def _return_verdict(row, blind):
+@@ -518,7 +664,7 @@ def _return_verdict(row, blind):
      return "强一点，还是赔" if paid > blind else "不如闭着眼"
  
  
@@ -374,7 +387,7 @@ index 798ad87..48a5f5a 100644
      blind = _blind(games)
      picks = {name: _picks(games, name) for name in (*models, MARKET)}
      for rows in picks.values():
-@@ -530,6 +664,7 @@ def _report(games, coverage, reference, models):
+@@ -530,6 +676,7 @@ def _report(games, coverage, reference, models):
              else:
                  baseline = "single"
              row["verdict"] = _return_verdict(row, blind[baseline])
@@ -382,7 +395,7 @@ index 798ad87..48a5f5a 100644
      return dict(
          models=models,
          coverage=coverage,
-@@ -539,6 +674,8 @@ def _report(games, coverage, reference, models):
+@@ -539,6 +686,8 @@ def _report(games, coverage, reference, models):
          upsets=dict(jc=_upsets(games, models), closing=_upsets(reference, models)),
          blind=blind,
          picks=picks,
@@ -391,7 +404,7 @@ index 798ad87..48a5f5a 100644
      )
  
  
-@@ -631,6 +768,93 @@ def _pick_lines(report):
+@@ -631,6 +780,94 @@ def _pick_lines(report):
              )
  
  
@@ -470,14 +483,15 @@ index 798ad87..48a5f5a 100644
 +    yield ""
 +    yield (
 +        "| 赛事 | 前一家 | 后一家 | 场数 | 前一家首选猜中 | 后一家首选猜中 |"
-+        " 每百场扣分差（运气范围） | 怎么看 |"
++        " 真平 | 前一家预计平 | 后一家预计平 | 每百场扣分差（运气范围） | 怎么看 |"
 +    )
-+    yield "| --- | --- | --- | ---: | ---: | ---: | --- | --- |"
++    yield "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |"
 +    for row in report["kinds"]:
 +        gap, verdict = _gap(row)
 +        yield (
 +            f"| {KINDS[row['kind']]} | {_label(row['left'])} | {_label(row['right'])} | "
 +            f"{row['matches']} | {_number(row['hits'][0])} | {_number(row['hits'][1])} | "
++            f"{row['draws']} | {_number(row['expected'][0])} | {_number(row['expected'][1])} | "
 +            f"{gap} | {verdict} |"
 +        )
 +
@@ -485,7 +499,7 @@ index 798ad87..48a5f5a 100644
  def _render(report):
      c = report["coverage"]
      mean = "—" if c["mean_return"] is None else f"{c['mean_return']:.4f}"
-@@ -655,6 +879,10 @@ def _render(report):
+@@ -655,6 +892,10 @@ def _render(report):
              "",
              *_pick_lines(report),
              "",
@@ -496,7 +510,7 @@ index 798ad87..48a5f5a 100644
          ]
      )
  
-@@ -664,7 +892,9 @@ def _json(data):
+@@ -664,7 +905,9 @@ def _json(data):
  
  
  def main(argv=None):
@@ -507,7 +521,7 @@ index 798ad87..48a5f5a 100644
      parser.add_argument("folder", type=Path)
      parser.add_argument("--archive", type=Path, required=True)
      parser.add_argument("--database", type=Path, required=True)
-@@ -688,7 +918,7 @@ def main(argv=None):
+@@ -688,7 +931,7 @@ def main(argv=None):
          fixtures, pairs, twins = _match_index(db, forecasts)
          games, coverage = _jc_games(db, forecasts, fixtures, pairs, _official(args.archive))
          reference = list(_closing_games(db, forecasts, fixtures, twins))
@@ -645,6 +659,7 @@ def test_draw_or_not_is_scored_apart_from_which_side_wins():
     assert senses[1]["matches"] == 0 and senses[1]["interval"] is None
     league = kinds[0]
     assert (league["kind"], league["matches"], league["hits"]) == ("league", 2, [1, 0])
+    assert league["draws"] == 1 and league["expected"] == pytest.approx([0.6, 0.6])
     # Only the home win separates them: ln(0.1) - ln(0.6), over two games.
     assert league["difference"] == pytest.approx(100 * math.log(0.1 / 0.6) / 2)
     assert league["interval"] == pytest.approx([100 * math.log(0.1 / 0.6), 0])
@@ -729,7 +744,7 @@ def test_report_keeps_the_earlier_parts_first_and_prints_every_new_row():
     widths = {line.count("|") for line in rows[:4]}, {line.count("|") for line in rows[4:]}
     assert widths == ({9}, {11})
     rows = [line for line in kinds.splitlines() if line.startswith("| ") and "---" not in line]
-    assert len(rows) == 1 + 3 * 5 and {line.count("|") for line in rows} == {9}
+    assert len(rows) == 1 + 3 * 5 and {line.count("|") for line in rows} == {12}
     assert sum("没有样本" in line for line in rows) == 9
     assert "market" not in text
 ````

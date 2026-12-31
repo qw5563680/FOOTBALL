@@ -25,6 +25,8 @@ FULL_BASE_COORDINATES = (
 # Each coordinate is evaluated on the same selection matches and frozen once.
 # The owner fixes the mode before form, motivation and player tuning begin.
 AXES = (
+    # First, so that every later choice is made at the width it will be used with.
+    ("widen", (True, False)),
     ("form_mode", ("goals", "earned", "both")),
     ("shrinkage", (10, 6, 3)),
     ("opponent_adjusted", (False, True)),
@@ -33,6 +35,8 @@ AXES = (
     ("regularization", (10, 3, 1)),
     ("player_shrinkage_matches", (5, 10, 3)),
     ("player_half_life_days", (180, 90, 365)),
+    # Start with draw corrections enabled. Keep them when the losses are tied.
+    ("draws", (True, False)),
 )
 # The owner asked for these inputs, so every trial starts with all of them. Each is then
 # taken out alone, and at last all together. An input stays unless that is clearly better.

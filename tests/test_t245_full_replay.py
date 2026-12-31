@@ -542,6 +542,7 @@ def test_global_sample_before_slicing_and_identity_ablations(monkeypatch):
     monkeypatch.setattr(t164_replay, "HOLDOUT_START", utc("2024-10-01T00:00Z"))
     worker = object.__new__(t164_replay.Replay)
     worker.corpus = SimpleNamespace(matches=lambda *_: rows, first_team_technical_utc=None)
+    worker.metric_profile = t164_replay.LEGACY_METRIC_PROFILE
     worker.trial_type = Trial
     worker.trial_weeks = None
     args = dict(

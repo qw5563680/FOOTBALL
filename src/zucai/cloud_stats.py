@@ -93,6 +93,12 @@ def write_summary(report):
                     f"上下半场统计：这一趟问 {halves['requests']} 场，有数 {halves['ok']}，"
                     f"还剩 {halves['remaining']} 场。\n\n"
                 )
+            if again := report.get("half_reread"):
+                output.write(
+                    f"上下半场统计拿原件重读：有数 {again.get('ok', 0)} 场，"
+                    f"照旧不用 {again.get('refused', 0)} 场，"
+                    f"没读到 {again.get('unread', 0)} 场。\n\n"
+                )
         if (periods := report.get("period_relabel")) and not report.get("archive_failed"):
             by_status = periods["updated_by_status"]
             output.write(

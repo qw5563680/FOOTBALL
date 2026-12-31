@@ -11,6 +11,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 
 from zucai.predict.goal_pricing.absence_history import SIDES
+from zucai.predict.goal_pricing.model import at_home
 
 # Fixed on fixtures before August 2025. A replay only switches the input on or off.
 HALF_LIFE_DAYS = 730
@@ -142,13 +143,19 @@ def _solve(multiply, diagonal, target):
     raise ArithmeticError("在场攻防分未收敛")
 
 
-def fit_scores(month, games):
-    """Ridge attack and defence per player, given who else was there and who had more men."""
+def fit_scores(month, games, grounds=None):
+    """Ridge attack and defence per player, given who else was there and who had more men.
+
+    grounds holds at_home per match. Without it every listed home side had its own ground.
+    """
     minutes = np.concatenate([game.minutes for _, game in games])
     goals = np.concatenate([game.goals for _, game in games])
     men = np.concatenate([game.men for _, game in games])
     ages = [(month - kickoff).total_seconds() / _DAY for kickoff, _ in games]
-    ages = np.repeat(ages, [len(game.minutes) for _, game in games])
+    stints = [len(game.minutes) for _, game in games]
+    ages = np.repeat(ages, stints)
+    grounds = [(True, False)] * len(games) if grounds is None else grounds
+    own, others = np.repeat(np.asarray(grounds, dtype=float), stints, axis=0).T
     weights = minutes / 90 * 0.5 ** (ages / HALF_LIFE_DAYS)
     rates = goals * (90 / minutes)[:, None]
     present = men > 0
@@ -171,14 +178,17 @@ def fit_scores(month, games):
         attack, defense = x[3 : 3 + n], x[3 + n :]
         lead = x[2] * extra_men
         return (
-            x[0] + x[1] + lead + home @ attack - away @ defense,
-            x[0] - lead + away @ attack - home @ defense,
+            x[0] + own * x[1] + lead + home @ attack - away @ defense,
+            x[0] + others * x[1] - lead + away @ attack - home @ defense,
         )
+
+    def on_own_ground(left, right):
+        return (own * left).sum() + (others * right).sum()
 
     def backward(left, right):
         return np.concatenate(
             (
-                [left.sum() + right.sum(), left.sum(), extra_men @ (left - right)],
+                [left.sum() + right.sum(), on_own_ground(left, right), extra_men @ (left - right)],
                 home_t @ left + away_t @ right,
                 -(away_t @ left + home_t @ right),
             )
@@ -191,7 +201,7 @@ def fit_scores(month, games):
     played = home_t @ weights + away_t @ weights
     total = weights.sum()
     diagonal = ridge + np.concatenate(
-        ([2 * total, total, 2 * weights @ extra_men**2], played, played)
+        ([2 * total, on_own_ground(weights, weights), 2 * weights @ extra_men**2], played, played)
     )
     x = _solve(multiply, diagonal, backward(weights * rates[:, 0], weights * rates[:, 1]))
     receipt = dict(
@@ -293,9 +303,11 @@ class PitchHistory:
             self._games[key] = cut_stints(page, starters, score)
         return self._games[key]
 
-    def scores(self, month, rows):
-        if month not in self.months:
-            games, leagues = [], set()
+    def scores(self, month, rows, venues=None):
+        """Fit one month. venues marks the grounds of rows that did not pass full_history."""
+        key = month, venues is not None
+        if key not in self.months:
+            games, grounds, leagues = [], [], set()
             for row in rows:
                 members = self.players._members(row, month)
                 page = self.page(members, month)
@@ -306,10 +318,11 @@ class PitchHistory:
                     leagues.add(row["league"])
                 if (game := self.game(row, members, page, month)) is not None:
                     games.append((kickoff, game))
-            scores = fit_scores(month, games) if games else PitchScores(month)
+                    grounds.append(at_home(venues.apply(row) if venues else row))
+            scores = fit_scores(month, games, grounds) if games else PitchScores(month)
             scores.video_leagues = frozenset(leagues)
-            self.months[month] = scores
-        return self.months[month]
+            self.months[key] = scores
+        return self.months[key]
 
 
 def shape_evidence(recent):

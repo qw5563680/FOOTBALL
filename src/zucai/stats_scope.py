@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 from datetime import date
 from functools import cache
 
@@ -20,11 +21,18 @@ INJURY_INDEX_SEASONS = {
     3: (2026,),
 }
 DETAILS = ("statistics", "events", "lineups", "players")
-TECHNICAL_LEAGUES = LEGACY_DETAIL_LEAGUES | frozenset(
-    int(code)
-    for code, entry in provider_entries("apif", modes={"import", "nations"}).items()
-    if entry["mode"] == "nations" or entry["daily"] or entry["backfill"]
+_ROUTES = provider_entries("apif")
+_DISABLED = frozenset(
+    int(code) for code, entry in _ROUTES.items() if not entry.get("technical", True)
 )
+TECHNICAL_LEAGUES = (
+    LEGACY_DETAIL_LEAGUES
+    | frozenset(
+        int(code)
+        for code, entry in _ROUTES.items()
+        if entry["mode"] == "nations" or entry["daily"] or entry["backfill"]
+    )
+) - _DISABLED
 CATALOGUE_PATH = CONFIG_ROOT / "api_football/season_coverage.json"
 OBSERVED_PATH = CONFIG_ROOT / "api_football/stats_coverage.json"
 
@@ -48,12 +56,11 @@ def crop_catalogue(raw, registered):
             continue
         if code in leagues:
             raise ValueError(f"API-Football 目录联赛重复：{code}")
-        flags, windows = {}, {}
+        selected = {}
         for season in route["seasons"]:
             year = season["year"]
-            if type(year) is not int or not 1900 <= year <= 9999 or str(year) in flags:
-                raise ValueError(f"API-Football 目录赛季无效或重复：{code}/{year}")
-            year = str(year)
+            if type(year) is not int or not 1900 <= year <= 9999:
+                raise ValueError(f"API-Football 目录赛季无效：{code}/{year}")
             coverage = season["coverage"]
             fixtures = coverage["fixtures"]
             fields = dict(
@@ -67,10 +74,25 @@ def crop_catalogue(raw, registered):
                 raise ValueError(f"API-Football 目录覆盖标志不是布尔值：{code}/{year}")
             first = date.fromisoformat(season["start"])
             last = date.fromisoformat(season["end"])
-            if first > last:
-                raise ValueError(f"API-Football 目录赛季起止时间无效：{code}/{year}")
-            flags[year] = fields
-            windows[year] = [first.isoformat(), last.isoformat()]
+            if year in selected:
+                earliest = min(first, selected[year][0])
+                logging.getLogger(__name__).warning(
+                    "目录赛季重复 %s/%s，保留开始日 %s", code, year, earliest
+                )
+                if first >= selected[year][0]:
+                    continue
+            selected[year] = first, last, fields, season.get("current") is True
+        flags, windows = {}, {}
+        history = registered[code].get("history_only", False)
+        for year, (first, last, fields, current) in selected.items():
+            if history and current and year - 1 in selected:
+                previous = selected[year - 1][2]
+                fields = {key: value or previous[key] for key, value in fields.items()}
+            flags[str(year)] = fields
+            if first <= last:
+                windows[str(year)] = [first.isoformat(), last.isoformat()]
+            else:
+                logging.getLogger(__name__).warning("目录赛季起止倒置 %s/%s，省略日期", code, year)
         leagues[code] = flags
         season_windows[code] = windows
     return dict(
@@ -84,6 +106,12 @@ def crop_catalogue(raw, registered):
 @cache
 def _catalogue(path):
     return read_json(path)
+
+
+def archived_calendar(code):
+    """Keep the season list even for editions whose dates were reversed."""
+    data = _catalogue(CATALOGUE_PATH)
+    return data["leagues"][code].keys(), data["season_windows"][code]
 
 
 def catalogue_supports(league_id, season, endpoint):
@@ -138,6 +166,8 @@ def _observed_denials(path):
 
 def unsupported_reason(league_id, season, endpoint, *, round_name=None):
     """Keep observed exclusions ahead of directory claims and preserve the prior scopes."""
+    if league_id in _DISABLED:
+        return "登记表写着先不问"
     for rule in _observed_denials(OBSERVED_PATH):
         if (
             rule["endpoint"].split("/")[-1] != endpoint

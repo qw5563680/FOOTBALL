@@ -37,6 +37,8 @@ LABELS = {
     "form": "近况",
     "next_match": "下一场",
     "neutral": "中立场",
+    "away_ground": "名单上的客队是东道主",
+    "promotion_playoff": "升降级附加赛",
     "matches": "场数",
     "rows": "行数",
     "sides": "队次",
@@ -312,7 +314,9 @@ def _funnel(doc):
         "",
         "原始页按库内比赛数，训练按截点可见的同场记录。"
         "目标按本批队次统计，技术档位、事件和球员指最近 20 场窗口内有该类记录，可同时命中多档。"
-        "中立场只计明确标记。赛前首发训练栏要求有可核实的 11 人名单。横线表示该阶段不适用。",
+        "中立场只计明确标记，名单上的客队是东道主的另算一行。"
+        "升降级附加赛只教两队强弱，进球水平和主场优势另记一栏。"
+        "赛前首发训练栏要求有可核实的 11 人名单。横线表示该阶段不适用。",
         "",
         "| UTC 年 | 项目 | 采到 | 挂上 | 训练读到 | 目标读到 |",
         "|---|---|---:|---:|---:|---:|",
@@ -345,6 +349,8 @@ def _funnel(doc):
             "form",
             "reference_only",
             "neutral",
+            "away_ground",
+            "promotion_playoff",
         ):
             captured = key in {
                 "stats",
@@ -379,6 +385,7 @@ def _funnel(doc):
                     "next_match",
                     "coach",
                     "neutral",
+                    "away_ground",
                     "reference_only",
                 }
                 else "—"
@@ -473,12 +480,12 @@ def _hand_lists(lists):
                 f"{row['league']} {row['edition']}"
                 f"（{row['start_beijing']} 至 {row['end_beijing']}）"
             )
-            if "name" in row:
-                subject += f" 东道主 {row['name']}"
         else:
             subject = f"{row['league'] or '不限赛事'} {row['date_beijing']} " + "对".join(
                 row["teams"]
             )
+        if "name" in row:
+            subject += f" 东道主 {row['name']}"
         lines.append(f"- {_outcome(row)}。{subject}")
     if not venues["items"]:
         lines.append("没有规则，没有要处理的。")

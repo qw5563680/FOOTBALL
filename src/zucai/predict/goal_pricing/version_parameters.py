@@ -90,7 +90,9 @@ def validate_version_parameters(document, expected_version=None):
         or VERSION.fullmatch(document["model_version"]) is None
         or (expected_version is not None and document["model_version"] != expected_version)
         or not isinstance(trial, dict)
-        or trial.keys() - {"use_absence_counts", "extras"} != TRIAL_FIELDS
+        or trial.keys() - {"use_absence_counts", "widen", "draws", "extras"} != TRIAL_FIELDS
+        or type(trial.get("widen", True)) is not bool
+        or type(trial.get("draws", False)) is not bool
         or not isinstance(trial.get("extras", []), list)
         or trial.get("extras", []) != [item for item in EXTRAS if item in trial.get("extras", [])]
         or (trial.get("extras") and trial["personnel_mode"] != "expected")

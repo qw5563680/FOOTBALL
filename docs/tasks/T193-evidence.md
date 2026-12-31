@@ -16,7 +16,7 @@ T193 任务单（`docs/tasks/T193-seasons-and-league-tables.md`）范围第 4 �
 ### 顶级联赛：欧战、亚冠、南美解放者杯的名额
 
 - `europe_slots`：只凭联赛名次就一定拿到资格的名次数。不算欧战表现名额，不算杯赛名额往下顺。
-- `europe_ceiling`：最好的情况下还能拿到资格的最后一个名次。算进去的有四样：
+- `europe_ceiling`：最好的情况下还能拿到资格的最后一个名次。算进去的有五样：
   1. **杯赛名额往下顺**：国内杯赛冠军（巴甲还有巴西杯亚军）已经凭联赛名次拿到资格时，名额给下一个名次。
   2. **欧战表现名额**（European Performance Spot）：从 2024–25 欧战起，每年上一季欧战成绩最好的两个国家各多一个欧冠联赛阶段名额。跨年联赛从 2324 季算，自然年联赛（挪超、瑞超）从 2023 季算。开季时谁都可能拿到，所以凡是参加欧足联赛事的联赛，上限都加 1。
      - 出处：https://en.wikipedia.org/wiki/2024%E2%80%9325_UEFA_Champions_League ，原文：The two associations who obtained the most coefficient points in the 2023–24 season each had one European Performance Spot into the league phase.
@@ -25,9 +25,11 @@ T193 任务单（`docs/tasks/T193-seasons-and-league-tables.md`）范围第 4 �
   3. **联赛自己办的欧战附加赛**：荷甲第 4–7 名或 5–8 名，算进上限。
   4. **南美解放者杯卫冕冠军**：卫冕冠军已凭名次拿到资格时，名额给下一个名次。
      - 出处：https://en.wikipedia.org/wiki/Copa_Libertadores ，原文：if the title holders qualify for the tournament through their domestic performance（……）an additional entry is granted to the next eligible team.
+  5. **南美杯冠军**已凭国内赛事成绩获得解放者杯资格时，空出的名额给巴甲排名最高、尚未入围的球队。
+     - [2024 年巴甲规程第 1 款原文转载](https://www.netvasco.com.br/n/349074/g6-do-brasileiro-pode-virar-g9-veja-os-cenarios)同时列出解放者杯和南美杯冠军。
+     - [2021 年前 6 名最多顺至第 9 名](https://mais.opovo.com.br/colunistas/fernando-graziani/2021/09/23/como-o-g-6-pode-virar-g-9-na-serie-a-e-deixar-fortaleza-e-ceara-ainda-mais-perto-de-competicoes-internacionais.html)，[2026 年前 5 名最多顺至第 9 名](https://www.netvasco.com.br/n/395884/zona-de-classificacao-do-brasileiro-para-a-libertadores-pode-virar-g9-veja-cenarios)。2022、2023、2025、2027 年的递补规则照这几年的写法推算。
 - 不算的：
   - 欧冠、欧联冠军凭冠军身份拿到的名额，和由此「重新平衡」让别人从资格赛升进正赛（不改变哪几个名次有资格）；
-  - 南美杯冠军（找不到写明往下顺的原文）；
   - 亚冠卫冕冠军顶掉本国联赛最后一个名额（只会让名额变少）；
   - 海湾俱乐部杯（不是亚足联的赛事）。
 - 亚冠：亚冠、亚冠精英（含附加赛、预选赛）和亚冠二级都算。
@@ -289,12 +291,12 @@ T193 任务单（`docs/tasks/T193-seasons-and-league-tables.md`）范围第 4 �
 
 | 季 | 队数 | 轮数 | europe_slots | europe_ceiling | relegation_slots | 出处 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2021 | 20 | 38 | 6 | 8 | 4 | https://en.wikipedia.org/wiki/2021_Campeonato_Brasileiro_S%C3%A9rie_A | 解放者杯 1–4 小组赛、5–6 第二阶段；巴西杯冠军（小组赛）和解放者杯卫冕冠军已凭名次拿到资格时各往下顺一位，最远到第 8 名（解放者杯条目原文：an additional entry is granted to the next eligible team；这一季米内罗竞技第 1 拿巴西杯、帕尔梅拉斯第 3 是卫冕冠军，积分表 1–6 小组赛、7–8 第二阶段）；南美杯冠军已凭名次拿到资格时怎么办没有原文，不算；17–20 降级 |
-| 2022 | 20 | 38 | 6 | 8 | 4 | https://en.wikipedia.org/wiki/2022_Campeonato_Brasileiro_S%C3%A9rie_A | 名额同上；弗拉门戈（第 5）同时拿解放者杯和巴西杯，巴西杯名额给联赛排名最高、还没拿到资格的球队（积分表注释原文：was passed over to the league's best placed team not already qualified），积分表 1–6 小组赛、7–8 第二阶段；南美杯冠军已凭名次拿到资格时怎么办没有原文，不算；17–20 降级 |
-| 2023 | 20 | 38 | 6 | 8 | 4 | https://en.wikipedia.org/wiki/2023_Campeonato_Brasileiro_S%C3%A9rie_A | 名额同上；巴西杯冠军圣保罗第 11、卫冕冠军弗鲁米嫩塞第 7，都没往下顺，积分表 1–4 小组赛、5–6 第二阶段；南美杯冠军已凭名次拿到资格时怎么办没有原文，不算；17–20 降级 |
-| 2024 | 20 | 38 | 6 | 8 | 4 | https://en.wikipedia.org/wiki/2024_Campeonato_Brasileiro_S%C3%A9rie_A | 名额同上；博塔弗戈（第 1）拿解放者杯、弗拉门戈（第 3）拿巴西杯，往下顺两位，积分表 1–6 小组赛、7–8 第二阶段；南美杯冠军已凭名次拿到资格时怎么办没有原文，不算；17–20 降级 |
-| 2025 | 20 | 38 | 6 | 8 | 4 | https://en.wikipedia.org/wiki/2025_Campeonato_Brasileiro_S%C3%A9rie_A | 名额同上；弗拉门戈以解放者杯冠军身份进（联赛名次在前六），往下顺一位，积分表 1–5 小组赛、6–7 第二阶段；巴西杯冠军科林蒂安第 13；南美杯冠军已凭名次拿到资格时怎么办没有原文，不算；17–20 降级 |
-| 2026 | 20 | 38 | 5 | 8 | 4 | https://en.wikipedia.org/wiki/2026_Campeonato_Brasileiro_S%C3%A9rie_A | 2027 解放者杯给巴西联赛 1–5 名，巴西杯冠军和亚军各有名额；帕尔梅拉斯同时是解放者杯冠军和巴西杯冠军，巴西杯亚军格雷米奥（第 16）拿小组赛名额，第二阶段名额给联赛排名最高、还没拿到资格的球队（积分表注释），积分表 1–5 小组赛、6–7 第二阶段；最好情况巴西杯冠军、亚军和卫冕冠军都在前列、各往下顺一位，最远到第 8 名；南美杯冠军已凭名次拿到资格时怎么办没有原文，不算；17–20 降级 |
+| 2021 | 20 | 38 | 6 | 9 | 4 | https://en.wikipedia.org/wiki/2021_Campeonato_Brasileiro_S%C3%A9rie_A | 解放者杯 1–4 小组赛、5–6 第二阶段；巴西杯冠军（小组赛）和解放者杯卫冕冠军已凭名次拿到资格时各往下顺一位，最远到第 9 名（解放者杯条目原文：an additional entry is granted to the next eligible team；这一季米内罗竞技第 1 拿巴西杯、帕尔梅拉斯第 3 是卫冕冠军，积分表 1–6 小组赛、7–8 第二阶段）；南美杯冠军已凭名次拿到资格时也往下顺一位；17–20 降级 |
+| 2022 | 20 | 38 | 6 | 9 | 4 | https://en.wikipedia.org/wiki/2022_Campeonato_Brasileiro_S%C3%A9rie_A | 名额同上；弗拉门戈（第 5）同时拿解放者杯和巴西杯，巴西杯名额给联赛排名最高、还没拿到资格的球队（积分表注释原文：was passed over to the league's best placed team not already qualified），积分表 1–6 小组赛、7–8 第二阶段；南美杯冠军已凭名次拿到资格时也往下顺一位；17–20 降级 |
+| 2023 | 20 | 38 | 6 | 9 | 4 | https://en.wikipedia.org/wiki/2023_Campeonato_Brasileiro_S%C3%A9rie_A | 名额同上；巴西杯冠军圣保罗第 11、卫冕冠军弗鲁米嫩塞第 7，都没往下顺，积分表 1–4 小组赛、5–6 第二阶段；南美杯冠军已凭名次拿到资格时也往下顺一位；17–20 降级 |
+| 2024 | 20 | 38 | 6 | 9 | 4 | https://en.wikipedia.org/wiki/2024_Campeonato_Brasileiro_S%C3%A9rie_A | 名额同上；博塔弗戈（第 1）拿解放者杯、弗拉门戈（第 3）拿巴西杯，往下顺两位，积分表 1–6 小组赛、7–8 第二阶段；南美杯冠军已凭名次拿到资格时也往下顺一位；17–20 降级 |
+| 2025 | 20 | 38 | 6 | 9 | 4 | https://en.wikipedia.org/wiki/2025_Campeonato_Brasileiro_S%C3%A9rie_A | 名额同上；弗拉门戈以解放者杯冠军身份进（联赛名次在前六），往下顺一位，积分表 1–5 小组赛、6–7 第二阶段；巴西杯冠军科林蒂安第 13；南美杯冠军已凭名次拿到资格时也往下顺一位；17–20 降级 |
+| 2026 | 20 | 38 | 5 | 9 | 4 | https://en.wikipedia.org/wiki/2026_Campeonato_Brasileiro_S%C3%A9rie_A | 2027 解放者杯给巴西联赛 1–5 名，巴西杯冠军和亚军各有名额；帕尔梅拉斯同时是解放者杯冠军和巴西杯冠军，巴西杯亚军格雷米奥（第 16）拿小组赛名额，第二阶段名额给联赛排名最高、还没拿到资格的球队（积分表注释），积分表 1–5 小组赛、6–7 第二阶段；最好情况巴西杯冠军、亚军和卫冕冠军都在前列、各往下顺一位，最远到第 9 名；南美杯冠军已凭名次拿到资格时也往下顺一位；17–20 降级 |
 
 ## 存疑和拿不准的地方
 
@@ -307,7 +309,7 @@ T193 任务单（`docs/tasks/T193-seasons-and-league-tables.md`）范围第 4 �
    - 德丙条目同样没有原话，依据是「只有不是预备队的球队争升级」和 2022–23 季的实际例子。
 4. **荷乙填 19**：阶段冠军排在任何名次都能进附加赛，填了程序允许的最大值。荷乙的球队因此很少被当成「没有升级可争」。
 5. **英甲 2627**：英冠 2627 的附加赛从 4 队扩成 6 队（条目原话）。英甲条目没写改制，积分表只给第 3–6 名标附加赛，所以照旧填 6。如果英甲其实也扩了，上限应是 8。
-6. **巴甲**：南美杯冠军已凭名次拿到解放者杯资格时，名额往不往下顺，找不到原文，不算。巴甲 2026 的巴西杯冠军、亚军和解放者杯卫冕冠军按最好情况各往下顺一位，所以上限是 8。
+6. **巴甲**。南美杯冠军已凭名次拿到解放者杯资格时也往下顺一位，找到原文了，算。2021–2025 年前 6 名最多再顺 3 位，2026 年起前 5 名最多再顺 4 位（含巴西杯亚军），上限都是 9。
 7. **沙职 2122**：开季（2021-08）时亚冠还是按自然年办；亚足联改成跨年办，是开季以后的事（2022 亚冠条目引注的日期是 2022-02-25）。表里照开季时的分法填。这一季最后只有两支球队进了 2023–24 亚冠。
 8. **沙职 2223**：两个条目说法不一样。积分表注释说第 3 名新月是以国王杯冠军身份进的，2023–24 亚冠条目说新月是 2021–22 联赛冠军。两种说法的上限都是第 3 名，按 3 填。
 9. **沙职、日职 2627**：都还在踢。名额照 2027–28 亚冠精英条目给两国的分法（3 个联赛阶段 + 2 个预选赛）。第 6 名的亚冠二级是国王杯、天皇杯的名额往下顺，还是联赛自己的名额，原文没写；两种情况上限都是第 6 名。

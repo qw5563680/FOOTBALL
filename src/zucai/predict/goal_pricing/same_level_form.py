@@ -9,6 +9,7 @@ from itertools import accumulate
 
 import pandas as pd
 
+from zucai.identity_categories import load_categories
 from zucai.league_registry import load_registry
 from zucai.national_team_scope import classified_senior_leagues
 from zucai.predict.base import utc
@@ -58,6 +59,15 @@ def _competition_kinds():
             entry = registry["providers"][mapping["provider"]][mapping["code"]]
             if entry["status"] == "verified":
                 kinds.setdefault(entry["config"]["league"], kinds[league])
+    # Classification alone cannot approve team bindings. ClubIndex still requires approval.
+    categories = load_categories(registry)
+    for code, entry in registry["providers"]["apif"].items():
+        if not entry.get("history_only") or entry["status"] != "verified":
+            continue
+        if categories.get(code, {}).get("category") == "club/men/senior/first":
+            config = entry["config"]
+            if config["api_type"] in {"League", "Cup"}:
+                kinds.setdefault(config["league"], config["api_type"].lower())
     return kinds
 
 
@@ -87,6 +97,11 @@ class _Game:
     scored_home: int
     scored_away: int
     neutral: bool
+    away_ground: bool = False
+
+    @property
+    def host(self):
+        return self.away if self.away_ground else self.home
 
     def side(self, team):
         if team == self.home:
@@ -116,8 +131,9 @@ class _VenueMeans:
     def __init__(self, games):
         games = sorted(games, key=lambda game: game.known)
         self.times = [game.known for game in games]
-        self.home = list(accumulate(game.scored_home for game in games))
-        self.away = list(accumulate(game.scored_away for game in games))
+        scored = [game.side(game.host)[1:] for game in games]
+        self.home = list(accumulate(goals for goals, _ in scored))
+        self.away = list(accumulate(goals for _, goals in scored))
 
     def as_of(self, cutoff):
         count = bisect_left(self.times, cutoff)
@@ -164,6 +180,7 @@ class FormHistory:
                     int(row["home_goals"]),
                     int(row["away_goals"]),
                     bool(row.get("neutral_venue", False)),
+                    bool(row.get("away_ground", False)),
                 )
             )
 
@@ -256,7 +273,7 @@ class FormHistory:
         home, away = self._means(game.league, game.season, cutoff)
         if game.neutral:
             return ((home + away) / 2,) * 2
-        return (home, away) if team == game.home else (away, home)
+        return (home, away) if team == game.host else (away, home)
 
     def _opponent_raw(self, team, league, national, kickoff, shrink):
         games = self._window(team, league, national, kickoff, kickoff)

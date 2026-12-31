@@ -181,6 +181,8 @@ def _remember_snapshot(players, cache, first_strength_cutoff, month, history, mo
                     "available_utc",
                     "home_id",
                     "away_id",
+                    "home",
+                    "away",
                     "home_goals",
                     "away_goals",
                     "league",
@@ -193,8 +195,10 @@ def _remember_snapshot(players, cache, first_strength_cutoff, month, history, mo
 
 
 class PersonnelAdapter:
-    def __init__(self, corpus, players, technical, cache):
+    def __init__(self, corpus, players, technical, cache, venues=None):
         self.corpus, self.players, self.technical, self.cache = corpus, players, technical, cache
+        # An empty list marks nothing, so its folds share everything with folds that have none.
+        self.venues = venues if venues and (venues.editions or venues.fixtures) else None
         self.expected = None
         self._lineups = {}
         first = players.first_player_observation
@@ -310,7 +314,8 @@ class PersonnelAdapter:
                 return positions[month]
 
             def scores_at(month):
-                return adapter._pitch().scores(month, adapter._snapshot(month)[0])
+                # Snapshot rows carry no venue marks yet.
+                return adapter._pitch().scores(month, adapter._snapshot(month)[0], adapter.venues)
 
             added = {}
             if extras:
@@ -444,7 +449,9 @@ def prepare_fold(
     if full_metrics and players is None:
         if database is None:
             raise ValueError("T164 准备截点需要只读球员数据来源")
-        players = PlayerHistory.read(database, with_absences=True, full_metrics=True)
+        players = PlayerHistory.read(
+            database, with_absences=True, full_metrics=True, date_late=True
+        )
     if full_metrics:
         key += (players.cache_token,)
     cache = shared.setdefault(key, {})
@@ -462,7 +469,7 @@ def prepare_fold(
         history, corpus, earned_models=cache.setdefault("earned", {}), metric_profile=metric_profile
     )
     if full_metrics:
-        personnel = PersonnelAdapter(corpus, players, technical, cache)
+        personnel = PersonnelAdapter(corpus, players, technical, cache, venues)
         personnel.attach_snapshot_reader()
     earned = technical.earned_at(cutoff)
     try:

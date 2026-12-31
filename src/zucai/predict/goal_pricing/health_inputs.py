@@ -257,6 +257,8 @@ class Census:
                     self.comparisons["goals"]["different"] += 1
             self.seen(row, "neutral", row.get("neutral_venue"), "not_marked_neutral")
             census["neutral_venue"].add(row.get("neutral_venue", False))
+            for key in ("away_ground", "promotion_playoff"):
+                counts[key] += bool(row.get(key))
             form = forms.features(
                 row,
                 kickoff,
@@ -475,6 +477,7 @@ def target_rows(rows, form_history, schedule, tables, trial, audit):
                     next_match=upcoming,
                     lineup=None,
                     neutral=bool(row.get("neutral_venue")),
+                    away_ground=bool(row.get("away_ground")),
                     reference_only=entry["reference_only"],
                     windows={
                         str(n): dict(

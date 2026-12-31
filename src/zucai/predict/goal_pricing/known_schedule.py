@@ -65,6 +65,12 @@ def _competition_kinds():
         config = entry["config"]
         if config.get("api_type") == "League" and entry["status"] == "verified":
             kinds.setdefault(config["league"], "league")
+        elif (
+            entry.get("history_only")
+            and entry["status"] == "verified"
+            and config.get("api_type") == "Cup"
+        ):
+            kinds.setdefault(config["league"], "cup")
         elif entry["status"] == "verified" and config["league"] in {"丹超", "中超"}:
             kinds.setdefault(config["league"], "league")
     kinds.update({league: "uefa" for league in _UEFA})
