@@ -463,6 +463,10 @@ def _line(title, series, precision=1):
     )
 
 
+def _few(series):
+    return "。注数太少" if series["bets"] < 100 else ""
+
+
 def _render(report):
     c = report["coverage"]
     lines = [
@@ -515,8 +519,8 @@ def _render(report):
                 f"丙收盘半球盘主队赢盘的对数损失，模型 {_number(loss['model'], 4)}，"
                 f"盘口 {_number(loss['market'], 4)}，对半猜 {_number(loss['coin'], 4)}。",
                 "",
-                f"- 甲　{words['paid']}",
-                f"- 乙　{words['value']}",
+                f"- 甲　{words['paid']}{_few(result['early']['selected'])}",
+                f"- 乙　{words['value']}{_few(values['selected'])}",
                 f"- 丙　{words['loss']}",
                 f"- 这一科　{words['verdict']}",
             ]

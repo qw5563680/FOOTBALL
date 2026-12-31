@@ -139,7 +139,11 @@ def test_fair_and_earlier_line():
     assert ah._returns(ah._shares(neutral, 0.25), (2, 2))[0] == pytest.approx(
         1 + draw / 2, abs=1e-8
     )
+    # Unequal total prices: 1 / 1.6 against 1 / 2.4 leaves a 0.6 chance of three goals or more.
     row = dict(ROW, AHh=0.25, AHCh=0, AvgCAHH=1.9, AvgCAHA=1.9)
+    row.update({"AvgC>2.5": 1.6, "AvgC<2.5": 2.4})
+    mu = 3.1053785973 / 2
+    draw = sum((math.exp(-mu) * mu**k / math.factorial(k)) ** 2 for k in range(16))
     for score in ((1, 0), (0, 2)):
         game = ah._record(FD, FD, ("day", score, {OLD: {1: 1}}), "英超", row)
         assert game["models"][OLD]["early"]["closing_value"] == pytest.approx(1 + draw / 2)
@@ -186,6 +190,8 @@ def test_immutable_repeatable_and_same_pick_for_maximum(tmp_path):
     assert all(
         term in report for term in ("注数太少", "按最高价", "收盘平均价（对照）", "这一科　过")
     )
+    # The verdict lines are what people quote, so they carry the warning too.
+    assert "- 甲　这批看得出能赚。注数太少\n- 乙　照收盘看，押的价是值的。注数太少\n" in report
     assert "t164-a" not in report
 
 
@@ -285,12 +291,12 @@ def test_only_closing_and_half_line_filter(tmp_path):
 
 
 def test_conclusion_boundaries():
-    def words(paid, lower, value, gap, highest=100):
+    def words(paid, lower, value, gap, highest=100, top=100):
         return ah._conclusions(
             dict(payout=93.3, selected=dict(bets=502, mean=paid, interval=[lower, 110])),
             dict(blind=dict(mean=94.1), selected=dict(interval=[value, 110])),
             gap,
-            dict(paid=dict(mean=100), value=dict(interval=[highest, 110])),
+            dict(paid=dict(mean=top), value=dict(interval=[highest, 110])),
         )
 
     assert words(94.5, 86.1, 93.6, [0.0014, 0.0386]) == dict(
@@ -309,6 +315,11 @@ def test_conclusion_boundaries():
     assert (
         words(99, 98, 101, [-0.2, -0.1], 101)["verdict"] == "没过，继续只记账。要挑到好价才可能赚"
     )
+    assert words(99, 98, 101, [-0.2, -0.1], 101, 99)["verdict"] == "没过，继续只记账"
+
+
+def test_a_hundred_bets_are_enough():
+    assert (ah._few(dict(bets=99)), ah._few(dict(bets=100))) == ("。注数太少", "")
 
 
 def test_no_model_or_selection_imports():
