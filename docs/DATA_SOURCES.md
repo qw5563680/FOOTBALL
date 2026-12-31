@@ -651,6 +651,8 @@ F 去重验收固定数据分支 `baac74d6975d01fa1a49fb9a1981d32102e20497`
 
 ## 4. football-data.co.uk（历史赛果与收盘赔率，T08）
 
+让球盘和大小球的盘口、价钱列只供 T270 的 `exam_handicap` 离线对照，不入库，不进入任何模型。
+
 - 无 key、静态 CSV；用途仍受站方条款约束，不能把免费读取视为任意自动访问或再分发授权。
   2026-11-02 核对 robots.txt：`User-agent: *` 不设 Disallow，仅对 GPTBot、ClaudeBot、CCBot 等具名 AI 爬虫全站禁止；
   本项目采集器 UA 为 `ZucaiResearch`，不在禁止名单内，按普通访客规则访问。只 GET，请求开始间隔至少 2 秒，不转发完整原始文件。
