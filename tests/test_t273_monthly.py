@@ -305,6 +305,8 @@ def test_replay_and_failed_publication_keep_last_record(scoreboard_archive, monk
     command.run(root)
     original = _outputs(root)
     assert len(original) >= 3
+    command.run(root, replay_days=1)
+    assert _outputs(root) == original
     replace = Path.replace
 
     def fail(source, target):

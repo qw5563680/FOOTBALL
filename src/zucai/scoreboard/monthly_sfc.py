@@ -168,7 +168,7 @@ def collect(archive):
             if row:
                 month = instant(row["sale_end_utc"]).astimezone(BEIJING).strftime("%Y-%m")
                 groups[month].append(row)
-    except _Unreadable:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         LOG.exception("每月战绩的冻结报告校验失败，保留其他各项")
         return None, {}
     return groups, hashes

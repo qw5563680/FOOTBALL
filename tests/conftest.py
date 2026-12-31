@@ -1,4 +1,6 @@
+import os
 from pathlib import Path
+from unittest import mock
 
 import pytest
 import responses
@@ -8,6 +10,14 @@ import responses
 def forbid_live_http():
     """An unregistered requests call must fail even outside a test's local mock."""
     with responses.RequestsMock():
+        yield
+
+
+@pytest.fixture(autouse=True)
+def own_environment():
+    """The cloud commands point ZUCAI_DB at their own database and leave it so; the next
+    test must not read that file."""
+    with mock.patch.dict(os.environ):
         yield
 
 
