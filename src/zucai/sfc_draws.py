@@ -669,6 +669,22 @@ def _differences(check):
     return {k: v for k, v in check["fields"].items() if v["status"] == "不一致"}
 
 
+def _not_given(key, field):
+    """500.com prints 0 for sales it never filled in. That does not speak against the original."""
+    if key not in ("14场销售额", "任九销售额"):
+        return False
+    try:
+        official = _number(field["official"])
+        return (
+            _number(field["check"]) == 0
+            and official is not None
+            and official.is_finite()
+            and official > 0
+        )
+    except InvalidOperation:
+        return False
+
+
 def _recheck_state(attempts):
     return {
         "attempts": attempts,
@@ -922,7 +938,11 @@ def report(archive, *, database=None):
     settled, cancelled, roster, names, unchecked = _local_checks(data)
     failures = {k: errors for k, r in sorted(rows.items()) if (errors := _self_check(r))}
     checks, rereads = _check_history(data.folder)
-    differences = {key: bad for key, row in checks.items() if (bad := _differences(row))}
+    differences, blanks = {}, {}
+    for key, row in checks.items():
+        for name, field in _differences(row).items():
+            kind = blanks if _not_given(name, field) else differences
+            kind.setdefault(key, {})[name] = field
     teams = {
         match[side]
         for row in rows.values()
@@ -973,6 +993,7 @@ def report(archive, *, database=None):
         "500网重读次数": rereads,
         "500网不一致期数": len(differences),
         "500网差异": differences,
+        "500网没给销售额": blanks,
         "不同队名数": len(teams),
     }
     if legacy:

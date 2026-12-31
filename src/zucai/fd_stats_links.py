@@ -120,11 +120,19 @@ class _TeamRows(list):
         return found
 
 
+class _NameLost(ValueError):
+    """An approved name that no longer leads to exactly one stored team."""
+
+    def __init__(self, name):
+        super().__init__("FD 正式别名未唯一映射到既有规范球队")
+        self.name = name
+
+
 def _canonical_fd_team(teams, entry):
     name = _formal(entry)
     candidates = teams.spelled.get(name.casefold(), ())
     if len(candidates) != 1 or candidates[0]["name"].startswith(("fd:", "fdorg:", "apif:")):
-        raise ValueError("FD 正式别名未唯一映射到既有规范球队")
+        raise _NameLost(entry["canonical"])
     # A separate historical English name is not a provider fixture ID binding.
     # The league-scoped formal canonical name supplies the identity evidence.
     return candidates[0]["id"]
@@ -323,6 +331,9 @@ def _validate_link(link, teams, matches):
             captured_utc=link["captured_utc"],
         ):
             raise ValueError("FD 关联初始原件证据缺失")
+    except _NameLost as exc:
+        # The whole export stops here, so the message must lead to the renamed team.
+        raise ValueError(f"{exc}：关联 {link['provider_fixture_id']} 的「{exc.name}」") from exc
     except (KeyError, TypeError, AttributeError, json.JSONDecodeError) as exc:
         raise ValueError("FD 关联证据缺失或格式无效") from exc
     return link

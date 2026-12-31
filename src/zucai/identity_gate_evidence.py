@@ -253,6 +253,7 @@ def held_inventory(root, section):
 
 
 def outcome(state, mid):
+    """The stored row and score of one fixture, whichever of its source rows holds them."""
     owners = [
         r
         for r in state["matches"].values()
@@ -260,13 +261,21 @@ def outcome(state, mid):
     ]
     if len({r["source"] for r in owners}) != len(owners):
         raise ValueError("non_unique replay fixture relation")
+    results = {r["match_id"]: state["results"].get(r["match_id"]) for r in owners}
+    played = next((r for r in owners if r["status"] == "finished" and results[r["match_id"]]), None)
+    for i, row in enumerate(owners):
+        # A match on sale keeps its score on the lottery row alone (T220). The other row of the
+        # pair stays as it was before kickoff, so it follows the played one.
+        if played and row["status"] == "scheduled" and not results[row["match_id"]]:
+            owners[i] = dict(row, status="finished")
+            results[row["match_id"]] = results[played["match_id"]]
     for other in owners[1:]:
         first = owners[0]
 
         def utc(value):
             return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(tzinfo=UTC)
 
-        scores = [state["results"].get(r["match_id"]) for r in (first, other)]
+        scores = [results[r["match_id"]] for r in (first, other)]
         if (
             any(
                 first.get(k) != other.get(k)
@@ -282,7 +291,7 @@ def outcome(state, mid):
     if not owners:
         return None
     row = {k: v for k, v in owners[0].items() if k != "row_number"}
-    result = state["results"].get(row["match_id"])
+    result = results[row["match_id"]]
     return row, {k: v for k, v in result.items() if k != "row_number"} if result else None
 
 
