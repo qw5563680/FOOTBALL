@@ -25,13 +25,13 @@ SHA256、带时区的 fetched_at_utc）。原件缺失、请求范围不一致�
 - `stats ingest-fd`：九个主联赛季文件，每次一份 CSV，保存到已有 fd 比赛或经精确核验的竞彩比赛；不新建身份、不解析国别文件或赔率。T48 的额外统计关联保留原有 fdorg counterpart。
 - `stats replay-fd`：按显式清单定向重放已归档 CSV；先校验全部原件、sidecar 哈希和真实捕获时间，再逐文件事务处理。绕过历史调度的 ok 游标，不请求网络，也不修改游标。
 - `stats link`：以正式球队 ID 别名和同联赛季、主客、开球 ±3 小时的一对一证据建立索引；冲突写 `state/audit/stats_link_audit.csv`。
-- `stats ingest-apif`：按 `--endpoint statistics|statistics_half|events|lineups|players` 分别回放；`statistics_half` 读取带 `half=true` 的原件，只写半场表 `match_half_stats`（T75 步骤 A，仅离线、尚未进入归档与采集）；先用已归档 fixtures 页建立索引，导入时仍用该页核对所属比赛及 FT/AET 状态。
+- `stats ingest-apif`：按 `--endpoint statistics|statistics_half|events|lineups|players` 分别回放；`statistics_half` 读取带 `half=true` 的原件，只写半场表 `match_half_stats`（T75 步骤 A，仅供离线使用，补采与存档另用月文件）；先用已归档 fixtures 页建立索引，导入时仍用该页核对所属比赛及 FT/AET 状态。
 - `stats ingest-injuries`：离线回放伤停季页；默认全部标历史回填。只有原本的日常原件才加 `--daily`，且只有抓取早于开球的条目可记赛前捕获。未关联的记录保留空身份并写审计，不创建球队。
 - `--raw-location`：离线回放时可标注长期原件归档地址；上传由 T32 云端批次统一处理。
 
 `stats link --fetch --league 39 --season 2024 --db data/zucai.db` 仅允许 Claude 在 Actions 手动执行：
-每次一页 fixtures，七桥接＋欧冠 2 是允许范围，仍过每日配额并保留 10 次，间隔 6.1 秒。
-欧冠是 index_only，不导入赛程或赛果，不加入普通比赛采集/backfill；本地用 `--raw-file` 离线回放。
+每次一页 fixtures，允许七个桥接联赛及欧冠 2、英冠 40、法乙 62、巴甲 71。仍过每日配额并保留 10 次，间隔 6.1 秒。
+后四项用 `index_only` 将接口编号关联到已有比赛，不从接口导入赛程或比分。本地用 `--raw-file` 离线回放。
 T31 独立回放命令不自动请求；T32 的手动作业与晚班技术增量见下方云端采集，真实验收由审查者安排。
 
 附属表为 match_stats / match_events / match_lineups / match_injuries / apif_fixture_index，以及 T48 的 fd_stats_links。默认 feeds 仅保存
@@ -44,7 +44,7 @@ manifest v2 的 `technical_data.version=3` 增加伤停分片行数和 SHA256；
 旧归档没有该文件仍可恢复，T31/T32/T38 行分片格式不变。
 T66 修复后，先有统计关联、后导入赛果时，原本为空的竞彩 counterpart 可以补为该关联的同一 FD 编号；
 原有 fdorg 关系不替换，原统计证据不重写。后续新统计仍追加真实原件观察并逐行校验，不能因编号相同跳过证据。
-历史技术行 available_utc 留空、标 backfilled；伤停按下节的真实抓取时间区分。FT 与含加时分开；半场统计尚未采集（接口在 2024、2026 赛季的抽样上可提供，2022、2023 赛季抽样不可得，见 `docs/DATA_SOURCES.md` 与 T75），不补造数据。
+历史技术行 available_utc 留空、标 backfilled；伤停按下节的真实抓取时间区分。FT 与含加时分开；2024 赛季起有全场统计的 90 分钟完赛场次，日报后的补采按 T75-2 另问上下半场统计，按开球 UTC 月份存入 `state/half_statistics/`，不进入模型。范围与缺项见 `docs/DATA_SOURCES.md`。
 
 ## T33 技术特征实验（第一轮）
 
@@ -162,6 +162,8 @@ PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
 
 加 `--reference <已发布的goal_pricing.json>` 可核对技术清单、恢复行数和概率，并带回原用时和生成时刻以比较整份附件。
 
+T257 用 `python -m zucai.predict.goal_pricing.exam_extras <产物目录> --archive <数据分支检出目录> --database <feeds.db> --out <新文件夹>` 离线核算抓冷门、单关和二串一，默认只算 `t148-v1`，正式大考完成后才可加 `--model t164-v1` 同场比较。
+
 T148 比较同一场比赛有无缺阵人数时的概率：`PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m zucai.predict.goal_pricing.absence_replay --db <静态库> --out <新目录> --as-of <UTC截点>`。
 
 T157 第一段离线回放用 `PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m zucai.predict.goal_pricing.replay --candidate t157 --db <静态库> --out <新目录> --as-of <周一结束后的北京时间周二零时>`。先冻结两个候选的选参结果，再用同一批比赛比较候选、t148-v1、闭眼基线和竞彩赔率。
@@ -169,6 +171,35 @@ T157 第一段离线回放用 `PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_T
 判定只看至少一侧有真实赛前名单的比赛。加 `--reference` 可另算使用事后名单的参考表，其结果偏乐观。
 
 T164 完整版用 `python -m zucai.predict.goal_pricing.t164_replay --help` 查看固定归档的离线回放参数。
+[在 GitHub 上派一次回放](docs/ARCHITECTURE.md#最后一次回放怎么派)前，先用同一提交试跑。
+
+已有还原库或裁小的副本，用下面第一条命令单独写还原回执。每次更换副本都要重写。
+第二条是带续跑目录的一口气回放，示例只取两个窗口各三周。拆开时，改用下表的选项。
+
+```bash
+python -m zucai.predict.goal_pricing.t245_restore --db "$DB" --archive "$ARCHIVE" \
+  --data-commit "$DATA" --out reconstruction.json
+python -m zucai.predict.goal_pricing.t164_replay --db "$DB" --archive "$ARCHIVE" \
+  --data-commit "$DATA" --reconstruction reconstruction.json --source-pr "$PR" \
+  --t157-selection "$T157" --as-of "$END" --version t164-v99 --trial-weeks 1:3,9:3 \
+  --checkpoint saved --out report
+```
+
+| 选项 | 用法 |
+| --- | --- |
+| `--trial-weeks 1:3,9:3` | 试跑从选参第 1 周和对比第 9 周各取 3 周。两段分别按有场次的周从 1 数起，版本固定为 `t164-v99`。完整回放不加此项。 |
+| `--phase select --checkpoint relay --out locked` | 只选参和验力度。被中断时原样再执行，完成后保留三份锁定文件。 |
+| `--locked locked --first-week 1 --weeks 3` | 给下面三种分片指定锁定目录、所选窗口内的起始周和周数。每份用各自的续跑目录，不用 `--out`。 |
+| `--phase selection-data --checkpoint detail` | 只算选参明细。 |
+| `--phase ablation --feature fouls --checkpoint fouls` | 去掉一项球队统计。其余三项分别用 `offsides`、`saves`、`goals_prevented`。 |
+| `--phase holdout --checkpoint hold` | 只算留出和全新窗口，抽查从整个对比窗口抽好后按周分配。 |
+| `--strict --locked locked --checkpoint relay --out report` | 从选参留下的续跑目录严格收尾。缺周即停，不现场补算。 |
+| `--part detail --part hold --part fouls` | 收尾时每份加一次 `--part`，列全所有分片，包括其余三种统计。续算同一分片时也能用它接上先前的结果。 |
+
+所有步骤共用原库、整份归档、选参依据、还原回执、数据与代码提交、截止时刻、版本、来源、试跑设置和运行环境。
+有数据前提回执时每步都传同一份 `--data-readiness`。带 `--checkpoint` 时每周写完立即读回，
+近况的键会按文字排成 20、6，不带时按数字排成 6、20，值相同。旧续跑目录没有核过伤停凭证，不能混用。
+用 `python -m zucai.predict.goal_pricing.t164_report <已完成的回放目录> --out <回放目录外的新目录>` 另存胜平负和比分单选命中率表（`single_pick.json` 和 `single_pick.md`），原产物不变。
 
 T180 在已恢复技术行的数据库副本上重标统计时段可运行 `zucai stats relabel-periods --db <副本> --raw-archives <已下载的原件包目录>`。
 
@@ -491,6 +522,7 @@ python -m zucai.market_blend_reestimate --archive <计分归档副本> --out <�
 `download_policy.scope` 可从 `related` 改为 `all`，但仍只能下载已核准映射。
 
 - [接口积分榜探路](docs/DATA_SOURCES.md#接口积分榜)由审查者在主干手动选 `operation=probe`、`options={"probe_kind":"standings","max_requests":200}`，赛事和年份留空。再次触发只取未存上、校验不符或临时出错的季，逐季结果见数据分支 `state/audit/standings_probe.json`。
+- [问一次接口有没有让球盘](docs/DATA_SOURCES.md#接口让球盘)由审查者在主干手动选 `operation=probe`、`options={"probe_kind":"odds"}`，赛事和年份留空。最多问 15 次，答案在运行摘要和本次附件里，不进数据分支。
 - Actions `operation=probe options={"probe_kind":"catalogue"}`：hosted runner 各请求一次 APIF `/leagues` 与 FDORG `/competitions`，不请求 `/status`、不导入比赛；FD使用核实DIV静态清单。
 - `operation=probe options={"probe_kind":"jc-catalogue"}`：自托管运行器枚举过去12完整北京时间月的逐日分页，汇总真实 `leagueId` /名称/场数；与90行来源名称精确对照，缺失或歧义交所有者决定。只列赛事，不导入赛果，不请求比分头信息。
 - `operation=probe options={"probe_kind":"jc-supplement","max_requests":5}`：同一自托管运行器与所有者本机代理，取回并归档「普查结束次日」到「触发时北京日期前一天」每天的官方按日页面到 `state/catalogue/supplement/jc/`；只归档原始页面与元数据，不导入比赛、不改开启检查规则。仅跳过分页完整且全部结算的日子；分页不全或未结算的日子不发布新页面，下次重取；旧页在新一天全部结算后移入 `supplement/superseded/<运行编号>/` 留底；到请求上限即停并在摘要写明还差哪几天及原因。
@@ -616,14 +648,17 @@ API 单源、单窗口或单日期失败时继续其他采集并标记 `partial`
 日职改制后按供应商结束年记季；默认范围包含已开始的 2027 季，显式 `seasons=2026` 不扩展。
 `resume=true` 在每个端点内先续跑已记录的未完成单元；`resume=false` 按所选范围重新枚举。
 两者都保留成功回执、空响应补抓间隔与 unsupported 记录，不提供清空历史或强制重复请求。
-索引覆盖七桥接联赛＋欧冠 2，每季 fixtures 一页；fd 仅九个主联赛季文件，免费且不使用 API key。
+索引覆盖七个桥接联赛和四个只建索引的赛事，每个联赛每季一页 fixtures。fd 仅九个主联赛季文件，免费且不使用 API key。
 手动回填沿用按端点采集的顺序 `statistics → events → lineups → players`，之后再处理伤停。
+
 [T197-2](docs/tasks/T197-2-domestic-leagues-backfill.md) 第一步登记两批 241 个国内赛事（99 个联赛、142 个杯赛）。
 它们只供学习历史，类别待批，暂不问技术数据，未回填前也不刷新。登记不会自动下载或导入比赛。
 [离线生成登记和覆盖表](data/api_football/README.md)后，须按任务单另行探测、核对并批准球队编号，才能手动回填 2023 年起的整季比分。
 补过的季按[每周刷新规则](docs/SEASON_REFRESH.md)排在原有赛事后面。
 
-T139 的逐场请求覆盖 [登记表](data/league_map.json) 中允许采集技术数据的已导入赛事，原有 19 个赛事沿用既有口径。
+T139 的逐场请求覆盖 [登记表](data/league_map.json) 中允许采集技术数据的已导入赛事。
+T256 把英冠、法乙、巴甲加入原有 19 个赛事的逐场范围。对上已有比赛后，按接口编号取首发、球员、事件和技术统计。
+这三个联赛从 2023 季起补，伤停按各季目录标记取。比赛和比分保留原来源。
 [赛季覆盖表](data/api_football/README.md) 用已归档目录生成。新增范围按赛季跳过目录明确不提供的端点，既有实测拒采规则优先。
 原 xG 缺失补采继续使用既有赛事范围和 2024 季起的窗口。
 伤停沿用原 11 个赛事，并纳入覆盖表明确提供的登记赛事。伤停仍按供应商赛季页请求，用北京时间日游标避免重复。
@@ -771,7 +806,7 @@ T23 的七个 **identity-only** 联赛只用于核验球队 ID，不进入每日
 有成功审计后再运行 `operation=identity`，默认七联赛、`seasons=2025,2026`，最多 14 次 fixtures 请求。
 T68 第八节第 11 项起允许显式给出 2021–2024 历史赛季：`seasons=2021` 一联赛一季一次请求，
 跨四个历史赛季最多 7 × 4 = 28 次；默认范围不变，历史赛季只在显式给出时请求。
-英冠 40、法乙 62、巴甲 71 尚未进入赛事登记，须先经联赛探测与登记才能显式请求。
+英冠 40、法乙 62、巴甲 71 用已存的整季赛程页离线核对队名，不接受手动 `operation=identity`。
 identity 不额外查询 status，不补拉分页；不完整响应不作为核验依据。它只用已有 jc 和 T08 已核验的 fd
 比赛图生成候选证据，写入 `state/alias_candidates/apif.json` 和 `state/audit/apif_identity.csv`，
 不改变比赛、球队、赛果、冻结预测或竞彩水位。请求间隔 6.1 秒、reserve=10 保持原样。
@@ -818,7 +853,8 @@ Actions → **Run workflow** 选择代码分支后使用以下参数（`days` �
 教练、转会和球队名单的只读探测由审查者在 Football cloud feeds 选择 `operation=probe`、`options={"probe_kind":"people"}`，`leagues` 和 `seasons` 留空。
 
 T30 的 `probe_kind=stats` 只在手动 Actions 中探测逐场技术统计、事件、阵容、球员与伤停。
-默认联赛为七个桥接联赛、十一采集联赛和欧冠 2（欧冠只请求元数据）；默认年份 `2022,2024,2026`。
+默认 22 个赛事，包括七个桥接联赛、十一个采集联赛、欧冠 2、英冠 40、法乙 62 和巴甲 71。
+欧冠只请求元数据。默认探测年份为 `2022,2024,2026`。
 `per_scope` 默认 1，表示每联赛季最多抽样一场；先按 FT、AET/PEN、PST/CANC 各取一场，
 再补足，名额不足按此顺序截断。同组先选 jc 行 counterpart 已关联的 apif 比赛，再选普通 apif
 来源等库内已知 ID，最后选未知 ID；同档按 ID 排序。不按名称猜关联，也不按 ID 大小判断比赛阶段。
@@ -826,8 +862,8 @@ T30 的 `probe_kind=stats` 只在手动 Actions 中探测逐场技术统计、�
 每个范围只读赛程首页与伤停首页，每个样本读取四个逐场端点；整轮至多加测一次 `half=true`，
 三轮真实探测已确认 half 参数被忽略，T31 因此不解析半场统计；不能由成功状态推断分段口径。
 所有请求沿用 6.1 秒间隔与 reserve=10，启动前计算最坏请求预算，超过 500 次就拒绝，尚未采集。
-**默认范围最多 344 次请求（19 次元数据＋54×6＋1 次半场候选），在 500 次上限内。**
-显式 `--per-scope 2` 的完整范围仍需 560 次，会被拒绝；可同时缩小联赛/赛季范围，
+**默认范围最多 401 次请求（22 次元数据＋63×6＋1 次半场候选），在 500 次上限内。**
+显式 `--per-scope 2` 的完整范围需 653 次，超出上限。可以缩小联赛或赛季范围，
 例如上方两项欧战单季两场为 23 次。
 `state/audit/apif_stats_probes.csv` 和 Actions 摘要分别记录成功、空响应、权限/限流/结构错误与空字段；
 抽不到比赛时，四个逐场端点各记一条零请求跳过及原因，整轮标为 partial。
@@ -948,6 +984,7 @@ Actions 摘要第一行为「非购买建议 · BET 禁用 · P2 标签含义见
 **日报头一节（T258，只记账，不下注）**。北京时间每天 11:00 至 21:59，记分时从当天在售的竞彩胜平负中，
 最多挑一场单关和一组二串一。只看正式模型最看好的唯一结果，赢面比当天赔率去除抽水后高出至少 10 个百分点才入选。
 按模型赢面从高到低挑，单关须能单买，二串一须能过关且四队各异。挑定就不换，空位当天再试，回放只结账。
+够格的每一场也逐场列出、各记一笔（T265），下面大表里在编号前打 ★。
 日报按模型版本对照模型、赔率各自预计的命中次数和实际命中次数，并列出每 100 块收回多少。独立记账，不进模拟账户或转正统计。
 
 #### 每日并行实验（T34a）
@@ -1422,7 +1459,7 @@ CSV 只保留冲突和身份未核实的待处理行；一致、缺赛果和缺�
 
 七个原身份桥接路线改为 `import`，保留身份索引功能，但 `daily/backfill` 仍关闭、
 `result_seasons_available=[]`。真实目录、赛季读取权限、daily 权限须由审查者核实；
-英冠/法乙/巴甲的 APIF 新映射仍待 T61 目录核准，不能因为训练清单已列入就自动下载。
+英冠、法乙、巴甲的 APIF 映射仅核准建索引和取技术明细，普通比赛采集的 `daily`、`backfill` 仍关闭。
 
 按 [所有者修订的任务单](https://github.com/qw5563680/FOOTBALL/pull/136)，日常冻结分两类：
 

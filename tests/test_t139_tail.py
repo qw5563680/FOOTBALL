@@ -138,7 +138,7 @@ def _many_indexed_fixtures(batch):
     )
 
 
-def test_tail_yields_on_fiftieth_request_and_archives_before_resuming(batch):
+def test_tail_yields_on_fiftieth_request_and_archives_before_resuming(batch, without_halves):
     _many_indexed_fixtures(batch)
     checks = iter((False, True))
     all_fixtures = {102, 103, *range(1000, 1050)}

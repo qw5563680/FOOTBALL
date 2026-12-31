@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import time
 import zipfile
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ MAX_RELEASE_NUMBER = 99
 # Seconds between attempts after transport errors or HTTP 5xx.
 # The separate GitHub rate handler repeats only an explicit rejection.
 RETRY_WAITS = (2, 5, 10)
+IDLE_RECONNECT = 60
 NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
 GITHUB_HOSTS = {"api.github.com", "uploads.github.com"}
 LOG = logging.getLogger(__name__)
@@ -78,6 +80,27 @@ def upload_verified(release, tag, path):
     if any(got.get(key) != value for key, value in want.items()):
         raise ValueError("Release 上传回执哈希、大小或文件名不符")
     return want
+
+
+def keep_uploaded(shard_cache, asset, path):
+    """Leave a just-uploaded shard where the next checkpoint looks before downloading."""
+    if shard_cache is None:
+        return
+    kept = Path(shard_cache) / f"{asset['sha256']}.jsonl.zst"
+    if kept.exists():
+        return
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        kept.hardlink_to(path)
+    except FileExistsError:
+        return
+    except OSError:
+        # Across filesystems (or without hard links), publish only the complete copy.
+        with TemporaryDirectory(dir=kept.parent) as staging:
+            copied = Path(staging) / kept.name
+            shutil.copyfile(path, copied)
+            if not kept.exists():
+                copied.replace(kept)
 
 
 def upload_checksums(release, tag, out, run_id, assets, *, kind="rows"):
@@ -185,6 +208,7 @@ class ReleaseStore:
         self.repository = repository
         self.token = token if token is not None else os.environ.get("GITHUB_TOKEN")
         self.session = session or requests.Session()
+        self._last_request = {}
         self.base = f"https://api.github.com/repos/{repository}"
         self._api = api if api is not None else GitHubApi()
         self._releases = {}
@@ -204,15 +228,24 @@ class ReleaseStore:
         headers.setdefault("Authorization", None)
 
         def send():
-            return self.session.request(
-                method,
-                url,
-                headers=headers,
-                auth=(),
-                allow_redirects=False,
-                timeout=120,
-                **kwargs,
-            )
+            # Some runners drop an idle connection without a reset. Reusing it hangs until timeout.
+            last = self._last_request.get(parsed.hostname)
+            idle = 0 if last is None else time.monotonic() - last
+            if idle > IDLE_RECONNECT:
+                LOG.info("GitHub 连接闲置 %d 秒，换新连接", idle)
+                self.session.close()
+            try:
+                return self.session.request(
+                    method,
+                    url,
+                    headers=headers,
+                    auth=(),
+                    allow_redirects=False,
+                    timeout=120,
+                    **kwargs,
+                )
+            finally:
+                self._last_request[parsed.hostname] = time.monotonic()
 
         # Each GET hop (including a signed redirect) has one shared retry budget.
         # A POST may already have succeeded. Only the caller can reconcile it.

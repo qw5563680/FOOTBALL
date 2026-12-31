@@ -33,6 +33,16 @@ def _number(value, places=4, *, percent=False):
     return f"{value * 100 if percent else value:.{places}f}" + ("%" if percent else "")
 
 
+def _formal_by(row):
+    """Name the model that sent out a started match, when it is not this batch's own."""
+    by = row.get("formal_by")
+    if not by:
+        return ""
+    version = by["formal_model_version"]
+    model = f"进球定价 {_text(version)} " if version else "旧模型"
+    return f"；开球前由{model}发布"
+
+
 def _probabilities(row):
     values = row.get("model_probabilities") or {}
     return " / ".join(_number(values.get(key), 2, percent=True) for key in "hda")

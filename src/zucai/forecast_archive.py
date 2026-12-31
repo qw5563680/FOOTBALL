@@ -389,7 +389,7 @@ def _verify_run_content(
             forecast["generated_utc"],
         ):
             raise ValueError("预测批次与清单不符")
-        if frozen_formal_model(batch) != formal:
+        if frozen_formal_model(batch).fields() != formal.fields():
             raise ValueError("预测批次正式模型与运行清单不符")
         if formal.name == GOAL_PRICING:
             path = forecast["goal_pricing_path"]

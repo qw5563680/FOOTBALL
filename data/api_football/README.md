@@ -14,13 +14,14 @@
 
 | 赛事 | 目录原件 | 文件内的指纹字段 | 原件 SHA-256 |
 | --- | --- | --- | --- |
-| 原有 82 个，`history_only` 省略或为假 | [2026-11-14](https://github.com/qw5563680/FOOTBALL/blob/47964b47275876b00438a114fc34be38fc8d1ec1/state/catalogue/43562856462-1/apif-raw.json) | `source_sha256` | `173c44cd57bc04a0df30b56105dbe9ac077cdbb123e4e1145b7f620342f5d27a` |
+| 原有 85 个，`history_only` 省略或为假 | [2026-11-14](https://github.com/qw5563680/FOOTBALL/blob/47964b47275876b00438a114fc34be38fc8d1ec1/state/catalogue/43562856462-1/apif-raw.json) | `source_sha256` | `173c44cd57bc04a0df30b56105dbe9ac077cdbb123e4e1145b7f620342f5d27a` |
 | 新增 241 个，`history_only=true` | [2026-12-26](https://github.com/qw5563680/FOOTBALL/blob/47964b47275876b00438a114fc34be38fc8d1ec1/state/catalogue/51867779286-1/apif-raw.json) | `history_source_sha256` | `3394199a4a1b37f41a0031464ee1f18b82f7371f305f0ed395896af1dfe79b3f` |
 
 每个已核实登记赛事的赛季只保留 `statistics`、`events`、`lineups`、`players`、`injuries`
 五个供给标志。赛季起止日单列，供无索引的接口比赛核对所属赛季。归属有多个候选时由既有证据确认。
-技术采集的入口还核对登记状态与导入范围。已有 19 个赛事的单场技术端点沿用原口径，
-`stats_coverage.json` 里的 T30 实测拒采条件优先。伤停继续覆盖原 11 个赛事，并按赛季纳入目录明确提供的赛事。
+技术采集的入口还核对登记状态与范围。T256 在原有 19 个赛事上增加英冠 40、法乙 62、巴甲 71，
+三个联赛只建索引并取技术明细，不导入赛程或比分。逐场端点沿用原有规则，
+`stats_coverage.json` 的 T30 实测拒采条件优先。伤停保留原 11 个赛事，其他赛事按各季目录标记取。
 
 同年重复记录取开始较早的一条并记录选择，起止倒置的季只保留供给标志。
 仅对 `history_only` 赛事，目录标为 `current` 的季沿用上一年为真的供给标志。
@@ -35,4 +36,4 @@ PYTHONPATH=src python scripts/generate-t197-domestic-leagues.py "$FEEDS/state/ca
 PYTHONPATH=src python scripts/generate-apif-season-coverage.py "$FEEDS/state/catalogue/43562856462-1/apif-raw.json" "$FEEDS/state/catalogue/51867779286-1/apif-raw.json"
 ```
 
-当前产物包含 323 个赛事、3,040 个赛季，其中 3,036 季有有效起止日。SHA-256 为 `6aca15b48a28d575387b95d7845033aa691fca3a5f24b3d16c9a60416bd7d9bf`。
+当前产物包含 326 个赛事、3,090 个赛季，其中 3,086 季有有效起止日。SHA-256 为 `b361391286c804e9ce412f9a2d3ffc47012549f47b6f8a4d7387f4358f15bb92`。

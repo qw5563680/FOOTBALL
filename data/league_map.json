@@ -2203,8 +2203,8 @@
         ]
       },
       "40": {
-        "status": "candidate",
-        "mode": "import",
+        "status": "verified",
+        "mode": "index_only",
         "groups": [
           "A"
         ],
@@ -2234,7 +2234,9 @@
             2024,
             2025,
             2026
-          ]
+          ],
+          "index_only": true,
+          "notes": "T256：只用接口的赛程页建比赛索引，好把首发、球员、事件、技术统计和伤停挂到已有的比赛上；比分、赛程照旧用原来的来源，不从接口导入比赛。"
         },
         "evidence": [
           {
@@ -2252,13 +2254,24 @@
             "data_commit": "e5848e5d7de83a0cd024fa3e03e08cf6db6c7ee4",
             "pointer": "/value/leagueList/16",
             "claim": "Project import key is the exact official abbreviation 英冠; raw API English name stays in api_name. Official row boundaries remain separately pending where stated."
+          },
+          {
+            "kind": "stored_fixture_identity",
+            "claim": "All 120 finished fixtures of league 40 on the archived date pages (kickoffs 2026-11-03 to 2026-12-26) fall on the stored 英冠 match with the same kickoff instant and the same home and away teams; every score already stored agrees.",
+            "source": "docs/tasks/T256-three-leagues-api-details.md"
+          },
+          {
+            "kind": "task_scope",
+            "claim": "T256 opens the fixture index and technical details only; scores and schedules keep their existing sources.",
+            "source": "docs/tasks/T256-three-leagues-api-details.md"
           }
         ],
+        "verified_scope": "index_and_technical_details_only",
         "access_status": "unverified"
       },
       "62": {
-        "status": "candidate",
-        "mode": "import",
+        "status": "verified",
+        "mode": "index_only",
         "groups": [
           "A",
           "B"
@@ -2290,7 +2303,9 @@
             2024,
             2025,
             2026
-          ]
+          ],
+          "index_only": true,
+          "notes": "T256：只用接口的赛程页建比赛索引，好把首发、球员、事件、技术统计和伤停挂到已有的比赛上；比分、赛程照旧用原来的来源，不从接口导入比赛。"
         },
         "evidence": [
           {
@@ -2308,13 +2323,24 @@
             "data_commit": "e5848e5d7de83a0cd024fa3e03e08cf6db6c7ee4",
             "pointer": "/value/leagueList/70",
             "claim": "Project import key is the exact official abbreviation 法乙; raw API English name stays in api_name. Official row boundaries remain separately pending where stated."
+          },
+          {
+            "kind": "stored_fixture_identity",
+            "claim": "All 38 finished fixtures of league 62 on the archived date pages (kickoffs 2026-11-02 to 2026-12-14) fall on the stored 法乙 match with the same kickoff instant and the same home and away teams; every score already stored agrees.",
+            "source": "docs/tasks/T256-three-leagues-api-details.md"
+          },
+          {
+            "kind": "task_scope",
+            "claim": "T256 opens the fixture index and technical details only; scores and schedules keep their existing sources.",
+            "source": "docs/tasks/T256-three-leagues-api-details.md"
           }
         ],
+        "verified_scope": "index_and_technical_details_only",
         "access_status": "unverified"
       },
       "71": {
-        "status": "candidate",
-        "mode": "import",
+        "status": "verified",
+        "mode": "index_only",
         "groups": [
           "A"
         ],
@@ -2345,7 +2371,9 @@
             2024,
             2025,
             2026
-          ]
+          ],
+          "index_only": true,
+          "notes": "T256：只用接口的赛程页建比赛索引，好把首发、球员、事件、技术统计和伤停挂到已有的比赛上；比分、赛程照旧用原来的来源，不从接口导入比赛。"
         },
         "evidence": [
           {
@@ -2363,8 +2391,19 @@
             "data_commit": "e5848e5d7de83a0cd024fa3e03e08cf6db6c7ee4",
             "pointer": "/value/leagueList/5",
             "claim": "Project import key is the exact official abbreviation 巴甲; raw API English name stays in api_name. Official row boundaries remain separately pending where stated."
+          },
+          {
+            "kind": "stored_fixture_identity",
+            "claim": "All 51 finished fixtures of league 71 on the archived date pages (kickoffs 2026-11-02 to 2026-12-03) fall on the stored 巴甲 match with the same kickoff instant and the same home and away teams; every score already stored agrees.",
+            "source": "docs/tasks/T256-three-leagues-api-details.md"
+          },
+          {
+            "kind": "task_scope",
+            "claim": "T256 opens the fixture index and technical details only; scores and schedules keep their existing sources.",
+            "source": "docs/tasks/T256-three-leagues-api-details.md"
           }
         ],
+        "verified_scope": "index_and_technical_details_only",
         "access_status": "unverified"
       },
       "79": {
@@ -18018,9 +18057,23 @@
       "mappings": [
         {
           "provider": "apif",
-          "code": null,
-          "status": "candidate",
-          "evidence": []
+          "code": "40",
+          "status": "verified",
+          "evidence": [
+            {
+              "kind": "apif_raw_catalogue",
+              "path": "state/catalogue/43539439430-1/apif-raw.json",
+              "sha256": "173c44cd57bc04a0df30b56105dbe9ac077cdbb123e4e1145b7f620342f5d27a",
+              "data_commit": "e5848e5d7de83a0cd024fa3e03e08cf6db6c7ee4",
+              "pointer": "/response/37",
+              "claim": "Manually selected identity; name/country/type and the complete season-year list are copied exactly from this raw entry. Catalogue visibility is not access permission."
+            },
+            {
+              "kind": "stored_fixture_identity",
+              "claim": "All 120 finished fixtures of league 40 on the archived date pages (kickoffs 2026-11-03 to 2026-12-26) fall on the stored 英冠 match with the same kickoff instant and the same home and away teams; every score already stored agrees.",
+              "source": "docs/tasks/T256-three-leagues-api-details.md"
+            }
+          ]
         },
         {
           "provider": "fdorg",
@@ -18156,13 +18209,13 @@
         ]
       },
       "api_catalogue_proposal": {
-        "status": "candidate",
-        "review_status": "pending",
+        "status": "verified",
+        "review_status": "verified",
         "searched_names": [
           "英冠",
           "Championship"
         ],
-        "reason": "真实目录名称、国家与赛事类型支持此人工候选；赛季年份逐项保留原件值。需审查者核对身份；目录不证明赛程/赛果下载权限。",
+        "reason": "T256：目录里的名称、国家、类型对上，存下来的每日赛程页又逐场对上库里的比赛；目录年份仍不是账号权限。",
         "entries": [
           {
             "code": "40",
@@ -19535,9 +19588,23 @@
       "mappings": [
         {
           "provider": "apif",
-          "code": null,
-          "status": "candidate",
-          "evidence": []
+          "code": "62",
+          "status": "verified",
+          "evidence": [
+            {
+              "kind": "apif_raw_catalogue",
+              "path": "state/catalogue/43539439430-1/apif-raw.json",
+              "sha256": "173c44cd57bc04a0df30b56105dbe9ac077cdbb123e4e1145b7f620342f5d27a",
+              "data_commit": "e5848e5d7de83a0cd024fa3e03e08cf6db6c7ee4",
+              "pointer": "/response/2",
+              "claim": "Manually selected identity; name/country/type and the complete season-year list are copied exactly from this raw entry. Catalogue visibility is not access permission."
+            },
+            {
+              "kind": "stored_fixture_identity",
+              "claim": "All 38 finished fixtures of league 62 on the archived date pages (kickoffs 2026-11-02 to 2026-12-14) fall on the stored 法乙 match with the same kickoff instant and the same home and away teams; every score already stored agrees.",
+              "source": "docs/tasks/T256-three-leagues-api-details.md"
+            }
+          ]
         },
         {
           "provider": "fdorg",
@@ -19699,14 +19766,14 @@
         ]
       },
       "api_catalogue_proposal": {
-        "status": "candidate",
-        "review_status": "pending",
+        "status": "verified",
+        "review_status": "verified",
         "searched_names": [
           "法乙",
           "法甲",
           "Ligue 2"
         ],
-        "reason": "真实目录名称、国家与赛事类型支持此人工候选；赛季年份逐项保留原件值。需审查者核对身份；目录不证明赛程/赛果下载权限。",
+        "reason": "T256：目录里的名称、国家、类型对上，存下来的每日赛程页又逐场对上库里的比赛；目录年份仍不是账号权限。",
         "entries": [
           {
             "code": "62",
@@ -20816,9 +20883,23 @@
       "mappings": [
         {
           "provider": "apif",
-          "code": null,
-          "status": "candidate",
-          "evidence": []
+          "code": "71",
+          "status": "verified",
+          "evidence": [
+            {
+              "kind": "apif_raw_catalogue",
+              "path": "state/catalogue/43539439430-1/apif-raw.json",
+              "sha256": "173c44cd57bc04a0df30b56105dbe9ac077cdbb123e4e1145b7f620342f5d27a",
+              "data_commit": "e5848e5d7de83a0cd024fa3e03e08cf6db6c7ee4",
+              "pointer": "/response/5",
+              "claim": "Manually selected identity; name/country/type and the complete season-year list are copied exactly from this raw entry. Catalogue visibility is not access permission."
+            },
+            {
+              "kind": "stored_fixture_identity",
+              "claim": "All 51 finished fixtures of league 71 on the archived date pages (kickoffs 2026-11-02 to 2026-12-03) fall on the stored 巴甲 match with the same kickoff instant and the same home and away teams; every score already stored agrees.",
+              "source": "docs/tasks/T256-three-leagues-api-details.md"
+            }
+          ]
         },
         {
           "provider": "fdorg",
@@ -20954,13 +21035,13 @@
         ]
       },
       "api_catalogue_proposal": {
-        "status": "candidate",
-        "review_status": "pending",
+        "status": "verified",
+        "review_status": "verified",
         "searched_names": [
           "巴甲",
           "Serie A"
         ],
-        "reason": "真实目录名称、国家与赛事类型支持此人工候选；赛季年份逐项保留原件值。需审查者核对身份；目录不证明赛程/赛果下载权限。",
+        "reason": "T256：目录里的名称、国家、类型对上，存下来的每日赛程页又逐场对上库里的比赛；目录年份仍不是账号权限。",
         "entries": [
           {
             "code": "71",

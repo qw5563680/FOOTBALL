@@ -84,7 +84,7 @@ def test_index_wins_over_direct(tmp_path):
     [
         ([None, IDS[1]], "挪超", "身份没对上"),
         ([IDS[0], IDS[0]], "挪超", "身份没对上"),
-        (IDS, "英冠", "接口这一路没批准"),
+        (IDS, "麒麟杯", "接口这一路没批准"),
     ],
 )
 def test_refuse_wrong_team_or_scope(tmp_path, numbers, league, reason):
@@ -555,7 +555,7 @@ def test_unsettled_sales_use_one_rule_in_digest_and_report(tmp_path):
 
 
 def test_unapproved_is_known_even_before_kickoff(tmp_path):
-    feed = projection(tmp_path, link="forward", league="英冠")
+    feed = projection(tmp_path, link="forward", league="麒麟杯")
     state = {"listed_utc": NOW.isoformat(), "asked": {FIXTURE_ID: CUTOFF.isoformat()}}
     for key in ("jc:1", "jc:4"):
         assert (

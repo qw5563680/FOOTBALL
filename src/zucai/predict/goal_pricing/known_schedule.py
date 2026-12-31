@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from functools import cache
+from itertools import groupby
 
 import pandas as pd
 from sqlalchemy import inspect, select
@@ -18,12 +19,14 @@ from zucai.predict.goal_pricing.league_standings import league_round
 from zucai.predict.seasons import season_for
 
 _EIGHT_DAYS = pd.Timedelta(days=8)
+_ONE_DAY = pd.Timedelta(days=1)
 _UEFA = {"欧冠", "欧罗巴", "欧协联", "欧超杯", "欧洲超级杯"}
 _DRAW_KINDS = {"uefa", "cup", "tournament"}
 _PHASE_ROUND = re.compile(
     r"(?:group(?: stage)?(?: [A-Z])?|league (?:stage|phase))\s*-\s*(\d+)", re.I
 )
 _NUMBERED_ROUND = re.compile(r"(?:round\s*-?\s*(\d+)|(\d+)(?:st|nd|rd|th) round)", re.I)
+_FINAL = 206
 _KNOCKOUT = (
     (r"(?:knockout phase )?play[\s-]?offs?", 100),
     (r"round of 128", 200),
@@ -32,9 +35,12 @@ _KNOCKOUT = (
     (r"round of 16|last 16", 203),
     (r"quarter[\s-]?finals?", 204),
     (r"semi[\s-]?finals?", 205),
-    (r"finals?", 206),
+    (r"finals?", _FINAL),
 )
 _CALENDAR_CUPS = {"巴西杯", "日联赛杯", "日天皇杯", "日本天皇杯", "韩国杯", "挪威杯"}
+# Japan moved its leagues and cups to an autumn start; the first such editions began in August.
+_AUTUMN_CUPS = {"日联赛杯", "日天皇杯", "日本天皇杯"}
+_AUTUMN_START = utc("2026-07-01T00:00Z")
 
 
 @cache
@@ -228,7 +234,12 @@ class _Fixture:
     home: int
     away: int
     round_name: str | None
+    source: str | None = None
+    cancelled: bool = False
+    superseded: bool = False
     proof: str | None = None
+    season: int | None = None
+    checked: pd.Timestamp | None = None
 
     @property
     def sides(self):
@@ -237,22 +248,68 @@ class _Fixture:
     def key(self):
         return self.kickoff, self.match_id
 
+    def called_off(self, at):
+        """Postponed without a new date, or cancelled, on a page already read by then."""
+        return self.cancelled and self.checked is not None and self.checked <= at
+
 
 def _schedule_groups(fixtures, rounds, names):
     pairs = defaultdict(list)
     for row in fixtures.values() if isinstance(fixtures, Mapping) else fixtures:
         label = row.get("round_name") or rounds.get(row["match_id"])
-        kickoff = utc(row["kickoff_utc"])
-        f = _Fixture(row["match_id"], kickoff, row["league"], row["home_id"], row["away_id"], label)
-        pairs[(names.get(f.league, f.league), f.kickoff, f.home, f.away)].append(f)
+        kickoff, checked = utc(row["kickoff_utc"]), row.get("result_checked_utc")
+        f = _Fixture(
+            row["match_id"],
+            kickoff,
+            row["league"],
+            row["home_id"],
+            row["away_id"],
+            label,
+            source=row.get("source"),
+            cancelled=row.get("status") == "cancelled",
+            season=row.get("season"),
+            checked=None if checked is None else utc(checked),
+        )
+        pairs[(names.get(f.league, f.league), f.home, f.away)].append(f)
     canonical, aliases = [], {}
-    for members in pairs.values():
+    for members in _games(pairs.values()):
         labels = {f.round_name for f in members if f.round_name}
         label = "conflicting archived rounds" if len(labels) > 1 else next(iter(labels), None)
-        first = replace(min(members, key=_Fixture.key), round_name=label)
+        seasons = {f.season for f in members} - {None}
+        checks = [f.checked for f in members]
+        first = replace(
+            members[0],
+            round_name=label,
+            cancelled=all(f.cancelled for f in members),
+            season=seasons.pop() if len(seasons) == 1 else None,
+            checked=None if None in checks else max(checks),
+        )
         canonical.append(first)
         aliases.update({f.match_id: first.match_id for f in members})
     return sorted(canonical, key=_Fixture.key), aliases
+
+
+def _same_game(game, copies):
+    """Different kickoffs can describe one game only across sources and compatible rounds."""
+    if copies[0].kickoff - game[0].kickoff > _ONE_DAY:
+        return False
+    rows = (*game, *copies)
+    labels = {f.round_name for f in rows if f.round_name}
+    return len(labels) <= 1 and len({f.source for f in rows}) == len(rows)
+
+
+def _games(pairs):
+    for rows in pairs:
+        rows.sort(key=_Fixture.key)
+        game = []
+        # A source or round conflict must never split copies at the very same kickoff.
+        for _, simultaneous in groupby(rows, key=lambda f: f.kickoff):
+            copies = list(simultaneous)
+            if game and not _same_game(game, copies):
+                yield game
+                game = []
+            game.extend(copies)
+        yield game
 
 
 def _season_members(fixtures, zones):
@@ -276,7 +333,10 @@ def _season_members(fixtures, zones):
 
 
 class MotivationSchedule:
-    """Schedule identities only, intentionally ignoring results, prices and status fields."""
+    """Schedule identities only, intentionally ignoring results and prices.
+
+    The status is read for one thing: a cancelled league entry that another one replaced.
+    """
 
     def __init__(self, fixtures, zones, rounds=None, *, full_profile=False):
         self._zones = zones
@@ -285,18 +345,30 @@ class MotivationSchedule:
             _verified_competitions() if full_profile else (_competition_kinds(), {})
         )
         self._calendar_cups = {self.competition(name) for name in _CALENDAR_CUPS}
+        self._autumn_cups = {self.competition(name) for name in _AUTUMN_CUPS}
+        self._stored_editions = full_profile
         self._unknown_kind = "unknown" if full_profile else "other"
         canonical, self._aliases = _schedule_groups(fixtures, rounds or {}, self._competition_names)
         members = _season_members(canonical, zones)
-        seen = defaultdict(int)
+        seen, paired = defaultdict(set), set()
         approved = []
-        for fixture in canonical:
+        # Cancelled entries last: by then the games that count are all known.
+        for fixture in sorted(canonical, key=lambda f: f.cancelled):
             if self.kind(fixture.league) == "league":
                 league = fixture.league
                 season = season_for(fixture.kickoff, league)
                 zone = zones.get((league, season))
-                round_ok = league_round(fixture.round_name, zone.round_limit if zone else None)
                 club_keys = tuple((league, season, team) for team in fixture.sides)
+                pairing = league, season, *fixture.sides
+                if not fixture.cancelled:
+                    paired.add(pairing)
+                elif zone and (
+                    any(len(seen[key]) >= zone.rounds for key in club_keys)
+                    or (pairing in paired and zone.rounds == 2 * (zone.teams - 1))
+                ):
+                    approved.append(replace(fixture, superseded=True))
+                    continue
+                round_ok = league_round(fixture.round_name, zone.round_limit if zone else None)
                 if round_ok is True:
                     fixture = replace(fixture, proof="regular_round")
                 elif (
@@ -304,14 +376,14 @@ class MotivationSchedule:
                     and zone
                     and zone.regular_only
                     and members.get((league, season), frozenset()).issuperset(fixture.sides)
-                    and all(seen[key] < (zone.after or zone.rounds) for key in club_keys)
+                    and all(len(seen[key]) < (zone.after or zone.rounds) for key in club_keys)
                 ):
                     fixture = replace(fixture, proof="fixed_round_robin")
-                if fixture.proof is not None:
-                    for key in club_keys:
-                        seen[key] += 1
+                if fixture.proof is not None and not fixture.cancelled:
+                    for key in club_keys:  # Two rows at one instant are one game.
+                        seen[key].add(fixture.kickoff)
             approved.append(fixture)
-        self._index(approved)
+        self._index(sorted(approved, key=_Fixture.key))
 
     def kind(self, league):
         if league in self._zone_leagues:
@@ -322,8 +394,20 @@ class MotivationSchedule:
         return self._competition_names.get(league, league)
 
     def cup_season(self, kickoff, league):
+        """The season a date falls in: a label, or its first year when editions are stored."""
         name = self.competition(league)
-        return str(kickoff.year) if name in self._calendar_cups else _cup_season(kickoff, name)
+        calendar = name in self._calendar_cups
+        if not self._stored_editions:
+            return str(kickoff.year) if calendar else _cup_season(kickoff, name)
+        if name in self._autumn_cups and kickoff >= _AUTUMN_START:
+            calendar = False
+        return kickoff.year - (not calendar and kickoff.month < 7)
+
+    def cup_edition(self, fixture):
+        """The provider's own season when it is stored, otherwise the one its date suggests."""
+        if self._stored_editions and fixture.season is not None:
+            return fixture.season
+        return self.cup_season(fixture.kickoff, fixture.league)
 
     def competition_coverage(self, fixtures, *, direct_matches=()):
         counts = Counter(row["league"] for row in fixtures.values())
@@ -349,6 +433,7 @@ class MotivationSchedule:
         self._fixtures = fixtures
         self._by_id = {f.match_id: f for f in fixtures}
         teams, draws, cup_leagues = defaultdict(list), defaultdict(list), defaultdict(set)
+        finals = defaultdict(list)
         for fixture in fixtures:
             league = self.competition(fixture.league)
             cup = self.kind(fixture.league) in _DRAW_KINDS
@@ -357,9 +442,12 @@ class MotivationSchedule:
                 if cup:
                     draws[team, league].append(fixture)
                     cup_leagues[team].add(league)
+            if self._stored_editions and cup and _round_order(fixture.round_name) == _FINAL:
+                finals[league, self.cup_edition(fixture)].append(fixture.kickoff)
         self._teams = {key: ([f.kickoff for f in rows], rows) for key, rows in teams.items()}
         self._draws = {key: ([f.kickoff for f in rows], rows) for key, rows in draws.items()}
         self._cup_leagues = cup_leagues
+        self._finals = {key: max(kickoffs) for key, kickoffs in finals.items()}
 
     def _row_fixture(self, match_id):
         return self._by_id.get(self._aliases.get(match_id, match_id))
@@ -375,11 +463,7 @@ class MotivationSchedule:
     def _first_of_cup(self, fixture, cutoff, team):
         stamps, rows = self._draws[team, self.competition(fixture.league)]
         index = bisect_left(stamps, cutoff)
-        return (
-            index < len(rows)
-            and rows[index] == fixture
-            and (index + 1 == len(rows) or rows[index + 1].kickoff != fixture.kickoff)
-        )
+        return index < len(rows) and rows[index].kickoff == fixture.kickoff
 
     def _proof(self, fixture, cutoff):
         kind = self.kind(fixture.league)
@@ -391,9 +475,15 @@ class MotivationSchedule:
             return "no_intervening_same_competition"
         return None
 
+    def clock(self, row, cutoff):
+        """The cutoff, never later than the earliest kickoff stored for the row's own game."""
+        at = min(utc(cutoff), utc(row["kickoff_utc"]))
+        own = self._row_fixture(row["match_id"])
+        return min(at, own.kickoff) if own else at
+
     def next_match(self, row, side, cutoff, *, domestic_league=None):
         kickoff = utc(row["kickoff_utc"])
-        at = min(utc(cutoff), kickoff)
+        at = self.clock(row, cutoff)
         stamps, fixtures = self._teams.get(row[f"{side}_id"], ((), ()))
         lower, upper = bisect_right(stamps, kickoff), bisect_right(stamps, kickoff + _EIGHT_DAYS)
         home_league = domestic_league or row["league"]
@@ -401,8 +491,13 @@ class MotivationSchedule:
         for fixture in fixtures[lower:upper]:
             if earliest is not None and fixture.kickoff > earliest.kickoff:
                 break
+            # Even a frozen daily schedule cannot reinstate either of them.
+            if fixture.superseded or fixture.called_off(at):
+                continue
             if proof := self._proof(fixture, at):
                 if earliest is not None:
+                    if self.competition(earliest.league) == self.competition(fixture.league):
+                        continue  # One game stored twice, once with an unnamed opponent.
                     return None  # Ambiguous simultaneously scheduled matches.
                 earliest = fixture
                 kind = self.kind(fixture.league)
@@ -418,13 +513,19 @@ class MotivationSchedule:
                 }
         return result if earliest is not None else None
 
-    def known_future(self, team, league, season, cutoff):
+    def cup_over(self, league, edition, at):
+        """Nobody is left in an edition whose final has kicked off."""
+        final = self._finals.get((league, edition))
+        return final is not None and final < at
+
+    def next_draw(self, team, league, cutoff):
         stamps, rows = self._draws.get((team, league), ((), ()))
         index = bisect_left(stamps, cutoff)
-        if index == len(rows):
-            return None
-        first = rows[index]
-        if self.cup_season(first.kickoff, league) == season and self._proof(first, cutoff):
+        return rows[index] if index < len(rows) else None
+
+    def known_future(self, team, league, edition, cutoff):
+        first = self.next_draw(team, league, cutoff)
+        if first and self.cup_edition(first) == edition and self._proof(first, cutoff):
             return first
         return None
 
@@ -441,6 +542,8 @@ class MotivationSchedule:
         cropped._unknown_kind = self._unknown_kind
         cropped._competition_names = self._competition_names
         cropped._calendar_cups = self._calendar_cups
+        cropped._autumn_cups = self._autumn_cups
+        cropped._stored_editions = self._stored_editions
         cropped._index([f for f in self._fixtures if f.kickoff < cutoff or self._proof(f, cutoff)])
         return cropped
 
@@ -454,6 +557,7 @@ class CupResultHistory:
     def __init__(self, known_results, schedule):
         self.schedule = schedule
         events, teams = defaultdict(list), defaultdict(set)
+        self._editions = defaultdict(dict)  # When each edition was first seen in a season.
         for row in known_results:
             league = schedule.competition(row["league"])
             if schedule.kind(league) not in {"uefa", "cup"} or row.get("available_utc") is None:
@@ -469,11 +573,13 @@ class CupResultHistory:
                 )
             elif label != fixture.round_name:
                 fixture = replace(fixture, round_name=label)
-            season = schedule.cup_season(kickoff, league)
+            edition = schedule.cup_edition(fixture)
             known = max(available, kickoff)
-            events[league, season].append((known, fixture))
+            seen = self._editions[league, schedule.cup_season(kickoff, league)]
+            seen[edition] = min(known, seen.get(edition, known))
+            events[league, edition].append((known, fixture))
             for team in fixture.sides:
-                events[team, league, season].append((known, fixture))
+                events[team, league, edition].append((known, fixture))
                 teams[team].add(league)
         self._history = {}
         self._leagues = teams
@@ -485,10 +591,32 @@ class CupResultHistory:
         stamps, rows = self._history.get(key, ((), ()))
         return rows[: bisect_left(stamps, at)]
 
-    def _status(self, team, league, season, at):
-        if self.schedule.known_future(team, league, season, at) is not None:
+    def _current(self, team, league, kickoff, at):
+        """Editions of the season this date falls in; one from the last season ends at its final."""
+        season = self.schedule.cup_season(kickoff, league)
+        editions = {season}
+        editions.update(
+            e for e, seen in self._editions.get((league, season), {}).items() if seen < at
+        )
+        first = self.schedule.next_draw(team, league, at)
+        if first and self.schedule.cup_season(first.kickoff, league) == season:
+            editions.add(self.schedule.cup_edition(first))
+        return {e for e in editions if e == season or not self.schedule.cup_over(league, e, at)}
+
+    def _yet_to_enter(self, team, league, edition, at):
+        """The edition runs without a side of the last one: the FA Cup until January."""
+        return (
+            isinstance(edition, int)
+            and bool(self._known((league, edition), at))
+            and bool(self._known((team, league, edition - 1), at))
+        )
+
+    def _status(self, team, league, edition, at):
+        if self.schedule.known_future(team, league, edition, at) is not None:
             return 1
-        own = self._known((team, league, season), at)
+        if self.schedule.cup_over(league, edition, at):
+            return 0
+        own = self._known((team, league, edition), at)
         if not own:
             return None
         last = max(own, key=_Fixture.key)
@@ -501,7 +629,7 @@ class CupResultHistory:
             and label.startswith("league ")
             and _PHASE_ROUND.fullmatch(label) is not None
         )
-        for other in self._known((league, season), at):
+        for other in self._known((league, edition), at):
             stage = _round_order(other.round_name)
             if league_phase and stage == 202:
                 # After the UEFA league phase the top eight skip this play-off.
@@ -517,7 +645,7 @@ class CupResultHistory:
 
     def context(self, row, side, cutoff):
         kickoff = utc(row["kickoff_utc"])
-        at = min(kickoff, utc(cutoff))
+        at = self.schedule.clock(row, cutoff)
         team = row[f"{side}_id"]
         leagues = set(self._leagues.get(team, ())) | set(self.schedule._cup_leagues.get(team, ()))
         statuses = defaultdict(list)
@@ -525,11 +653,18 @@ class CupResultHistory:
             kind = self.schedule.kind(league)
             if kind not in {"uefa", "cup"}:
                 continue
-            season = self.schedule.cup_season(kickoff, league)
-            if self._known((team, league, season), at) or self.schedule.known_future(
-                team, league, season, at
-            ):
-                statuses[kind].append(self._status(team, league, season, at))
+            for edition in self._current(team, league, kickoff, at):
+                own = self._known((team, league, edition), at)
+                if self.schedule.cup_over(league, edition, at) and all(
+                    _round_order(match.round_name) == _FINAL for match in own
+                ):
+                    continue  # A super cup already played says nothing about the other cups.
+                if (
+                    own
+                    or self.schedule.known_future(team, league, edition, at)
+                    or (kind == "cup" and self._yet_to_enter(team, league, edition, at))
+                ):
+                    statuses[kind].append(self._status(team, league, edition, at))
 
         def combine(states):
             if 1 in states:

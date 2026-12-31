@@ -50,6 +50,17 @@ _JPN_RULES = (
     SeasonRule("2026-01-01T00:00Z", label="2026T", complete_eligible=False),
     SeasonRule("2026-08-01T00:00Z", start_month=8),
 )
+
+
+def _late_finish(until):
+    """2019-20 stopped for the pandemic and ended after 1 July 2020; ``until`` precedes 2020-21."""
+    return (
+        SeasonRule(None, start_month=7),
+        SeasonRule("2019-07-01T00:00Z", label="1920"),
+        SeasonRule(until, start_month=7),
+    )
+
+
 _LEGACY_LEAGUE_SEASON_RULES = {
     "日职": _JPN_RULES,
     "JPN": _JPN_RULES,
@@ -64,6 +75,8 @@ LEAGUE_SEASON_RULES = {
         SeasonRule("2021-01-01T00:00Z", label="2021"),
         SeasonRule("2022-02-01T00:00Z"),
     ),
+    **dict.fromkeys(("俄超", "丹超", "德乙", "德丙", "英甲"), _late_finish("2020-08-01T00:00Z")),
+    **dict.fromkeys(("沙职", "澳超"), _late_finish("2020-10-01T00:00Z")),
 }
 
 

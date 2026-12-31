@@ -19,8 +19,8 @@ from zucai.sources.base import RawStore
 from zucai.sources.football_data import read_json
 
 # T68 第八节第 11 项：库里有 fd 历史、但没有接口比赛的联赛，纳入历史赛季身份核验。
-# 其中 39/140/135/78/61/88/94 本就在已核准的 identity-only 范围内；40/62/71 尚未进入
-# provider_config，在登记之前集合不改变任何行为（identity_codes 只在显式给出且已配置时放行）。
+# 其中 39/140/135/78/61/88/94 本就在已核准的 identity-only 范围内；40/62/71 登记为只建索引
+# （T256），这里照旧不放行：队名对照用存档的赛季页离线核，不走这条手动核验。
 HISTORICAL_IDENTITY_LEAGUE_IDS = {
     "39",
     "140",
@@ -62,7 +62,11 @@ def identity_codes(codes=None):
         configured = read_json(LEAGUES)
         allowed = {str(code) for code in APIF_IDENTITY_LEAGUE_IDS}
     if codes is not None:
-        allowed = allowed | {code for code in historical if code in configured}
+        allowed = allowed | {
+            code
+            for code in historical
+            if code in configured and not configured[code].get("index_only")
+        }
     selected = sorted(allowed) if codes is None else codes.split(",")
     if (
         not selected

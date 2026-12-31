@@ -12,10 +12,10 @@ from pathlib import Path
 from sqlalchemy import func, select, tuple_
 
 from zucai.db import get_engine, session_scope
-from zucai.league_registry import provider_entries
+from zucai.league_registry import provider_config, provider_entries
 from zucai.match_rounds import session_seasons
 from zucai.models import ApifFixtureIndex, Match, Odds
-from zucai.sources.api_football import APIF_INDEX_LEAGUE_IDS, LEAGUES
+from zucai.sources.api_football import APIF_INDEX_LEAGUE_IDS
 from zucai.sources.apif_stats import instant
 from zucai.sources.football_data import LEAGUES_PATH, read_json
 from zucai.sources.sporttery import BEIJING
@@ -35,6 +35,7 @@ from zucai.stats_direct import technical_season as _technical_season
 from zucai.stats_failures import REASON_CODES, archive_failure_code, reason_label
 from zucai.stats_link import CALENDAR_LEAGUES, provider_season
 from zucai.stats_match_identity import (
+    earlier_edition,
     linked_completed_matches,
     matches_provider_fixture,
     verified_match_groups,
@@ -485,6 +486,29 @@ def requeue_rejected_rows(cursor, rejected_rows):
     return changed
 
 
+def requeue_moved_fixtures(cursor, kickoffs):
+    """Start again where every attempt so far saw an earlier edition of the match."""
+    changed = 0
+    for key, entry in cursor["records"].items():
+        row, last = entry["unit"], entry.get("last_attempt_utc")
+        if row["endpoint"] not in DETAILS or not last:
+            continue
+        if row.get("phase") == "pregame" and entry["outcome"] == "missed":
+            continue
+        kickoff = kickoffs.get(row.get("match_id"))
+        if kickoff and earlier_edition(last, kickoff):
+            cursor["records"][key] = dict(
+                unit=row,
+                outcome="pending",
+                reason="KICKOFF_MOVED",
+                attempts=0,
+                received=False,
+                rejected_rows=0,
+            )
+            changed += 1
+    return changed
+
+
 def unsupported(row, cursor, context=None, *, permission_only=False):
     if scope_key(row) in cursor["unsupported"]:
         return cursor["unsupported"][scope_key(row)]
@@ -507,7 +531,7 @@ def unsupported(row, cursor, context=None, *, permission_only=False):
 
 
 def index_units(selection):
-    leagues = read_json(LEAGUES)
+    leagues = provider_config("apif")
     if "index" in selection["endpoints"]:
         for lid in selection["leagues"]:
             if lid in APIF_INDEX_LEAGUE_IDS:

@@ -348,7 +348,14 @@ def existing_links(root, tables):
     if len(rows) != manifest["result_source_links"]["count"]:
         raise ValueError("result source link count mismatch")
     matches = {r["match_id"]: r for r in tables["matches"]}
-    _validate_rows(rows, matches, {r["id"]: r["name"] for r in tables["teams"]})
+    from zucai.kickoff_moves import archived_kickoffs
+
+    _validate_rows(
+        rows,
+        matches,
+        {r["id"]: r["name"] for r in tables["teams"]},
+        archived_kickoffs(root, manifest, matches),
+    )
     return [
         dict(
             row,

@@ -62,7 +62,7 @@ from zucai.stats_direct import (
     validate_direct_row,
     validate_pregame_context,
 )
-from zucai.stats_match_identity import has_current_linked_score
+from zucai.stats_match_identity import earlier_edition, has_current_linked_score
 from zucai.stats_schema import migrate_stats
 from zucai.stats_scope import DETAILS
 
@@ -213,7 +213,7 @@ def _validate_direct_period(session, periods, fixture_id, raw_sha256, period):
         raise ValueError("同一场直连技术数据原件的统计时段矛盾")
 
 
-def store_rows(session, rows, metadata, *, clocks=None, daily=False):
+def store_rows(session, rows, metadata, *, clocks=None, daily=False, context=None):
     """Append corrections per logical record; never mutate an earlier observation."""
     inserted = 0
     validated_links = {}
@@ -269,7 +269,7 @@ def store_rows(session, rows, metadata, *, clocks=None, daily=False):
             link = session.get(FdStatsLink, row["provider_fixture_id"])
             if link is not None:
                 if link.provider_fixture_id not in validated_links:
-                    teams, matches = _session_context(session)
+                    teams, matches = context or _session_context(session)
                     validated_links[link.provider_fixture_id] = _validate_link(
                         _model_dict(link, FD_LINK_COLUMNS), teams, matches
                     )
@@ -288,9 +288,9 @@ def store_rows(session, rows, metadata, *, clocks=None, daily=False):
         ):
             continue
         old = session.scalar(select(model).where(*scope).order_by(model.version.desc()).limit(1))
-        if old is not None:
-            if instant(metadata["captured_utc"]) < instant(old.captured_utc):
-                continue  # An older previously unseen snapshot cannot supersede a later capture.
+        if old is not None and instant(metadata["captured_utc"]) < instant(old.captured_utc):
+            continue  # An older previously unseen snapshot cannot supersede a later capture.
+        if old is not None and not earlier_edition(old.captured_utc, match.kickoff_utc):
             same_entity = row["team_id"] == old.team_id
             if model is MatchEvent:
                 same_entity = same_entity and all(
@@ -769,7 +769,7 @@ def ingest_fd(
                 )
                 for row in game.statistics
             ]
-            added = store_rows(session, rows, meta, clocks=clocks, daily=daily)
+            added = store_rows(session, rows, meta, clocks=clocks, daily=daily, context=context)
             inserted += added
             receipts.append(
                 dict(receipt, outcome="ingested", reason="", detail=_receipt_detail(rows, added))

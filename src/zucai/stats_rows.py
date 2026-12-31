@@ -34,6 +34,7 @@ from zucai.stats_direct import direct_row_season
 from zucai.stats_failures import SCOPED_AUDIT, ScopedIdentityRedirectError
 from zucai.stats_identity import approved_fd_merges, verify_fd_redirect
 from zucai.stats_release import (
+    keep_uploaded,
     sha256,
     upload_checksums,
     upload_verified,
@@ -368,6 +369,7 @@ def _apply(
     redirects=None,
     diagnostics=None,
     period_relabel=None,
+    team_corrections=None,
     fd_seasons=None,
 ):
     failures = RowFailures(diagnostics)
@@ -419,7 +421,10 @@ def _apply(
                         _mark_seen(seen[table], row_id)
                         if _scope(db, table, values, fd_seasons, cache) != scope:
                             raise ValueError("技术数据分片联赛、供应商赛季或身份校验失败")
-                        _redirect(table, row, values, shard, scoped, redirects, diagnostics)
+                        if team_corrections and (new := team_corrections.corrected(table, row)):
+                            row[:] = new
+                        else:
+                            _redirect(table, row, values, shard, scoped, redirects, diagnostics)
                         if row_id in existing:
                             _verify_existing(
                                 table, row, existing[row_id], verify_only, period_relabel
@@ -549,6 +554,7 @@ def publish_rows(
     raw_archives=(),
     shard_cache=None,
     period_relabel=None,
+    team_corrections=None,
 ):
     """Publish a full-history snapshot; no prior row may disappear or change its ID."""
     database, out = Path(database), Path(out)
@@ -603,6 +609,7 @@ def publish_rows(
                 verify_only=True,
                 redirects=redirects,
                 period_relabel=period_relabel,
+                team_corrections=team_corrections,
                 fd_seasons=fd_seasons,
             )
             for shard in previous["row_shards"]:
@@ -630,6 +637,7 @@ def publish_rows(
                 target = out / name
                 os.replace(compressed, target)
                 asset = upload_verified(release, tag, target)
+                keep_uploaded(shard_cache, asset, target)
                 asset.update(metadata)
             shards.append(asset)
         receipts = publish_receipts(database.parent, previous, release, tag)

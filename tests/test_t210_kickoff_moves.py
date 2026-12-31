@@ -32,7 +32,7 @@ from zucai import cloud_feeds, jc_fixture_backup
 from zucai.db import get_engine, init_db, session_scope, upsert_match
 from zucai.identity_daily_gate import _relation_graph
 from zucai.jc_fixture_backup import collect_backup, reconcile_excluded
-from zucai.kickoff_moves import MOVE_FILE, REFUSAL, export_moves, restore_moves
+from zucai.kickoff_moves import CLAIM_REFUSAL, MOVE_FILE, REFUSAL, export_moves, restore_moves
 from zucai.models import ApifFixtureIndex, Match, MatchKickoffMove, Result, Team
 from zucai.predict.goal_pricing import history
 from zucai.predict.goal_pricing.absence_history import AbsenceHistory
@@ -665,3 +665,64 @@ def test_export_and_restore_validate_even_with_matching_digest(identity_db, tmp_
         with pytest.raises(ValueError, match="改期"):
             restore_moves(db, tmp_path, meta)
         assert records(db, "match_kickoff_moves") == []
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("released_claims", '["fd:2"]'),
+        ("released_claims", '["jc:2","jc:2"]'),
+        ("applied", 0),
+        ("reason", "未经核对的拒绝原因"),
+        ("old_kickoff_utc", "same"),
+    ],
+)
+def test_invalid_release_status_only_or_reason(identity_db, tmp_path, field, value):
+    database, engine = identity_db
+    with session_scope(engine) as s:
+        move(s, "jc:1", START)
+    with sqlite3.connect(database) as db:
+        if value == "same":
+            db.execute(
+                "UPDATE match_kickoff_moves SET old_kickoff_utc=new_kickoff_utc,"
+                "old_status=new_status"
+            )
+        elif field == "reason":
+            db.execute("UPDATE match_kickoff_moves SET applied=0,reason=?", (value,))
+        elif field == "applied":
+            db.execute(
+                """UPDATE match_kickoff_moves SET applied=0,reason=?,released_claims='["jc:2"]'""",
+                (CLAIM_REFUSAL,),
+            )
+        else:
+            db.execute("UPDATE match_kickoff_moves SET released_claims=?", (value,))
+        with pytest.raises(ValueError, match="改期"):
+            export_moves(db, tmp_path)
+
+
+def test_direct_injury_survives_rescheduled_apif_row(injury_database):
+    from test_t181_injuries import _prepare_direct
+
+    _prepare_direct(injury_database)
+    ingest(injury_database)
+    original = rows(injury_database)
+    assert {r["match_id"] for r in original} == {"apif:100"}
+    with session_scope(get_engine(injury_database)) as s:
+        new = instant(KICKOFF) + timedelta(days=2)
+        game = apif.game(
+            provider_match_id=100,
+            league="英超",
+            home_provider_id=1,
+            away_provider_id=2,
+            kickoff_utc=new,
+            status="NS",
+        )
+        aliases = {
+            "英超": {str(k): dict(canonical=s.get(Team, k).name, status="approved") for k in (1, 2)}
+        }
+        result = apif.ingest(s, game, mapping=aliases, seen=instant(KICKOFF))
+        assert result["updated"] == 1, result
+        assert instant(s.get(Match, "apif:100").kickoff_utc) == new
+    assert rows(injury_database) == original
+    with sqlite3.connect(injury_database) as db:
+        check_injuries(db)

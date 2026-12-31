@@ -75,8 +75,10 @@ def _current_baseline(model, fixture):
         level, advantage = model.log_league_rates[league], model.home_advantage[league]
     home = model.team_index.get(fixture["home_id"])
     away = model.team_index.get(fixture["away_id"])
-    attacks = np.array([model.attack[team] if team is not None else 0.0 for team in (home, away)])
-    defenses = np.array([model.defense[team] if team is not None else 0.0 for team in (away, home)])
+    # A team without history takes its competition's group level, as in GoalPricing.
+    unseen = model.group_strengths.get(fixture["league"], (0.0, 0.0))
+    attacks = np.array([model.attack[i] if i is not None else unseen[0] for i in (home, away)])
+    defenses = np.array([model.defense[i] if i is not None else unseen[1] for i in (away, home)])
     strength = attacks + defenses
     competition = np.array([level, level])
     baseline = level + attacks + defenses
@@ -198,6 +200,25 @@ class _Fit:
         }
 
 
+def _minimize_to_rest(objective, bounds):
+    """A's share times its ratio sum is flat in places, and one descent can stop there too early."""
+
+    def descend(start):
+        options = {"maxiter": 3000, "ftol": 1e-12, "gtol": 1e-8}
+        return minimize(
+            objective, start, method="L-BFGS-B", jac=True, bounds=bounds, options=options
+        )
+
+    result = descend(np.zeros(len(bounds)))
+    while result.success:
+        # At rest a fresh descent gains nothing. It may even report that it cannot move.
+        further = descend(result.x)
+        if not result.fun - further.fun > 1e-10:
+            break
+        result.x, result.fun = further.x, further.fun
+    return result
+
+
 def _fit_correction(
     features,
     truth,
@@ -220,7 +241,6 @@ def _fit_correction(
     scaled = features / scales
     ratio_scale = 1 / scales[:ratio_columns]
     ratios = scaled.shape[1]
-    zero = np.zeros(ratios + 3)
     # The last coordinates are intercept, reference multiplier and shortage slope.
     # A's league multiplier is a share of the window ratios' total raw slope.
     if variant == "t157-b":
@@ -255,7 +275,7 @@ def _fit_correction(
             (strength * shortage) @ residual + regularization * bonus,
         ]
 
-    result = minimize(objective, zero, method="L-BFGS-B", jac=True, bounds=[*bounds, *extra_bounds])
+    result = _minimize_to_rest(objective, [*bounds, *extra_bounds])
     if not result.success or not np.isfinite(result.fun):
         raise ValueError(f"T157 {variant} 泊松修正拟合失败：{result.message}")
     slopes = result.x[:ratios] / scales
@@ -281,6 +301,7 @@ class CandidateFold:
         training_parameters=None,
         full_context=False,
         disabled_features=(),
+        official=None,
     ):
         self.cutoff = utc(cutoff)
         self.rows = sorted(
@@ -288,6 +309,9 @@ class CandidateFold:
         )
         if not self.rows or baseline.cutoff != self.cutoff:
             raise ValueError("T157 需要同一截点的 t148-v1 和已知赛果")
+        # Standings and cup progress count rulings that nothing else may learn from.
+        plain = official is None or official is rows
+        self.official = self.rows if plain else _visible(official, self.cutoff)
         self.baseline = baseline
         self.schedule = schedule
         self.zones = zones
@@ -322,11 +346,11 @@ class CandidateFold:
                 )
             if stage >= 2:
                 if self._tables is None:
-                    self._tables = LeagueTables(self.rows, self.zones, self.schedule.rounds)
+                    self._tables = LeagueTables(self.official, self.zones, self.schedule.rounds)
                 context["standings"] = self._tables.context(fixture, side, cutoff)
             if stage >= 3:
                 if self._cup_history is None:
-                    self._cup_history = CupResultHistory(self.rows, self.schedule)
+                    self._cup_history = CupResultHistory(self.official, self.schedule)
                 context["cup_status"] = self._cup_history.context(fixture, side, cutoff)
         return result
 
@@ -397,7 +421,7 @@ class CandidateFold:
         if self._context_arrays is None or self._context_arrays.shape[1] < width:
             values = []
             if self.feature_cache is not None and stage and self._history_hashes is None:
-                self._history_hashes = _timed_hashes(self.rows)
+                self._history_hashes = _timed_hashes(self.official)
             for row in self.rows:
                 values.extend(self._training_motivation(row, stage))
             self._context_arrays = np.asarray(values)

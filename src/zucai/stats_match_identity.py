@@ -17,6 +17,13 @@ from zucai.sources.apif_stats import instant
 WINDOW = timedelta(hours=3)
 
 
+def earlier_edition(captured, kickoff, *, include_boundary=False):
+    """Only team lineup history also excludes a capture exactly at the window start."""
+    start = instant(kickoff) - WINDOW
+    when = instant(captured)
+    return when <= start if include_boundary else when < start
+
+
 def matches_provider_fixture(members, fixture_id):
     """A retained APIF match is also an explicit claim to its provider fixture ID."""
     return all(

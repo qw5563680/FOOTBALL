@@ -38,6 +38,9 @@ def put(path, obj):
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
+    # Season-only cases must not inherit the approved list from a later data PR.
+    monkeypatch.setattr(probe, "QUESTIONS", tmp_path / "questions.json")
+    put(probe.QUESTIONS, [])
     for k, v in dict(
         GITHUB_ACTIONS="true",
         GITHUB_EVENT_NAME="workflow_dispatch",

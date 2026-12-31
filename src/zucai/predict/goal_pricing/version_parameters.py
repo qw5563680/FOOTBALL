@@ -11,7 +11,7 @@ from zucai.predict.goal_pricing.model import (
     FULL_METRIC_PROFILE,
     LEGACY_METRIC_PROFILE,
     METRIC_PROFILES,
-    Parameters,
+    read_parameters,
 )
 
 DIRECTORY = Path(__file__).resolve().parents[4] / "data/model"
@@ -29,6 +29,7 @@ TRIAL_FIELDS = {
     "player_half_life_days",
 }
 PARAMETER_FIELDS = {"half_life_days", "mix", "shrink", "season_discount", "coach_discount"}
+LEVEL_FIELDS = {"level_sd", "home_sd", "open_sd"}
 FIELDS = {
     "schema_version",
     "algorithm_family",
@@ -76,6 +77,9 @@ def validate_version_parameters(document, expected_version=None):
     if document.get("metric_profile", LEGACY_METRIC_PROFILE) not in METRIC_PROFILES:
         raise ValueError("未知的版本指标清单")
     trial, params = document["selected_configuration"], document["parameters"]
+    parameter_fields = [PARAMETER_FIELDS]
+    if document.get("metric_profile") == FULL_METRIC_PROFILE:
+        parameter_fields.append(PARAMETER_FIELDS | LEVEL_FIELDS)
     if (
         type(document["schema_version"]) is not int
         or document["schema_version"] != 1
@@ -115,7 +119,7 @@ def validate_version_parameters(document, expected_version=None):
         or trial["player_half_life_days"] not in (90, 180, 365)
         or not isinstance(document["weights"], dict)
         or not isinstance(params, dict)
-        or params.keys() != PARAMETER_FIELDS
+        or params.keys() not in parameter_fields
         or any(type(value) not in (int, float) for value in params.values())
         or not isinstance(document["data_commit"], str)
         or re.fullmatch(r"[0-9a-f]{40}", document["data_commit"]) is None
@@ -125,7 +129,7 @@ def validate_version_parameters(document, expected_version=None):
         or re.fullmatch(r"[0-9a-f]{64}", document["selection_sha256"]) is None
     ):
         raise ValueError("版本参数的版本、选定配置或出处无效")
-    Parameters(**params)
+    read_parameters(params)
     return document
 
 
@@ -144,7 +148,7 @@ class VersionParameters:
 
     @property
     def parameters(self):
-        return Parameters(**self.document["parameters"])
+        return read_parameters(self.document["parameters"])
 
     @property
     def metric_profile(self):

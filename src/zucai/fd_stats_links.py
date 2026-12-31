@@ -4,12 +4,14 @@ import hashlib
 import json
 import math
 import re
+from collections import defaultdict
 from datetime import timedelta
+from functools import cached_property
 from types import SimpleNamespace
 
 from sqlalchemy import select
 
-from zucai.kickoff_moves import previous_kickoffs, proof_kickoff, within_link_window
+from zucai.kickoff_moves import previous_kickoffs
 from zucai.models import FdStatsLink, Match, Team
 from zucai.result_source_links import _archive_context, _stored_rows, _validate_rows
 from zucai.sources.apif_stats import instant
@@ -105,14 +107,22 @@ def _formal(entry):
     return normalize_team(name)
 
 
+class _TeamRows(list):
+    """Team rows whose spellings are read once, not again for each side of each match."""
+
+    @cached_property
+    def spelled(self):
+        found = defaultdict(list)
+        for team in self:
+            labels = (team["name"], *team["aliases"])
+            for key in {normalize_team(label).casefold() for label in labels}:
+                found[key].append(team)
+        return found
+
+
 def _canonical_fd_team(teams, entry):
     name = _formal(entry)
-    candidates = [
-        t
-        for t in teams
-        if normalize_team(t["name"]).casefold() == name.casefold()
-        or name.casefold() in {normalize_team(a).casefold() for a in t["aliases"]}
-    ]
+    candidates = teams.spelled.get(name.casefold(), ())
     if len(candidates) != 1 or candidates[0]["name"].startswith(("fd:", "fdorg:", "apif:")):
         raise ValueError("FD 正式别名未唯一映射到既有规范球队")
     # A separate historical English name is not a provider fixture ID binding.
@@ -124,6 +134,8 @@ def canonical_fd_sides(teams, aliases, league, home_raw, away_raw):
     """Resolve only formal names to existing identities, without adding global aliases."""
     if not isinstance(aliases, dict) or not isinstance(aliases.get(league), dict):
         raise ValueError("FD 联赛正式别名缺失")
+    if not isinstance(teams, _TeamRows):
+        teams = _TeamRows(teams)
     ids = [_canonical_fd_team(teams, aliases[league].get(raw)) for raw in (home_raw, away_raw)]
     if ids[0] == ids[1]:
         raise ValueError("FD 主客身份相同")
@@ -189,25 +201,8 @@ def _attach_result_groups(db, matches):
     rows = _stored_rows(db)
     if not rows:
         return
-    current, teams = _archive_context(db)
-    _validate_rows(rows, current, teams)
     groups = {}
-    for row in rows:
-        left, right = row["provider_match_id"], row["counterpart_id"]
-        if not within_link_window(current[left]["kickoff_utc"], current[right]["kickoff_utc"]):
-            continue
-        if any(
-            current[key][field] != row[field]
-            for key in (left, right)
-            for field in ("league", "home_team_id", "away_team_id")
-        ) or any(
-            not proof_kickoff(current[key]["kickoff_utc"], row[field], previous.get(key, ()))
-            for key, field in (
-                (left, "provider_kickoff_utc"),
-                (right, "counterpart_kickoff_utc"),
-            )
-        ):
-            continue
+    for left, right in _validate_rows(rows, *_archive_context(db)):
         members = groups.get(left, frozenset({left})) | groups.get(right, frozenset({right}))
         for member in members:
             groups[member] = members
@@ -216,7 +211,9 @@ def _attach_result_groups(db, matches):
 
 
 def _session_context(session):
-    teams = [_model_dict(t, ("id", "name", "aliases")) for t in session.scalars(select(Team))]
+    teams = _TeamRows(
+        _model_dict(t, ("id", "name", "aliases")) for t in session.scalars(select(Team))
+    )
     matches = [
         _model_dict(
             m,
@@ -346,7 +343,7 @@ def validate_fd_links(db):
     links = rows("fd_stats_links", FD_LINK_COLUMNS)
     if not links:
         return {}
-    teams = rows("teams", ("id", "name", "aliases"))
+    teams = _TeamRows(rows("teams", ("id", "name", "aliases")))
     for team in teams:
         try:
             team["aliases"] = json.loads(team["aliases"])
