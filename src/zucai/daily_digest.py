@@ -856,6 +856,7 @@ def generate(
     from zucai.forecast_publication import publication_times
     from zucai.scoreboard.experimental import render_experiments
     from zucai.scoreboard.weekly import digest_card
+    from zucai.standings_weekly import digest as standings_digest
 
     pending_history = {}
     publications = publication_times(archive, manifest, pending=pending_history)
@@ -1127,6 +1128,8 @@ def generate(
     weekly_lines = []
     if card := digest_card(archive, weekly_scorecard, today):
         weekly_lines.append(f"本周成绩单已出。{_link(card, repository)}")
+    if note := standings_digest(archive, at):
+        weekly_lines.append(note)
     lines = [
         DISCLAIMER,
         f"<!-- zucai-daily:{today} -->",

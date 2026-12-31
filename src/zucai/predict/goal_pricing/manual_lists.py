@@ -17,6 +17,7 @@ from zucai.sources.apif_stats import instant
 from zucai.sources.sporttery import BEIJING
 
 OK, LISTED, PROBLEM = "ok", "listed", "problem"
+# Archived forecasts validate these names and classes. Only append, never remove or reclassify.
 OUTCOMES = {
     "playoff_by_id": (OK, "按编号找到，不进表"),
     "playoff_by_names": (OK, "按主客队名和开球时刻找到，不进表"),

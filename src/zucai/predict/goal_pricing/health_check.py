@@ -27,6 +27,7 @@ from zucai.predict.goal_pricing import (
     health_inputs,
     history,
     manual_lists,
+    standings_check,
     t164_context,
     t164_daily,
 )
@@ -311,7 +312,7 @@ def _counts(targets):
     return years
 
 
-def inspect_inputs(database, batch_dir, parameters, *, paths=False):
+def inspect_inputs(database, batch_dir, parameters, *, paths=False, standings=None):
     times = {}
     start = perf_counter()
     database = database.resolve(strict=True)
@@ -328,6 +329,8 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False):
         db.set_authorizer(reads.authorize)
         linked_inputs = defaultdict(set)
         archive = health_archive.inventory(db, database, cutoff, linked_inputs)
+        if standings:
+            labels = standings_check.club_labels(db)
     with reads.observe():
         with _measure(times, "corpus"):
             corpus = history.load_corpus(database, with_absences=True, date_late=True)
@@ -355,10 +358,18 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False):
         with _measure(times, "hand_lists"):
             # One census serves both the standings reads below and section 9.
             official = corpus.official_results(cutoff, rows)
-            tables = manual_lists.TableCensus(official, zones, schedule.rounds, cutoff=cutoff)
+            round_labels = schedule.rounds
+            tables = manual_lists.TableCensus(official, zones, round_labels, cutoff=cutoff)
             hand_lists = manual_lists.inspect_hand_lists(
-                rows, prepared, zones, schedule.rounds, venues, cutoff, census=tables
+                rows, prepared, zones, round_labels, venues, cutoff, census=tables
             )
+            if standings:
+                compared = standings_check.compare_all(
+                    standings_check.read_pages(standings),
+                    tables,
+                    *labels,
+                    exceptions=standings_check.read_exceptions(),
+                )
         census = health_inputs.Census(cutoff)
         with _measure(times, "training"):
             census.training(corpus, rows, schedule, tables, trial)
@@ -415,6 +426,7 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False):
         resources=dict(seconds=times, peak_bytes=_peak()),
         paths=comparisons,
         hand_lists=hand_lists,
+        **({"official_standings": compared} if standings else {}),
         awarded_results=awarded,
         swapped_pages=dict(xi=turned["start"], players=turned["player_stats"]),
     )
@@ -427,10 +439,11 @@ def main(argv=None):
     for argument in ("database", "batch", "parameters", "out"):
         parser.add_argument("--" + argument, type=Path)
     parser.add_argument("--paths", action="store_true")
+    parser.add_argument("--standings", type=Path, nargs="+")
     parser.add_argument("--compare", type=Path, nargs=2)
     args = parser.parse_args(argv)
     if args.compare:
-        if any((args.database, args.batch, args.parameters, args.paths, args.out)):
+        if any((args.database, args.batch, args.parameters, args.paths, args.out, args.standings)):
             parser.error("--compare 只接受两个输出目录")
         sys.stdout.write(
             changes(*(json.loads((d / "health.json").read_bytes()) for d in args.compare))
@@ -439,7 +452,9 @@ def main(argv=None):
     if not all((args.database, args.batch, args.parameters, args.out)):
         parser.error("请指定 --database、--batch、--parameters 和 --out")
     args.out.mkdir(exist_ok=True, parents=True)
-    document = inspect_inputs(args.database, args.batch, args.parameters, paths=args.paths)
+    document = inspect_inputs(
+        args.database, args.batch, args.parameters, paths=args.paths, standings=args.standings
+    )
     data = json.dumps(document, sort_keys=True, ensure_ascii=False, allow_nan=False, indent=2)
     report = render(document)
     (args.out / "health.json").write_text(data + "\n", encoding="utf-8")

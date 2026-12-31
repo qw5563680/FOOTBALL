@@ -1,4 +1,4 @@
-"""T225-0: manual sampling only. Standings never enter a match database."""
+"""Verified API standings samples and weekly reads. No standings enter a match database."""
 
 import html
 import json
@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 from urllib.parse import urlencode
 from zipfile import BadZipFile, ZipFile
 
@@ -143,7 +144,7 @@ def _retry_on_resume(status, doc):
     return status == 429 or 500 <= status < 600 or bool(errors)
 
 
-def _describe(row, doc):
+def _describe(row, doc, *, allow_empty=False):
     if not isinstance(doc, dict):
         raise ValueError("积分榜回答格式有误")
     if doc.get("errors"):
@@ -152,6 +153,8 @@ def _describe(row, doc):
         raise ValueError(f"HTTP {row['http']}")
     response = envelope(doc, "standings", _scope(row))
     if not response:
+        if allow_empty and set(doc["parameters"]) == set(_scope(row)):
+            return []
         raise ValueError("回答为空")
     if len(response) != 1 or set(doc["parameters"]) != set(_scope(row)):
         raise ValueError("积分榜返回的赛事数或请求范围不符")
@@ -166,12 +169,14 @@ def _describe(row, doc):
     if actual != LEAGUES[row["league"]] or row["returned_year"] != row["year"]:
         raise ValueError("积分榜赛事编号、国家、名字或赛季不符")
     standings = league["standings"]
+    if allow_empty and standings == []:
+        return []
     if not isinstance(standings, list) or not standings:
         raise ValueError("没有积分榜")
     return [_table(entries) for entries in standings]
 
 
-def _verify(release, asset, pages, directory, *, reuse=False):
+def _verify(release, asset, pages, directory, *, reuse=False, weekly=False):
     """Only credit rows read from a downloaded ZIP, on both first use and resume."""
     path = directory / "readback.zip"
     release.download(asset["tag"], asset["name"], path)
@@ -209,12 +214,17 @@ def _verify(release, asset, pages, directory, *, reuse=False):
             try:
                 if not meta["quota_headers_valid"]:
                     raise ValueError("额度响应头无效")
-                tables = _describe(row, doc)
+                tables = _describe(row, doc, allow_empty=weekly)
             except ValueError as exc:
                 row.update(outcome="failed", reason=str(exc))
             except (KeyError, AttributeError, TypeError):
                 row.update(outcome="failed", reason="积分榜字段缺失或格式有误")
             else:
+                if weekly:
+                    row["fetched_utc"] = meta["fetched_at_utc"]
+                if not tables:
+                    row.update(outcome="empty", reason="空表")
+                    continue
                 row.update(
                     outcome="reused" if reuse else "complete",
                     tables=tables,
@@ -222,24 +232,26 @@ def _verify(release, asset, pages, directory, *, reuse=False):
                 )
 
 
-def _resume(previous, rows, release, directory):
+def _resume(previous, rows, release, directory, *, weekly=False):
     wanted = {(r["league_id"], r["year"]): r for r in rows}
     groups = defaultdict(list)
     for page in previous["seasons"]:
         row = wanted.get((page["league_id"], page["year"]))
         asset = page["asset"]
+        if weekly and page["outcome"] not in ("complete", "reused", "empty"):
+            continue
         if row and asset:
             groups[asset["tag"], asset["name"], asset["sha256"]].append((row, page))
     for pages in groups.values():
         asset = pages[0][1]["asset"]
         try:
-            _verify(release, asset, pages, directory, reuse=True)
+            _verify(release, asset, pages, directory, reuse=True, weekly=weekly)
         except (FileNotFoundError, BadZipFile, ValueError):
             # No matching ZIP. Leave those seasons in the request plan.
             continue
 
 
-def _collect(report, root, release, directory):
+def _collect(report, root, release, directory, *, deadline=None):
     raw = directory / "raw"
     client = ApiFootball(store=RawStore(raw), quota_path=root / QUOTA)
     selection = None
@@ -255,7 +267,13 @@ def _collect(report, root, release, directory):
                 report["stopped_reason"] = "保留每天采集额度"
                 break
             if selection is None:
+                if deadline is not None and monotonic() >= deadline:
+                    report["stopped_reason"] = "积分榜采集达到时限"
+                    break
                 selection = release.select_monthly_release(f"stats-raw-{datetime.now(UTC):%Y%m}")
+            if deadline is not None and monotonic() >= deadline:
+                report["stopped_reason"] = "积分榜采集达到时限"
+                break
             client.pages.clear()
             try:
                 client._request(_url(row), name="standings", remaining_after=RESERVE)
@@ -294,7 +312,7 @@ def _collect(report, root, release, directory):
         asset = publish_raw(
             raw, directory / "assets", release=release, tag=selection.tag, run_id=report["run_id"]
         )
-        _verify(release, asset, pages, directory)
+        _verify(release, asset, pages, directory, weekly=deadline is not None)
     except (GitHubRateLimited, OSError, BadZipFile, KeyError, ValueError) as exc:
         report["archive_error"] = failure_reason(exc)
         for row, _ in pages:

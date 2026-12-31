@@ -484,6 +484,14 @@ jobs:
           if [[ -d data/raw/football-data-co-uk ]]; then
             python -m zucai.run_resources --collection --stage 本地文件技术统计 -- python -m zucai.cloud_stats daily --archive ../cloud-data --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-fd" --endpoints fd --max-requests 1
           fi
+      - name: Collect this week's official standings
+        if: ${{ github.ref == 'refs/heads/main' && env.FEED_MODE == 'apis' }}
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python -m zucai.standings_weekly collect --archive cloud-data --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - name: Publish verified data
         if: ${{ env.FEED_MODE == 'apis' || env.FEED_MODE == 'backfill' || env.FEED_MODE == 'probe' || env.FEED_MODE == 'identity' || env.FEED_MODE == 'reconcile' || env.FEED_MODE == 'relink-fdorg' || env.FEED_MODE == 'relink-jc' || env.FEED_MODE == 'stored-pages' }}
         working-directory: cloud-data
@@ -1495,6 +1503,10 @@ jobs:
         if: ${{ github.event_name == 'schedule' && github.event.schedule == '40 2 * * *' }}
         continue-on-error: true
         run: python -m zucai.scoreboard weekly --archive cloud-data --scheduled
+      - name: Check official standings after collection or configuration changes
+        continue-on-error: true
+        timeout-minutes: 12
+        run: python -m zucai.standings_weekly check --archive cloud-data
       - name: Publish scoreboard
         id: publish
         working-directory: cloud-data
