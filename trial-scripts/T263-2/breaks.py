@@ -3,6 +3,7 @@ import subprocess as S,sys
 from pathlib import Path
 W,rt,log=Path(sys.argv[1]),sys.argv[2],sys.argv[3]; only=set(sys.argv[4:])
 G='src/zucai/predict/goal_pricing/'; T=G+'t263_transfers.py'; L=G+'t164_expected_lineup.py'; M=G+'t164_model.py'; P=G+'t164_players.py'; C=G+'t164_context.py'
+J='src/zucai/job_technical.py'
 FAST=['tests/test_t263_transfers.py']; MORE=['tests/test_t263_transfers.py','tests/test_t1646_audit_copy_consumers.py','tests/test_t149_formal_execution.py','tests/test_t263_absent_minutes.py','tests/test_t263_on_pitch.py']
 B=[
  ('可疑日期也用',T,'if not doubtful and origin != target','if origin != target'),
@@ -57,8 +58,6 @@ B=[
  ('报告不写有没有数',G+'t182_selection_audit.py','"transfers": any(values.get("left_minutes") is not None for values in extras),','"transfers": True,'),
  ('还原底账不带名单',G+'t245_restore.py','            *t263_transfers.list_files(root),\n',''),
  ('大考取不下来也接着走',G+'t245_restore.py','    if (root / t263_transfers.MANIFEST).exists():\n        t263_transfers.stage(root, release=release)\n',''),
- ('每天取不下来就停',G+'technical.py','    except Exception as exc:\n        # Only a version','    except ZeroDivisionError as exc:\n        # Only a version'),
- ('每天不取名单',G+'technical.py','        t263_transfers.stage(destination.parent, release=release)\n','        pass\n'),
  ('命令行不带清单',G+'technical.py','        if people.exists():','        if False:'),
  ('出预测不带清单','src/zucai/cloud_predict.py','                TRANSFERS_MANIFEST,\n',''),
  ('原因写成计算失败','src/zucai/cloud_predict.py','                    "goal_pricing_transfers_missing",\n',''),
@@ -67,6 +66,17 @@ B=[
  ('日报算力度漏了来的','src/zucai/digest_absences.py','            "own_joined_minutes",\n            "other_joined_minutes",\n',''),
  ('体检没有名单就停',G+'health_inputs.py','    except TransfersMissing as exc:\n        return dict(reason=str(exc))','    except ZeroDivisionError as exc:\n        return dict(reason=str(exc))'),
  ('体检走来写反',G+'health_inputs.py','(values["left_minutes"], values["joined_minutes"])','(values["joined_minutes"], values["left_minutes"])'),
+ ('每天取不下来就停',G+'technical.py','        t263_transfers.stage(root, release=release)\n    except Exception as exc:','        t263_transfers.stage(root, release=release)\n    except ZeroDivisionError as exc:'),
+ ('每天不取名单',G+'technical.py','        t263_transfers.stage(root, release=release)\n','        pass\n'),
+ ('命令行还原不取名单',G+'technical.py','    if transfers:\n        stage_transfers(destination.parent, release)\n',''),
+ ('和技术库同一个进程取',J,'        transfers=False,\n',''),
+ ('名单不限时',J,'            timeout=TRANSFER_SECONDS,\n','            timeout=20 * 60,\n'),
+ ('卡住时往外冒',J,'    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:','    except OSError as exc:'),
+ ('不另开进程取',J,'        _fetch_transfers(root)\n','        pass\n'),
+ ('另开的进程什么都不做',J,'        technical.stage_transfers(root, _release(cache))\n',''),
+ ('另开的进程走错路',J,'    if sys.argv[1] == "transfers":','    if False:'),
+ ('没有清单也去取',J,' and (root / t263_transfers.MANIFEST).exists()',''),
+ ('试算用带钥匙的下载',J,'    return _PublicAttachments() if trial else ReleaseStore()','    return ReleaseStore()'),
 ]
 missed=[]; B=[b for b in B if not only or b[0] in only]
 for name,f,o,n in B:
@@ -74,7 +84,7 @@ for name,f,o,n in B:
     if t.count(o)!=1: print('对不上',name,t.count(o),flush=True); missed.append(name+'（对不上）'); continue
     p.write_text(t.replace(o,n),encoding='utf-8'); ok=False
     try:
-        for tests in (FAST,MORE,[*MORE,'tests/test_t245_full_replay.py','tests/test_t164_daily.py','tests/test_t245_restore.py']):
+        for tests in (FAST,MORE,[*MORE,'tests/test_t245_full_replay.py','tests/test_t164_daily.py','tests/test_t245_restore.py','tests/test_t188_daily.py']):
             tests=[x for x in tests if (W/x).exists()]
             S.run(['bash',rt,str(W),log,*tests],check=False); out=open(log,encoding='utf-8').read(); ok=out.splitlines()[-1]!='rc=0'
             if ok: break
