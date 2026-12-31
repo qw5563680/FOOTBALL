@@ -50,6 +50,7 @@ from zucai.predict.goal_pricing.league_standings import (
     ZONES_PATH,
     read_league_zones,
 )
+from zucai.predict.goal_pricing.learned_competitions import switched_off
 from zucai.predict.goal_pricing.model import (
     FULL_METRIC_PROFILE,
     LEGACY_METRIC_PROFILE,
@@ -783,11 +784,21 @@ class Replay:
         return self.executor.map(_fold_job, repeat(method), repeat(args), folds)
 
     def _base_week(self, week, params):
+        scores = {}
+        for left_out in dict.fromkeys(map(switched_off, params)):
+            # Every group reads a history of its own. Two of them never sit in memory at once.
+            group = [each for each in params if switched_off(each) == left_out]
+            scores.update(zip(group, self._base_scores(week, group, left_out), strict=True))
+        return [scores[each] for each in params]
+
+    def _base_scores(self, week, params, left_out):
         cutoff, batch = week
         if self.metric_profile == FULL_METRIC_PROFILE:
             from zucai.predict.goal_pricing.t164_context import full_history, full_targets
 
-            rows = full_history(self.corpus, cutoff, neutral_venues=self.neutral_venues)
+            rows = full_history(
+                self.corpus, cutoff, neutral_venues=self.neutral_venues, left_out=left_out
+            )
             targets = full_targets(
                 self.corpus, cutoff, batch, history=rows, neutral_venues=self.neutral_venues
             )

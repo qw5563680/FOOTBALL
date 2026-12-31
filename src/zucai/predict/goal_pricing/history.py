@@ -1266,17 +1266,20 @@ class HistoryCorpus:
         with_schedule=True,
         extended_technical=False,
         metric_profile=LEGACY_METRIC_PROFILE,
+        left_out=frozenset(),
     ):
         """One representative label per verified component, known strictly before as_of.
 
-        Only the full version reads the competitions registered with history_only.
+        Only the full version reads the competitions registered with history_only. It does
+        without the leagues in left_out.
         """
         _check_policy(policy)
         earned_feature_names(extended=extended_technical, metric_profile=metric_profile)
         cutoff = utc(as_of)
-        rows = self._known_results(cutoff)
         full_profile = metric_profile == FULL_METRIC_PROFILE
-        rows = _full_training_rows(rows) if full_profile else without(rows, learn_only())
+        rows = without(self._known_results(cutoff), left_out if full_profile else learn_only())
+        if full_profile:
+            rows = _full_training_rows(rows)
         options = dict(extended_technical=extended_technical, metric_profile=metric_profile)
         observed = [self._statistics, self._events]
         observed += [self._full_statistics, self._full_coaches] if full_profile else [self._coaches]

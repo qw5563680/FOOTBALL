@@ -31,7 +31,8 @@ TRIAL_FIELDS = {
     "player_half_life_days",
 }
 PARAMETER_FIELDS = {"half_life_days", "mix", "shrink", "season_discount", "coach_discount"}
-LEVEL_FIELDS = {"level_sd", "home_sd", "open_sd", "national_sd"}
+SWITCH_FIELDS = {"extra_nations", "extra_clubs"}
+LEVEL_FIELDS = {"level_sd", "home_sd", "open_sd", "national_sd", *SWITCH_FIELDS}
 FIELDS = {
     "schema_version",
     "algorithm_family",
@@ -127,7 +128,10 @@ def validate_version_parameters(document, expected_version=None):
         or not isinstance(document["weights"], dict)
         or not isinstance(params, dict)
         or params.keys() not in parameter_fields
-        or any(type(value) not in (int, float) for value in params.values())
+        or any(
+            type(value) not in ((bool,) if field in SWITCH_FIELDS else (int, float))
+            for field, value in params.items()
+        )
         or not isinstance(document["data_commit"], str)
         or re.fullmatch(r"[0-9a-f]{40}", document["data_commit"]) is None
         or not isinstance(document["source_pr"], str)

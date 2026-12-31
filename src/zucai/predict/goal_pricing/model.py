@@ -79,6 +79,9 @@ class LevelParameters(Parameters):
     National sides get a width of their own in place of shrink: they lie much further apart
     than clubs and play far fewer matches. Zero gives them the same width as the clubs.
 
+    The last two say whether to learn from the competitions between countries added by T279,
+    those of national sides and those of clubs.
+
     The formal model keeps the five fields above, so its files and numbers stay as they are.
     """
 
@@ -86,13 +89,16 @@ class LevelParameters(Parameters):
     home_sd: float = 0.1
     open_sd: float = 0.1
     national_sd: float = 0.6
+    extra_nations: bool = True
+    extra_clubs: bool = True
 
     def __post_init__(self):
         super().__post_init__()
         widths = (self.level_sd, self.home_sd, self.open_sd, self.national_sd)
+        switches = (self.extra_nations, self.extra_clubs)
         if any(
             not isinstance(w, Real) or isinstance(w, bool) or not 0 <= w < np.inf for w in widths
-        ):
+        ) or any(type(switch) is not bool for switch in switches):
             raise ValueError("进球定价参数无效")
 
 

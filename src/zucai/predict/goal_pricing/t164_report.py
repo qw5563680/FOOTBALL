@@ -3,13 +3,14 @@
 import argparse
 import json
 from collections import defaultdict
+from dataclasses import fields
 from datetime import timedelta
 from math import fsum
 from pathlib import Path
 
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.evaluation import BOOTSTRAP, BUCKETS, _paired, actual_buckets
-from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE
+from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE, LevelParameters
 from zucai.predict.goal_pricing.t150_report import absence_summary, render_absences
 from zucai.predict.goal_pricing.t157_replay import MARKET_NAMES, _comparison, _measure
 from zucai.predict.goal_pricing.t164_selection import FRESH_START, HOLDOUT_START, VARIANTS
@@ -421,7 +422,8 @@ def render(summary, manifest):
         "",
         f"只用选参窗口挑出 `{primary}`。选定文件 SHA256 `{manifest['selection_sha256']}`。",
         (
-            "`t164-base` 用完整球队指标计算应得进球，并重新选长期实力的九个参数。"
+            "`t164-base` 用完整球队指标计算应得进球，"
+            f"并重新选长期实力的 {len(fields(LevelParameters))} 个参数。"
             "近况窗口与球员分量从两个完整版候选开始计入。"
             if manifest.get("metric_profile") == FULL_METRIC_PROFILE
             else "`t164-base` 沿用 t148-v1 的计算，只重新选长期实力的五个参数。"
