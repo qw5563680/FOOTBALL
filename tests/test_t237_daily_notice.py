@@ -172,6 +172,7 @@ def test_unapproved_jc_uses_same_minute_and_known_side_not_league(tmp_path, mode
             "名字和老队（接口编号 11）一样，编号不一样",
         ):
             assert word in text
+        assert "例子 2026-12-19 杯赛 甲队 对 新乙（jc:4、apif:8）" in text
 
 
 def test_unsold_unknowns_group_history_only_and_keep_names_off_digest(tmp_path):

@@ -169,7 +169,9 @@ def _unmatched(db, root, clubs, names, sales, excluded):
             jc, competition, home, away = candidates[0]
             team_id = (home, away)[side]
             name = names[team_id]
-            examples.append(f"{competition} {names[home]} 对 {names[away]}（{jc}、{mid}）")
+            examples.append(
+                f"{_day(ko)} {competition} {names[home]} 对 {names[away]}（{jc}、{mid}）"
+            )
         kind = "review"
         if not examples and provider == "apif":
             kind = "history" if league in history else "unsold"
