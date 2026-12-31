@@ -151,11 +151,12 @@ def test_archive_counts_and_stable_output(injury_database, tmp_path, capsys):
         duplicate = _fixture(session, "jc:dup", kickoff=utc("2024-09-02T12:00:01Z"), league="英超")
         duplicate.home_team_id = 4
         duplicate.away_team_id = 2
+        # Known after the cutoff. More than a week would count from the next Monday.
         _fixture(
             session,
             "fd:future",
             kickoff=utc("2024-09-06T12:00Z"),
-            available=utc("2024-12-12T00:00Z"),
+            available=utc("2024-09-12T00:00Z"),
         ).home_team_id = 3
         session.add(
             Result(

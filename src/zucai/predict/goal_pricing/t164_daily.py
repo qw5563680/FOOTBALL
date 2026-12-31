@@ -238,7 +238,8 @@ def build_attachments(
     )
     trial = Trial(**config.trial)
     started = perf_counter()
-    corpus = load_corpus(Path(database), with_absences=True)
+    full = config.metric_profile == FULL_METRIC_PROFILE
+    corpus = load_corpus(Path(database), with_absences=True, date_late=full)
     zones = read_league_zones()
     engine = _read_session(Path(database).resolve())
     try:
@@ -262,7 +263,7 @@ def build_attachments(
                     zones,
                     rounds,
                     cutoff=cutoff,
-                    full_profile=config.metric_profile == FULL_METRIC_PROFILE,
+                    full_profile=full,
                 ),
                 zones=zones,
                 database=database,

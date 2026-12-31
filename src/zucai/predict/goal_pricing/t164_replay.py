@@ -684,10 +684,9 @@ class Replay:
         from zucai.predict.goal_pricing.t164_players import PlayerHistory
 
         if self._players is None:
+            full = self.metric_profile == FULL_METRIC_PROFILE
             self._players = PlayerHistory.read(
-                self.database,
-                with_absences=True,
-                full_metrics=self.metric_profile == FULL_METRIC_PROFILE,
+                self.database, with_absences=True, full_metrics=full, date_late=full
             )
         return self._players
 
@@ -1245,7 +1244,7 @@ def _read_confirmations(path, data_commit):
     return document["confirmations"]
 
 
-def _background(database, archive, manifest):
+def _background(database, archive, manifest, dated=None):
     coverage = json.loads((archive / "state/stats_coverage.json").read_bytes())
     latest = max(
         (
@@ -1314,10 +1313,16 @@ def _background(database, archive, manifest):
         engine.dispose()
     amount = sum(count for _, count in delayed)
     top = "、".join(f"{name} {count:,} 条" for name, count in delayed[:6])
+    late = "回放到这些赛果真正可知之前无法使用它们，近况资料因此偏少。"
+    if dated is not None:
+        late = (
+            "这样晚到的赛果和同场证明，回放里和补采的技术数据一样，按随后周一 12:00 UTC 可知计，"
+            f"全库共改了 {sum(dated['results'].values()):,} 场赛果、{dated['proofs']:,} 条证明。"
+        )
     text = (
         f"这份归档里，9、10 月的竞彩比赛有 {jc_batch:,} 条赛果到北京时间 11 月 1 日才可见。"
         f"从 2026-03-03 UTC 起至固定归档，赛果晚于开球七天以上才可见的共有 {amount:,} 条。"
-        f"前几名为 {top or '无'}。回放到这些赛果真正可知之前无法使用它们，近况资料因此偏少。"
+        f"前几名为 {top or '无'}。{late}"
     )
     return dict(
         coverage_text=coverage_text,
@@ -1327,6 +1332,7 @@ def _background(database, archive, manifest):
         delayed_rows=amount,
         delayed_by_league=dict(delayed),
         september_october_jc_rows_visible_nov1=jc_batch,
+        **({} if dated is None else {"dated_late": dated}),
     )
 
 
@@ -1440,7 +1446,7 @@ def run(
         raise ValueError("回放截止不能晚于固定归档")
     provenance = json.loads(t157_selection.read_bytes())
     t157 = T157Trial(**provenance["selected"]["t157-b"])
-    corpus = load_corpus(database, with_absences=True)
+    corpus = load_corpus(database, with_absences=True, date_late=full)
     zones = read_league_zones()
     engine = _read_session(database)
     try:
@@ -1619,7 +1625,7 @@ def run(
             if trial
             else ("初步（数据没补全）" if version == "t164-pre" else "最终回放"),
             bet_allowed=False,
-            data_background=_background(database, archive, manifest),
+            data_background=_background(database, archive, manifest, corpus.dated_late),
             elapsed_seconds=monotonic() - started,
             workers=workers,
             audit=audit,
