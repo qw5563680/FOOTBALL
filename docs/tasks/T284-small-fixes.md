@@ -50,7 +50,7 @@
 3. **手工补进的比赛**：补进表的一场，算上它，这两队同样的主客比反过来多两场或更多，写「补进表了，可这两队同样的主客比反过来多两场，主客可能写反」，算要处理。只在体检报告里报，日志里提一句，不挡预测、不改积分表。
 4. **关联的球队改名**：报错写明是哪一条关联、哪个名字；严不严一点不变。`docs/ARCHITECTURE.md` 写清现有几处改名都留着旧名。
 5. **开启检查**：同一场的两行，一行完赛有比分、另一行未赛没比分，算同一场，用完赛那一行的状态和比分。赛事、主客、开球差三小时以内照旧要对上；取消的、两行都有比分却不一样的、两行都没比分状态又不同的，照旧拒。
-6. **改期记录**：去文件夹这一步挪进 `move_kickoff`，所有写入来源都走，只走一遍。老的 18 行不改。
+6. **改期记录**：去文件夹这一步挪进 `move_kickoff`，所有写入来源都走，只走一遍。备用来源和十四场那张表传来的是网址，不是文件，网址原样留。老的 18 行不改。
 7. **测试串味**：`tests/conftest.py` 加一个每条测试都用的夹具，测试完把环境变量还原；`test_t215_shootout_points.py` 那一条先抄一份样本再改。
 8. **每月战绩表**：十四场存档读不出来，只丢十四场那一块；日报那一小节，表比日报旧一天以上时不写「到现在」，加一句「这张表只数到北京时间 ……，后面的还没数进去」。
 9. **测试**：新文件照附二。旧测试只许改三份：`tests/conftest.py`（加夹具）、`tests/test_t215_shootout_points.py` 一行、`tests/test_t273_monthly.py` 加两行（回看时不许写月表）。
@@ -74,13 +74,13 @@
 
 **甲、Codex 交审时**
 
-1. `tests/test_t284_small_fixes.py`、`tests/test_t273_monthly.py`、`tests/test_t215_shootout_points.py` 三份一起，贴改前、改后各一遍。Claude 跑的：改完 69 条全过；程序没改、只换测试的时候 25 条不过（新测试要用的 `_model_label` 主干上没有，先放了一个照老写法的顶着，不然整份读不进来）。
+1. `tests/test_t284_small_fixes.py`、`tests/test_t273_monthly.py`、`tests/test_t215_shootout_points.py` 三份一起，贴改前、改后各一遍。Claude 跑的：改完 70 条全过；程序没改、只换测试的时候 25 条不过（新测试要用的 `_model_label` 主干上没有，先放了一个照老写法的顶着，不然整份读不进来）。
 2. 旧测试除了范围第 9 条那三份，一条不改、全过。整套看自动检查；`ruff check src tests`、`ruff format --check src tests` 不报错。
 
 **乙、合并前核对（核对窗口，断网）**
 
 1. 整套测试没过的 0。
-2. 把参考改法逐处改坏，每一种都有测试抓住。Claude 改坏 37 种，全抓住了，脚本 `trial-scripts/T284/breaks.py`。
+2. 把参考改法逐处改坏，每一种都有测试抓住。Claude 改坏 38 种，全抓住了，脚本 `trial-scripts/T284/breaks.py`。
 3. 真数据上改前改后各跑一遍，脚本 `trial-scripts/T284/real.py`、`hands.py`、`rerender.py`、`words.py`。用上面写的那两份数据，数要和下表一样；用别的，写明是哪一份。
 
    | | 改前 | 改后 |
@@ -110,14 +110,15 @@
 
 ## 试过的（Claude，全部断网）
 
-- 整套测试照自动检查分的六组跑：10,536 条过、22 条跳过，没有不过的。之后新测试里又多放了一组样本（「可用（旧规，考核中）」那个词），三份测试另跑过，69 条全过。
+- 整套测试照自动检查分的六组跑：10,536 条过、22 条跳过，没有不过的。之后程序又改了一行（第 6 处网址原样留），新测试里多放了两组样本（「可用（旧规，考核中）」那个词、改期记录里的网址），三份测试另跑过，70 条全过。
 - 会留下 `ZUCAI_DB` 的那 14 份老测试，每条跑完看一眼环境变量：装上夹具以前 45 条留下，装上以后 0 条。
 - 去文件夹那一步走两遍会把原件位置弄丢（`stats-raw-….zip#…` 那一种只剩文件名），所以赛程那条路上原来那一处要拿掉；附二 `test_schedule_page_keeps_its_place_in_the_archive` 守着。
+- 网址不留的话，备用来源那个网址会存成空的，和「没有原件」分不开（审查窗口看出来的）；附二 `test_every_writer_stores_the_page_without_its_folder` 最后两组样本守着这一处和空着的那一处。
 - 没试过：旧模型真的再顶一回班（只拿存下的文件重出了报告）；真的开一项赛事的每天采集。
 
-## 附一：程序、文档和三份旧测试的参考改法（主干 `dc488b2365ea3a664544ee17a013a581ac0061a1`；围栏里的内容连同末尾那个换行，SHA-256 `ef9d1c174f186eb6c18997bf067efd09dfc0d99f768786277d9c1ee53fcdf99d`）
+## 附一：程序、文档和三份旧测试的参考改法（主干 `dc488b2365ea3a664544ee17a013a581ac0061a1`；围栏里的内容连同末尾那个换行，SHA-256 `f8f68834635696bba44ea9f56da290a5dd17a537feceafc1d12a13470e4429b8`）
 
-附一、附二一起贴上去，树是 `80dcc163d433b8d2227d510e7766ec6c6769c800`。
+附一、附二一起贴上去，树是 `1dd2ef028af8737ebbdee2e6674877e26489c3cd`。
 
 ````diff
 diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
@@ -251,7 +252,7 @@ index 8b4619e..c55caae 100644
  
  
 diff --git a/src/zucai/kickoff_moves.py b/src/zucai/kickoff_moves.py
-index 9d2cd62..7795062 100644
+index 9d2cd62..d8c4ec0 100644
 --- a/src/zucai/kickoff_moves.py
 +++ b/src/zucai/kickoff_moves.py
 @@ -98,7 +98,7 @@ def move_kickoff(
@@ -263,7 +264,17 @@ index 9d2cd62..7795062 100644
          applied=int(not (refused or refusal)),
          reason=REFUSAL if refused else refusal,
          moved_index_fixtures=[],
-@@ -280,7 +280,7 @@ def schedule_observation(
+@@ -136,7 +136,8 @@ def move_kickoff(
+ def _archived_location(location):
+     """Keep a stable member name, never a runner's temporary directory."""
+     path = str(location).replace("\\", "/")
+-    if path.startswith("release:"):
++    # The lottery backup and the 14-match list have a web address instead of a stored page.
++    if path.startswith(("release:", "http://", "https://")):
+         return path
+     if "state/catalogue/" in path:
+         return "state/catalogue/" + path.split("state/catalogue/", 1)[1]
+@@ -280,7 +281,7 @@ def schedule_observation(
          writer="reschedule_replay" if replay and not link_only else f"{source}_schedule",
          captured_utc=seen,
          raw_sha256=raw_sha256,
@@ -489,10 +500,10 @@ index 974750a..f5632ab 100644
      def fail(source, target):
 ````
 
-## 附二：新测试 `tests/test_t284_small_fixes.py`（整份；SHA-256 `e97fd2c461af31f88a940445138290c9550e14f7b182b8f84bc938af10239fb2`）
+## 附二：新测试 `tests/test_t284_small_fixes.py`（整份；SHA-256 `9550aee982206afb55c7ec36e555881ada431434e42a0a45bfbf35d041804e4b`）
 
 ````python
-"""T284: seven small fixes. No request, no forecast changes."""
+"""T284: eight small fixes. No request, no forecast changes."""
 
 import copy
 import json
@@ -694,6 +705,7 @@ def test_real_contradictions_stay_refused(state):
         ("/tmp/job/raw/api-football/2026-12-31/page.json", "api-football/2026-12-31/page.json"),
         ("X:\\job\\raw\\sporttery\\2026-12-31\\page.json", "page.json"),
         ("release:pack/a.zip#api-football/2026-12-31/page.json",) * 2,
+        ("https://trade.500.com/jczq/",) * 2,
         ("", ""),
     ],
 )
