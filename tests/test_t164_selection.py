@@ -26,6 +26,7 @@ class Trial:
     player_shrinkage_matches: int
     player_half_life_days: int
     use_absence_counts: bool = True
+    widen: bool = True
 
 
 def test_fixed_sections_do_not_reuse_selection_rows():

@@ -404,13 +404,8 @@ def freeze_then_replay(
         lambda subset: replay.score_base(folds, subset), **base_options
     )
     # Earlier replay profiles have no position evidence. Preserve their frozen design.
-    axes = (
-        AXES
-        if full
-        else tuple(
-            (key, ("weighted",) if key == "personnel_mode" else choices) for key, choices in AXES
-        )
-    )
+    fixed = {} if full else {"personnel_mode": ("weighted",), "widen": (True,)}
+    axes = tuple((key, fixed.get(key, choices)) for key, choices in AXES)
     selected, losses, rounds = tune_trials(
         replay.trial_type,
         lambda subset: replay.score_candidates(folds, parameters, subset),

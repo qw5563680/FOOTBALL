@@ -25,6 +25,8 @@ FULL_BASE_COORDINATES = (
 # Each coordinate is evaluated on the same selection matches and frozen once.
 # The owner fixes the mode before form, motivation and player tuning begin.
 AXES = (
+    # First, so that every later choice is made at the width it will be used with.
+    ("widen", (True, False)),
     ("form_mode", ("goals", "earned", "both")),
     ("shrinkage", (10, 6, 3)),
     ("opponent_adjusted", (False, True)),
