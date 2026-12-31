@@ -6,6 +6,7 @@
 - **所有者 2026-12-31 03:32 定的**（频道转达，服务器抄下的原话）：「告诉经理和审查，行，大考里也让它看得到」。问的是：日职、美职、挪超、瑞超、芬超有一大批老比赛是十一月、十二月才补进库的，大考里当它们「踢完以后下一个周一就知道了」，行不行。问的时候写明了：每天的预测一个数不动，不花钱，不多问接口，能整个退，大考以前装好。
 - 用的尺子不是新的：[T164](T164-full-model-and-base-data.md) 第 7 条（所有者 12-06 同意）定过，补采来的历史技术数据和球员数据就照这一条算。这张单把漏掉的两样补上：**晚到的赛果**，和**晚到的「这两行是同一场」的证明**。
 - 审查窗口 12-31 07:55 问出来的一样（#608 评论 8238613924）：换上新模型以后，每天那条路要不要也这样读。要，一起写进来了（大白话第 7 条、范围丁）。
+- 12-31 10:15 审查窗口看 #611 时查出来的一样（#611 的评论 8241576858，Claude 同一个早上也看到了）：[T215-2](T215-shootouts-and-j1-special-season.md) 给历史行加了点球胜负和它看得到的时刻，那个时刻也要照本单这把尺子改，不改的话日职 2026 上半年那张积分榜会算错。补在大白话第 9 条、范围甲第 2 条、验收乙第 8 条，附二、附三跟着换了。
 - 同一件事在 [T202](T202-identity-retry-stored-originals.md) 第 369 行、[T271](T271-stored-pages-champions-league-and-playoffs.md) 第 131 行都记过「等 C40 一起定」。
 
 **它帮我们比赔率多知道什么**：不给模型加新东西。改的是考法：现在考的是一个少看了三四千场老比赛的模型，和换上以后每天用的那个不一样；改完，考的就是要用的那一个。
@@ -20,13 +21,14 @@
 6. **不算偷看答案**：都是早踢完、早公开的比赛，只是我们存得晚。每个星期要考的比赛，开球都在那个星期一以后；它们的结果最早也要到再下一个星期一才看得到。
 7. **新模型的完整版到哪儿都这样读**：大考、换上以后每天出预测、体检，三处一个读法。现在每天出的（`t148-v1`）、后台陪跑的（`t164-pre`）照旧，一个数不变。
 8. **换上以后每天那条路为什么也要**：比赛今天全都读得到，一场不变。可每场老比赛身上记着「那时候休息了几天、近 14 天踢了几场、本季第几场」，是按那场开球时知道的赛果数的，照旧读，有一万来场数得不全。大考学的是补齐了的，每天学的是缺着的，考的和用的就差一点。
+9. **点球胜负也照这把尺子**：日职 2026 年上半年踢平了要比点球，赢的拿两分、输的拿一分。那 51 场的点球也是十一月以后才采到的。只把比分的时间改早、不改点球的，这 51 场就一直不算进积分榜，榜照样排得出来，数是错的：审查窗口量过，300 个队次读到的榜全错。一起改，340 个队次全对。
 
 ## 写单时查过的三样（`AGENTS.md`）
 
 1. **会不会改到同一个文件**（12-31 08:23 拿附二、附三写成一个临时提交，和下面每一个试着并过，主干 `515ea696`）：
    - 开着的 PR：#599（T264）、#607（T237-1）、#579（T197-2）和本单都不撞；#609（T263-1）撞 `health_check.py` 一处，两边都改了读球员那一行，都留就行。
    - [T237-4 甲](T237-4-new-teams.md)（新队让程序自己认）和本单撞 `history.py`、`t164_daily.py`、`health_check.py`：两张都给 `HistoryCorpus.__init__`、`load_corpus` 加一个开关、在同样几处传开关，还都改了读赛果、读证明前后那几行。后写的那一张两个开关都留，先后不影响结果。最好同一个窗口接着写。
-   - 还没写的单子（拿各自的参考改法试的）：T269、T275、T263-2 加上本单都不多撞。T259、T215-2 也动这几个文件，没有逐行试；谁后合并，谁先把主干合进来。
+   - 还没写的单子（拿各自的参考改法试的）：T269、T275、T263-2 加上本单都不多撞。T215-2（#611）和本单不撞，先后都行（12-31 试并过，见范围甲第 2 条）。T259 也动这几个文件，没有逐行试；谁后合并，谁先把主干合进来。
 2. **数法**：「读得到」＝程序自己在那个截点读出来、拿去训练的比赛（`HistoryCorpus.view`），不是库里的行数；同一场的几行算一场。「有统计」分三档（有预期进球／有射门这些／只有 football-data 的射门），照新模型的读法。体检命令读的是完整版的读法，这张单让它跟着变：哪些数该变、哪些不许变，写在验收乙第 3 条和附一第七节。五个截点各读得到多少，体检命令不数，另用附一的脚本数。
 3. **实现者拿不拿得到数据**：新测试都是现造的小样本。真库上的数由核对窗口拿 `trial-scripts/T277/` 的脚本核。
 
@@ -47,6 +49,7 @@
 2. 开着的时候，读完赛果和证明以后改两样时间，用的就是 `effective_technical_time`：
    - **赛果**：`available_utc` 比开球晚过七天的，改成开球以后下一个周一 12:00 UTC。没有时间的（空的）照旧是空的，不补。
    - **证明**：带时间的证明，写下的时间比两行里晚的那个开球再晚过七天的，照样改。没带时间的老证明不动。
+   - **点球胜负**：历史行里有 `penalties_available_utc` 这一栏的（#611 加的），也照这一条改，再和这一场比分的时间取晚的那个。没有点球的还是空的。#611 还没进主干时没有这一栏，这几行什么都不做。
 3. **竞彩行里已经有 football-data 同一场的（`counterpart_id` 是 `fd:` 开头），赛果时间不改**：T126 早就给它们定了自己的钟（开球后三小时），比周一早，改了反而看到得晚。
 4. 「同一场记在两天」的人工判定（`cross_day_decisions`）也照这条改生效时间。今天那张表是空的，写上是免得以后漏。
 5. 改了几场、几条要数出来：`HistoryCorpus.dated_late`＝`{"results": {赛事: 场数}, "proofs": 条数}`；开关关着是 `None`。
@@ -87,7 +90,7 @@
 
 - 分支 `codex/T277-late-history`；PR 标题 `【AI交接】T277: 大考里看得到补得晚的老比赛（照「下一个周一就知道」算）`。一个 PR，从最新的主干开。
 - 附二是参考改法，附三是测试，都可以照搬，也可以写得更简单；验收照本单。
-- 和 T269、T275、T263-1 不用排先后；谁后合并，谁先把主干合进来。
+- 和 T269、T275、T263-1、T215-2 不用排先后；谁后合并，谁先把主干合进来。
 - 不动工作流文件、不动 `data/`，每天的预测不变：审完、核对窗口写了「可以合并」和「每天的预测没变」，DeepSeek 自己合。
 - 它改到每天那条路也要用的几个文件（现在跑的两个版本，开关都关着），合并后派一班 `operation=predict`、一次 `trial`（`{"version":"t164-pre"}`）确认，可以和别的几张共用。
 - 能整张退：不写新文件、不改存档。
@@ -104,6 +107,7 @@
    - 七天以内知道的（正好七天也算），开着关着一个字不差。
    - 竞彩行有 football-data 同一场的，开着关着都是开球后三小时读得到；没有的，开着按周一。
    - `cross_day_decisions` 晚的改、早的不改。
+   - 点球：比分早、点球晚的，点球按周一；两样都晚的，都按周一；没有点球的还是空的；竞彩行有 football-data 同一场的，比分的钟不改，点球也不早于它。
    - 截出来的那份（`truncated`）读出来和原来那份一样，没有截点以后的行。
    - 完整版：大考读库、读球员，每天那条路读库、读球员，四处都开；`t164-pre` 都不开；报告那句话和 `dated_late` 都在，老版本一字不差。
    - 整个 `src/` 里提到 `date_late` 的只有六个文件（`history.py`、`t164_players.py`、`t164_replay.py`、`t164_context.py`、`t164_daily.py`、`health_check.py`），没有 `daily.py`；默认值都是假。
@@ -120,6 +124,7 @@
 5. **考题**：`list277.py`。附一那份库：挑参数 13,565 → 13,745 题，留出 6,694 → 6,693 题，多出来的、没有了的和附一一样。
 6. **用时和内存**：上面几趟贴出来。Claude 的数在附一；读库、读球员多出来的不该超过一成，内存不该超过 300 MB。
 7. 整套测试没过的 0。
+8. **日职 2026 上半年的积分榜**（本单和 #611 谁后合并，谁那张核这一条）：完整版的读法里，开球前读得到积分榜的是 340 个队次（17 轮，每轮 20 队），每一队的场数、分数和直接从比分、点球数出来的一样。附一那份 12-10 的库里没有点球，要换新的库量，写明是哪一份。
 
 ### 丙、合并以后（Claude）
 
@@ -133,10 +138,10 @@
 
 ## 试做
 
-- 附二 SHA-256 `9902bf2dfdfaaf05628fffe57e503d026997b230d327bb404f51065ad8d13ccd`，附三 SHA-256 `5142c268601a74cc317fd8275d1d8ad42ea68d4cc888098a8abc3046564d20a3`；对着主干 `515ea696`，`git apply` 直接装得上。
-- 附三 13 条全过。凡是碰到大考、完整版每天那条路、体检、读历史、读球员的测试，连附三一共 73 份、1,188 条，全过。`ruff` 两样都过。
+- 附二 SHA-256 `0657dad247beca1f7acc0d59b0e73cc58548f2b7013ee147280a0f5d8df8d3ba`，附三 SHA-256 `01f8664bc7496f047221410541a36545e4d14f7faed4e5fcb27d5a3ca3847cc2`；对着主干 `70830dd6`，`git apply` 直接装得上。主干进了 #610 以后（`60d7e214`）也直接装得上，和 #612 不撞。
+- 附三 14 条全过；叠上 #611 也全过，审查窗口给的那两例（真走一遍读点球）一起过。凡是碰到大考、完整版每天那条路、体检、读历史、读球员的测试，连附三一共 73 份、1,189 条，全过。`ruff` 两样都过。
 - **老测试要改一处**，写在附二末尾：`tests/test_t185_health_check.py` 里「截点以后才知道的赛果不许用」那一行，赛果时间原来写的是踢完三个月，照新读法早就算知道了，测不到它要测的；改成踢完五天半、截点以后。别的老测试一条不动。
-- 故意改坏十处传开关的地方（每天那条路、大考、体检、默认值），十处都有测试抓得到。审查窗口拿头一版改坏十五处读法，抓到十三处，另两处改了没有实际差别。
+- 故意改坏十处传开关的地方（每天那条路、大考、体检、默认值），十处都有测试抓得到。审查窗口拿头一版改坏十五处读法，抓到十三处，另两处改了没有实际差别。点球那几行另外改坏三处（整段拿掉、不和比分取晚的、直接用比分的时间），都抓到。
 - 脚本在试做脚本分支 `claude/trial-scripts-vu4wzz` 的 `trial-scripts/T277/`：`count277.py`、`cmp277.py`（五个截点）、`list277.py`（考题）、`same277.py`（每天那条路的指纹）、`try277.py`、`size277.py`（试两个星期，只看大小）。
 
 ## 附一 改前改后的数（Claude 12-31 量的）
@@ -210,12 +215,13 @@
 - 2026 年近况多出来的 89 队次：日职 74、日乙 11、日联赛杯 4。教练没换的 18,049 → 18,101，换了的 3,196 → 3,149，不知道的 4,329 → 4,324。缺阵名单挂上了、比赛却不在训练里的 132 → 109。
 - 积分榜停在半路的 8 条 → 6 条。美职 2023、韩职 2026 那两条没有了：本来要等到 11 月写下一行才接着排，照新读法那一行早就知道了。
 - **2026 年有积分榜的 16,220 → 16,160 队次，少了 60**：澳超多 12、韩职多 8，美职少 2，**日乙少 78**（148 → 70）。日乙那条是这样来的：9 月 5 日山形山神对甲府风林，赛果 11 月 1 日才存；这一行记在竞彩的「甲府风林」名下，接口的那一行是另一支队，一个联赛多出一支队，程序就把榜停了。照新读法 9 月 7 日就知道这一场，榜也就早停八周。这是队名没并的毛病，不是读法的毛病：甲府风林（接口编号 308）在 [T237](T237-team-names-all-at-once.md) 的队名大单里，并了就不停。
+- 上面这份库里没有点球，也没有 #611。换成带点球的库、两张都装上，2026 年有积分榜的改后那个数还要多日职的 340 队次（审查窗口量的）。
 
 **第八节 审查窗口 12-25 数的**（今天看得到的有统计的训练比赛／大考看得到的）：日职 1,168／0，芬超 171／0，美职 1,195／999，挪超 591／463，瑞超 598／462。那时候的库和数法和上面不完全一样，方向一样。
 
 ## 附二 参考改法
 
-对着主干 `515ea696`。
+对着主干 `70830dd6`。
 
 ````diff
 diff --git a/src/zucai/predict/goal_pricing/health_check.py b/src/zucai/predict/goal_pricing/health_check.py
@@ -243,7 +249,7 @@ index a6e075215..ba8a8adfe 100644
              turned = Counter(role for _, role in players.swapped_pages)
          training = census.summary(rows, linked_inputs, archive["years"])
 diff --git a/src/zucai/predict/goal_pricing/history.py b/src/zucai/predict/goal_pricing/history.py
-index 2459ed14e..02623836a 100644
+index 2459ed14e..936f99180 100644
 --- a/src/zucai/predict/goal_pricing/history.py
 +++ b/src/zucai/predict/goal_pricing/history.py
 @@ -85,6 +85,11 @@ def effective_technical_time(kickoff, captured, available, basis, *, policy=CONS
@@ -258,7 +264,7 @@ index 2459ed14e..02623836a 100644
  @dataclass(frozen=True, slots=True)
  class _Observation:
      captured: pd.Timestamp
-@@ -265,6 +270,36 @@ def _read_links(session, fixtures):
+@@ -265,6 +270,43 @@ def _read_links(session, fixtures):
      return [(left, right, None) for left, right in sorted(legacy)] + timed
  
  
@@ -286,6 +292,13 @@ index 2459ed14e..02623836a 100644
 +    results.loc[late, "available_utc"] = [
 +        _dated(row.kickoff_utc, row.available_utc) for row in rows.itertuples()
 +    ]
++    if "penalties_available_utc" in results:
++        # A shootout belongs to its match. It cannot stay hidden for months after the score.
++        known = results.penalties_available_utc.notna()
++        results.loc[known, "penalties_available_utc"] = [
++            max(row.available_utc, _dated(row.kickoff_utc, row.penalties_available_utc))
++            for row in results.loc[known].itertuples()
++        ]
 +    for row in results.attrs.get("cross_day_decisions", ()):
 +        kickoff = max(fixtures[key]["kickoff_utc"] for key in row["match_ids"])
 +        row["effective_utc"] = _dated(kickoff, utc(row["effective_utc"])).isoformat()
@@ -295,7 +308,7 @@ index 2459ed14e..02623836a 100644
  def _groups(fixtures, links, cutoff):
      groups = {}
      for left, right, known in links:
-@@ -624,7 +659,7 @@ def _full_training_rows(rows):
+@@ -624,7 +666,7 @@ def _full_training_rows(rows):
  class HistoryCorpus:
      """One offline archive scan with independent training and target-time views."""
  
@@ -304,7 +317,7 @@ index 2459ed14e..02623836a 100644
          fixtures = _read_fixtures(session)
          team_names = dict(session.execute(select(Team.id, Team.name)).all())
          entries, stored = _read_awarded(session)
-@@ -636,6 +671,12 @@ class HistoryCorpus:
+@@ -636,6 +678,12 @@ class HistoryCorpus:
          self._fixtures = fixtures
          self._links = _read_links(session, fixtures)
          self._results = _read_results(session, fixtures, self._links)
@@ -317,7 +330,7 @@ index 2459ed14e..02623836a 100644
          usable = set(self._results.match_id) if entries and not self._results.empty else set()
          self.awarded = awarded_results.bind(entries, stored, usable)
          unread = awarded_results.unread_pages(listed)
-@@ -1258,15 +1299,24 @@ class HistoryCorpus:
+@@ -1258,15 +1306,24 @@ class HistoryCorpus:
          return [dict(row, **archive.cells(row, cutoff, mode=mode)) for row in targets]
  
  
@@ -614,6 +627,42 @@ def test_lottery_rows_with_an_fd_counterpart_keep_their_older_clock(db_session):
     assert _ids(plain, MONDAY + INSTANT) == ["jc:one"]
     assert _ids(dated, MONDAY + INSTANT) == ["jc:one", "jc:two"]
     assert dated.dated_late["results"] == {"离线赛事": 1}
+
+
+def test_a_late_shootout_is_dated_like_its_score(db_session):
+    # T215-2 adds this clock to the rows. Here it is set by hand.
+    soon, late = KICKOFF + pd.Timedelta(days=2), KICKOFF + LATE
+    clocks = {
+        "fd:1": (soon, soon),
+        "fd:2": (soon, late),
+        "fd:3": (late, late),
+        "fd:4": (late, None),
+        "jc:5": (late, late),
+    }
+    for key, (score, _) in clocks.items():
+        counterpart = "fd:E0:gone" if key == "jc:5" else None
+        _fixture(db_session, key, available=score, counterpart=counterpart)
+    db_session.flush()
+    corpus = history.HistoryCorpus(db_session)
+    shootouts = [clocks[key][1] for key in corpus._results.match_id]
+    rows = corpus._results.assign(penalties_available_utc=pd.Series(shootouts, dtype=object))
+    dated, _ = history._date_results(corpus._fixtures, rows)
+    found = {row.match_id: row for row in dated.itertuples()}
+    assert {key: row.available_utc for key, row in found.items()} == {
+        "fd:1": soon,
+        "fd:2": soon,
+        "fd:3": MONDAY,
+        "fd:4": MONDAY,
+        "jc:5": late,  # T126 has its own clock for this row.
+    }
+    assert {key: row.penalties_available_utc for key, row in found.items()} == {
+        "fd:1": soon,
+        "fd:2": MONDAY,
+        "fd:3": MONDAY,
+        "fd:4": None,
+        "jc:5": late,
+    }
+    assert rows.penalties_available_utc.tolist() == shootouts
 
 
 def test_late_ruling_on_one_match_booked_twice_moves_with_its_matches(db_session):
