@@ -13,6 +13,7 @@ def _start(monkeypatch, tmp_path, waiting):
         ("GITHUB_ACTIONS", "true"),
         ("GITHUB_EVENT_NAME", "workflow_run"),
         ("GITHUB_RUN_ID", "235"),
+        ("ZUCAI_STATS_TAIL_STARTED", "0"),  # Already past the stop time. Check the queue anyway.
         ("GITHUB_REF", "refs/heads/main"),
         ("GITHUB_OUTPUT", str(tmp_path / "output")),
         ("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md")),
