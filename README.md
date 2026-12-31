@@ -458,7 +458,7 @@ python -m zucai.cloud_feeds backfill --archive ../cloud-data --run-id cups-cl-1 
 python -m zucai.cloud_feeds backfill --archive ../cloud-data --run-id cups-el-ecl-1 --source apif --leagues 3,848 --from 2025 --to 2026
 python -m zucai.cloud_feeds probe --probe-kind stats --archive ../cloud-data --run-id stats-1 --source apif --leagues 3,848 --seasons 2024 --per-scope 2  # 仅审查者在 Actions 探测技术数据，不入库
 python -m zucai.cloud_feeds backfill --relink-fdorg --archive ../cloud-data --run-id fd-links-1  # 仅审查者在 Actions 手动补链，不联网
-# T271 仅在所有者另批准后手动派 operation=stored-pages，leagues 先填 2，T264 装好后再填 61,78,88,94,135。先批四条队名，只读旧页，退代码不会删比赛。
+# T271 仅在所有者另批准后手动派 operation=stored-pages，leagues 先填 2；队名大单装好以后再填 61,78,88,94,135。只读旧页，退代码不会删比赛。
 python -m zucai.cloud_feeds backfill --relink-jc --archive ../cloud-data --run-id jc-links-1  # 仅审查者在 Actions 手动补 API 先到、竞彩后到的链接，不联网
 python -m zucai.cloud_feeds reconcile --archive ../cloud-data --run-id identity-merge-1  # 审查者在 Actions 校正已核验的 APIF/FDORG 与显式批准的竞彩身份，不请求体育接口
 python -m zucai.cloud_feeds scoped-reconcile --archive ../cloud-data --run-id scoped-merge-1 --leagues 307,1  # 仅审查者在 Actions：按已核验 import 路线代码做范围身份合并；Actions 手动触发时 operation=reconcile 且 leagues 非空即此路径，为空走旧全量合并
