@@ -239,7 +239,7 @@ def build_attachments(
     trial = Trial(**config.trial)
     started = perf_counter()
     full = config.metric_profile == FULL_METRIC_PROFILE
-    corpus = load_corpus(Path(database), with_absences=True, date_late=full)
+    corpus = load_corpus(Path(database), with_absences=True, date_late=full, new_teams=True)
     zones = read_league_zones()
     engine = _read_session(Path(database).resolve())
     try:

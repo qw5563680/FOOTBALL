@@ -1,8 +1,10 @@
-"""APIF-only audit compaction; retain different original hashes and rejection reasons."""
+"""Compact provider audits and keep scores held outside the database."""
 
 import csv
 import io
 import json
+import logging
+from pathlib import Path
 
 from zucai.sources.base import _atomic_write
 
@@ -119,3 +121,36 @@ def audit_cup_aliases(path, rows):
     writer.writerows(records.values())
     path.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write(path, output.getvalue().encode("utf-8"))
+
+
+_SCORE_FIELDS = ("provider_match_id", "jc_match_id", "home_goals", "away_goals")
+
+
+def audit_unattached_scores(folder, provider, games, blocked, sha):
+    """Keep the newest 90-minute score of each match that one lottery match kept out."""
+    try:
+        _save_unattached_scores(folder, provider, games, blocked, sha)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("%s 未入库比分清单未更新：%s", provider, exc)
+
+
+def _save_unattached_scores(folder, provider, games, blocked, sha):
+    scores = {str(game.provider_match_id): game.full for game in games if game.full is not None}
+    rows = {}
+    for row in blocked:
+        key, candidates = str(row["provider_match_id"]), row["candidates"]
+        if key in scores and len(candidates) == 1 and candidates[0].startswith("jc:"):
+            values = map(str, (key, candidates[0], *scores[key]))
+            rows[key] = dict(zip(_SCORE_FIELDS, values, strict=True), raw_sha256=sha)
+    if not rows:
+        return
+    path = Path(folder) / f"{provider}_unattached_scores.csv"
+    fields = (*_SCORE_FIELDS, "raw_sha256")
+    records = {row["provider_match_id"]: row for row in _read(path, fields)}
+    changed = {
+        key: row
+        for key, row in rows.items()
+        if key not in records or any(records[key][name] != row[name] for name in _SCORE_FIELDS)
+    }
+    if changed:
+        _write(path, fields, (records | changed).values())

@@ -830,6 +830,9 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             RECEIPT_FILE,
             "state/audit/apif_results_crosscheck.csv",
             "state/audit/apif_score_doubts.csv",
+            "state/audit/apif_unattached_scores.csv",
+            "state/audit/fdorg_unattached_scores.csv",
+            "state/audit/jc_new_teams.csv",
             "state/audit/apif_identity_guard.csv",
             "state/audit/apif_scoped_identity_merges.csv",
             "state/audit/fdorg_identity_guard.csv",
@@ -1823,6 +1826,9 @@ def main():
         resolved = resolve_pending(target, args.run_id, recorded=datetime.now(UTC))
         if resolved:
             LOG.info("本次按既有获批证据自动出队 %d 条竞彩待核队名", resolved)
+        from zucai.predict.goal_pricing.new_teams import write_list
+
+        write_list(target, args.run_id)
         audit = audit_source_results(
             target, target.parent / "state/audit/apif_results_crosscheck.csv"
         )

@@ -37,8 +37,8 @@ def injected_roster_counts(daily_database, monkeypatch):
     simulated = replace(inputs, rows={**inputs.rows, "match_injuries": 1000})
     load = daily.load_corpus
 
-    def corpus_with_rosters(database, *, with_absences=False):
-        corpus = load(database)
+    def corpus_with_rosters(database, *, with_absences=False, new_teams=False):
+        corpus = load(database, new_teams=new_teams)
         if with_absences:
             view = corpus.view
 
@@ -127,10 +127,10 @@ def test_unreadable_training_receipts_leave_the_baseline_usable(daily_database, 
     baseline = build_t142(daily_database)
     load = daily.load_corpus
 
-    def load_with_receipt_failure(database, *, with_absences=False):
+    def load_with_receipt_failure(database, *, with_absences=False, new_teams=False):
         if with_absences:
             raise OSError("离线名单凭证不可读")
-        return load(database)
+        return load(database, new_teams=new_teams)
 
     monkeypatch.setattr(daily, "load_corpus", load_with_receipt_failure)
     paired = _build(daily_database, technical.read_technical_inputs(daily_database), {})

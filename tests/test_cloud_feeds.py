@@ -130,6 +130,7 @@ def test_cloud_sync_publishes_good_results_and_quotes_despite_one_rejected_row(
     assert meta["collection"]["jc"]["results_status"] == "partial"
     assert meta["collection"]["jc"]["failed_stages"] == []
     assert meta["collection"]["sfc"]["requests"] == 2
+    assert "state/audit/jc_new_teams.csv" in meta["files"]  # Written after each collection.
     assert meta["pending_result_count"] == 1
     assert meta["pending_result_dates"] == ["2026-10-31"]
     assert "待补抓" in caplog.text and "partial" in summary.read_text(encoding="utf8")

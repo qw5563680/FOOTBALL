@@ -30,6 +30,7 @@ from zucai.models import (
 from zucai.predict import availability
 from zucai.predict.base import availability_sources, utc
 from zucai.predict.goal_pricing import awarded_results
+from zucai.predict.goal_pricing import new_teams as newcomers
 from zucai.predict.goal_pricing.absence_history import (
     OPTIMISTIC_REFERENCE,
     TARGET_MODES,
@@ -773,7 +774,9 @@ def _full_training_rows(rows):
 class HistoryCorpus:
     """One offline archive scan with independent training and target-time views."""
 
-    def __init__(self, session, *, with_absences=False, absence_root=None, date_late=False):
+    def __init__(
+        self, session, *, with_absences=False, absence_root=None, date_late=False, new_teams=False
+    ):
         fixtures = _read_fixtures(session)
         team_names = dict(session.execute(select(Team.id, Team.name)).all())
         entries, stored = _read_awarded(session)
@@ -782,8 +785,12 @@ class HistoryCorpus:
         for fixture in fixtures.values():
             for side in _SIDES:
                 fixture[side] = team_names[fixture[f"{side}_id"]]
+        # Matches keep the names the lottery printed. Only the ids below decide whose past counts.
+        self.new_teams = newcomers.read_new_teams(session, absence_root) if new_teams else {}
+        self.new_team_matches = newcomers.borrow_histories(fixtures, self.new_teams)
         self._fixtures = fixtures
         self._links = _read_links(session, fixtures)
+        self._links += newcomers.proven_pairs(self.new_teams, fixtures, self._links)
         self._results = _read_results(session, fixtures, self._links)
         self.dated_late = None
         if date_late:
@@ -1425,7 +1432,7 @@ class HistoryCorpus:
         return [dict(row, **archive.cells(row, cutoff, mode=mode)) for row in targets]
 
 
-def load_corpus(database, *, with_absences=False, date_late=False):
+def load_corpus(database, *, with_absences=False, date_late=False, new_teams=False):
     """Open the existing archive as an immutable read-only SQLite file.
 
     Only the full version passes date_late. An early week, in the replay or in the training
@@ -1442,6 +1449,7 @@ def load_corpus(database, *, with_absences=False, date_late=False):
                 with_absences=with_absences,
                 absence_root=path.parent,
                 date_late=date_late,
+                new_teams=new_teams,
             )
     finally:
         engine.dispose()

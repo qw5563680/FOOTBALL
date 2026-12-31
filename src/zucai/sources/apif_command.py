@@ -14,7 +14,7 @@ from zucai.sources.api_common import LocalValidationError
 from zucai.sources.api_football import LEAGUES, ApiFootball
 from zucai.sources.apif_aliases import validate_approvals
 from zucai.sources.apif_audit import audit_apif as _audit
-from zucai.sources.apif_audit import audit_score_doubts
+from zucai.sources.apif_audit import audit_score_doubts, audit_unattached_scores
 from zucai.sources.apif_identity_guard import load_exclusions, write_guard_audit
 from zucai.sources.apif_ingest import COUNT_KEYS, import_apif_games
 from zucai.sources.apif_national_identity import scoped_national_aliases
@@ -198,6 +198,9 @@ def fetch_apif(
                 _audit(Path(audit_dir) / "apif_rejected_rows.csv", result["rejected"], sha)
                 _audit(Path(audit_dir) / "apif_suspected_duplicates.csv", result["suspected"], sha)
                 _audit(Path(audit_dir) / "apif_held_unbound.csv", result["held"], sha)
+                audit_unattached_scores(
+                    audit_dir, "apif", games, [*result["suspected"], *result["held"]], sha
+                )
                 _unmatched_teams(
                     Path(audit_dir) / "apif_unmatched_teams.csv", result["unmatched_names"], seen
                 )
