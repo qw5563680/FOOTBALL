@@ -8,7 +8,7 @@ import os
 import re
 import sqlite3
 from collections import Counter
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from functools import wraps
 from itertools import groupby, islice
 from pathlib import Path
@@ -34,6 +34,7 @@ from zucai.stats_direct import direct_row_season
 from zucai.stats_failures import SCOPED_AUDIT, ScopedIdentityRedirectError
 from zucai.stats_identity import approved_fd_merges, verify_fd_redirect
 from zucai.stats_release import (
+    fetch,
     keep_uploaded,
     sha256,
     upload_checksums,
@@ -217,22 +218,35 @@ def _download_shards(block, directory, release, tag=None, *, shard_cache=None, d
     cache = Path(shard_cache) if shard_cache is not None else None
     if cache is not None:
         cache.mkdir(parents=True, exist_ok=True)
-    found = False
-    for shard in block["row_shards"]:
+    shards, missing = [], {}
+    for index, shard in enumerate(block["row_shards"]):
         if tag is not None and shard["tag"] != tag:
             continue
-        found = True
-        if diagnostics is not None:
-            diagnostics["asset"] = (shard["tag"], shard["name"])
-        compressed = (cache or directory) / f"{shard['sha256']}.jsonl.zst"
+        # Equal digests must not send two writers to the same path. A cache keeps one copy,
+        # while a temporary shard is deleted after each use and needs its own path.
+        compressed = (
+            cache / f"{shard['sha256']}.jsonl.zst"
+            if cache is not None
+            else directory / f"{index}.jsonl.zst"
+        )
+        shards.append((shard, compressed))
         if cache is None or not compressed.exists():
-            release.download(shard["tag"], shard["name"], compressed)
-        if compressed.stat().st_size != shard["size"] or sha256(compressed) != shard["sha256"]:
-            raise ValueError("技术数据分片 SHA256 或大小校验失败")
-        yield shard, _read_shard(compressed, shard, diagnostics)
-        if cache is None:
-            compressed.unlink()
-    if tag is not None and not found:
+            missing.setdefault(
+                compressed, (shard["tag"], shard["name"], compressed, shard["sha256"])
+            )
+    with closing(fetch(release, list(missing.values()))) as downloads:
+        for shard, compressed in shards:
+            if diagnostics is not None:
+                diagnostics["asset"] = (shard["tag"], shard["name"])
+            if compressed in missing:
+                next(downloads)
+                del missing[compressed]
+            if compressed.stat().st_size != shard["size"] or sha256(compressed) != shard["sha256"]:
+                raise ValueError("技术数据分片 SHA256 或大小校验失败")
+            yield shard, _read_shard(compressed, shard, diagnostics)
+            if cache is None:
+                compressed.unlink()
+    if tag is not None and not shards:
         raise ValueError(f"技术数据清单没有 Release {tag}")
     if diagnostics is not None:
         diagnostics.pop("asset", None)
@@ -476,11 +490,21 @@ def restore_rows(
             # A stale copied audit cannot authorize anything in a different feed edition.
             scoped_audit = False
     transformed = None
-    with TemporaryDirectory(prefix="stats-restore-", dir=database.parent) as temporary:
+    with (
+        TemporaryDirectory(prefix="stats-restore-", dir=database.parent) as temporary,
+        # A row that fails its check leaves files on their way. End them before their folder goes.
+        closing(
+            _download_shards(
+                block,
+                Path(temporary),
+                release,
+                tag,
+                shard_cache=shard_cache,
+                diagnostics=diagnostics,
+            )
+        ) as prepared,
+    ):
         directory = Path(temporary)
-        prepared = _download_shards(
-            block, directory, release, tag, shard_cache=shard_cache, diagnostics=diagnostics
-        )
         receipts = prepare_receipts(database.parent, block, directory, release)
         staged = directory / "rows.db"
         with sqlite3.connect(database) as source, sqlite3.connect(staged) as db:
@@ -600,18 +624,20 @@ def publish_rows(
         snapshot = snapshot_rows.result()
         verified_shards = {}
         if previous and previous.get("row_shards"):
-            prepared = _download_shards(previous, Path(temporary), release, shard_cache=shard_cache)
-            _apply(
-                db,
-                prepared,
-                database,
-                scoped=scoped,
-                verify_only=True,
-                redirects=redirects,
-                period_relabel=period_relabel,
-                team_corrections=team_corrections,
-                fd_seasons=fd_seasons,
-            )
+            with closing(
+                _download_shards(previous, Path(temporary), release, shard_cache=shard_cache)
+            ) as prepared:
+                _apply(
+                    db,
+                    prepared,
+                    database,
+                    scoped=scoped,
+                    verify_only=True,
+                    redirects=redirects,
+                    period_relabel=period_relabel,
+                    team_corrections=team_corrections,
+                    fd_seasons=fd_seasons,
+                )
             for shard in previous["row_shards"]:
                 scope = (shard["league"], shard["provider_season"])
                 verified_shards.setdefault(scope, []).append(shard)

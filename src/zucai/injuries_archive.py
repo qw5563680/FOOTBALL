@@ -5,10 +5,11 @@ import gzip
 import json
 import re
 import shutil
+from contextlib import closing
 from pathlib import Path
 
 from zucai.sources.base import _atomic_write
-from zucai.stats_release import sha256, upload_verified
+from zucai.stats_release import fetch, sha256, upload_verified
 
 RECEIPTS = "state/injuries_captures"
 
@@ -88,7 +89,7 @@ def publish_receipts(directory, previous, release, tag):
 def prepare_receipts(directory, block, stage, release):
     from zucai.injuries_storage import capture_receipt_paths
 
-    prepared = []
+    prepared, missing = [], []
     check_published(directory, block)
     capture_stage = stage / "capture-validation"
     for asset in block.get("injury_receipts", []):
@@ -99,9 +100,12 @@ def prepare_receipts(directory, block, stage, release):
             verify_bytes(path, asset["sha256"], asset["size"])
             shutil.copyfile(path, staged)
             continue
-        release.download(asset["tag"], asset["name"], staged)
-        verify_bytes(staged, asset["sha256"], asset["size"])
-        prepared.append((path, staged))
+        missing.append((asset, path, staged))
+    assets = [(a["tag"], a["name"], staged, a["sha256"]) for a, _, staged in missing]
+    with closing(fetch(release, assets)) as downloads:
+        for (asset, path, staged), _ in zip(missing, downloads, strict=True):
+            verify_bytes(staged, asset["sha256"], asset["size"])
+            prepared.append((path, staged))
     audit_name = "state/audit/injuries_ingest_audit.csv"
     if (Path(directory) / audit_name).exists():
         target = capture_stage / audit_name
