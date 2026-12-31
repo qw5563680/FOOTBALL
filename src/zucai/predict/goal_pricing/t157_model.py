@@ -45,6 +45,7 @@ _HISTORY_IDENTITY = (
     "away_goals",
     "round_name",
 )
+_SHOOTOUT_IDENTITY = ("match_id", "home_penalties", "away_penalties", "penalties_available_utc")
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,9 +131,22 @@ def _timed_hashes(rows):
     """Use the exact visible result history to invalidate reused motivation rows."""
     digest = hashlib.sha256()
     times, prefixes = [], [digest.digest()]
-    for row in sorted(rows, key=lambda item: (item["available_utc"], item["match_id"])):
-        times.append(row["available_utc"])
-        digest.update(repr(tuple(row.get(field) for field in _HISTORY_IDENTITY)).encode())
+    # Keep the ordinary result visible on its own clock. A later shootout adds
+    # a second event, so its score cannot affect any earlier prefix.
+    events = []
+    for row in rows:
+        available = utc(row["available_utc"])
+        events.append((available, row["match_id"], False, row))
+        known = row.get("penalties_available_utc")
+        if known is not None:
+            events.append((max(available, utc(known)), row["match_id"], True, row))
+    for at, _, shootout, row in sorted(events, key=lambda event: event[:3]):
+        times.append(at)
+        # A pending draw is deferred; a draw without evidence stops the table.
+        if not shootout and row.get("penalties_available_utc") is not None:
+            digest.update(b"pending:")
+        fields = _SHOOTOUT_IDENTITY if shootout else _HISTORY_IDENTITY
+        digest.update(repr(tuple(row.get(field) for field in fields)).encode())
         digest.update(b"\n")
         prefixes.append(digest.digest())
     return times, prefixes

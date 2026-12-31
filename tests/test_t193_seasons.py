@@ -110,7 +110,7 @@ def test_all_configured_seasons_have_valid_rules_and_sources():
         for (league, season), zone in zones.items()
         if seasons.season_bounds(season, league)[0].year < 2027
     ]
-    assert len(before_2027) == 15 + 127 + 36
+    assert len(before_2027) == 15 + 127 + 36 + 1
     assert sum(z.format is None for z in before_2027) == 15 + 127
     for (league, season), zone in zones.items():
         low, high = seasons.season_bounds(season, league)

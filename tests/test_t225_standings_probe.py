@@ -140,6 +140,7 @@ def test_fixed_plan_is_exactly_configured_league_seasons():
         307,
     }
     years = {(r["league"], r["season"]): r["year"] for r in rows}
+    assert years["日职", "2026T"] == 2026
     assert years["日职", "2627"] == 2027
     assert years["日乙", "2627"] == 2026
 
@@ -151,7 +152,7 @@ def test_every_requested_year_covers_the_season_and_offers_standings():
     rows = [
         r for r in probe.season_plan() if season_bounds(r["season"], r["league"])[0].year < 2027
     ]
-    assert len(rows) == 178
+    assert len(rows) == 179
     assert set(catalogue["leagues"]) == {str(r["league_id"]) for r in rows}
     for row in rows:
         seasons = catalogue["leagues"][str(row["league_id"])]
@@ -419,7 +420,7 @@ def test_whole_plan_and_second_run_without_another_sports_request(env):
         )
         report = env.run("all")
         assert report["requests"] == len(set(requested)) == total
-        assert (98, 2027) in requested and (98, 2026) not in requested
+        assert (98, 2027) in requested and (98, 2026) in requested
         assert (99, 2026) in requested
         assert report["counts"] == {"complete": total}
         assert env.summary.stat().st_size < 1024 * 1024

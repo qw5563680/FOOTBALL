@@ -1,6 +1,7 @@
 """Cutoff-scoped score, team-stat, event and coach views for T142."""
 
 import json
+import logging
 import re
 import sqlite3
 from bisect import bisect_left, insort
@@ -16,7 +17,16 @@ from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.orm import Session, aliased
 
 from zucai.cross_day_decisions import load_decisions
-from zucai.models import Match, MatchEvent, MatchLineup, MatchRound, MatchStat, Result, Team
+from zucai.models import (
+    Match,
+    MatchEvent,
+    MatchLineup,
+    MatchRound,
+    MatchShootout,
+    MatchStat,
+    Result,
+    Team,
+)
 from zucai.predict import availability
 from zucai.predict.base import availability_sources, utc
 from zucai.predict.goal_pricing import awarded_results
@@ -147,7 +157,66 @@ def _read_fixtures(session):
     return matches
 
 
+def _read_shootouts(session, links):
+    if not inspect(session.connection()).has_table("match_shootouts"):
+        return {}
+    # Only a current, dated proof for this exact pair can release a linked score.
+    verified = {}
+    for left, right, seen in links:
+        if seen is not None:
+            pair = frozenset((left, right))
+            verified[pair] = min(seen, verified.get(pair, seen))
+    scores = defaultdict(dict)
+    for row in session.execute(
+        select(
+            MatchShootout.match_id,
+            MatchShootout.provider,
+            MatchShootout.provider_match_id,
+            MatchShootout.home_penalties,
+            MatchShootout.away_penalties,
+            MatchShootout.captured_utc,
+            MatchShootout.via,
+        )
+    ):
+        known = utc(row.captured_utc)
+        if row.via == "result_link":
+            proof = verified.get(frozenset((row.match_id, row.provider_match_id)))
+            if proof is None:
+                continue
+            known = max(known, proof)
+        scores[row.match_id][row.provider] = (row.home_penalties, row.away_penalties, known)
+
+    agreed = {}
+    for match_id, providers in scores.items():
+        if len({score[:2] for score in providers.values()}) != 1:
+            logging.getLogger(__name__).warning("%s 两个来源的点球数不一致，忽略点球胜负", match_id)
+            continue
+        agreed[match_id] = providers.get("apif") or providers["fdorg"]
+    return agreed
+
+
 def _read_results(session, fixtures, links):
+    frame = _read_scores(session, fixtures, links)
+    if frame.empty:
+        return frame
+    # Bound by the effective score clock, including any later identity verification.
+    scores = _read_shootouts(session, links)
+    columns = ("home_penalties", "away_penalties", "penalties_available_utc")
+    for name in columns:
+        frame[name] = None
+    if scores:
+        mask = frame.match_id.isin(scores) & frame.available_utc.notna()
+        for index, match_id, available in frame.loc[
+            mask, ["match_id", "available_utc"]
+        ].itertuples():
+            home, away, known = scores[match_id]
+            frame.at[index, "home_penalties"] = home
+            frame.at[index, "away_penalties"] = away
+            frame.at[index, "penalties_available_utc"] = max(available, known)
+    return frame
+
+
+def _read_scores(session, fixtures, links):
     fields = (
         "home_goals",
         "away_goals",
