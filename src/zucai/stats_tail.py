@@ -18,6 +18,9 @@ ADMISSION_MARKER = "Record accepted tail admission"
 DISPATCH_WAIT = 600
 POLL_INTERVAL = 15
 CHECKPOINT_REQUESTS = 600
+# Unpacking takes 13 to 17 minutes and questions stop 20 minutes before the next daily slot.
+# A tail admitted later than this asks next to nothing and only keeps other writers waiting.
+ADMISSION_MARGIN = timedelta(minutes=40)
 CHECKPOINT_INTERVAL = timedelta(minutes=15)
 STOP_LABELS = {
     "next_daily": "距下一班不到 20 分钟",
@@ -58,10 +61,11 @@ class TailBudget:
             return "reserve"
         if poll_queue and (self.last_queue_check is None or count >= self.last_queue_check + 50):
             self.last_queue_check = count
-            return self._queue_stop()
+            return self.queue_stop()
         return None
 
-    def _queue_stop(self):
+    def queue_stop(self):
+        """Probe the writer queue without applying time or quota limits."""
         try:
             return "queued" if self.waiting() else None
         except (OSError, ValueError, KeyError, TypeError):
@@ -69,7 +73,7 @@ class TailBudget:
 
     def before_batch(self, now, remaining, *, count=0):
         self.last_queue_check = count
-        return self.check(now, count, remaining, poll_queue=False) or self._queue_stop()
+        return self.check(now, count, remaining, poll_queue=False) or self.queue_stop()
 
 
 def publish_feed_checkpoint(archive, receipt=None, *, publisher):
@@ -251,9 +255,9 @@ def admit(client, event_name, event, repository, run_id, *, clock, monotonic, sl
 
     try:
         now = clock()
-        deadline = next_daily(now) - timedelta(minutes=20)
+        deadline = next_daily(now) - ADMISSION_MARGIN
         if now >= deadline:
-            return False, "距下一班不超过 20 分钟", polls
+            return False, "距下一班不超过 40 分钟", polls
         if not daily_source(client, {"workflow_run": source}):
             return False, "来源不是已跑过日报的整条每日链", polls
         if event_name == "workflow_dispatch" and _already_admitted(client, source):
@@ -261,7 +265,7 @@ def admit(client, event_name, event, repository, run_id, *, clock, monotonic, sl
         if queue_waiting(client, run_id):
             return False, STOP_LABELS["queued"], polls
         if clock() >= deadline:
-            return False, "距下一班不超过 20 分钟", polls
+            return False, "距下一班不超过 40 分钟", polls
     except (OSError, ValueError, KeyError, TypeError):
         return False, "无法核实每日链或排队状态，未安排补采", polls
     return True, "已核实整条每日链完成，允许补采", polls

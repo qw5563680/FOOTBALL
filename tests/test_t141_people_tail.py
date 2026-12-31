@@ -335,6 +335,7 @@ def test_normal_entry_only_enables_people_in_tail(batch, monkeypatch, command, e
     monkeypatch.setenv("GITHUB_RUN_ID", "123")
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     monkeypatch.setattr(cloud_stats, "actions_client", lambda: object())
+    monkeypatch.setattr(cloud_stats, "queue_waiting", lambda client, run_id: False)
     monkeypatch.setattr(cloud_stats, "ReleaseStore", lambda: release)
     # The archive is already restored. Routing uses a local dependency.
     monkeypatch.setattr(
