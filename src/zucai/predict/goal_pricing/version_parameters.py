@@ -31,7 +31,7 @@ TRIAL_FIELDS = {
     "player_half_life_days",
 }
 PARAMETER_FIELDS = {"half_life_days", "mix", "shrink", "season_discount", "coach_discount"}
-LEVEL_FIELDS = {"level_sd", "home_sd", "open_sd"}
+LEVEL_FIELDS = {"level_sd", "home_sd", "open_sd", "national_sd"}
 FIELDS = {
     "schema_version",
     "algorithm_family",

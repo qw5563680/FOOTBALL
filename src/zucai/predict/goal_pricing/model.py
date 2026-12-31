@@ -4,6 +4,7 @@ import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from math import log
+from numbers import Real
 
 import numpy as np
 import pandas as pd
@@ -75,17 +76,23 @@ class Parameters:
 class LevelParameters(Parameters):
     """The full version adds three pulls toward a shared level. Zero switches one off.
 
+    National sides get a width of their own in place of shrink: they lie much further apart
+    than clubs and play far fewer matches. Zero gives them the same width as the clubs.
+
     The formal model keeps the five fields above, so its files and numbers stay as they are.
     """
 
     level_sd: float = 0.5
     home_sd: float = 0.1
     open_sd: float = 0.1
+    national_sd: float = 0.6
 
     def __post_init__(self):
         super().__post_init__()
-        widths = (self.level_sd, self.home_sd, self.open_sd)
-        if not np.isfinite(widths).all() or min(widths) < 0:
+        widths = (self.level_sd, self.home_sd, self.open_sd, self.national_sd)
+        if any(
+            not isinstance(w, Real) or isinstance(w, bool) or not 0 <= w < np.inf for w in widths
+        ):
             raise ValueError("进球定价参数无效")
 
 
@@ -654,8 +661,27 @@ def _level_groups(data):
     return {team: group(i) for team, i in data.team_index.items()}
 
 
+def _national_sides(data):
+    """Count a strict majority in the visible history, even for a lone friendly."""
+    from zucai.predict.goal_pricing.same_level_form import between_national_sides
+
+    leagues = sorted(data.league_index, key=data.league_index.get)
+    national = np.array([between_national_sides(league) for league in leagues])
+    # Every match has one row for each side's attack, so it counts once for either team.
+    games = np.bincount(data.attack, minlength=len(data.team_index))
+    return 2 * np.bincount(data.attack, national[data.leagues], len(games)) > games
+
+
 def _fit_level_strength(
-    data, parameters, weights, level_sd, home_sd=0.0, open_sd=0.0, *, minimize=minimize
+    data,
+    parameters,
+    weights,
+    level_sd,
+    home_sd=0.0,
+    open_sd=0.0,
+    national_sd=0.0,
+    *,
+    minimize=minimize,
 ):
     """Fit team deviations and group means jointly, with independent Gaussian priors.
 
@@ -665,8 +691,15 @@ def _fit_level_strength(
 
     With open_sd, the mean of a team's attack and defense has that width of its own. It
     says how many goals the team's matches see, and teams differ in it far less than in
-    strength. The width of half their difference stays shrink / sqrt(2).
+    strength. Half their difference keeps the team's own width divided by sqrt(2).
+
+    With national_sd, the deviations of national sides have that width instead of shrink.
     """
+    national = _national_sides(data) if national_sd else None
+    if national is not None and not (level_sd or home_sd or open_sd or national.any()):
+        # Use the identical optimizer path when no team needs a different width.
+        return _fit_strength(data, parameters, weights, minimize=minimize), {}, {}
+
     # Without the group layer every team shares one group that the bounds hold at zero.
     groups = _level_groups(data) if level_sd else dict.fromkeys(data.team_index, "")
     names = sorted(set(groups.values()))
@@ -679,9 +712,12 @@ def _fit_level_strength(
     goal = mix_targets(data.actual, data.earned, parameters.mix).T.ravel()
     stop = 2 * (n + g)
     group_penalty = level_sd**-2 if level_sd else 1.0
-    penalty = np.repeat([parameters.shrink**-2, group_penalty], [2 * n, 2 * g])
+    own = np.full(n, parameters.shrink**-2)
+    if national is not None:
+        own[national] = national_sd**-2
+    penalty = np.r_[own, own, np.full(2 * g, group_penalty)]
     home_penalty = home_sd**-2 if home_sd else 0.0
-    open_penalty = (open_sd**-2 - 2 * parameters.shrink**-2) / 4 if open_sd else 0.0
+    open_penalty = (open_sd**-2 - 2 * own) / 4 if open_sd else np.zeros(n)
     weight_sum = weights.sum()
     means = np.bincount(leagues, weights=weights * goal) / np.bincount(leagues, weights=weights)
     initial = np.r_[np.zeros(stop), np.log(np.maximum(means, 1e-5)), np.zeros(k)]
@@ -715,7 +751,7 @@ def _fit_level_strength(
 
     curvature = coordinate_sums(weights * np.exp(log_rates(initial)))
     curvature[:stop] += penalty
-    curvature[: 2 * n] += open_penalty
+    curvature[: 2 * n] += np.tile(open_penalty, 2)
     curvature[stop + k :] += home_penalty
     scales = np.sqrt(weight_sum / np.maximum(curvature, 1e-12))
 
@@ -726,13 +762,14 @@ def _fit_level_strength(
         prior = penalty * x[:stop]
         gap = x[stop + k :] - x[stop + k :].mean()
         both = x[:n] + x[n : 2 * n]
+        pull = open_penalty * both
         loss = weights @ (rates - goal * log_rate) + 0.5 * (prior @ x[:stop])
-        loss += 0.5 * home_penalty * (gap @ gap) + 0.5 * open_penalty * (both @ both)
+        loss += 0.5 * home_penalty * (gap @ gap) + 0.5 * (pull @ both)
         gradient = coordinate_sums(weights * (rates - goal))
         gradient[:stop] += prior
         gradient[stop + k :] += home_penalty * gap
-        gradient[:n] += open_penalty * both
-        gradient[n : 2 * n] += open_penalty * both
+        gradient[:n] += pull
+        gradient[n : 2 * n] += pull
         return loss / weight_sum, gradient * scales / weight_sum
 
     group_bounds = (-6, 6) if level_sd else (0, 0)
@@ -1014,6 +1051,7 @@ def _fit(
         raise ValueError("联赛水平宽度须为非负有限数")
     home_sd = getattr(parameters, "home_sd", 0.0)
     open_sd = getattr(parameters, "open_sd", 0.0)
+    national_sd = getattr(parameters, "national_sd", 0.0)
     if isinstance(rows, PreparedHistory):
         data = rows
         if data.cutoff != utc(cutoff):
@@ -1032,9 +1070,9 @@ def _fit(
             return result
 
         options["minimize"] = record
-    if level_sd or home_sd or open_sd:
+    if level_sd or home_sd or open_sd or national_sd:
         strengths, groups, levels = _fit_level_strength(
-            data, parameters, weights, level_sd, home_sd, open_sd, **options
+            data, parameters, weights, level_sd, home_sd, open_sd, national_sd, **options
         )
     else:
         strengths = _fit_strength(data, parameters, weights, **options)
