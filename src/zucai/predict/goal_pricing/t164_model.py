@@ -70,6 +70,8 @@ class Trial:
     player_half_life_days: int = 180
     # Pre-T150 frozen configurations have no switch and retain their original design.
     use_absence_counts: bool = True
+    # Pre-T269 configurations have no switch either. They widened every gap a second time.
+    widen: bool = True
 
     def __post_init__(self):
         if (
@@ -82,6 +84,7 @@ class Trial:
             or self.form_mode not in FORM_MODES
             or self.personnel_mode not in PERSONNEL_MODES
             or type(self.use_absence_counts) is not bool
+            or type(self.widen) is not bool
             or (self.use_absence_counts and self.personnel_mode == "expected")
             or (not self.use_absence_counts and self.personnel_mode == "count")
             or type(self.regularization) not in (int, float)
@@ -552,6 +555,8 @@ class CandidateFold(FormCandidateFold):
         )
 
     def fit(self, trial):
+        # The switch only changes how fitted rates are priced. Both settings share one fit.
+        trial = replace(trial, widen=True)
         if trial not in self._fit:
             form, shortages, league, references = self._training_form(trial)
             features = np.column_stack(
@@ -705,7 +710,8 @@ class CandidateFold(FormCandidateFold):
                 matrix = score_matrix(
                     *rates,
                     league_mean=np.exp(level),
-                    dispersion=self.baseline.dispersion,
+                    # The recent-form layer has already set the gap between the two teams.
+                    dispersion=self.baseline.dispersion if trial.widen else 1.0,
                     rho=self.baseline.rho,
                 )
             yield matrix, domestic, entry, part
