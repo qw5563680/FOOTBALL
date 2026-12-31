@@ -9,7 +9,8 @@ from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
 
-from zucai.identity_clubs import CUP, _decision
+from zucai.identity_clubs import _decision
+from zucai.identity_cups import ELIMINATED, UNKNOWN_ROUND
 from zucai.identity_inventory import inventory
 from zucai.identity_inventory import split_counts as split_counts
 from zucai.identity_rehearsal import active_copy, match_ids, rehearse
@@ -93,7 +94,9 @@ def _details(row, matches):
 SECTIONS = {
     "automatic": "程序自己认",
     "collision": "撞车，要人看",
-    "cup_wait": "杯赛等轮次",
+    "round_unknown": UNKNOWN_ROUND,
+    "eliminated": ELIMINATED,
+    "late_cup": "认过以后出现杯赛疑点",
     "late_clash": "认过以后出现撞车",
     "previous": "以前批准过、这次一并应用",
     "manual": "需人工核",
@@ -155,7 +158,7 @@ def propose(database, cutoff, *, aliases_path=ALIASES, categories_path=None, arc
                 )
             if not kept:
                 report["rejected"].append(dict(row, section="rejected", reason="批准排除"))
-            elif row["section"] in {"automatic", "cup_wait"}:
+            elif row["section"] in {"automatic", "round_unknown"}:
                 candidates.append(row)
                 entries.setdefault(league, {})[pid] = _entry(row, sha)
             else:
@@ -164,9 +167,9 @@ def propose(database, cutoff, *, aliases_path=ALIASES, categories_path=None, arc
         trial = rehearse(db, aliases, entries, candidates, report["previous"], report["rejected"])
         for row in candidates:
             report[row["section"]].append(row)
-        # Only cups still need a separate owner decision. Never export an automatic
-        # league binding as a proposed edit to the repository alias table.
-        report["proposed"] = report["cup_wait"]
+        # Only unresolved rounds can go through the former manual proposal path.
+        # Never export automatic bindings, clashes or an elimination as proposals.
+        report["proposed"] = report["round_unknown"]
         entries = {}
         for row in report["proposed"]:
             entries.setdefault(row["league"], {})[row["provider_team_id"]] = _entry(row, sha)
@@ -219,7 +222,7 @@ def owner_report(report):
         "# 接口球队分开记账清单",
         "",
         "全表共 " + _summary(report["totals"]["all"]),
-        "全表只计仍分开记账的比赛。已并的另列，整行排除只计一次。杯赛须另行批准。",
+        "全表只计仍分开记账的比赛。已并的另列，整行排除只计一次。轮次不知道的杯赛须另行批准。",
         f"程序自己认、尚未并队 {report['automatic_pending']} 组。"
         "以下按原因清点，演练没通过的组在不提案段列出具体原因。",
         *(
@@ -257,8 +260,10 @@ def owner_report(report):
 def _owner_cells(row):
     example = row["matches"][0]["match_id"]
     detail = row["reason"]
-    if row.get("section") == "cup_wait" and detail != CUP:
-        detail = f"{CUP}，演练未通过，{detail}"
+    if row.get("evidence_matches"):
+        example = "、".join(row["evidence_matches"])
+    if row.get("section") == "round_unknown" and detail != UNKNOWN_ROUND:
+        detail = f"{UNKNOWN_ROUND}，演练未通过，{detail}"
     if row.get("clash"):
         example = "、".join(row["closest_matches"])
         detail += f"，相差 {row['closest_hours']:.4f} 小时"

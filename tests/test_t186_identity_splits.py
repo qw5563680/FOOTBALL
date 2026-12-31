@@ -132,12 +132,13 @@ def split(tmp_path, monkeypatch):
             ]
         )
         session.flush()
+        # Exercise manual review for missing rounds without an earlier 48-hour veto.
         for mid, home, days in [
             ("apif:101", 3, 10),
-            ("apif:102", 3, 9),
-            ("apif:103", 3, 8),
+            ("apif:102", 3, 8),
+            ("apif:103", 3, 6),
             ("fd:1", 1, 10),
-            ("fd:2", 1, 7),
+            ("fd:2", 1, 4),
         ]:
             session.add(
                 Match(
@@ -192,7 +193,7 @@ def test_t186_owner_report_to_manual_merge_moves_every_table(split, tmp_path, sc
         matches=3,
         approved_pending=0,
         automatic_pending=0,
-        review={"杯赛等轮次": dict(groups=1, identities=1)},
+        review={"轮次不知道": dict(groups=1, identities=1)},
     )
     report = json.loads((out / "proposals.json").read_bytes())
     (row,) = report["proposed"]

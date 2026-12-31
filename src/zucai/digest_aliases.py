@@ -55,9 +55,13 @@ def _program_step(row):
         )
     if row["score"] and row["provider_score"]:
         return f"程序认成{club}：{match}，踢完比分也一样（{row['score']}），正式认下"
+    later = "踢完再对比分"
+    if row["score"] or row["provider_score"]:
+        missing = source if row["score"] else "竞彩"
+        later = f"踢完了，{missing}的比分还没记下来，先不能对"
     return (
         f"程序先认成{club}，拿它的老比赛算：{match}这一场，开球一样、对手认得、"
-        "主客没反、只有一种对法；踢完再对比分"
+        f"主客没反、只有一种对法；{later}"
     )
 
 

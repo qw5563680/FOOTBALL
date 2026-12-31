@@ -1,4 +1,4 @@
-"""Read-only, post-replay upset and single/two-leg comparisons (T257)."""
+"""Read-only, post-replay comparisons: upsets and picks (T257), draws and kinds (T274)."""
 
 import argparse
 import json
@@ -13,6 +13,7 @@ from itertools import combinations, product
 from pathlib import Path
 
 from zucai import daily_picks
+from zucai.predict.goal_pricing.same_level_form import competition_kind
 from zucai.scoreboard.score import OUTCOMES, instant, outcome
 from zucai.sources.sporttery import BEIJING
 
@@ -21,6 +22,15 @@ FINAL = "t164-v1"
 MARKET = "market"
 SEED, DRAWS = 3301, 2_000
 VALUE = 1.05
+# Fixed before the exam. Only DRAW_LINE gets a verdict, the others are printed for reference.
+DRAW_LINES, DRAW_LINE = (0.27, 0.28, 0.29, 0.30), 0.29
+KINDS = {
+    "league": "联赛",
+    "cup": "国内杯赛",
+    "uefa": "欧战",
+    "national": "国家队",
+    "other": "别的",
+}
 
 
 @dataclass(frozen=True)
@@ -30,6 +40,7 @@ class Forecast:
     score: str
     result: str
     models: dict
+    league: str
 
 
 @dataclass(frozen=True)
@@ -45,6 +56,7 @@ class Game:
     away: str = ""
     single_open: bool = False
     known: bool = False
+    league: str = ""
 
     @property
     def favourite(self):
@@ -98,6 +110,7 @@ def _forecasts(folder, models):
                 f"{actual['home_goals']}:{actual['away_goals']}",
                 outcome(actual),
                 probabilities,
+                row.get("league", ""),
             )
     if not forecasts:
         raise ValueError("回放没有比赛")
@@ -228,6 +241,7 @@ def _jc_games(db, forecasts, fixtures, pairs, official):
             probabilities={**g.models, MARKET: _market(odds)},
             single_open=str(row.get("bettingSingle")) == "1",
             known=all(t in first and first[t] < g.cutoff for t in (h, a)),
+            league=g.league,
         )
     games = sorted(games.values(), key=lambda g: (g.day, g.match_id))
     coverage = dict(
@@ -318,11 +332,19 @@ def _tally(games):
     )
 
 
-def _compare(hot, picks, left, right):
+def _upset(game):
+    return game.result != game.favourite
+
+
+def _drawn(game):
+    return game.result == "d"
+
+
+def _compare(hot, picks, left, right, caught=_upset):
     by_day = dict.fromkeys((g.day for g in hot), 0)
     for source, sign in ((left, 1), (right, -1)):
         for g in picks[source]:
-            by_day[g.day] += sign * (g.result != g.favourite)
+            by_day[g.day] += sign * caught(g)
     overlap = {g.match_id for g in picks[left]} & {g.match_id for g in picks[right]}
     interval = _interval(by_day, sum) if picks[left] else None
     rival = "赔率" if right == MARKET else right
@@ -375,6 +397,130 @@ def _upsets(games, models):
         comparisons=[_compare(hot, picks, a, b) for a, b in combinations(sources, 2)],
         second=second,
     )
+
+
+def _first_choice(scores, result):
+    """Equal first choices share one hit, as in the single-pick table (T247)."""
+    best = max(scores.values())
+    return (scores[result] == best) / sum(x == best for x in scores.values())
+
+
+def _called(games, source, way):
+    """One row: were the games this source called likeliest to be drawn really drawn?"""
+    return dict(
+        source=source,
+        way=way,
+        matches=len(games),
+        draws=sum(map(_drawn, games)),
+        expected_own=math.fsum(g.probabilities[source]["d"] for g in games),
+        expected_market=math.fsum(g.probabilities[MARKET]["d"] for g in games),
+        first_choice=math.fsum(_first_choice(g.probabilities[source], g.result) for g in games),
+    )
+
+
+def _draws(games, models):
+    sources = (*models, MARKET)
+    lines = []
+    for line in DRAW_LINES:
+        for name in sources:
+            over = [g for g in games if round(g.probabilities[name]["d"], 15) >= line]
+            row = _called(over, name, line)
+            if line == DRAW_LINE and name != MARKET:
+                chances = [g.probabilities[MARKET]["d"] for g in over]
+                row.update(_skill(row["draws"], chances, row["expected_own"]))
+            lines.append(row)
+    count = round(len(games) / 20)
+    picks = {
+        name: sorted(games, key=lambda g: (-g.probabilities[name]["d"], g.match_id))[:count]
+        for name in sources
+    }
+    return dict(
+        matches=len(games),
+        days=len({g.day for g in games}),
+        draws=sum(map(_drawn, games)),
+        lines=lines,
+        equal=[_called(picks[name], name, "equal") for name in sources],
+        comparisons=[_compare(games, picks, a, b, _drawn) for a, b in combinations(sources, 2)],
+    )
+
+
+def _pairs(forecasts, games, models):
+    """The daily model on every replayed game, the odds where a last official price exists."""
+    if len(models) > 1:
+        yield (
+            models[0],
+            BASELINE,
+            [
+                (g.league, g.kickoff, g.models[models[0]], g.models[BASELINE], g.result)
+                for _, g in sorted(forecasts.items())
+            ],
+        )
+    for name in models:
+        yield (
+            name,
+            MARKET,
+            [
+                (g.league, g.day, g.probabilities[name], g.probabilities[MARKET], g.result)
+                for g in games
+            ],
+        )
+
+
+def _loss_gap(rows):
+    """Left minus right log loss per 100 games, resampled by complete days."""
+    days = defaultdict(list)
+    for day, left, right, result in rows:
+        gap = math.log(max(right[result], 1e-15)) - math.log(max(left[result], 1e-15))
+        days[day].append(gap)
+    totals = {day: (math.fsum(gaps), len(gaps)) for day, gaps in days.items()}
+    return dict(
+        matches=len(rows),
+        difference=_per_100(totals.values()) if rows else None,
+        interval=_interval(totals, _per_100),
+    )
+
+
+def _drawn_or_not(scores):
+    return {True: scores["d"], False: scores["h"] + scores["a"]}
+
+
+def _by_pair(forecasts, games, models):
+    """Who tells draws from the rest better, then every kind of competition on its own."""
+    senses, kinds = [], []
+    for left, right, rows in _pairs(forecasts, games, models):
+        two_way = [
+            (day, _drawn_or_not(a), _drawn_or_not(b), result == "d")
+            for _, day, a, b, result in rows
+        ]
+        senses.append(
+            dict(
+                left=left,
+                right=right,
+                draws=sum(row[3] for row in two_way),
+                expected=[math.fsum(row[side][True] for row in two_way) for side in (1, 2)],
+                **_loss_gap(two_way),
+            )
+        )
+        split = defaultdict(list)
+        for league, *row in rows:
+            split[competition_kind(league)].append(row)
+        for kind in KINDS:
+            part = split[kind]
+            kinds.append(
+                dict(
+                    kind=kind,
+                    left=left,
+                    right=right,
+                    hits=[
+                        math.fsum(_first_choice(row[side], row[3]) for row in part)
+                        for side in (1, 2)
+                    ],
+                    draws=sum(row[3] == "d" for row in part),
+                    expected=[math.fsum(row[side]["d"] for row in part) for side in (1, 2)],
+                    **_loss_gap(part),
+                )
+            )
+    return senses, kinds
 
 
 def _mean_return(games):
@@ -518,7 +664,7 @@ def _return_verdict(row, blind):
     return "强一点，还是赔" if paid > blind else "不如闭着眼"
 
 
-def _report(games, coverage, reference, models):
+def _report(games, coverage, reference, models, forecasts):
     blind = _blind(games)
     picks = {name: _picks(games, name) for name in (*models, MARKET)}
     for rows in picks.values():
@@ -530,6 +676,7 @@ def _report(games, coverage, reference, models):
             else:
                 baseline = "single"
             row["verdict"] = _return_verdict(row, blind[baseline])
+    senses, kinds = _by_pair(forecasts, games, models)
     return dict(
         models=models,
         coverage=coverage,
@@ -539,6 +686,8 @@ def _report(games, coverage, reference, models):
         upsets=dict(jc=_upsets(games, models), closing=_upsets(reference, models)),
         blind=blind,
         picks=picks,
+        draws=dict(jc=_draws(games, models), closing=_draws(reference, models), senses=senses),
+        kinds=kinds,
     )
 
 
@@ -631,6 +780,94 @@ def _pick_lines(report):
             )
 
 
+def _gap(row):
+    """The loss gap with its range, and the reading fixed before the exam."""
+    if not row["matches"]:
+        return "—", "没有样本"
+    low, high = row["interval"]
+    left, right = _label(row["left"]), _label(row["right"])
+    verdict = f"{left}更准" if high < 0 else f"{right}更准" if low > 0 else "分不出"
+    return f"{row['difference']:+.1f}（{low:+.1f} 到 {high:+.1f}）", verdict
+
+
+def _draw_lines(report):
+    yield "## 平局"
+    yield ""
+    yield "先看谁更会认平局。每场只问平不平，按各家报的机会扣分，报得越离谱扣得越多。"
+    yield "差是前一家减后一家，按一百场算，负数是前一家更准。"
+    yield "和现在的模型比，用回放的全部比赛。和赔率比，只用有竞彩停售前赔率的比赛。"
+    yield ""
+    yield (
+        "| 前一家 | 后一家 | 场数 | 真平 | 前一家预计 | 后一家预计 |"
+        " 每百场扣分差（运气范围） | 怎么看 |"
+    )
+    yield "| --- | --- | ---: | ---: | ---: | ---: | --- | --- |"
+    for row in report["draws"]["senses"]:
+        gap, verdict = _gap(row)
+        yield (
+            f"| {_label(row['left'])} | {_label(row['right'])} | {row['matches']} | "
+            f"{row['draws']} | {_number(row['expected'][0])} | {_number(row['expected'][1])} | "
+            f"{gap} | {verdict} |"
+        )
+    yield ""
+    yield "再看挑出来的场次。过线，指这一家自己报的平局机会到了这个数。"
+    yield "一样多场，指每家各挑自己最看平的二十分之一，挑中的场数相减，看谁多。"
+    yield "首选猜中，指同样这些场照它最看好的那一样猜，并列就平分。明显线同上。"
+    yield f"只有过 {100 * DRAW_LINE:.0f} 那一行下结论，别的线只供参考。"
+    yield ""
+    yield (
+        "| 尺子 | 挑法 | 来源 | 场数 | 真平 | 自己预计 | 赔率预计 | 首选猜中 | 明显线 | 怎么看 |"
+    )
+    yield "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |"
+    for key, title in (("jc", "竞彩"), ("closing", "收盘平均价（参考）")):
+        a = report["draws"][key]
+        yield (
+            f"| {title} | 全部 | — | {a['matches']} | {a['draws']} | — | — | — | — |"
+            f" 共 {a['days']} 天 |"
+        )
+        for row in a["lines"]:
+            yield (
+                f"| {title} | 过 {100 * row['way']:.0f} | {_label(row['source'])} | "
+                f"{row['matches']} | {row['draws']} | {_number(row['expected_own'])} | "
+                f"{_number(row['expected_market'])} | {_number(row['first_choice'])} | "
+                f"{row.get('threshold') or '—'} | {row.get('skill', '只供参考')} |"
+            )
+        for row in a["equal"]:
+            notes = [
+                f"减{_label(pair['right'])} {pair['difference']}"
+                f"（{_span(pair['interval'])}），{pair['verdict']}"
+                for pair in a["comparisons"]
+                if pair["left"] == row["source"]
+            ]
+            yield (
+                f"| {title} | 一样多场 | {_label(row['source'])} | {row['matches']} | "
+                f"{row['draws']} | {_number(row['expected_own'])} | "
+                f"{_number(row['expected_market'])} | {_number(row['first_choice'])} | — | "
+                f"{'。'.join(notes) or '—'} |"
+            )
+
+
+def _kind_lines(report):
+    yield "## 分开看各类赛事"
+    yield ""
+    yield "每场按胜平负的赛果扣分，差的读法和上面一样。首选并列就平分。"
+    yield "这里行数多，碰巧有一行过线不稀奇。场数少的多半分不出。只当线索，不算过没过。"
+    yield ""
+    yield (
+        "| 赛事 | 前一家 | 后一家 | 场数 | 前一家首选猜中 | 后一家首选猜中 |"
+        " 真平 | 前一家预计平 | 后一家预计平 | 每百场扣分差（运气范围） | 怎么看 |"
+    )
+    yield "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |"
+    for row in report["kinds"]:
+        gap, verdict = _gap(row)
+        yield (
+            f"| {KINDS[row['kind']]} | {_label(row['left'])} | {_label(row['right'])} | "
+            f"{row['matches']} | {_number(row['hits'][0])} | {_number(row['hits'][1])} | "
+            f"{row['draws']} | {_number(row['expected'][0])} | {_number(row['expected'][1])} | "
+            f"{gap} | {verdict} |"
+        )
+
+
 def _render(report):
     c = report["coverage"]
     mean = "—" if c["mean_return"] is None else f"{c['mean_return']:.4f}"
@@ -654,6 +891,9 @@ def _render(report):
             *_upset_lines(report),
             "",
             *_pick_lines(report),
+            *_draw_lines(report),
+            "",
+            *_kind_lines(report),
             "",
         ]
     )
@@ -664,7 +904,9 @@ def _json(data):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="大考赛后对照，抓冷门和单关、二串一")
+    parser = argparse.ArgumentParser(
+        description="大考赛后对照，抓冷门、单关和二串一、平局、各类赛事"
+    )
     parser.add_argument("folder", type=Path)
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--database", type=Path, required=True)
@@ -688,7 +930,7 @@ def main(argv=None):
         fixtures, pairs, twins = _match_index(db, forecasts)
         games, coverage = _jc_games(db, forecasts, fixtures, pairs, _official(args.archive))
         reference = list(_closing_games(db, forecasts, fixtures, twins))
-    report = _report(games, coverage, reference, models)
+    report = _report(games, coverage, reference, models, forecasts)
     out.mkdir(parents=True)
     (out / "exam_extras.json").write_text(_json(report), encoding="utf-8", newline="\n")
     (out / "exam_extras.md").write_text(_render(report), encoding="utf-8", newline="\n")

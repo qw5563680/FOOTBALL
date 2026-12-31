@@ -15,6 +15,9 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from sfc_publication_support import git
+from test_fdorg_command import API as FDORG
+from test_fdorg_command import archive as fdorg_page
+from test_fdorg_command import call as fetch_fdorg
 from test_t147_goal_pricing_daily import BATCH, RUN
 from test_t147_goal_pricing_daily import NEW_TEAM as FIRST_MATCH
 from test_t147_goal_pricing_daily import daily_database as daily_database
@@ -334,6 +337,21 @@ def test_real_pages_recognise_a_new_team_and_later_compare_the_score(tmp_path):
     assert after.fixture("jc:1")["away_id"] == club
 
 
+def test_football_data_command_keeps_the_score_it_could_not_store(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'db.sqlite'}")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all([Team(id=1, name="北区"), Team(id=99, name="新来的")])
+        session.flush()
+        _match(session, "jc:1", 1, 99, pd.Timestamp("2026-11-01T12:00Z"), league="英超")
+        session.commit()
+    engine.dispose()
+    page = fdorg_page(tmp_path, f"{FDORG}/competitions/PL/matches?season=2026")
+    assert fetch_fdorg(tmp_path, page, "--season", "2026", "--assume-known-after", "3h") == 0
+    kept = (tmp_path / "fdorg_unattached_scores.csv").read_text("utf-8").splitlines()
+    assert len(kept) == 2 and kept[1].startswith("990001,jc:1,1,0,")
+
+
 def test_score_list_keeps_only_matches_one_lottery_match_kept_out(tmp_path):
     games, blocked = _page(2, 1)
     audit_unattached_scores(tmp_path, "apif", games, [], "a")
@@ -409,7 +427,11 @@ def test_digest_says_whom_the_program_recognised_and_whom_it_took_back(store):
     # Another run's list says nothing about today.
     assert _digest(path, run="run-2") == "从未处置，待审查者核对。"
 
+    # The provider's season page can stay unread for weeks after the match was played.
     _finish(session, "jc:900", (1, 2))
+    session.commit()
+    new_teams.write_list(path, "run-1")
+    assert _digest(path).endswith("；踢完了，接口的比分还没记下来，先不能对。")
     _finish(session, "apif:900", (1, 2))
     session.get(Team, STORED).name = "Panathinaikos"
     session.get(Team, STORED).aliases = ["apif:希腊超:team:617"]
@@ -497,6 +519,20 @@ def test_a_name_waiting_in_two_competitions_is_explained_in_both(store):
     feed = dict(run="run-1", files={queue: "", new_teams.LIST: ""})
     lines = pending_name_lines(path.parent, feed, "2026-12-12T00:00:00Z")
     assert ["程序先认成接口 617 号" in line for line in lines] == [False, False, True, True, False]
+
+
+def test_two_new_teams_do_not_share_their_busy_days(store):
+    session, _ = store
+    session.add_all([Team(id=6, name="另一支", aliases=[]), Team(id=7, name="apif:team:700")])
+    session.flush()
+    _match(session, "jc:901", 6, OTHER)
+    _match(session, "apif:901", 7, OTHER)
+    # A match of the second club, one day before both new teams play.
+    _match(session, "apif:902", 7, KNOWN, KICKOFF - DAY)
+    session.commit()
+    found = new_teams.recognise(session)
+    assert (found[NEW].reason, found[NEW].borrowed_id) == (None, STORED)
+    assert (found[6].reason, found[6].borrowed_id) == (new_teams.CLASHED, 7)
 
 
 def test_only_teams_without_a_number_or_a_history_are_judged(store):

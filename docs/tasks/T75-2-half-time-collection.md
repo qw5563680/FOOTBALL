@@ -50,6 +50,7 @@
 - `StatsClient` 加一个 `fetch_half_statistics(fixture_id)`：地址 `fixtures/statistics?fixture=<编号>&half=true`，只许补采里用（同 `fetch_people_tail` 的写法），次数、限速、停止都走现成的那一套。**只有预留不同**：当天剩下不到 2,500 次，这一步就收工（在 `stats_halves.py` 另写一个常量 `HALVES_RESERVE = 2500`），算正常收尾，报告里写明是因为额度；别的步照旧用到剩 1,000 次。
 - 解析用现成的 `parse_half_statistics`（上下半场相加要等于同一份回答里的全场，预期进球差 0.02 以内）。它要比赛身份：用 `stats_schedule._detail_fixtures` 给的那份；直连的那一种状态写的是 `UNKNOWN`，库里那场的全场统计口径是「90」时，按 `FT` 交给它。
 - 解析报错记 `refused`，原因写进「说明」；`HTTP` 错、回答不完整记 `error`。
+  （12-31 改，见 [T278](T278-half-time-blank-one-item.md)：上下半场相加不等于全场的，三项以内只空那几项、别的照收，超过三项才记 `refused`；已经记成 `refused` 的拿原件重读，不重新问。）
 
 ### 3. 问哪些、先问哪些
 

@@ -49,7 +49,7 @@ FIELDS = (
     "unfinished",
     "last_date",
 )
-LIMIT = 100
+LIMIT = 220
 UNFINISHED = LIVE | TBD | {"PST"}
 METRICS = (
     *COUNT_KEYS,
@@ -176,15 +176,38 @@ def _originals(root, registry, checkpoint, rows):
     return completed, latest
 
 
-def _queue(candidates, rows, day):
+def _weekly_cutoff(stamp):
+    local = stamp.astimezone(BEIJING)
+    monday = local.replace(hour=20, minute=0, second=0, microsecond=0) - timedelta(
+        days=local.weekday()
+    )
+    return monday if local >= monday else monday - timedelta(days=7)
+
+
+def _last_success(evidence, row):
+    # An unchanged response advances the weekly clock without replacing the raw page.
+    last = datetime.fromisoformat(evidence["original_utc"])
+    if row and row["outcome"] != "failed":
+        last = max(last, datetime.fromisoformat(row["fetched_at_utc"]))
+    return last
+
+
+def _queue(candidates, rows, day, *, weekly=None):
     """Charge failures too. An untouched overflow season goes first tomorrow."""
     today = {k: r for k, r in rows.items() if r["day"] == day.isoformat()}
     left = max(0, LIMIT - sum(r["attempts"] for r in today.values()))
     skipped = {}
     ready = []
-    for scope in sorted(candidates, key=lambda k: (rows.get(k, {}).get("fetched_at_utc", ""), k)):
+    weekly = weekly or {}
+
+    def priority(scope):
+        if scope in weekly:
+            return 1, weekly[scope], scope
+        return 0, rows.get(scope, {}).get("fetched_at_utc", ""), scope
+
+    for scope in sorted(candidates, key=priority):
         row = today.get(scope)
-        if row and row["outcome"] != "failed":
+        if row and row["outcome"] != "failed" and scope not in weekly:
             skipped[scope] = "today"
         elif row and row["attempts"] >= 3:
             skipped[scope] = "attempts"
@@ -198,6 +221,13 @@ def _queue(candidates, rows, day):
 def preview(root, day, *, registry=None, checkpoint=None, rows=None, plan=None):
     """Read a restored data root or a feed checkout. No DB, network or writes."""
     root = Path(root)
+    stamp = (
+        day if isinstance(day, datetime) else datetime.combine(day, datetime.min.time(), BEIJING)
+    )
+    if stamp.tzinfo is None:
+        raise ValueError("刷新预演时刻须带时区")
+    day = stamp.astimezone(BEIJING).date()
+    cutoff = _weekly_cutoff(stamp)
     registry = registry if registry is not None else load_registry()
     if checkpoint is None:
         path = _safe_path(root, CHECKPOINT)
@@ -209,6 +239,7 @@ def preview(root, day, *, registry=None, checkpoint=None, rows=None, plan=None):
     catalogue, _ = _catalogue(root, "apif")
     completed, originals = _originals(root, registry, checkpoint, rows)
     active, skip, request, candidates, inactive, reprobe = [], [], [], {}, {}, set()
+    weekly, deferred = {}, {}
     for code, params in plan["scopes"]:
         seasons = {s["year"]: s for s in catalogue[code]["seasons"]}
         year, latest = params["season"], max(seasons)
@@ -218,8 +249,19 @@ def preview(root, day, *, registry=None, checkpoint=None, rows=None, plan=None):
         if reason in {"latest", "unfinished"}:
             active.append(key)
         (skip if key in completed and key not in active else request).append(scope)
-        if registry["providers"]["apif"][code]["daily"]:
+        route = registry["providers"]["apif"][code]
+        if route["daily"]:
             continue
+        if route.get("history_only"):
+            if scope not in originals:
+                deferred[scope] = "not_backfilled"
+                continue
+            if key in active:
+                last = _last_success(originals[scope], rows.get(scope))
+                if last >= cutoff:
+                    deferred[scope] = "this_week"
+                    continue
+                weekly[scope] = last
         end = seasons[latest].get("end_date")
         if end and day >= date.fromisoformat(end) + timedelta(days=30):
             reprobe.add(code)
@@ -227,7 +269,8 @@ def preview(root, day, *, registry=None, checkpoint=None, rows=None, plan=None):
             candidates[scope] = reason
         else:
             inactive[scope] = reason
-    ready, skipped = _queue(candidates, rows, day)
+    ready, skipped = _queue(candidates, rows, day, weekly=weekly)
+    skipped.update(deferred)
     return dict(
         refresh={scope: candidates[scope] for scope in ready},
         skipped=skipped,
@@ -445,10 +488,11 @@ def collect_refresh(database, run_id, budget, *, now, registry=None, quota_path=
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}", run_id):
         raise ValueError("整季刷新运行编号无效")
     root = database.parent
-    day = now().astimezone(BEIJING).date()
+    stamp = now().astimezone(BEIJING)
+    day = stamp.date()
     registry = registry if registry is not None else load_registry()
     rows = progress(root)
-    plan = preview(root, day, registry=registry, rows=rows)
+    plan = preview(root, stamp, registry=registry, rows=rows)
     relative = f"state/catalogue/{run_id}"
     if plan["refresh"] and _safe_path(root, relative).exists():
         raise FileExistsError("整季刷新运行目录已存在")
@@ -509,7 +553,7 @@ def _summary(report):
         f"请求 {report['requests']}，额度 {report['quota_before']} → {report['quota_after']}。"
         f"变更 {report['changed']} 季，未变 {report['unchanged']} 季，"
         f"新原件及元数据 {report['raw_bytes']} 字节，"
-        f"身份比赛审计新增 {report['audit_added']['matches']} 行，"
+        f"身份比赛审计净增 {report['audit_added']['matches']} 行，"
         f"范围审计新增 {report['audit_added']['scopes']} 行。",
         "",
         "| 赛事 | 新比分 | 更正比分 | 新入库 | 开球变化 | 取消 | 暂缓 | 疑似 | 拒绝 | 新关联竞彩 |",
@@ -526,7 +570,9 @@ def _summary(report):
         "inactive": "不在进行中",
         "today": "今天已刷",
         "attempts": "今天已试三次",
-        "limit": "每天百次上限",
+        "limit": f"每天 {LIMIT} 次上限",
+        "not_backfilled": "还没补过",
+        "this_week": "本周已采",
         "day_changed": "跨北京日",
     }
     lines.append("")

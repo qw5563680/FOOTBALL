@@ -51,6 +51,8 @@ class _EarnedSeason:
                 _observed, pair = reading
                 if pair is None and previous[2] == 0:
                     continue
+                if pair is not None and games_by_id[match_id].away_ground:
+                    pair = pair[::-1]
                 current = (*pair, 1) if pair is not None else (0.0, 0.0, 0)
                 changes.append((time, *(v - old for v, old in zip(current, previous, strict=True))))
                 previous = current
@@ -188,6 +190,8 @@ class TechnicalFormHistory(FormHistory):
                 continue
             if game.neutral:
                 means = ((means[0] + means[1]) / 2,) * 2
+            elif game.away_ground:
+                means = means[::-1]
             opponent = game.away
             if team != game.home:
                 pair, means, opponent = pair[::-1], means[::-1], game.home

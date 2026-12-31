@@ -314,8 +314,8 @@ def test_whole_batch_connection_failure_still_stops_before_people_and_history(ba
     with responses.RequestsMock() as http:
         _register(http, current, transport=ConnectionError("offline whole-batch disconnect"))
         result = _run(batch, "batch-transport-stop-unchanged", bundled=True)
-        assert calls(http) == [("fixtures", {"ids": ["104"]})]
-        assert result["requests"] == 1 and result["tail_stop"] == "collection_failed"
+        assert calls(http) == [("fixtures", {"ids": ["104"]})] * 2
+        assert result["requests"] == 2 and result["tail_stop"] == "collection_failed"
     assert not result.get("people")
     assert result["stats_progress"]["history"]["pending"] == 3
     receipt, held = _receipt(archive)

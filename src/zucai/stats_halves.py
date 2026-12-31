@@ -1,5 +1,6 @@
 """Post-digest half statistics. One latest observation per API-Football fixture."""
 
+import hashlib
 import json
 import math
 import re
@@ -36,6 +37,10 @@ DIRECTORY = "state/half_statistics"
 MATURE = timedelta(days=14)
 RETRY = timedelta(days=7)
 OUTCOMES = ("ok", "none", "refused", "error")
+# Count a mismatch on each side separately.
+MAX_MISMATCHED = 3
+# How rows were refused while a single such item cost the whole match.
+OLD_REFUSAL = " 上下半场相加不等于全场"
 SIDES = (("home", "1h"), ("home", "2h"), ("away", "1h"), ("away", "2h"))
 
 
@@ -213,20 +218,59 @@ def _parse(raw, fixture, captured):
         isinstance(field, list) for field in fields
     ):
         return "error", empty, "半场统计不完整"
+    mismatched = []
     try:
-        parsed = parse_half_statistics(document, fixture=fixture, captured_utc=captured)
+        parsed = parse_half_statistics(
+            document, fixture=fixture, captured_utc=captured, mismatched=mismatched
+        )
     except ValueError as exc:
         return "refused", empty, str(exc)
     except (KeyError, TypeError, AttributeError, OverflowError):
         return "error", empty, "半场统计结构不完整"
-    if not any(row["value"] is not None for row in parsed):
+    names = "、".join(mismatched)
+    if len(mismatched) > MAX_MISMATCHED:
+        return "refused", empty, f"上下半场相加不等于全场的有 {len(mismatched)} 项：{names}"
+    if not mismatched and not any(row["value"] is not None for row in parsed):
         return "none", empty, ""
     values = {(r["side"], r["period_basis"], r["stat_key"]): r["value"] for r in parsed}
     vectors = [
         [_number(values.get((side, half, key))) for key, _ in STAT_TYPES.values()]
         for side, half in SIDES
     ]
-    return "ok", vectors, ""
+    return "ok", vectors, f"上下半场相加不等于全场，空着：{names}" if names else ""
+
+
+def reread(store, read):
+    """Recheck only legacy sum refusals, without changing their acquisition receipts."""
+    counts = Counter()
+    for row in list(store.rows.values()):
+        if row.outcome != "refused" or not row.reason.endswith(OLD_REFUSAL):
+            continue
+        try:
+            original = read(row.location)
+        except OSError:
+            original = None
+        if original is None or hashlib.sha256(original[0]).hexdigest() != row.sha256:
+            counts["unread"] += 1
+            continue
+        fixture = {
+            "fixture": {"id": row.fixture, "date": row.kickoff, "status": {"short": "FT"}},
+            "league": {"id": row.league, "season": row.season},
+            "teams": {"home": {"id": row.home}, "away": {"id": row.away}},
+        }
+        outcome, vectors, reason = _parse(original[0], fixture, row.captured)
+        store.record(
+            row._replace(
+                outcome=outcome,
+                home_first=vectors[0],
+                home_second=vectors[1],
+                away_first=vectors[2],
+                away_second=vectors[3],
+                reason=reason,
+            )
+        )
+        counts[outcome] += 1
+    return dict(counts)
 
 
 def observation(fixture, attempts, captured, sha256, location, *, raw=None, error=""):

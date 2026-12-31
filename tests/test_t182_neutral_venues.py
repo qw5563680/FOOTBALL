@@ -36,7 +36,7 @@ def test_only_confirmed_edition_and_fixture_are_neutral(tmp_path):
     edition = dict(TARGET, away="非主办球队")
     assert rules.apply(edition) == dict(edition, neutral_venue=True)
     host = dict(TARGET, away="东道主二", neutral_venue=True)
-    assert rules.apply(host) == dict(host, neutral_venue=False)
+    assert rules.apply(host) == dict(host, neutral_venue=False, away_ground=True)
     scoped = dict(TARGET, league="示例超级杯", home="客队", away="主队")
     assert rules.apply(scoped) == dict(scoped, neutral_venue=True)
     other = dict(TARGET, kickoff_utc="2026-07-12T16:00:00+00:00")

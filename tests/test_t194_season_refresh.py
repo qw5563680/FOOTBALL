@@ -200,17 +200,17 @@ def test_legacy_evidence_must_match(tmp_path, fault):
         preview(tmp_path, DAY, checkpoint=dict(version=1, completed={"old": proof}))
 
 
-def test_100_requests_include_prior_runs_and_rotate_tomorrow():
-    keys = [f"{i}/2026" for i in range(101)]
+def test_220_requests_include_prior_runs_and_rotate_tomorrow():
+    keys = [f"{i}/2026" for i in range(221)]
     ready, skipped = _queue(keys, {}, DAY)
-    assert len(ready) == 100 and len(skipped) == 1
+    assert len(ready) == 220 and len(skipped) == 1
     rows = {
         k: dict(attempts=1, fetched_at_utc=clock.CLOCK.isoformat(), day=str(DAY), outcome="saved")
         for k in ready
     }
     assert not _queue(keys, rows, DAY)[0]
     tomorrow, _ = _queue(keys, rows, DAY + timedelta(days=1))
-    assert len(tomorrow) == 100 and tomorrow[0] == next(iter(skipped))
+    assert len(tomorrow) == 220 and tomorrow[0] == next(iter(skipped))
 
 
 def test_refresh_rejects_non_main_before_dispatch(database, monkeypatch):
@@ -310,7 +310,13 @@ def test_refresh_no_change_and_feed_roundtrip(database, tmp_path, monkeypatch):
     _tomorrow(monkeypatch)
     pages[0]["response"][0]["score"]["fulltime"]["home"] = 2
     changed = _run(database, "four", *pages)
-    assert changed["changed"] == changed["unchanged"] == changed["audit_added"]["matches"] == 1
+    assert changed["changed"] == changed["unchanged"] == 1
+    # The complete page replaces the previous row for 9901, keeping the original evidence.
+    assert changed["audit_added"] == {"matches": 0, "scopes": 0}
+    audit = (root / "state/audit/apif_identity_matches.csv").read_text()
+    assert progress(root)["41/2026"]["raw_sha256"] in audit
+    assert baseline["41/2026"]["raw_sha256"] not in audit
+    assert all(path.read_bytes() == frozen[path] for path in originals)
     assert changed["leagues"]["41"]["score_corrections"] == 1
     folder = root / "state/catalogue/four"
     assert len(list(folder.rglob("fixtures_*.json"))) == 2  # page and HTTP metadata
@@ -397,6 +403,9 @@ def test_existing_jc_result_is_not_duplicated_and_unbound_is_held(database, mode
     assert totals["held_unbound"] == int(mode == "unbound"), report["scopes"]
     assert totals["new_linked_jc"] == int(mode == "late")
     assert after["jc:1"][5] == (None if mode == "unbound" else "apif:9901")
+    # A held page still says how the match ended (T237-4).
+    kept = database.parent / "state/audit/apif_unattached_scores.csv"
+    assert kept.exists() == (mode == "unbound")
 
 
 @pytest.fixture
@@ -494,3 +503,79 @@ def test_retry_and_unchanged_page_still_publish(database, environment, tail, mon
     assert row["run_id"] == "tomorrow" and row == progress(database.parent)["41/2026"]
     folder = environment / "state/catalogue/tomorrow"
     assert (folder / "backfill.json").exists() and not (folder / "backfill").exists()
+
+
+def test_history_waits_for_backfill_and_one_success_per_beijing_monday(tmp_path):
+    _directory(tmp_path, ("41", "42", "144"))
+    monday = datetime(2026, 11, 2, 12, tzinfo=UTC)
+    before = monday - timedelta(seconds=1)
+    result = preview(tmp_path, monday)
+    assert set(result["refresh"]) == {"41/2026"}
+    assert result["skipped"]["42/2026"] == "not_backfilled"
+    assert "42/2026" in result["manual_request"]
+    checkpoint = dict(
+        version=1,
+        completed={
+            "early": _proof(tmp_path, "early", _page("144"), before - timedelta(days=2)),
+            "late": _proof(tmp_path, "late", _page("42"), before),
+        },
+    )
+    assert list(preview(tmp_path, before, checkpoint=checkpoint)["refresh"]) == ["41/2026"]
+    assert list(preview(tmp_path, monday, checkpoint=checkpoint)["refresh"]) == [
+        "41/2026",
+        "144/2026",
+        "42/2026",
+    ]
+    row = dict(
+        checkpoint["completed"]["late"],
+        outcome="unchanged",
+        attempts=1,
+        day=str(monday.date()),
+        fetched_at_utc=monday.isoformat(),
+    )
+
+    def remaining(stamp):
+        return preview(tmp_path, stamp, checkpoint=checkpoint, rows={"42/2026": row})["refresh"]
+
+    assert "42/2026" not in remaining(monday + timedelta(hours=1))
+    assert "42/2026" not in remaining(before + timedelta(days=7))
+    assert "42/2026" in remaining(monday + timedelta(days=7))
+    row["outcome"] = "failed"
+    assert "42/2026" in remaining(monday)
+    row["attempts"] = 3
+    assert "42/2026" not in remaining(monday)
+
+
+def test_history_has_no_automatic_first_download(database):
+    _directory(database.parent, ("42", "144"))
+    report = _run(database, "not-yet")
+    assert report["skipped"]["not_backfilled"] == 2
+    from zucai.season_refresh import _summary
+
+    assert "还没补过，跳过 2 季" in _summary(report)
+
+
+def test_weekly_overflow_yields_to_all_other_leagues():
+    weekly = {f"{i}/2026": clock.CLOCK for i in range(200)}
+    daily = [f"other{i}/2026" for i in range(28)]
+    ready, skipped = _queue([*weekly, *daily], {}, DAY, weekly=weekly)
+    assert set(ready[:28]) == set(daily)
+    assert len(ready) == 220 and len(skipped) == 8
+    assert skipped.keys() <= weekly.keys()
+    assert set(skipped.values()) == {"limit"}
+
+
+def test_unchanged_history_page_advances_the_week_without_a_new_original(database, monkeypatch):
+    root = database.parent
+    _directory(root, ("42",))
+    page = _page("42")
+    monday = datetime(2026, 11, 2, 12, tzinfo=UTC)
+    proof = _proof(root, "saved", page, monday - timedelta(days=2))
+    (root / CHECKPOINT).write_text(json.dumps(dict(version=1, completed={"a": proof})))
+    monkeypatch.setattr(clock, "CLOCK", monday)
+    assert _run(database, "same", page)["unchanged"] == 1
+    assert progress(root)["42/2026"]["raw_path"] == proof["raw_path"]
+    _tomorrow(monkeypatch)
+    assert _run(database, "tuesday")["skipped"]["this_week"] == 1
+    monkeypatch.setattr(clock, "CLOCK", monday + timedelta(days=7))
+    assert _run(database, "next-week", page)["unchanged"] == 1

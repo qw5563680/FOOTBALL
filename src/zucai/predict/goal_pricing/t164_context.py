@@ -417,7 +417,9 @@ def prepare_fold(
     if full_metrics and players is None:
         if database is None:
             raise ValueError("T164 准备截点需要只读球员数据来源")
-        players = PlayerHistory.read(database, with_absences=True, full_metrics=True)
+        players = PlayerHistory.read(
+            database, with_absences=True, full_metrics=True, date_late=True
+        )
     if full_metrics:
         key += (players.cache_token,)
     cache = shared.setdefault(key, {})

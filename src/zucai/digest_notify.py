@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import time
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -28,11 +29,16 @@ OVERVIEW_START = "<!-- zucai-daily-overview:start -->"
 OVERVIEW_END = "<!-- zucai-daily-overview:end -->"
 GITHUB_BODY_LIMIT = 65536
 COMMENT_LIMIT_NOTICE = "本期日报全文超过单条评论上限。"
+DELIVERY_WAITS = (5, 20)
 
 
 def validate_repository(repository):
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
         raise ValueError("无效 GitHub owner/repository")
+
+
+class GitHubUnanswered(ValueError):
+    """No HTTP answer arrived, so the operation may still have been accepted."""
 
 
 class GitHubFailure(ValueError):
@@ -95,7 +101,7 @@ class _GitHub:
                 graphql=graphql,
             )
         except requests.RequestException:
-            raise ValueError("GitHub 请求失败；未输出响应或凭证") from None
+            raise GitHubUnanswered("GitHub 请求失败；未输出响应或凭证") from None
         if not 200 <= response.status_code < 300:
             raise GitHubFailure(response, graphql=graphql)
         try:
@@ -574,6 +580,18 @@ def publish(body, repository, *, now=None, history_root=None, report_day=None, v
     return issue["number"], comment_id
 
 
+def _deliver(send):
+    """Repeat the whole delivery, which first finds what an unanswered attempt posted."""
+    for wait in (*DELIVERY_WAITS, None):
+        try:
+            return send()
+        except (GitHubFailure, GitHubUnanswered) as exc:
+            if wait is None or (isinstance(exc, GitHubFailure) and not 500 <= exc.status < 600):
+                raise
+            LOG.warning("日报通知中断（%s），%d 秒后从头再来", exc, wait)
+            time.sleep(wait)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -588,14 +606,16 @@ def main(argv=None):
         if args.date:
             if not args.version or not args.history_root:
                 parser.error("--date 需要 --version 和 --history-root")
-            redeliver(args.history_root, args.date, args.version, args.repository or "")
+            _deliver(
+                lambda: redeliver(args.history_root, args.date, args.version, args.repository or "")
+            )
             return 0
         if args.version:
             parser.error("--version 需要 --date")
-        publish(
-            args.file.read_text(encoding="utf-8"),
-            args.repository or "",
-            history_root=args.history_root,
+        body = args.file.read_text(encoding="utf-8")
+        now = datetime.now(UTC)
+        _deliver(
+            lambda: publish(body, args.repository or "", now=now, history_root=args.history_root)
         )
     except (ValueError, OSError, KeyError, TypeError, GitHubRateLimited) as exc:
         LOG.error("摘要通知流程未完成：%s", exc)

@@ -36,6 +36,11 @@ def _unique_object(pairs):
     return fields
 
 
+def _ground(row, hosts):
+    # Two hosts in one match: the listed home side keeps the advantage.
+    return next((side for side in ("home", "away") if row[side] in hosts), "neutral")
+
+
 @dataclass(frozen=True)
 class _Edition:
     edition: str
@@ -48,6 +53,7 @@ class _Edition:
 class NeutralVenues:
     editions: dict[str, tuple[_Edition, ...]] = field(default_factory=dict)
     fixtures: frozenset[tuple[str | None, date, frozenset[str]]] = frozenset()
+    hosts: dict[tuple[str | None, date, frozenset[str]], str] = field(default_factory=dict)
 
     @classmethod
     def read(cls, path=None):
@@ -91,9 +97,9 @@ class NeutralVenues:
             ):
                 raise ValueError("中立场届次重复、日期区间重叠或东道主配置无效")
             editions[league].append(edition)
-        fixtures = set()
+        fixtures, venues = set(), {}
         for entry in document["fixtures"]:
-            if not isinstance(entry, dict) or set(entry) - {"league"} != {
+            if not isinstance(entry, dict) or set(entry) - {"league", "host"} != {
                 "date_beijing",
                 "home",
                 "away",
@@ -105,24 +111,35 @@ class NeutralVenues:
             if len(sides) != 2 or key in fixtures:
                 raise ValueError("中立场单场规则重复或两支球队相同")
             fixtures.add(key)
-        return cls({name: tuple(items) for name, items in editions.items()}, frozenset(fixtures))
+            if "host" in entry:
+                if not isinstance(entry["host"], str) or entry["host"] not in sides:
+                    raise ValueError("中立场单场规则的东道主须是两队之一")
+                venues[key] = entry["host"]
+        return cls(
+            {name: tuple(items) for name, items in editions.items()}, frozenset(fixtures), venues
+        )
 
     def classify(self, row):
-        """Return the approved venue flag or None when no rule covers this match."""
+        """Say who plays at home: "home", "away", "neutral", or None without a rule."""
         league = row.get("league")
         editions = self.editions.get(league, ())
         if (not editions and not self.fixtures) or not row.get("home") or not row.get("away"):
             return None
         sides = frozenset((row["home"], row["away"]))
         day = instant(row["kickoff_utc"]).astimezone(BEIJING).date()
-        if (league, day, sides) in self.fixtures or (None, day, sides) in self.fixtures:
-            return True
+        for rule in ((league, day, sides), (None, day, sides)):
+            if rule in self.fixtures:
+                return _ground(row, {self.hosts[rule]} if rule in self.hosts else ())
         edition = next((item for item in editions if item.starts <= day <= item.ends), None)
-        return sides.isdisjoint(edition.hosts) if edition else None
+        return _ground(row, edition.hosts) if edition else None
 
     def apply(self, row):
         """Return the original row when no approved rule changes its venue flag."""
-        neutral = self.classify(row)
-        if neutral is None or bool(row.get("neutral_venue", False)) == neutral:
+        ground = self.classify(row)
+        if ground is None:
             return row
-        return dict(row, neutral_venue=neutral)
+        if bool(row.get("neutral_venue", False)) != (ground == "neutral"):
+            row = dict(row, neutral_venue=ground == "neutral")
+        if bool(row.get("away_ground", False)) != (ground == "away"):
+            row = dict(row, away_ground=ground == "away")
+        return row

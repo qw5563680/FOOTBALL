@@ -1031,6 +1031,7 @@ def main():
             "scoped-reconcile",
             "canonical-apply",
             "identity-evidence",
+            "stored-pages",
             "market-sample",
         ),
     )
@@ -1161,10 +1162,13 @@ def main():
         "identity",
         "scoped-reconcile",
         "identity-evidence",
+        "stored-pages",
     } and any(v is not None for v in (args.leagues, args.source)):
         parser.error(
             "--source / --leagues 仅供 backfill / probe / identity / scoped-reconcile 使用"
         )
+    if args.command == "stored-pages" and (args.source is not None or not args.leagues):
+        parser.error("stored-pages 只用 --leagues 选补存范围")
     if args.command == "scoped-reconcile":
         if not args.leagues:
             parser.error("scoped-reconcile 需要 --leagues 指定赛事代码")
@@ -1361,6 +1365,7 @@ def main():
         "scoped-reconcile",
         "canonical-apply",
         "identity-evidence",
+        "stored-pages",
     }:
         if target.exists():
             raise ValueError("工作目录内已有数据库，请在全新的隔离目录运行云端同步")
@@ -1391,6 +1396,30 @@ def main():
                     )
             return
         os.environ["ZUCAI_DB"] = str(target)
+    if args.command == "stored-pages":
+        from zucai.sources.stored_pages import import_stored_pages
+        from zucai.stats_release import ReleaseStore
+
+        result = import_stored_pages(target, args.leagues, ReleaseStore())
+        # Leave the official watermark, collection logs and automatic backfills alone.
+        previous = meta.get("collection", {})
+        export_feeds(
+            target,
+            archive,
+            date.fromisoformat(meta["through_beijing"]),
+            args.run_id,
+            collection=previous,
+            status_collection=daily_collection(previous),
+        )
+        with TemporaryDirectory(prefix="stored-pages-verify-") as temp:
+            restore_feeds(archive, Path(temp) / "data/zucai.db")
+        LOG.info(
+            "补存页 leagues=%s，体育接口请求 %d 次，结果 %s",
+            args.leagues,
+            result["requests"],
+            result,
+        )
+        return
     if args.command == "apis":
         # Keep Unix-only API quota dependencies out of the Windows sporttery path.
         from zucai.cloud_apis import collect_apis

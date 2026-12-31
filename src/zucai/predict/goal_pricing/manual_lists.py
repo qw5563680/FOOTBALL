@@ -377,15 +377,12 @@ def _venues(rows, targets, venues, cutoff):
                 if day < today
                 else "fixture_pending"
             )
-            items.append(
-                _item(
-                    outcome,
-                    rule="fixture",
-                    league=league,
-                    date_beijing=day.isoformat(),
-                    teams=sorted(sides),
-                )
+            place = dict(
+                rule="fixture", league=league, date_beijing=day.isoformat(), teams=sorted(sides)
             )
+            if (league, day, sides) in venues.hosts:
+                place["name"] = venues.hosts[league, day, sides]
+            items.append(_item(outcome, **place))
     return dict(editions=editions, fixtures=len(venues.fixtures), items=items)
 
 
