@@ -238,7 +238,7 @@ def build_attachments(
     )
     trial = Trial(**config.trial)
     started = perf_counter()
-    corpus = load_corpus(Path(database), with_absences=True)
+    corpus = load_corpus(Path(database), with_absences=True, new_teams=True)
     zones = read_league_zones()
     engine = _read_session(Path(database).resolve())
     try:

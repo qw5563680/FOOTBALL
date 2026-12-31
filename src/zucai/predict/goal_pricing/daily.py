@@ -32,6 +32,8 @@ from zucai.predict.goal_pricing.national_targets import (
     route_national_target,
     valid_national_route,
 )
+from zucai.predict.goal_pricing.new_teams import FIELD as NEW_TEAM
+from zucai.predict.goal_pricing.new_teams import valid_evidence
 from zucai.predict.goal_pricing.technical import (
     TECHNICAL_RESTORE_REASONS,
     TechnicalRestoreError,
@@ -262,6 +264,8 @@ def _prediction_rows(
         }
         if national_route is not None:
             row[ROUTE] = national_route
+        if match_id in corpus.new_team_matches:
+            row[NEW_TEAM] = corpus.new_team_matches[match_id]
         predictions.append(row)
         if reason is None:
             targets.append((row, target))
@@ -407,12 +411,12 @@ def build_attachments(
     with_absences = absences is not None
     history_unavailable = False
     try:
-        corpus = load_corpus(database, with_absences=with_absences)
+        corpus = load_corpus(database, with_absences=with_absences, new_teams=True)
     except (OSError, KeyError, ValueError) as exc:
         if not with_absences:
             raise
         LOG.warning("进球定价训练伤缺证据不可用：%s", exc)
-        corpus = load_corpus(database)
+        corpus = load_corpus(database, new_teams=True)
         history_unavailable = True
     read = perf_counter() - started if measure else None
     fitted, earned, documents = {}, {}, {}
@@ -538,7 +542,7 @@ def _valid_row(row, cutoff, *, variant=False):
     fields = _ROW_FIELDS | {"absences"} if variant else _ROW_FIELDS
     version = ABSENCE_VERSION if variant else MODEL_VERSION
     if (
-        row.keys() - {ROUTE} != fields
+        row.keys() - {ROUTE, NEW_TEAM} != fields
         or not isinstance(row["match_id"], str)
         or not row["match_id"]
         or utc(row["as_of_utc"]) != cutoff
@@ -549,6 +553,7 @@ def _valid_row(row, cutoff, *, variant=False):
         or row["training_matches"].keys() != {"home", "away"}
         or row["uses_league_prior"].keys() != {"home", "away"}
         or (ROUTE in row and not valid_national_route(row["match_id"], row["league"], row[ROUTE]))
+        or (NEW_TEAM in row and not valid_evidence(row[NEW_TEAM], row))
     ):
         return False
     for side, count in row["training_matches"].items():
@@ -656,7 +661,7 @@ def _valid_variant(document, cutoff):
     return all(
         _valid_row(row, cutoff, variant=True)
         and all(row[key] == base[key] for key in common)
-        and row.get(ROUTE) == base.get(ROUTE)
+        and all(row.get(key) == base.get(key) for key in (ROUTE, NEW_TEAM))
         and (row["status"] != "predicted" or _valid_absence_effect(row, base, cutoff))
         for row, base in zip(rows, baseline, strict=True)
     )

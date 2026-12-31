@@ -1,10 +1,13 @@
 """Read-only presentation of archived JC name candidates and resolutions."""
 
+import csv
+import io
 import json
 import re
 
-from zucai.digest_display import _text
+from zucai.digest_display import BEIJING, _text
 from zucai.forecast_archive import _path
+from zucai.predict.goal_pricing.new_teams import LIST, SCORE
 from zucai.scoreboard.score import instant
 from zucai.sources.sporttery_aliases import JC_OTHER_NAME_USES
 
@@ -34,13 +37,48 @@ def _resolution_reason(resolution):
     return reason
 
 
+def _program_step(row):
+    """What the program did with a new lottery team by itself, and by which match."""
+    if row["reason"] not in ("", SCORE):
+        return f"程序没认上（{row['reason']}），先当没有老比赛的队算"
+    source = "接口" if row["provider"] == "apif" else "football-data.org"
+    club = f"{source} {row['number']} 号"
+    if not re.match(r"(?:apif|fdorg):", row["borrowed_name"]):
+        club += f"（库里叫{_text(row['borrowed_name'])}）"
+    kickoff = instant(row["kickoff_utc"]).astimezone(BEIJING)
+    place = "主场" if row["side"] == "home" else "客场"
+    match = f"{kickoff:%m-%d %H:%M} {place}对{_text(row['rival'])}"
+    if row["reason"]:
+        return (
+            f"程序不认{club}：{match}，踢完比分对不上（竞彩 {row['score']}，"
+            f"{source} {row['provider_score']}），先前认过的也撤了，不拿它的老比赛算；Claude 去查"
+        )
+    if row["score"] and row["provider_score"]:
+        return f"程序认成{club}：{match}，踢完比分也一样（{row['score']}），正式认下"
+    return (
+        f"程序先认成{club}，拿它的老比赛算：{match}这一场，开球一样、对手认得、"
+        "主客没反、只有一种对法；踢完再对比分"
+    )
+
+
 def pending_name_lines(archive, feed, now, *, run_id=None):
     """List pending entries and the name decisions made in this collection."""
     path = "state/alias_candidates/jc.json"
     candidates = json.loads(_path(archive, path).read_bytes()) if path in feed["files"] else {}
     at = instant(now)
     feed_run = feed.get("run")
-    pending, resolved = [], []
+    program = {}
+    if LIST in feed["files"]:
+        text = _path(archive, LIST).read_text(encoding="utf-8")
+        # A later top-up changes the run of the feed, but reads no new matches.
+        collection = feed.get("collection", {})
+        runs = {part.get("run_id") for key in ("apif", "jc") if (part := collection.get(key))}
+        program = {
+            row["team_id"]: row
+            for row in csv.DictReader(io.StringIO(text, newline=""), strict=True)
+            if row["run_id"] in (runs or {feed_run})
+        }
+    pending, resolved, named = [], [], set()
     for league, names in sorted(candidates.items()):
         for name, entry in sorted(names.items()):
             observations = [
@@ -66,12 +104,26 @@ def pending_name_lines(archive, feed, now, *, run_id=None):
             )
             reviewed = review.get("recorded_utc")
             conclusion = review.get("conclusion") if reviewed and instant(reviewed) <= at else None
-            step = _REVIEW_STEPS.get(conclusion, "从未处置，待审查者核对")
+            team_id = str(entry.get("team_id"))
+            row = program.get(team_id)
+            named.add(team_id)
+            steps = [_REVIEW_STEPS[conclusion]] if conclusion in _REVIEW_STEPS else []
+            if row is not None and (not steps or row["reason"] in ("", SCORE)):
+                steps.append(_program_step(row))
+            step = "；".join(steps) or "从未处置，待审查者核对"
             pending.append(f"- {label}，首次比赛 {_text(first.get('match_id'))}：{step}。")
 
     lines = []
     if pending:
         lines += [f"竞彩待核新队名 {len(pending)} 个。", "", *pending, ""]
+    # Names outside the queue are forecast with the borrowed matches too, so say so.
+    others = [
+        f"- {_text(row['name'])}（{_text(row['league'])}）：{_program_step(row)}。"
+        for team_id, row in program.items()
+        if team_id not in named and row["reason"] in ("", SCORE)
+    ]
+    if others:
+        lines += [f"不在待核名单上、程序认过的队 {len(others)} 支。", "", *others, ""]
     if resolved:
         lines += [f"本班自动出队 {len(resolved)} 个。", "", *resolved, ""]
     if JC_OTHER_NAME_USES in feed["files"]:

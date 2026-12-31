@@ -33,6 +33,7 @@ from zucai.predict.goal_pricing.model import (
     earned_feature_names,
     same_coach,
 )
+from zucai.predict.goal_pricing.new_teams import borrow_histories, proven_pairs, read_new_teams
 from zucai.predict.pooled import SOURCES, _known_training_history, source_eligible_history
 from zucai.predict.seasons import season_bounds, season_for
 from zucai.predict.training_sources import actual_result_leagues
@@ -624,7 +625,7 @@ def _full_training_rows(rows):
 class HistoryCorpus:
     """One offline archive scan with independent training and target-time views."""
 
-    def __init__(self, session, *, with_absences=False, absence_root=None):
+    def __init__(self, session, *, with_absences=False, absence_root=None, new_teams=False):
         fixtures = _read_fixtures(session)
         team_names = dict(session.execute(select(Team.id, Team.name)).all())
         entries, stored = _read_awarded(session)
@@ -633,8 +634,12 @@ class HistoryCorpus:
         for fixture in fixtures.values():
             for side in _SIDES:
                 fixture[side] = team_names[fixture[f"{side}_id"]]
+        # Matches keep the names the lottery printed. Only the ids below decide whose past counts.
+        self.new_teams = read_new_teams(session, absence_root) if new_teams else {}
+        self.new_team_matches = borrow_histories(fixtures, self.new_teams)
         self._fixtures = fixtures
         self._links = _read_links(session, fixtures)
+        self._links += proven_pairs(self.new_teams, fixtures, self._links)
         self._results = _read_results(session, fixtures, self._links)
         usable = set(self._results.match_id) if entries and not self._results.empty else set()
         self.awarded = awarded_results.bind(entries, stored, usable)
@@ -1258,7 +1263,7 @@ class HistoryCorpus:
         return [dict(row, **archive.cells(row, cutoff, mode=mode)) for row in targets]
 
 
-def load_corpus(database, *, with_absences=False):
+def load_corpus(database, *, with_absences=False, new_teams=False):
     """Open the existing archive as an immutable read-only SQLite file."""
     path = Path(database).resolve(strict=True)
     uri = path.as_uri() + "?mode=ro&immutable=1"
@@ -1266,7 +1271,12 @@ def load_corpus(database, *, with_absences=False):
     try:
         with Session(engine) as session:
             session.connection().exec_driver_sql("PRAGMA query_only=ON")
-            return HistoryCorpus(session, with_absences=with_absences, absence_root=path.parent)
+            return HistoryCorpus(
+                session,
+                with_absences=with_absences,
+                absence_root=path.parent,
+                new_teams=new_teams,
+            )
     finally:
         engine.dispose()
 

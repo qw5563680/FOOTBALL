@@ -329,7 +329,7 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False):
         archive = health_archive.inventory(db, database, cutoff, linked_inputs)
     with reads.observe():
         with _measure(times, "corpus"):
-            corpus = history.load_corpus(database, with_absences=True)
+            corpus = history.load_corpus(database, with_absences=True, new_teams=True)
             venues = NeutralVenues.read()
             zones = read_league_zones()
             engine = _read_session(database)
