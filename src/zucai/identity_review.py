@@ -103,6 +103,7 @@ def _rejected_bindings(database, clubs):
 
 def write_review(database, today, *, apif_aliases=None, fdorg_aliases=None, fd_aliases=None):
     from zucai.identity_clubs import ClubIndex
+    from zucai.identity_crosscheck import inspect, write_checks
     from zucai.identity_fd import fd_decisions
     from zucai.identity_inventory import inventory
     from zucai.sources.fdorg_verify import DEFAULT_ALIASES
@@ -112,6 +113,7 @@ def write_review(database, today, *, apif_aliases=None, fdorg_aliases=None, fd_a
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("BEGIN")
         snapshot = inventory(db, apif_aliases)
+        _, checks = inspect(db, database, snapshot)
         if fdorg_aliases is None:
             fdorg_aliases = read_json(DEFAULT_ALIASES)
         fdorg = ClubIndex(db, "fdorg", fdorg_aliases, excluded=snapshot.excluded)
@@ -122,6 +124,7 @@ def write_review(database, today, *, apif_aliases=None, fdorg_aliases=None, fd_a
         for clubs in (snapshot.clubs, fdorg):
             api.extend(clubs.review_rows())
             api.extend(_rejected_bindings(database, clubs))
+    write_checks(database, checks, today)
     rows = _write(database.parent / REVIEW_FILE, api, today)
     rows.extend(write_fd_review(database, fd.values(), today))
     return {"rows": rows}

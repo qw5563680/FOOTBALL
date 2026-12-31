@@ -311,6 +311,12 @@ def _counts(targets):
     return years
 
 
+def _unverified(corpus):
+    dropped = corpus._results.attrs.get("unverified_source_rows", ())
+    leagues = Counter(corpus._fixtures[mid]["league"] for mid in dropped)
+    return dict(total=len(dropped), by_league=leagues)
+
+
 def inspect_inputs(database, batch_dir, parameters, *, paths=False):
     times = {}
     start = perf_counter()
@@ -331,6 +337,7 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False):
     with reads.observe():
         with _measure(times, "corpus"):
             corpus = history.load_corpus(database, with_absences=True, date_late=True)
+            archive["teams"]["unverified"] = _unverified(corpus)
             venues = NeutralVenues.read()
             zones = read_league_zones()
             engine = _read_session(database)
