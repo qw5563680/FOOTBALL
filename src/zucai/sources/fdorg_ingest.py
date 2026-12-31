@@ -14,6 +14,7 @@ from zucai.sources.fd_counterpart import CounterpartConflict, fdorg_candidate
 from zucai.sources.fd_ingest import WINDOW, _canonical
 from zucai.sources.jc_counterpart import check_late_observation
 from zucai.sources.results import GameResult, apply_result
+from zucai.sources.stored_page_links import stored_candidates
 from zucai.sources.teams import normalize_team
 
 COUNT_KEYS = (
@@ -248,6 +249,12 @@ def _link_target(session, key, game, sides, existing, per_team):
     _check_claims(game, per_team)
     pair = tuple(side.team.id if side.team else None for side in sides)
     known = all(side.binding is not None for side in sides)
+    if existing is None:
+        candidates = stored_candidates(
+            session, game.league, game.kickoff_utc, pair if known else (None, None)
+        )
+        if candidates:
+            raise _Suspected("三小时内有补存页场次，须核对后再入库", candidates)
     prefix = f"fdorg:{game.league}:team:"
     observed = {
         f"{prefix}{provider_id}" for provider_id in (game.home_provider_id, game.away_provider_id)

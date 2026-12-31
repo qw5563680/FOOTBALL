@@ -59,7 +59,7 @@ def test_prediction_job_runs_after_every_schedule_or_explicit_dispatch(
     assert "|| 'write-football-feed-data' }}" in text
     assert (
         "options: [apis, sync, verify, predict, backfill, scoreboard, probe, "
-        "identity, reconcile, relink-fdorg, relink-jc, digest, stats-backfill, "
+        "identity, reconcile, relink-fdorg, relink-jc, stored-pages, digest, stats-backfill, "
         "candidate-review, web-research, repair-originals, daily, trial]" in text
     )
 
@@ -76,6 +76,7 @@ def test_prediction_job_runs_after_every_schedule_or_explicit_dispatch(
         ("relink-fdorg", "codex/T24-fd-fdorg-counterpart"),
         ("relink-fdorg", "football-ingest-run-t24"),
         ("relink-fdorg", "football-ingest-verify-t24"),
+        ("stored-pages", "main"),
         ("relink-jc", "codex/T40-late-jc-relink"),
         ("relink-jc", "football-ingest-run-t40"),
         ("relink-jc", "football-ingest-verify-t40"),
@@ -97,7 +98,7 @@ def test_backfill_is_dispatch_only_apis_job_with_existing_publish_and_artifact(o
     text = WORKFLOW.read_text()
     assert (
         "options: [apis, sync, verify, predict, backfill, scoreboard, probe, "
-        "identity, reconcile, relink-fdorg, relink-jc, digest, stats-backfill, "
+        "identity, reconcile, relink-fdorg, relink-jc, stored-pages, digest, stats-backfill, "
         "candidate-review, web-research, repair-originals, daily, trial]" in text
     )
     jobs = dict(
@@ -136,6 +137,7 @@ def test_backfill_is_dispatch_only_apis_job_with_existing_publish_and_artifact(o
             "reconcile",
             "relink-fdorg",
             "relink-jc",
+            "stored-pages",
         },
         "sporttery": operation == "sync",
         "predict": operation == "predict",
@@ -157,6 +159,7 @@ def test_backfill_is_dispatch_only_apis_job_with_existing_publish_and_artifact(o
                 "reconcile",
                 "relink-fdorg",
                 "relink-jc",
+                "stored-pages",
             }
             else "apis"
         )
