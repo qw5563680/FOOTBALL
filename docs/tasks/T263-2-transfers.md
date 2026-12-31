@@ -96,7 +96,7 @@
 
 ### 6. 名单怎么送到
 
-- **每天出预测**：`_goal_pricing_technical_source` 把清单放到预测读库的那个目录；`restore_technical_database` 还原完技术库，再把名单取下来、核指纹、放到库旁边。**取不下来只记一行日志**：不用它的版本照旧出。
+- **每天出预测**：`_goal_pricing_technical_source` 把清单放到预测读库的那个目录；技术库还原好、回执写完以后，另开一个进程把名单取下来、核指纹、放到库旁边，自己限 3 分钟。**取不下来、卡住，都只记一行日志**：技术库照用，不用它的版本照旧出。（不能在还原技术库的那个进程里取：它一共只有 20 分钟，名单下到一半不回话，时间到了连还原好的技术库一起作废，当天只能退到老模型。）
 - **正式模型要是用了它、名单却没有**：报 `goal_pricing_transfers_missing`，照现有的路由上一任顶班，日报写「转会名单没有还原」。
 - **大考**（T245 的还原和十台机器）：名单和清单一起进还原底账，记指纹。存档里有清单却取不下来，停，不许不声不响地少一样。
 - 回执、每天的附件写清用的是哪一份名单（指纹、条数）。
@@ -129,7 +129,7 @@
 3. 不带 `transfers` 的版本和改以前逐字节相同，也不打开名单（附三 `test_only_a_version_that_reads_transfers_opens_the_list`）。
 4. 走了的人：候选里没有他、教的时候也没有他、「缺的人平时踢多少」里不算他、不算伤愈（`test_departed_men_are_neither_guessed_nor_missed`、`test_the_guess_is_taught_with_the_same_men_it_is_made_from`）。
 5. 截点以后才知道的转会，删掉和不删掉，答出来的一样（`test_the_past_answers_the_same_without_what_came_later`）。
-6. 名单取不下来：每天那条路照旧出、记一行日志；大考停下来；用它的正式版本交给上一任（附三各有一条）。
+6. 名单取不下来：每天那条路照旧出、记一行日志，卡住超时也一样（`test_a_list_that_hangs_costs_the_day_only_the_list`）；大考停下来；用它的正式版本交给上一任（附三各有一条）。
 
 ### 乙、整库（核对窗口合并前做，断网；写明用的是哪一份库、名单的指纹）
 
@@ -150,7 +150,7 @@
 ### 丙、合并以后（Claude 收）
 
 - 确认班成功；正式模型的版本、参数指纹不变，和上一班同场比没有因为这张单变的。
-- 日志里没有「转会名单没有还原」；多取的那一份花了多少秒，贴数。
+- 日志里没有「转会名单没有还原」；多取的那一份花了多少秒，贴数（资源记录里「转会名单」那一行）。
 - 试算 `t164-pre` 和核对窗口合并前算的一样。回执。
 
 ### 丁、大考
@@ -165,13 +165,13 @@
 - **不看老东家在哪一级踢**：从低级别联赛回来的、租借期满的，照他在那边踢几成全数算。赛季头几场「来了」会偏大（2024-08-17 西汉姆联算出来 5.81 个）。等各国联赛的老比赛补齐（T197-2），联赛高低量得准了，再打折。
 - **没问过转会页的俱乐部**（3,982 队次），走的、来的都只数得到一部分。
 - **猜不出首发的队次多了一点**：拿掉走了的人以后，候选里凑不齐十个外场球员的，16,845 队次里有 151 队次，算「猜不出」，走原来的老办法。
-- **大考里知道得比平时早**：老转会是回头补的，记成转会第二天就知道；平时一队七天才问一次。按晚七天知道算，猜首发从 8.157 变成 8.203，还是比不看转会强。
+- **大考里知道得比平时早**：老转会是回头补的，记成转会第二天就知道；平时一队七天才问一次。按晚七天知道算，猜首发从 8.157 变成 8.196（猜得出的是 16,710 队次，比附一那张表多 16 个，所以头一个数不是 8.160），还是比不看转会强；「走、来」那四列没有按晚七天量过。
 - **半年这条线是看过几种写法以后挑的**，挑的时候用的也是下面那两万一千场，好处可能说大了一点。大考那一轮单独拿掉它，才是真考。
 - 日报不写谁走了、谁来了。换上新模型以后，看得懂再加。
 
 ## 试做（Claude，断网、只读；只看 2025 年 8 月 1 日以前的比赛，不拿来定留不留）
 
-- 参考程序装在「主干 `70830dd6` ＋ #599 ＋ #609（照 #609 评论 8239953443 把最后那一段补上）＋ #610」上：用到这些文件的 150 份测试，1,959 条全过，没有失败、没有跳过；`ruff check`、`ruff format --check` 过；故意改坏 62 处，处处有测试抓到。整套测试没跑，看 CI。
+- 参考程序装在「主干 `70830dd6` ＋ #599 ＋ #609（照 #609 评论 8239953443 把最后那一段补上）＋ #610」上：头一版用到这些文件的 150 份测试，1,959 条全过。审查窗口 12-31 11:40 查出：名单下载要是卡住，会把当天的预测拖到老模型去（#613 的评论 8243271697）；照它给的改法，名单改成另开一个进程取，和还原、名单有关的 30 份测试再跑一遍，431 条全过；后来又补一条（老存档没有名单时不多开进程），它那一份 42 条也全过，都没有失败、没有跳过。`ruff check`、`ruff format --check` 过；故意改坏 71 处（头一版 62 处，新改的几行 9 处），处处有测试抓到。整套测试没跑，看 CI。
 - 「走」「来」两个数，另写了一份脚本不看参考程序、照上面的规矩从原始转会条目重算（还没加半年那条线的那一版）：38,486 队次两边都有数，人和数 0 处不同。加半年那条线以后，参考程序和量数那份脚本 114,025 场对过：「走」处处一样；「来」少的 505 队次，都是新人自己在缺阵名单上，是第 3 节写明的那一条。
 - 用时、内存（整库 114,025 场）：读名单 6.6 秒；算这四列多 124 秒；最高 6.6 GB。体检第 10 节多 55 秒。
 - 脚本放进试做脚本分支 `trial-scripts/T263-2/`。
@@ -208,7 +208,7 @@
 
 ## 附二：参考程序
 
-贴在「主干 `70830dd62145c706a11b185fe9568871302ca217` ＋ #599（`0ac21c1ef4257b82b670180e1336ea459a03dd15`）＋ #609（`994886c919cdfbd373a958095b103791ac4ac34e`，照它的评论 8239953443 补最后那一段）＋ #610（`72de287e9380afa8a65f4695e9019b1df232ee31`）」上。贴不上就用 `git apply --3way`。只有 `src/`，文档要自己写。SHA-256 `ea9dab6eb6b776f5d8dbf54c3774abdf2768f2771883eaad5df561ce20c454fc`。
+贴在「主干 `70830dd62145c706a11b185fe9568871302ca217` ＋ #599（`0ac21c1ef4257b82b670180e1336ea459a03dd15`）＋ #609（`994886c919cdfbd373a958095b103791ac4ac34e`，照它的评论 8239953443 补最后那一段）＋ #610（`72de287e9380afa8a65f4695e9019b1df232ee31`）」上。贴不上就用 `git apply --3way`。只有 `src/`，文档要自己写。SHA-256 `a38b3592cc117519a78509783c760b8965a58d162e7fefa531290f59cb2aaac2`。
 
 ````diff
 diff --git a/src/zucai/cloud_predict.py b/src/zucai/cloud_predict.py
@@ -265,6 +265,100 @@ index d7d916d41..cd59652ad 100644
      }
      label = f"{messages[reason]}，`{reason}`" if reason in messages else "计算失败"
      if previous := run.get("previous_model_version"):
+diff --git a/src/zucai/job_technical.py b/src/zucai/job_technical.py
+index aa49551c5..d36cd5bd5 100644
+--- a/src/zucai/job_technical.py
++++ b/src/zucai/job_technical.py
+@@ -10,7 +10,7 @@ from dataclasses import asdict
+ from pathlib import Path
+ from time import monotonic
+ 
+-from zucai.predict.goal_pricing import technical
++from zucai.predict.goal_pricing import t263_transfers, technical
+ from zucai.predict.goal_pricing.technical import TechnicalRestoreError
+ from zucai.run_resources import MemoryExceeded, supervise
+ from zucai.sources.base import _atomic_write
+@@ -18,6 +18,7 @@ from zucai.stats_archive import ROWS_MANIFEST
+ from zucai.stats_release import ReleaseStore, sha256, validate_name, validate_tag
+ 
+ LOG = logging.getLogger(__name__)
++TRANSFER_SECONDS = 3 * 60
+ 
+ 
+ def _write(path, data):
+@@ -45,6 +46,13 @@ class _PublicAttachments(ReleaseStore):
+         return self._download_asset((tag, name), dest)
+ 
+ 
++def _release(cache):
++    if cache:
++        return technical._LocalRelease(Path(cache))
++    trial = os.getenv("ZUCAI_OPERATION") == "trial" or os.getenv("GITHUB_JOB") == "trial"
++    return _PublicAttachments() if trial else ReleaseStore()
++
++
+ def _restore(root):
+     from zucai.cloud_predict import _goal_pricing_technical_source
+ 
+@@ -53,12 +61,6 @@ def _restore(root):
+     manifest, digest = _goal_pricing_technical_source(
+         Path(request["archive"]), run, root, restore=True
+     )
+-    cache = request["cache"]
+-    release = technical._LocalRelease(Path(cache)) if cache else None
+-    if release is None and (
+-        os.getenv("ZUCAI_OPERATION") == "trial" or os.getenv("GITHUB_JOB") == "trial"
+-    ):
+-        release = _PublicAttachments()
+     db = root / "restored.db"
+     inputs = technical.restore_technical_database(
+         request["database"],
+@@ -66,8 +68,9 @@ def _restore(root):
+         manifest,
+         expected_database_sha256=run["database_sha256"],
+         expected_manifest_sha256=digest,
+-        release=release,
+-        shard_cache=cache,
++        release=_release(request["cache"]),
++        shard_cache=request["cache"],
++        transfers=False,
+     )
+     # restore_rows has already checked every row against the pinned snapshot.
+     # Seal both the verified SQLite bytes and the (possibly redirected) proof.
+@@ -123,6 +126,20 @@ def prepare(root, archive, database, run, *, cache, timeout, limit):
+         root.mkdir(exist_ok=True)
+     report["seconds"] = monotonic() - start
+     _write(root / "receipt.json", {**identity, **report})
++    if not report.get("reason") and (root / t263_transfers.MANIFEST).exists():
++        _fetch_transfers(root)
++
++
++def _fetch_transfers(root):
++    """The library is already sealed. A download that hangs may only cost the list itself."""
++    try:
++        supervise(
++            [sys.executable, "-m", "zucai.job_technical", "transfers", str(root)],
++            "转会名单",
++            timeout=TRANSFER_SECONDS,
++        )
++    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
++        LOG.warning("转会名单没有还原，要用它的版本这一班出不来：%s", exc)
+ 
+ 
+ def require_ready(root, run):
+@@ -221,7 +238,11 @@ def final_check(state):
+ 
+ def main():
+     logging.basicConfig(level=logging.INFO, format="%(message)s")
+-    root = Path(sys.argv[1])
++    root = Path(sys.argv[-1])
++    if sys.argv[1] == "transfers":
++        cache = json.loads((root / "request.json").read_bytes())["cache"]
++        technical.stage_transfers(root, _release(cache))
++        return
+     try:
+         _restore(root)
+     except TechnicalRestoreError as exc:
 diff --git a/src/zucai/predict/goal_pricing/formal.py b/src/zucai/predict/goal_pricing/formal.py
 index 162f23825..fbefc30fc 100644
 --- a/src/zucai/predict/goal_pricing/formal.py
@@ -985,7 +1079,7 @@ index 000000000..cfe4d3eb5
 +            for name, men in (("left", left), ("joined", joined))
 +        }
 diff --git a/src/zucai/predict/goal_pricing/technical.py b/src/zucai/predict/goal_pricing/technical.py
-index f7db38d82..14af52add 100644
+index f7db38d82..f674ea6ff 100644
 --- a/src/zucai/predict/goal_pricing/technical.py
 +++ b/src/zucai/predict/goal_pricing/technical.py
 @@ -3,6 +3,7 @@
@@ -1012,7 +1106,15 @@ index f7db38d82..14af52add 100644
  TECHNICAL_RESTORE_REASONS = {
      "technical_data_empty",
      "technical_restore_failed",
-@@ -157,7 +160,6 @@ def restore_technical_database(
+@@ -123,6 +126,7 @@ def restore_technical_database(
+     expected_manifest_sha256=None,
+     release=None,
+     shard_cache=None,
++    transfers=True,
+ ):
+     """Restore pinned shards into a new DB in the caller's private working directory."""
+     source, destination = Path(source_db), Path(dest_db)
+@@ -157,7 +161,6 @@ def restore_technical_database(
          if scoped_snapshot:
              proof["scoped_snapshot"] = scoped_snapshot
          (destination.parent / _PROOF).write_bytes((json.dumps(proof) + "\n").encode())
@@ -1020,20 +1122,25 @@ index f7db38d82..14af52add 100644
      except TechnicalRestoreError:
          destination.unlink(missing_ok=True)
          raise
-@@ -171,6 +173,12 @@ def restore_technical_database(
+@@ -171,6 +174,17 @@ def restore_technical_database(
          raise TechnicalRestoreError(
              "technical_data_invalid", str(exc), manifest_sha256=manifest_sha
          ) from exc
-+    try:
-+        t263_transfers.stage(destination.parent, release=release)
-+    except Exception as exc:
-+        # Only a version that reads transfers needs the list. Nothing here may stop the others.
-+        LOG.warning("转会名单没有还原，要用它的版本这一班出不来：%s", exc)
++    if transfers:
++        stage_transfers(destination.parent, release)
 +    return TechnicalInputs(original_sha, manifest_sha, rows)
++
++
++def stage_transfers(root, release):
++    """Only a version that reads transfers needs the list. Nothing here may stop the others."""
++    try:
++        t263_transfers.stage(root, release=release)
++    except Exception as exc:
++        LOG.warning("转会名单没有还原，要用它的版本这一班出不来：%s", exc)
  
  
  def read_technical_inputs(database, *, checked_sha256=None):
-@@ -240,6 +248,10 @@ def main(argv=None):
+@@ -240,6 +254,10 @@ def main(argv=None):
                  audit = stage / "state/audit" / source.relative_to(directory)
                  audit.parent.mkdir(parents=True, exist_ok=True)
                  shutil.copyfile(source, audit)
@@ -1061,7 +1168,7 @@ index 14284c588..c3111cf04 100644
 
 ## 附三：测试
 
-新文件 `tests/test_t263_transfers.py`，加七份老测试的改动。贴在附二上面。SHA-256 `40b9927942782dd17c28bf5cfbf6446054223f47f12f1b072475a58f0824c07a`。
+新文件 `tests/test_t263_transfers.py`，加七份老测试的改动。贴在附二上面。SHA-256 `ce0dd25731a34fc508e8cd9801aa09171e9646cf4368e9c993a6e49a5e71f5e4`。
 
 ````diff
 diff --git a/tests/test_t149_formal_execution.py b/tests/test_t149_formal_execution.py
@@ -1318,10 +1425,10 @@ index d7904f56a..b7e19165d 100644
          return [fold.predict(trial, [target], use_absences=use)[0] for use in (False, True)]
 diff --git a/tests/test_t263_transfers.py b/tests/test_t263_transfers.py
 new file mode 100644
-index 000000000..acd04c310
+index 000000000..a6f8abc23
 --- /dev/null
 +++ b/tests/test_t263_transfers.py
-@@ -0,0 +1,651 @@
+@@ -0,0 +1,695 @@
 +"""T263-2: who has left a team and who has joined it. Synthetic transfers only."""
 +
 +import json
@@ -1336,11 +1443,16 @@ index 000000000..acd04c310
 +import pytest
 +import zstandard
 +
++from sfc_publication_support import commit_report
++from test_cloud_predict import NOW as DAILY_NOW
++from test_cloud_predict import scheduled_archive as scheduled_archive
 +from test_injuries_storage import injury_database as injury_database
 +from test_t147_goal_pricing_daily import technical_case as technical_case
 +from test_t150_expected import _history
++from test_t188_daily import daily_job as daily_job
 +from test_t263_on_pitch import _match, _scores, _trial
 +from test_train_output_t16 import training_db as training_db
++from zucai import cloud_predict, job_technical
 +from zucai.predict.base import utc
 +from zucai.predict.goal_pricing import health_inputs, technical
 +from zucai.predict.goal_pricing import t164_expected_lineup as expected
@@ -1813,6 +1925,45 @@ index 000000000..acd04c310
 +    else:
 +        with pytest.raises(TransfersMissing):
 +            TransferHistory.read(root / "zucai.db")
++
++
++@pytest.mark.parametrize("seconds", [60, 0.001])
++def test_a_list_that_hangs_costs_the_day_only_the_list(daily_job, monkeypatch, caplog, seconds):
++    archive, params, state, release = daily_job
++    shard = write_transfers(archive)
++    kept = release.root / shard["tag"] / shard["name"]
++    kept.parent.mkdir(parents=True, exist_ok=True)
++    list_files(archive)[1].rename(kept)
++    feed = json.loads((archive / "feed_manifest.json").read_bytes())
++    feed["files"][MANIFEST] = sha256((archive / MANIFEST).read_bytes()).hexdigest()
++    (archive / "feed_manifest.json").write_text(json.dumps(feed), encoding="utf-8")
++    commit_report(archive, (DAILY_NOW - timedelta(seconds=30)).isoformat())
++    monkeypatch.setattr(job_technical, "TRANSFER_SECONDS", seconds)
++    with caplog.at_level(logging.WARNING):
++        result = cloud_predict.run(
++            archive, params, "263-1", production_state=state, technical_cache=release.root
++        )
++    # The sample is too small for t148-v1. The version before it reads the same library.
++    assert (result["formal_model"], result["formal_model_version"]) == ("goal-pricing", "t142-v1")
++    root = state / "technical"
++    assert "reason" not in json.loads((root / "receipt.json").read_bytes())
++    assert ("转会名单没有还原" in caplog.text) == (seconds < 1)
++    if seconds < 1:
++        with pytest.raises(TransfersMissing):
++            TransferHistory.read(root / "restored.db")
++    else:
++        assert TransferHistory.read(root / "restored.db").receipt["rows"] == 1
++
++
++def test_an_archive_from_before_the_list_fetches_nothing(daily_job, monkeypatch):
++    archive, params, state, release = daily_job
++    started = []
++    monkeypatch.setattr(job_technical, "_fetch_transfers", started.append)
++    cloud_predict.run(
++        archive, params, "263-1", production_state=state, technical_cache=release.root
++    )
++    assert "reason" not in json.loads((state / "technical/receipt.json").read_bytes())
++    assert not started
 +
 +
 +def test_restore_command_takes_the_list_along(technical_case, tmp_path):
