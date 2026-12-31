@@ -669,6 +669,7 @@ def import_apif_games(
     assume,
     aliases,
     retain_results=False,
+    link_only_if_matched=False,
     binding_replays=(),
     imported_utc=None,
     exclusions=None,
@@ -794,7 +795,9 @@ def import_apif_games(
                     suspected.append(dict(audit, candidates=[key], reason=move.reason))
                     continue
                 target = _link_target(session, key, game, sides, existing, per_team, retain=retain)
-                if retain:
+                # Stored-page gap filling may link an earlier source but must never
+                # create the parallel result row used by ordinary paid imports.
+                if retain and not (link_only_if_matched and target):
                     # A linked observation still has its own original score and
                     # clock. Existing counterpart/score fields are never replaced.
                     outcome, assumed, teams = _persist(

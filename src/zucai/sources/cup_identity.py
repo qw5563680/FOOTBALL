@@ -313,6 +313,7 @@ def resolve_cup_aliases(
     guard_rows=None,
     identity_conflicts=None,
     blocked_dates=None,
+    stored_champions=False,
 ):
     """Return runtime aliases; checked-in files and non-cup policies stay untouched."""
     if provider == "apif":
@@ -327,8 +328,14 @@ def resolve_cup_aliases(
     groups, coverage = defaultdict(dict), defaultdict(list)
     provenance, incomplete = {}, set()
     for capture in captures:
+        # CUP_CODES also determines online backfill defaults. Only the offline
+        # caller can extend the identity bridge to a verified CL season page.
+        leagues = _scope_leagues(provider, capture["scope"])
+        if stored_champions and provider == "apif" and capture["scope"].get("league_id") == 2:
+            leagues = {"欧冠"}
+        eligible = CUP_LEAGUES[provider] | leagues
         for game in capture["games"]:
-            if game.league not in CUP_LEAGUES[provider]:
+            if game.league not in eligible:
                 continue
             group, mid = groups[game.league], game.provider_match_id
             if mid in group and (
@@ -339,7 +346,6 @@ def resolve_cup_aliases(
                 raise ValueError("跨原件比赛身份冲突")
             group[mid] = game
             provenance[mid] = {k: capture[k] for k in ("raw_sha256", "sidecar", "seen_utc")}
-        leagues = _scope_leagues(provider, capture["scope"])
         if capture["complete"]:
             for league in leagues:
                 coverage[league].append(_interval(capture["scope"]))

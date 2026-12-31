@@ -152,6 +152,17 @@ def upsert_match(
             session.flush()
             session.refresh(match)
             return match
+        if fields.get("source") == "jc":
+            from zucai.sources.stored_page_links import stored_candidates
+
+            candidates = stored_candidates(
+                session,
+                fields["league"],
+                fields["kickoff_utc"],
+                (fields["home_team_id"], fields["away_team_id"]),
+            )
+            if candidates:
+                raise ValueError(f"{match_id} 与补存页场次可能重复，请核对 {candidates}")
         # A concurrent insert must fail rather than silently change an unobserved kickoff.
         return session.scalars(
             insert(Match).values(match_id=match_id, **fields).returning(Match)
