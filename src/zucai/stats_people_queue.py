@@ -73,9 +73,12 @@ def people_teams(session, now, *, aliases=None):
     routes = provider_entries("apif")
     league_ids = defaultdict(set)
     national_leagues = set()
+    history_only = set()
     for code, entry in routes.items():
         league = entry["config"]["league"]
         league_ids[league].add(int(code))
+        if entry.get("history_only"):
+            history_only.add(league)
         if entry.get("identity_national") or entry["mode"] == "nations":
             national_leagues.add(league)
     earliest = min(
@@ -92,7 +95,7 @@ def people_teams(session, now, *, aliases=None):
     observations = defaultdict(set)
     seasons = session_seasons(session)
     for game, index in session.execute(query):
-        if game.status == "cancelled":
+        if game.status == "cancelled" or game.league in history_only:
             continue
         kickoff = instant(game.kickoff_utc)
         if index and (
