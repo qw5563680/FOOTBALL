@@ -34,7 +34,7 @@
 1. `model.py` 第 75 行 `LevelParameters`：完整版比正式的五个参数多三个宽度，`level_sd`、`home_sd`、`open_sd`。
 2. `model.py` 第 657 行 `_fit_level_strength`：第 682 行，每支队的攻、防都按同一个 `shrink`（0.3）往零收；第 684 行 `open_penalty` 是一个数，所有队共用。第 1035 行，三个宽度都是 0 才走老的 `_fit_strength`。
 3. `same_level_form.py` 第 74 行 `competition_kind`：「国家队」这一类只收成年男子的赛事；青年、女子的赛事都归在「别的」里。登记表 `data/identity_categories.json` 里，凡是国家队的赛事，类别都以 `national/` 开头：现在 25 个，成年男子 15、女子 4、青年和 23 岁以下 6。
-4. 大考挑基础参数的格子在 `t164_selection.py` 第 17–24 行，「顶到边」在第 128 行 `selection_edges`；「用／不用」的对照在 `t182_selection_audit.py` 第 142–160 行，哪些场算进那一行在第 243 行起的 `_availability`；版本文件认哪几个键，在 `version_parameters.py` 第 33–34 行；报告里「八个参数」那句在 `t164_report.py` 第 424 行。
+4. 大考挑基础参数的格子在 `t164_selection.py` 第 17–23 行，「顶到边」在第 131 行 `selection_edges`；「用／不用」的对照在 `t182_selection_audit.py` 第 143–160 行，哪些场算进那一行在第 199 行的 `_availability`（`open_sd` 那一样是第 255 行）；版本文件认哪几个键，在 `version_parameters.py` 第 33–34 行；报告里「八个参数」那句在 `t164_report.py` 第 424 行。
 
 ## 范围
 
