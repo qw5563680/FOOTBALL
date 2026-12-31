@@ -187,7 +187,9 @@ def test_transport_and_quota_errors_do_not_use_the_three_response_attempts(batch
     }
     with responses.RequestsMock() as http:
         _register(http, fixture, **options[failure])
-        assert _tail(batch, "transport", NOW + timedelta(hours=1))["requests"] == 1
+        report = _tail(batch, "transport", NOW + timedelta(hours=1))
+        # Only a dropped connection is asked once more; an answered refusal is not.
+        assert report["requests"] == (2 if failure == "connection" else 1)
     entry, held = _receipt(archive)
     assert not held and entry["attempts"] == 2 and entry["response_errors"] == 1
     assert (entry["raw_location"], entry["reason"]) == (before["raw_location"], before["reason"])

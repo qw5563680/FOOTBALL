@@ -19,6 +19,7 @@ from zucai.cloud_apis import failure_reason
 from zucai.cloud_feeds import MANIFEST, archive_info, daily_collection, digest, export_feeds
 from zucai.fixture_batch import MAX_FIXTURES
 from zucai.sources.api_common import LocalValidationError
+from zucai.sources.api_football import ApifConnectionError
 from zucai.sources.apif_quota import QuotaExceeded
 from zucai.sources.apif_stats import instant, parse_endpoint
 from zucai.sources.base import RawStore, _atomic_write
@@ -976,7 +977,15 @@ def collect_batch(
             path = provenance = None
             rejected_response = False
             try:
-                path = source.fetch_finished_fixtures(ids, confirmed_charge=fixture_batch_charge)
+                try:
+                    path = source.fetch_finished_fixtures(
+                        ids, confirmed_charge=fixture_batch_charge
+                    )
+                except ApifConnectionError:
+                    LOG.warning("批量技术数据请求断线，按原额度和限速再问一次")
+                    path = source.fetch_finished_fixtures(
+                        ids, confirmed_charge=fixture_batch_charge
+                    )
                 members, problems, provenance = read_batch(
                     path,
                     ids,
