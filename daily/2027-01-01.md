@@ -5,15 +5,13 @@
 
 本档自动保险检查没有运行。
 
-伤停：已采 16/16，北京日期 2026-12-31。
-统计：本班请求 1 次。
 技术数据补采：本赛季 9,900 场里，球队统计 6,889 场、比赛事件 8,933 场、首发 7,986 场、球员 6,005 场；本赛季还差 5 场，往年还差 2 场；出错待核：本赛季 21 场、往年 2 场；接口不给（本赛季）：球队统计 2,723 场、比赛事件 585 场、首发 1,531 场、球员 3,506 场；暂无可用于估算的昨日补完场数；接口比赛未对上 6,986 场（候选不全 1,506、同窗冲突 18、身份临时 5,462）；伤停未挂上 3,744 场。
-覆盖情况｜14 场 27001 期：正式预测 13/14，未生成 1/14；14 场 27002 期：正式预测 0/14，未生成 14/14；14 场 27003 期：正式预测 0/14，未生成 14/14；竞彩今日：正式预测 9/9，未生成 0/9。
+覆盖情况｜14 场 27001 期：正式预测 13/14，未生成 1/14；14 场 27002 期：正式预测 0/14，未生成 14/14；14 场 27003 期：正式预测 0/14，未生成 14/14；竞彩今日：正式预测 9/9，未生成 0/9；竞彩明日：正式预测 0/0，未生成 0/0。
 
-本日第 1 次更新；本次 run ID：52983312096-1；摘要生成 UTC：2026-12-31T16:28:40.735052+00:00。
-竞彩接口最近成功检查：2026-12-31 23:26:18（北京时间）。
-赛果更新至：2026-12-31 23:26:49（北京时间）。
-本次竞彩接口采集：成功（仅指赛程/赔率接口检查完成，不代表赔率有更新）；归档记录 run 52983312096-1。
+本日第 2 次更新；本次 run ID：52992474450-1；摘要生成 UTC：2026-12-31T17:40:55.903498+00:00。
+竞彩接口最近成功检查：2027-01-01 00:31:51（北京时间）。
+赛果更新至：2027-01-01 00:32:17（北京时间）。
+本次竞彩接口采集：成功（仅指赛程/赔率接口检查完成，不代表赔率有更新）；归档记录 run 52992474450-1。
 本次新增入库有效赔率：0 条（各玩法选项记录数，不是比赛场数）。成功检查或有新增记录均不代表所有比赛均已更新。
 本次未取得新的有效赔率，以下使用历史快照，不代表当前可购买价格。
 零新增也可能包含重复报价被去重，不能仅凭此数判断停售；销售状态以原件及跳过审计为准。
@@ -29,7 +27,7 @@
 - 大宫松鼠（日乙）：程序先认成接口 313 号，拿它的老比赛算：11-21 13:00 客场对磐田喜悦这一场，开球一样、对手认得、主客没反、只有一种对法；踢完了，接口的比分还没记下来，先不能对。
 
 球队身份要人看 58 支。
-采集归档 UTC：2026-12-31T15:31:44.607925+00:00；记分板截点 UTC：2026-12-31T16:24:32.044076+00:00。
+采集归档 UTC：2026-12-31T16:37:08.367791+00:00；记分板截点 UTC：2026-12-31T17:36:37.658706+00:00。
 缺失状态不推断为成功；以下均为已归档快照，不代表实时信息。
 
 ## 今天挑的单关和二串一（只记账，不下注）
@@ -51,9 +49,9 @@
 
 ## 预测覆盖明细
 
-清单数据截点为北京时间 2026-12-31 23:39:17。
+清单数据截点为北京时间 2027-01-01 00:45:19。
 
-逐场证据与待办：[forecasts/2026-12-31/52983312096-1/coverage.json](https://github.com/qw5563680/FOOTBALL/blob/data/football-feeds/forecasts/2026-12-31/52983312096-1/coverage.json)。
+逐场证据与待办：[forecasts/2027-01-01/52992474450-1/coverage.json](https://github.com/qw5563680/FOOTBALL/blob/data/football-feeds/forecasts/2027-01-01/52992474450-1/coverage.json)。
 
 本表按本批正式模型的冻结预测核对。
 
@@ -91,24 +89,24 @@
 
 | 竞彩编号 | 北京开球 | 对阵 | 进球定价（实验）（主胜 / 平 / 客胜） | 预测生成（北京时间） | 状态 | 爆冷 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 周五001 | 2027-01-01 16:00:00 | 西悉尼 VS 麦克阿瑟 | 50.04% / 22.05% / 27.92% | 2026-12-31 23:51:06 | 实验 | 49.96% · 最可能冷在客胜 · 中 |
-| 周五002 | 2027-01-01 20:30:00 | 米尔沃尔 VS 伍尔弗 | 32.44% / 28.65% / 38.92% | 2026-12-31 23:51:06 | 实验 | 61.08% · 最可能冷在主胜 · 高 |
-| 周五003 | 2027-01-01 23:00:00 | 伯明翰 VS 朴次茅斯 | 47.48% / 26.05% / 26.47% | 2026-12-31 23:51:06 | 实验 | 52.52% · 最可能冷在客胜 · 中 |
-| 周五004 | 2027-01-01 23:00:00 | 沃特福德 VS 女王巡游 | 40.69% / 26.37% / 32.94% | 2026-12-31 23:51:06 | 实验 | 59.31% · 最可能冷在客胜 · 高 |
-| 周五005 | 2027-01-01 23:00:00 | 西布罗姆 VS 斯托克城 | 45.07% / 28.35% / 26.58% | 2026-12-31 23:51:06 | 实验 | 54.93% · 最可能冷在平 · 中 |
-| 周五006 | 2027-01-01 23:00:00 | 雷克斯 VS 博尔顿 | 53.00% / 22.41% / 24.59% | 2026-12-31 23:51:06 | 实验 | 47.00% · 最可能冷在客胜 · 中 |
-| 周五007 | 2027-01-01 23:00:00 | 德比郡 VS 布莱克本 | 43.97% / 28.28% / 27.75% | 2026-12-31 23:51:06 | 实验 | 56.03% · 最可能冷在平 · 高 |
-| 周五008 | 2027-01-02 01:30:00 | 伯恩利 VS 谢菲联 | 42.96% / 26.76% / 30.28% | 2026-12-31 23:51:06 | 实验 | 57.04% · 最可能冷在客胜 · 高 |
-| 周五009 | 2027-01-02 04:00:00 | 利兹联 VS 埃弗顿 | 44.33% / 27.18% / 28.49% | 2026-12-31 23:51:06 | 实验 | 55.67% · 最可能冷在客胜 · 高 |
+| 周五001 | 2027-01-01 16:00:00 | 西悉尼 VS 麦克阿瑟 | 50.04% / 22.05% / 27.92% | 2027-01-01 01:02:28 | 实验 | 49.96% · 最可能冷在客胜 · 中 |
+| 周五002 | 2027-01-01 20:30:00 | 米尔沃尔 VS 伍尔弗 | 32.44% / 28.65% / 38.92% | 2027-01-01 01:02:28 | 实验 | 61.08% · 最可能冷在主胜 · 高 |
+| 周五003 | 2027-01-01 23:00:00 | 伯明翰 VS 朴次茅斯 | 47.48% / 26.05% / 26.47% | 2027-01-01 01:02:28 | 实验 | 52.52% · 最可能冷在客胜 · 中 |
+| 周五004 | 2027-01-01 23:00:00 | 沃特福德 VS 女王巡游 | 40.69% / 26.37% / 32.94% | 2027-01-01 01:02:28 | 实验 | 59.31% · 最可能冷在客胜 · 高 |
+| 周五005 | 2027-01-01 23:00:00 | 西布罗姆 VS 斯托克城 | 45.07% / 28.35% / 26.58% | 2027-01-01 01:02:28 | 实验 | 54.93% · 最可能冷在平 · 中 |
+| 周五006 | 2027-01-01 23:00:00 | 雷克斯 VS 博尔顿 | 53.00% / 22.41% / 24.59% | 2027-01-01 01:02:28 | 实验 | 47.00% · 最可能冷在客胜 · 中 |
+| 周五007 | 2027-01-01 23:00:00 | 德比郡 VS 布莱克本 | 43.97% / 28.28% / 27.75% | 2027-01-01 01:02:28 | 实验 | 56.03% · 最可能冷在平 · 高 |
+| 周五008 | 2027-01-02 01:30:00 | 伯恩利 VS 谢菲联 | 42.96% / 26.76% / 30.28% | 2027-01-01 01:02:28 | 实验 | 57.04% · 最可能冷在客胜 · 高 |
+| 周五009 | 2027-01-02 04:00:00 | 利兹联 VS 埃弗顿 | 44.33% / 27.18% / 28.49% | 2027-01-01 01:02:28 | 实验 | 55.67% · 最可能冷在客胜 · 高 |
 
 ## 今日与明日预测（仅发报时未开球）
 
 ### 今日 2027-01-01
 
-来源：[forecasts/2027-01-01/52983312096-1/forecast.json](https://github.com/qw5563680/FOOTBALL/blob/data/football-feeds/forecasts/2027-01-01/52983312096-1/forecast.json)；批次 52983312096-1-2027-01-01；生成 UTC：2026-12-31T15:51:06.784835+00:00。
+来源：[forecasts/2027-01-01/52992474450-1/forecast.json](https://github.com/qw5563680/FOOTBALL/blob/data/football-feeds/forecasts/2027-01-01/52992474450-1/forecast.json)；批次 52992474450-1-2027-01-01；生成 UTC：2026-12-31T17:02:28.905559+00:00。
 
-预测所用数据：提交 9e2c8a1e77b177f95f22c8296f5b0053e21a3905；归档 run 52983312096-1；归档时间 2026-12-31 23:31:44（北京时间，不代表竞彩采集时间）。
-该预测快照的竞彩接口最近成功检查：2026-12-31 23:26:18；赛果更新至：2026-12-31 23:26:49（北京时间）。
+预测所用数据：提交 f3c14d4c1dd464e4ef74d8a3b8393f75121703e4；归档 run 52992474450-1；归档时间 2027-01-01 00:37:08（北京时间，不代表竞彩采集时间）。
+该预测快照的竞彩接口最近成功检查：2027-01-01 00:31:51；赛果更新至：2027-01-01 00:32:17（北京时间）。
 
 本批冻结赔率：7 场有采集时间；0 场时间未知；0 场无赔率。逐场时间见表，不用批次生成或归档时间代替，不代表当前可购买价格。
 本批有场次沿用接口检查前的历史赔率；采集成功不表示这些场次的赔率已更新。
@@ -145,12 +143,10 @@
 
 ### 明日 2027-01-02
 
-该日仅有按比赛编号冻结的部分批次，尚无覆盖当前计划的完整批次。
+来源：[forecasts/2027-01-02/52992474450-1/forecast.json](https://github.com/qw5563680/FOOTBALL/blob/data/football-feeds/forecasts/2027-01-02/52992474450-1/forecast.json)；批次 52992474450-1-2027-01-02；生成 UTC：2026-12-31T17:02:28.921666+00:00。
 
-来源：[forecasts/2027-01-02/52983312096-1/forecast.json](https://github.com/qw5563680/FOOTBALL/blob/data/football-feeds/forecasts/2027-01-02/52983312096-1/forecast.json)；批次 52983312096-1-2027-01-02；生成 UTC：2026-12-31T15:51:06.796366+00:00。
-
-预测所用数据：提交 9e2c8a1e77b177f95f22c8296f5b0053e21a3905；归档 run 52983312096-1；归档时间 2026-12-31 23:31:44（北京时间，不代表竞彩采集时间）。
-该预测快照的竞彩接口最近成功检查：2026-12-31 23:26:18；赛果更新至：2026-12-31 23:26:49（北京时间）。
+预测所用数据：提交 f3c14d4c1dd464e4ef74d8a3b8393f75121703e4；归档 run 52992474450-1；归档时间 2027-01-01 00:37:08（北京时间，不代表竞彩采集时间）。
+该预测快照的竞彩接口最近成功检查：2027-01-01 00:31:51；赛果更新至：2027-01-01 00:32:17（北京时间）。
 
 本批冻结赔率：2 场有采集时间；0 场时间未知；0 场无赔率。逐场时间见表，不用批次生成或归档时间代替，不代表当前可购买价格。
 本批有场次沿用接口检查前的历史赔率；采集成功不表示这些场次的赔率已更新。
@@ -179,15 +175,15 @@
 
 | 竞彩编号 | 对阵 | 主队缺阵名单 | 客队缺阵名单 | 存疑人数 | 来源与采集时间 | 正式模型怎么计入 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 周五001 | 西悉尼 VS 麦克阿瑟 | A. Pantazopoulos | D. Bosnjak、J. Hilton、W. McKay、B. Oliveira、M. Toure | 主 0 / 客 0 | 接口 12-31 01:27（北京，距截点 22 小时 11 分钟） | 按人数计入（不分主力替补，存疑的不算）：主队缺 1 人、客队缺 5 人；主队预期进球 1.98→1.99（+0.6%），客队 1.46→1.45（−0.6%） |
-| 周五002 | 米尔沃尔 VS 伍尔弗 | 乔希-科伯恩、Massimo Luongo、Alfie Doughty | Adam Armstrong | 主 1 / 客 0 | 接口 12-31 08:17（北京，距截点 15 小时 22 分钟） / 联网，来源提及 12-31 17:31（北京，距截点 6 小时 7 分钟） [1](http://pc.dongqiudi.com/articles/6797828.html) [2](https://www.expressandstar.com/sport/football/wolverhampton-wanderers/it-will-be-tough-cesar-peixoto-makes-wolves-admission-ahead-of-millwall-clash-9532598?itm_source=internal&itm_campaign=breaking-news-ticker&itm_channel=article_banner&itm_content=9#main-content) [3](https://www.expressandstar.com/sport/football/wolverhampton-wanderers/wolves-predicted-line-up-vs-millwall-with-sean-neave-set-for-opportunity-9532667?itm_source=internal&itm_campaign=breaking-news-ticker&itm_channel=section_banner&itm_content=4) [4](https://www.forebet.com/en/football-match-previews/33457-millwall-look-to-extend-unbeaten-run-against-promotion-chasing-wolverhampton-at-the-den) [5](https://www.whoscored.com/matches/1989187/preview/england-championship-2026-2027-wolves-millwall#1) | 未计入（联网名单还没过对照门槛） |
-| 周五003 | 伯明翰 VS 朴次茅斯 | Ethan Laird、Marc Leonard | Nicolas Schmid、Marko Milovanovic、Colby Bishop、Thomas Waddingham、Luke Brooke-Smith、Keshi Anderson、Josh Murphy、Connor Ogilvie 等 10 人 | 主 0 / 客 2 | 接口 12-31 08:17（北京，距截点 15 小时 22 分钟） / 联网，来源提及 12-31 17:31（北京，距截点 6 小时 7 分钟） [1](https://www.sportsmole.co.uk/football/birmingham-city/preview/birmingham-vs-portsmouth-prediction-team-news-lineups_612110.html) | 未计入（联网名单还没过对照门槛） |
-| 周五004 | 沃特福德 VS 女王巡游 | Jeremy Ngakia、Jordan Zemura、Marc Bola、Nikoloz Chikovani、Othmane Maamma、Soumaila Coulibaly | Dennis Cirkin、Jake Clarke-Salter | 主 0 / 客 0 | 接口 12-31 08:17（北京，距截点 15 小时 22 分钟） / 联网，来源提及 12-31 17:31（北京，距截点 6 小时 7 分钟） [1](https://www.bongdaplusvn.com/hang-nhat-anh/nhan-dinh-bong-da-watford-vs-qpr-22h00-ngay-1-1-5361232612.html) [2](https://www.fotmob.com/es-419/matches/watford-vs-queens-park-rangers/3ayekg#1) [3](https://www.fotmob.com/fa/matches/watford-vs-norwich-city/375k2g#1) [4](https://www.fotmob.com/ru/match/5837051#1) [5](https://www.sportsmole.co.uk/football/watford/preview/watford-vs-qpr-prediction-team-news-lineups_612118.html) [6](https://www.theyscored.com/football-predictions/england-championship/watford-vs-qpr-prediction-01-january-2027_2356) | 未计入（联网名单还没过对照门槛） |
-| 周五005 | 西布罗姆 VS 斯托克城 | 该页已列出球员，确定缺阵 0 人 | 该页已列出球员，确定缺阵 0 人 | 主 3 / 客 1 | 接口 12-31 08:17（北京，距截点 15 小时 22 分钟） / 联网，来源提及 12-31 17:31（北京，距截点 6 小时 7 分钟） [1](https://www.expressandstar.com/sport/football/west-bromwich-albion/stoke-city-sweating-on-stars-fitness-ahead-of-new-years-west-brom-trip-9533251?itm_source=internal&itm_campaign=breaking-news-ticker&itm_channel=article_banner&itm_content=6) [2](https://www.expressandstar.com/sport/football/west-bromwich-albion/west-brom-v-stoke-james-morrison-suggests-change-in-wake-of-midweek-mauling-9533006?itm_source=internal&itm_campaign=breaking-news-ticker&itm_channel=homepage_banner&itm_content=7#main-content) | 未计入（联网名单还没过对照门槛） |
-| 周五006 | 雷克斯 VS 博尔顿 | Callum O’Hare、Josh Windass、Sam Smith | Gaizka Larrazabal | 主 0 / 客 0 | 接口 12-31 08:17（北京，距截点 15 小时 22 分钟） / 联网，来源提及 12-31 17:31（北京，距截点 6 小时 7 分钟） [1](https://boltonwanderersnews.co.uk/matches/wrexham-vs-bolton-1563382#1) [2](https://www.fotmob.com/cs/matches/bolton-wanderers-vs-wrexham/2ssnz5#1) [3](https://www.fotmob.com/en-GB/matches/bolton-wanderers-vs-wrexham/2ssnz5#1) [4](https://www.fotmob.com/sw/matches/bolton-wanderers-vs-wrexham/2ssnz5#1) [5](https://www.leaderlive.co.uk/sport/26854667.boltons-bazunu-doubt-wrexhams-new-years-day-clash/) [6](https://www.sportsmole.co.uk/football/wrexham/preview/wrexham-vs-bolton-prediction-team-news-lineups_612130.html) | 未计入（联网名单还没过对照门槛） |
-| 周五007 | 德比郡 VS 布莱克本 | Jack Robinson、David Ozoh | Hayden Carter | 主 6 / 客 0 | 接口 12-31 08:17（北京，距截点 15 小时 22 分钟） / 联网，来源提及 12-31 17:31（北京，距截点 6 小时 7 分钟） [1](https://www.forebet.com/en/football-match-previews/33465-derby-county-seek-crucial-points-against-blackburn-rovers-at-pride-park) [2](https://www.fotmob.com/en-GB/teams/8655/squad/blackburn-rovers#1) [3](https://www.sportsmole.co.uk/football/derby-county/preview/derby-vs-blackburn-prediction-team-news-lineups_612059.html) | 未计入（联网名单还没过对照门槛） |
-| 周五008 | 伯恩利 VS 谢菲联 | B. Amos、M. Obafemi、S. Sambo、R. Hatate | T. Chong | 主 0 / 客 0 | 接口 12-31 08:17（北京，距截点 15 小时 22 分钟） | 按人数计入（不分主力替补，存疑的不算）：主队缺 4 人、客队缺 1 人；主队预期进球 1.43→1.42（−0.5%），客队 1.14→1.15（+0.4%） |
-| 周五009 | 利兹联 VS 埃弗顿 | B. Aaronson、M. Joseph | C. Norgaard | 主 0 / 客 0 | 接口 12-31 01:27（北京，距截点 22 小时 11 分钟） | 按人数计入（不分主力替补，存疑的不算）：主队缺 2 人、客队缺 1 人；主队预期进球 1.41→1.40（−0.3%），客队 1.07→1.07（0.0%） |
+| 周五001 | 西悉尼 VS 麦克阿瑟 | A. Pantazopoulos | D. Bosnjak、J. Hilton、W. McKay、B. Oliveira、M. Toure | 主 0 / 客 0 | 接口 12-31 01:27（北京，距截点 23 小时 17 分钟） | 按人数计入（不分主力替补，存疑的不算）：主队缺 1 人、客队缺 5 人；主队预期进球 1.98→1.99（+0.6%），客队 1.46→1.45（−0.6%） |
+| 周五002 | 米尔沃尔 VS 伍尔弗 | 乔希-科伯恩、Massimo Luongo、Alfie Doughty | Adam Armstrong | 主 1 / 客 0 | 接口 12-31 08:17（北京，距截点 16 小时 28 分钟） / 联网，来源提及 12-31 17:31（北京，距截点 7 小时 13 分钟） [1](http://pc.dongqiudi.com/articles/6797828.html) [2](https://www.expressandstar.com/sport/football/wolverhampton-wanderers/it-will-be-tough-cesar-peixoto-makes-wolves-admission-ahead-of-millwall-clash-9532598?itm_source=internal&itm_campaign=breaking-news-ticker&itm_channel=article_banner&itm_content=9#main-content) [3](https://www.expressandstar.com/sport/football/wolverhampton-wanderers/wolves-predicted-line-up-vs-millwall-with-sean-neave-set-for-opportunity-9532667?itm_source=internal&itm_campaign=breaking-news-ticker&itm_channel=section_banner&itm_content=4) [4](https://www.forebet.com/en/football-match-previews/33457-millwall-look-to-extend-unbeaten-run-against-promotion-chasing-wolverhampton-at-the-den) [5](https://www.whoscored.com/matches/1989187/preview/england-championship-2026-2027-wolves-millwall#1) | 未计入（联网名单还没过对照门槛） |
+| 周五003 | 伯明翰 VS 朴次茅斯 | Ethan Laird、Marc Leonard | Nicolas Schmid、Marko Milovanovic、Colby Bishop、Thomas Waddingham、Luke Brooke-Smith、Keshi Anderson、Josh Murphy、Connor Ogilvie 等 10 人 | 主 0 / 客 2 | 接口 12-31 08:17（北京，距截点 16 小时 28 分钟） / 联网，来源提及 12-31 17:31（北京，距截点 7 小时 13 分钟） [1](https://www.sportsmole.co.uk/football/birmingham-city/preview/birmingham-vs-portsmouth-prediction-team-news-lineups_612110.html) | 未计入（联网名单还没过对照门槛） |
+| 周五004 | 沃特福德 VS 女王巡游 | Jeremy Ngakia、Jordan Zemura、Marc Bola、Nikoloz Chikovani、Othmane Maamma、Soumaila Coulibaly | Dennis Cirkin、Jake Clarke-Salter | 主 0 / 客 0 | 接口 12-31 08:17（北京，距截点 16 小时 28 分钟） / 联网，来源提及 12-31 17:31（北京，距截点 7 小时 13 分钟） [1](https://www.bongdaplusvn.com/hang-nhat-anh/nhan-dinh-bong-da-watford-vs-qpr-22h00-ngay-1-1-5361232612.html) [2](https://www.fotmob.com/es-419/matches/watford-vs-queens-park-rangers/3ayekg#1) [3](https://www.fotmob.com/fa/matches/watford-vs-norwich-city/375k2g#1) [4](https://www.fotmob.com/ru/match/5837051#1) [5](https://www.sportsmole.co.uk/football/watford/preview/watford-vs-qpr-prediction-team-news-lineups_612118.html) [6](https://www.theyscored.com/football-predictions/england-championship/watford-vs-qpr-prediction-01-january-2027_2356) | 未计入（联网名单还没过对照门槛） |
+| 周五005 | 西布罗姆 VS 斯托克城 | 该页已列出球员，确定缺阵 0 人 | 该页已列出球员，确定缺阵 0 人 | 主 3 / 客 1 | 接口 12-31 08:17（北京，距截点 16 小时 28 分钟） / 联网，来源提及 12-31 17:31（北京，距截点 7 小时 13 分钟） [1](https://www.expressandstar.com/sport/football/west-bromwich-albion/stoke-city-sweating-on-stars-fitness-ahead-of-new-years-west-brom-trip-9533251?itm_source=internal&itm_campaign=breaking-news-ticker&itm_channel=article_banner&itm_content=6) [2](https://www.expressandstar.com/sport/football/west-bromwich-albion/west-brom-v-stoke-james-morrison-suggests-change-in-wake-of-midweek-mauling-9533006?itm_source=internal&itm_campaign=breaking-news-ticker&itm_channel=homepage_banner&itm_content=7#main-content) | 未计入（联网名单还没过对照门槛） |
+| 周五006 | 雷克斯 VS 博尔顿 | Callum O’Hare、Josh Windass、Sam Smith | Gaizka Larrazabal | 主 0 / 客 0 | 接口 12-31 08:17（北京，距截点 16 小时 28 分钟） / 联网，来源提及 12-31 17:31（北京，距截点 7 小时 13 分钟） [1](https://boltonwanderersnews.co.uk/matches/wrexham-vs-bolton-1563382#1) [2](https://www.fotmob.com/cs/matches/bolton-wanderers-vs-wrexham/2ssnz5#1) [3](https://www.fotmob.com/en-GB/matches/bolton-wanderers-vs-wrexham/2ssnz5#1) [4](https://www.fotmob.com/sw/matches/bolton-wanderers-vs-wrexham/2ssnz5#1) [5](https://www.leaderlive.co.uk/sport/26854667.boltons-bazunu-doubt-wrexhams-new-years-day-clash/) [6](https://www.sportsmole.co.uk/football/wrexham/preview/wrexham-vs-bolton-prediction-team-news-lineups_612130.html) | 未计入（联网名单还没过对照门槛） |
+| 周五007 | 德比郡 VS 布莱克本 | Jack Robinson、David Ozoh | Hayden Carter | 主 6 / 客 0 | 接口 12-31 08:17（北京，距截点 16 小时 28 分钟） / 联网，来源提及 12-31 17:31（北京，距截点 7 小时 13 分钟） [1](https://www.forebet.com/en/football-match-previews/33465-derby-county-seek-crucial-points-against-blackburn-rovers-at-pride-park) [2](https://www.fotmob.com/en-GB/teams/8655/squad/blackburn-rovers#1) [3](https://www.sportsmole.co.uk/football/derby-county/preview/derby-vs-blackburn-prediction-team-news-lineups_612059.html) | 未计入（联网名单还没过对照门槛） |
+| 周五008 | 伯恩利 VS 谢菲联 | B. Amos、M. Obafemi、S. Sambo、R. Hatate | T. Chong | 主 0 / 客 0 | 接口 12-31 08:17（北京，距截点 16 小时 28 分钟） | 按人数计入（不分主力替补，存疑的不算）：主队缺 4 人、客队缺 1 人；主队预期进球 1.43→1.42（−0.5%），客队 1.14→1.15（+0.4%） |
+| 周五009 | 利兹联 VS 埃弗顿 | B. Aaronson、M. Joseph | C. Norgaard | 主 0 / 客 0 | 接口 12-31 01:27（北京，距截点 23 小时 17 分钟） | 按人数计入（不分主力替补，存疑的不算）：主队缺 2 人、客队缺 1 人；主队预期进球 1.41→1.40（−0.3%），客队 1.07→1.07（0.0%） |
 
 读法：现在的正式版本只数确定缺阵的人数（一侧最多按 10 人），不看缺的是谁、是不是主力；两边都缺得多会相互抵消。新模型换上以后改成看缺的是谁。
 
@@ -211,15 +207,15 @@
 期号：27001；官方公告停售：2027-01-01 20:00:00（北京时间，未截止）。
 官方核对：待核。部分字段缺少可核对的证据
 公告开售：2026-12-30 20:00:00（北京时间）。
-本次核对：2026-12-31 23:27:02（北京时间）；第三方来源：500网。
+本次核对：2027-01-01 00:32:31（北京时间）；第三方来源：500网。
 公告来源：https://www\.sporttery\.cn/ctzc/zcgg/20261229/10057562\.html；公告版本：2026-12-29T06:29:00\+00:00。
 第三方所报截止：2027-01-01 20:00:00（北京时间）。
 核对差异 7 项，逐场记录见[state/sfc/27001.json](https://github.com/qw5563680/FOOTBALL/blob/data/football-feeds/state/sfc/27001.json)。
-来源：[sfc/27001/history/52983312096-1-published-597aed5aa33a/sfc.json](https://github.com/qw5563680/FOOTBALL/blob/data/football-feeds/sfc/27001/history/52983312096-1-published-597aed5aa33a/sfc.json)；仅作诊断，BET 禁用。
-报告生成：2026-12-31 23:52:29（北京时间）。本期预测来自进球定价（实验，版本 t148-v1）。
+来源：[sfc/27001/history/52992474450-1-published-f114b4fc5151/sfc.json](https://github.com/qw5563680/FOOTBALL/blob/data/football-feeds/sfc/27001/history/52992474450-1-published-f114b4fc5151/sfc.json)；仅作诊断，BET 禁用。
+报告生成：2027-01-01 01:04:17（北京时间）。本期预测来自进球定价（实验，版本 t148-v1）。
 报告冻结时的官方核对：待核。
-已确认赶上停售（停售 20:00，算完 23:52，存好 23:52）。
-存好时间：2026-12-31 23:52:45（北京时间）。
+已确认赶上停售（停售 20:00，算完 01:04，存好 01:04）。
+存好时间：2027-01-01 01:04:37（北京时间）。
 
 | 序号 | 对阵 | 北京开球 | 主胜 | 平 | 客胜 | 单选首项 | 复式项 | 状态 | 爆冷 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -238,7 +234,7 @@
 | 13 | 伯恩利 VS 谢菲联 | 2027-01-02 01:30:00 | 42\.96% | 26\.76% | 30\.28% | 3 | 3\+0\+1 | 模型诊断 | 57\.04% · 最可能冷在客胜 · 高 |
 | 14 | 莱顿 VS 牛津联 | 2027-01-01 23:00:00 | — | — | — | — | 3\+1\+0 | 未映射：简称『莱顿』（500 网编号 1626）还没有批准；主队未对应到库内已有球队；客队在库内没有该赛事比赛记录 | 不评（身份待核） |
 
-有预测的 13 场各取模型最高项：模拟 10,000 次（各场相互独立，按模型概率抽样）：全中 0.01%，错 1 场 0.10%，错 2 场 0.62%，错 3 场及以上 99.27%。
+有预测的 13 场各取模型最高项：模拟 10,000 次（各场相互独立，按模型概率抽样）：全中 0.00%，错 1 场 0.11%，错 2 场 0.82%，错 3 场及以上 99.07%。
 
 复式 729 注 / 上限 864；覆盖概率 0.58%（跨场独立近似；无模型场次保留空概率、按三选覆盖）。
 
@@ -274,7 +270,10 @@
 
 ## 市场参考榜
 
-冻结来源：[forecasts/2027-01-01/52983312096-1/parlay\_sd.json](https://github.com/qw5563680/FOOTBALL/blob/data/football-feeds/forecasts/2027-01-01/52983312096-1/parlay_sd.json)；批次 52983312096-1-2027-01-01；规则 single\_plus\_double\_v2；本批生效 UTC 2026-12-31T16:20:22.649346+00:00。
+冻结来源：[forecasts/2027-01-01/52992474450-1/parlay\_sd.json](https://github.com/qw5563680/FOOTBALL/blob/data/football-feeds/forecasts/2027-01-01/52992474450-1/parlay_sd.json)；批次 52992474450-1-2027-01-01；规则 single\_plus\_double\_v2；本批生效 UTC 2026-12-31T17:32:41.902688+00:00。
+
+市场参考：0 组参考，未进入 F 账本。
+冻结来源：[forecasts/2027-01-02/52992474450-1/parlay\_sd.json](https://github.com/qw5563680/FOOTBALL/blob/data/football-feeds/forecasts/2027-01-02/52992474450-1/parlay_sd.json)；批次 52992474450-1-2027-01-02；规则 single\_plus\_double\_v2；本批生效 UTC 2026-12-31T17:33:02.096975+00:00。
 
 市场参考：0 组参考，未进入 F 账本。
 
@@ -302,7 +301,7 @@
 
 ### 比分、总进球、半全场
 
-记分表合计，截至北京时间 2027-01-01 00:24:32。模型 / 闭眼基线的明细见 [scoreboard/scoreboard.md](https://github.com/qw5563680/FOOTBALL/blob/data/football-feeds/scoreboard/scoreboard.md#%E6%AF%94%E5%88%86%E6%80%BB%E8%BF%9B%E7%90%83%E5%8D%8A%E5%85%A8%E5%9C%BA)。
+记分表合计，截至北京时间 2027-01-01 01:36:37。模型 / 闭眼基线的明细见 [scoreboard/scoreboard.md](https://github.com/qw5563680/FOOTBALL/blob/data/football-feeds/scoreboard/scoreboard.md#%E6%AF%94%E5%88%86%E6%80%BB%E8%BF%9B%E7%90%83%E5%8D%8A%E5%85%A8%E5%9C%BA)。
 
 - 比分 340 场，Log Loss 差 -0.0862，首选命中率 10.59% / 11.18%。
 - 总进球 340 场，Log Loss 差 0.0058，首选命中率 24.12% / 21.47%。
@@ -368,7 +367,7 @@
 
 ### 比分、总进球、半全场
 
-记分表合计，截至北京时间 2027-01-01 00:24:32。模型 / 闭眼基线的明细见 [scoreboard/scoreboard.md](https://github.com/qw5563680/FOOTBALL/blob/data/football-feeds/scoreboard/scoreboard.md#%E6%AF%94%E5%88%86%E6%80%BB%E8%BF%9B%E7%90%83%E5%8D%8A%E5%85%A8%E5%9C%BA)。
+记分表合计，截至北京时间 2027-01-01 01:36:37。模型 / 闭眼基线的明细见 [scoreboard/scoreboard.md](https://github.com/qw5563680/FOOTBALL/blob/data/football-feeds/scoreboard/scoreboard.md#%E6%AF%94%E5%88%86%E6%80%BB%E8%BF%9B%E7%90%83%E5%8D%8A%E5%85%A8%E5%9C%BA)。
 
 - 比分 283 场，Log Loss 差 -0.0941，首选命中率 10.60% / 10.95%。
 - 总进球 283 场，Log Loss 差 -0.0446，首选命中率 26.15% / 22.26%。
@@ -376,8 +375,7 @@
 
 ### 竞彩完整清单逐号核对
 
-计划覆盖北京开球日：2027-01-01、2027-01-02；已有成功冻结批次：2027-01-01。
-计划日期尚无成功批次：2027-01-02；可能尚未生成或整批失败，不能据此缩小预测窗口。
+计划覆盖北京开球日：2027-01-01、2027-01-02；已有成功冻结批次：2027-01-01、2027-01-02。
 核对范围仅限已归档营业日：2026-12-27、2026-12-28、2026-12-29、2026-12-30、2026-12-31、2027-01-01；其他营业日无法判定。
 归档完整清单逐号核对：编号均已在相应表内说明（含未预测原因）。
 确定漏了（原因已知）0 场；原因未查明 0 场；模型范围外未预测 0 场（不计入漏预测）；尚未进入预测窗口 0 场；开球时间缺失，无法判断窗口 0 场。漏预测合计 0 场，只含前两类。
