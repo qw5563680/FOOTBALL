@@ -33,6 +33,7 @@ B = [
  ("gate", '    result = results[row["match_id"]]\n', '    result = state["results"].get(row["match_id"])\n', "最后交出去的还是没比分"),
  ("mov", '        raw_location=_archived_location(raw_location or ""),\n', '        raw_location=raw_location or "",\n', "谁都不去文件夹"),
  ("mov", "        raw_location=raw_location,\n        status_only=cancelled,", "        raw_location=_archived_location(raw_location),\n        status_only=cancelled,", "赛程那条路去两遍"),
+ ("mov", 'if path.startswith(("release:", "http://", "https://")):', 'if path.startswith("release:"):', "网址被抹成空的"),
  ("conf", "    with mock.patch.dict(os.environ):\n        yield\n", "    yield\n", "环境变量不还原"),
  ("msfc", "except (OSError, ValueError, KeyError, TypeError, AttributeError):\n        LOG.exception(\"每月战绩的冻结", "except _Unreadable:\n        LOG.exception(\"每月战绩的冻结", "坏一份存档，整张月表不更新"),
  ("msfc", "TypeError, AttributeError):\n        LOG.exception(\"每月战绩的冻结", "TypeError):\n        LOG.exception(\"每月战绩的冻结", "存档写成别的样子还是整张不更新"),
