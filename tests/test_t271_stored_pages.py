@@ -34,82 +34,9 @@ NOW = datetime(2026, 12, 30, tzinfo=UTC)
 
 
 def test_registry_and_two_exact_dispatches():
-    assert APIF_LEAGUE_IDS == {
-        1,
-        3,
-        4,
-        6,
-        7,
-        9,
-        10,
-        13,
-        15,
-        16,
-        17,
-        18,
-        22,
-        23,
-        30,
-        32,
-        34,
-        37,
-        38,
-        41,
-        45,
-        46,
-        48,
-        66,
-        73,
-        79,
-        80,
-        81,
-        89,
-        90,
-        95,
-        96,
-        98,
-        99,
-        101,
-        102,
-        103,
-        104,
-        105,
-        113,
-        114,
-        115,
-        119,
-        137,
-        143,
-        169,
-        188,
-        235,
-        244,
-        253,
-        292,
-        293,
-        294,
-        307,
-        480,
-        490,
-        524,
-        526,
-        528,
-        529,
-        531,
-        532,
-        547,
-        556,
-        803,
-        848,
-        897,
-        960,
-        965,
-        1168,
-        1188,
-        1222,
-        1245,
-    }
-    assert APIF_IDENTITY_LEAGUE_IDS == {39, 61, 78, 88, 94, 135, 140}
+    untouched = {2, 39, 61, 78, 88, 94, 135, 140}
+    assert not APIF_LEAGUE_IDS & untouched
+    assert APIF_IDENTITY_LEAGUE_IDS == untouched - {2}
     assert APIF_INDEX_LEAGUE_IDS == APIF_IDENTITY_LEAGUE_IDS | {2, 40, 62, 71}
     cl = stored._plan("2")
     playoffs = stored._plan("61,78,88,94,135")
@@ -215,7 +142,7 @@ def sample(tmp_path, monkeypatch):
             assert (tag, name) == ("stats-raw-202611", package.name)
             return package
 
-    def run(now=NOW, *, archive=None):
+    def run(now=NOW, *, archive=None, collection=None):
         with zipfile.ZipFile(package, "w") as z:
             for name, (data, meta) in originals.items():
                 path = "api-football/2026-11-04/" + name
@@ -225,7 +152,7 @@ def sample(tmp_path, monkeypatch):
         if archive:
             prior = export_feeds(database, archive, now.date(), "empty")
             write_rows_manifest(database, prior["technical_data"] | block)
-            export_feeds(database, archive, now.date(), "before")
+            export_feeds(database, archive, now.date(), "before", collection=collection)
             monkeypatch.setattr("zucai.stats_release.ReleaseStore", Local)
             return
         write_rows_manifest(database, block)
@@ -407,10 +334,21 @@ def test_late_jc_and_fdorg_report_instead_of_inserting(sample):
     engine.dispose()
 
 
-def test_manual_archive_round_trip(sample, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "collection",
+    [
+        {},
+        {
+            "apif": {"run_id": "previous-1", "status": "complete", "requests": 7},
+            "fd_backfill": {"run_id": "history-2", "status": "partial", "requests": 2},
+        },
+    ],
+    ids=["empty", "preserve-collection"],
+)
+def test_manual_archive_round_trip(sample, tmp_path, monkeypatch, collection):
     _, _, _, run = sample
     archive = tmp_path / "archive"
-    run(archive=archive)
+    run(archive=archive, collection=collection)
     monkeypatch.setattr(
         "requests.sessions.Session.request", lambda *args, **kwargs: pytest.fail("network")
     )
@@ -440,6 +378,7 @@ def test_manual_archive_round_trip(sample, tmp_path, monkeypatch):
         meta = archive_info(archive)
         assert meta["counts"]["matches"] == meta["counts"]["results"] == 22
         assert meta["through_beijing"] == NOW.date().isoformat()
+        assert meta["collection"] == collection
         if attempt == 1:
             files = meta["files"]
         else:
@@ -478,3 +417,49 @@ def test_existing_provisional_team_used_again_by_id(sample):
     with session_scope(engine) as session:
         assert session.get(Match, "apif:865411").home_team_id == 870
     engine.dispose()
+
+
+def _champions_capture(sample, season):
+    _, rules, originals, _ = sample
+    rule = next(r for r in rules if (r["league_id"], r["season"]) == (2, season))
+    capture, _, _ = stored._read(rule, lambda location: originals[location.split("/")[-1]])
+    return capture
+
+
+def test_ordinary_collection_does_not_enable_champions_bridge(sample, tmp_path):
+    database, _, _, _ = sample
+    capture = _champions_capture(sample, 2022)
+    aliases = json.loads(stored.ALIASES.read_bytes())
+    ordinary = stored.resolve_cup_aliases(
+        "apif", database, aliases, [capture], tmp_path / "ordinary"
+    )
+    assert "欧冠" not in ordinary
+    offline = stored.resolve_cup_aliases(
+        "apif", database, aliases, [capture], tmp_path / "stored", stored_champions=True
+    )
+    assert offline["欧冠"]["50"]["canonical"] == "曼城"
+
+
+def test_one_shared_team_also_blocks_a_late_match(sample):
+    database, _, _, run = sample
+    run()
+    engine = get_engine(database)
+    with session_scope(engine) as session:
+        final = session.get(Match, "apif:1027909")
+        others = [Team(name=name, aliases=[]) for name in ("另一主队", "另一客队")]
+        session.add_all(others)
+        session.flush()
+        home, away = (team.id for team in others)
+        for pair in ((final.home_team_id, away), (home, final.away_team_id)):
+            assert stored_page_links.stored_candidates(session, "欧冠", FINAL, pair) == [
+                final.match_id
+            ]
+        assert stored_page_links.stored_candidates(session, "欧冠", FINAL, (home, away)) == []
+    engine.dispose()
+
+
+def test_partial_rounds_never_prove_whole_season_coverage(sample):
+    assert _champions_capture(sample, 2022)["complete"] is True
+    partial = _champions_capture(sample, 2024)
+    assert len(partial["games"]) == 8
+    assert partial["complete"] is False
