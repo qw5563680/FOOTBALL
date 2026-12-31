@@ -900,12 +900,70 @@ Claude 写。上面正文和前七个补充里跟本条不一样的，以本条�
    | | 做什么 | 分支／PR 标题 | 什么时候能开工 | 谁点合并 |
    | --- | --- | --- | --- | --- |
    | **甲** | 正文第 3 条：竞彩新冒出来的队，程序自己认，先拿它的老比赛算。全文在 [T237-4-new-teams.md](T237-4-new-teams.md) | 写在那张单子里 | 单子进主干就能 | **所有者**（会动预测） |
-   | **乙** | 正文第 1、2、4、5、6、7 条；补充一第 6 条的 `identity_binding`；补充六第 13、14 条；补充七第 4 款第一条保险（「编号不一样」要写明）；本条第 3 款 | `codex/T237-4-daily-names`；`【AI交接】T237-4 乙: 每天冒出来的新队当天写清楚` | 甲、#607 都进主干以后（和甲改同两个文件；第 2 条要用 #607 的认法） | 合并前核对写了「每天的预测没变」、第 2 条的开关还关着，DeepSeek 自己合；开关打开那一下另问所有者 |
+   | **乙** | 正文第 1、2、4、5、6、7 条；补充一第 6 条的 `identity_binding`；补充六第 13、14 条；补充七第 4 款第一条保险（「编号不一样」要写明）；本条第 3、5 款 | `codex/T237-4-daily-names`；`【AI交接】T237-4 乙: 每天冒出来的新队当天写清楚` | 甲、#607 都进主干以后（和甲改同两个文件；第 2 条要用 #607 的认法） | 合并前核对写了「每天的预测没变」、第 2 条的开关还关着，DeepSeek 自己合；开关打开那一下另问所有者 |
 
 3. **乙多做两样：**
    - 挡「二队、少年队、女足」的词表漏了几种写法（`identity_binding.py` 第 104–118 行；`identity_clubs.py` 第 168–174 行用的是同一个函数）。中文：「二队」「U21队」；外文：Féminin(es)、Frauen、Femenino、Femení、Femminile、Ladies、WFC、U21s、Sub-20、Vrouwen、Kvinner。中文队名后面紧跟着的「U21」「B队」，第一处认不出来（中间没有空格），第二处认得出。补齐，每种一条测试；「女王巡游」「Willem II」不许误伤。今天库里 6,706 支队都查过，没有一支成年队因为这个并错。
    - 正文第 5 条要的「每一条程序自己认的都留记录」：甲认的，记录就是 `state/audit/jc_new_teams.csv`，每班存档，乙不用另写。
 4. **更正**：补充七第 3 款那张表，「程序自己认」289 组、7,445 场改成 **288 组、7,390 场**，「留给人看」15 组、390 场改成 **16 组、445 场**。差的那一组是法国杯／80 里昂（55 场）：竞彩那一行 `jc:2043584`（里昂–南锡）的轮次查不到，照正文的规矩要留给人看，程序写的原因是「轮次不知道」。写 #607 时 Codex 问出来的，Claude 12-31 定的（#607 评论 8233019099），表里已经改了。
+5. **01-01 加一样，归乙：同一场比赛的第二行，不算「前后两天还有别的比赛」。** `predict/goal_pricing/new_teams.py` 第 380 行 `_clash`：十四场给同一场比赛另存了一行（`c500:`，同一分钟、同样两支队），现在被当成那支队的另一场比赛，于是不敢认。审查窗口拿早就认得的 449 支队假装认不得，它挡下 17 支，17 支都是这个原因（[评论 8244236440](https://github.com/qw5563680/FOOTBALL/pull/614#issuecomment-8244236440) 第 2 条；那条评论里的另外几处，#614 合进来以前已经补上了）。
+   - 改成：开球一样、主客两支队都一样的那一行不算。时间差一点、主客反过来、对手不一样的，照样挡。
+   - 只会多认，不会认错；眼下的新队碰不到，每天的预测不变。
+   - 参考改法连测试在下面，SHA-256 `214c90af72bf9444b961e7b6b8de203dcab342eb982e0c2537b2001c65593e00`。贴在主干 `536666b1` 上，`tests/test_t237_new_teams.py` 47 条全过；只加测试、不改程序，头一条不过。
+
+```diff
+diff --git a/src/zucai/predict/goal_pricing/new_teams.py b/src/zucai/predict/goal_pricing/new_teams.py
+index d7880dd..922b5b1 100644
+--- a/src/zucai/predict/goal_pricing/new_teams.py
++++ b/src/zucai/predict/goal_pricing/new_teams.py
+@@ -380,8 +380,16 @@ def _score(row):
+ def _clash(around, witnesses):
+     """A wrong number on the provider's page usually shows as two matches in two days."""
+     same = {key for w in witnesses for key in (w.match_id, w.provider_match_id)}
++
++    def pairing(at, row):
++        return at, row.home_team_id, row.away_team_id
++
++    # The 14-match pool keeps a row of its own for a match the provider also lists.
++    witnessed = {
++        pairing(at, row) for at, row in around if {row.match_id, row.counterpart_id} & same
++    }
+     return any(
+-        abs(at - witness.kickoff) < CLASH and same.isdisjoint((row.match_id, row.counterpart_id))
++        abs(at - witness.kickoff) < CLASH and pairing(at, row) not in witnessed
+         for witness in witnesses
+         for at, row in around
+     )
+diff --git a/tests/test_t237_new_teams.py b/tests/test_t237_new_teams.py
+index 848731c..7016d7b 100644
+--- a/tests/test_t237_new_teams.py
++++ b/tests/test_t237_new_teams.py
+@@ -535,6 +535,24 @@ def test_two_new_teams_do_not_share_their_busy_days(store):
+     assert (found[6].reason, found[6].borrowed_id) == (new_teams.CLASHED, 7)
+ 
+ 
++def test_a_second_row_of_the_same_match_is_not_another_match(store):
++    session, _ = store
++    _match(session, "c500:900", KNOWN, STORED)
++    assert _judge(session).reason is None
++    # Another opponent in the same minute is what a wrong number looks like.
++    _match(session, "c500:901", STORED, OTHER)
++    assert _judge(session).reason == new_teams.CLASHED
++
++
++@pytest.mark.parametrize(
++    ("home", "away", "hours"), [(STORED, KNOWN, 0), (KNOWN, STORED, 24), (KNOWN, STORED, -1)]
++)
++def test_the_same_two_teams_at_another_time_or_turned_round_still_count(store, home, away, hours):
++    session, _ = store
++    _match(session, "c500:900", home, away, KICKOFF + pd.Timedelta(hours=hours))
++    assert _judge(session).reason == new_teams.CLASHED
++
++
+ def test_only_teams_without_a_number_or_a_history_are_judged(store):
+     session, _ = store
+     session.commit()
+```
 
 ## 补充九：T237-3 每支球队只写一条，别的赛事程序自己认（12-31）
 
