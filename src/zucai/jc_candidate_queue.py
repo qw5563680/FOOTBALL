@@ -114,6 +114,35 @@ def _numeric_proof(aliases, league, team, labels, owners, matches, recorded):
     return None
 
 
+def _generic_proof(db, aliases, team, labels, owners, matches, recorded):
+    """Resolve a generic JC label only after both teams of the fixture are known."""
+    peers = []
+    for _, match in matches:
+        if match["league"] not in {"杯赛", "国际赛"}:
+            return None
+        candidates = [
+            row
+            for row in db.execute(
+                "SELECT match_id, league, kickoff_utc FROM matches WHERE source='apif' "
+                "AND home_team_id=? AND away_team_id=? AND status!='cancelled'",
+                (match["home_team_id"], match["away_team_id"]),
+            )
+            if _stamp(row["kickoff_utc"]) == _stamp(match["kickoff_utc"])
+        ]
+        if len(candidates) != 1:
+            return None
+        peers.append(candidates[0])
+    leagues = {peer["league"] for peer in peers}
+    if len(leagues) != 1:
+        return None
+    proof = _numeric_proof(
+        {"apif": aliases.get("apif", {})}, leagues.pop(), team, labels, owners, matches, recorded
+    )
+    if proof:
+        proof["provider_matches"] = [peer["match_id"] for peer in peers]
+    return proof
+
+
 def _national_proof(approvals, team, labels, owners, matches, recorded):
     """Require every stored competition binding to fit the same senior approval."""
     bindings = {
@@ -287,6 +316,10 @@ def resolve_pending(database, run_id, *, recorded=None, aliases=None):
                     proof = _numeric_proof(
                         aliases, league, team, labels[team_id], owners, matches, recorded
                     )
+                    if proof is None:
+                        proof = _generic_proof(
+                            db, aliases, team, labels[team_id], owners, matches, recorded
+                        )
                 if proof is None:
                     proof = _alias_proof(
                         db,

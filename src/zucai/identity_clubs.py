@@ -6,7 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import timedelta
 
-from zucai import league_registry
+from zucai import identity_veto, league_registry
 from zucai.identity_binding import _category_veto
 from zucai.identity_categories import apply_team_exceptions, load_categories
 from zucai.identity_cups import UNKNOWN_ROUND, CupEvidence
@@ -74,6 +74,8 @@ def old_binding_reason(index, provider, league, key, owner):
 
 
 def check_stored_binding(index, provider, league, key, team, binding):
+    if identity_veto.excluded(provider, league, key):
+        raise ValueError(f"程序认队已排除：{binding}")
     if automatic_marker(binding) not in team.aliases and (
         team.name.startswith(("apif:", "fdorg:", "fd:", "jc:"))
         or old_binding_reason(index, provider, league, key, team)
@@ -179,10 +181,8 @@ def _decision(row, owners, aliases, categories, exceptions, provider):
                 return "国别不符，国家队与俱乐部类别不同"
             return "球队与目标赛事类别不同"
         for label in (name, entry.get("name") or ""):
-            marked = re.sub(r"(?<=[一-龥])(?=U[- ]?\d{2}|B队)", " ", label)
-            marked = re.sub(r"(?<=B)(?=队)", " ", marked)
             if label not in exception.get("allowed_labels", []) and (
-                _category_veto(marked, kind) or ("青年" in label and "/senior/" in kind)
+                _category_veto(label, kind) or ("青年" in label and "/senior/" in kind)
             ):
                 return "队名标记与获批类别冲突"
         # Borrow only the ID evidence. Every target fixture must fit its time limits.
@@ -474,6 +474,8 @@ class ClubIndex:
             provisional_team_row_id=self.temporary.get(pid),
             matches=matches,
         )
+        if identity_veto.excluded(self.provider, league, pid):
+            return label(row, "rejected", "所有者已排除这组自动认队")
         if (league, pid) in self.unmarked:
             team = self.unmarked[league, pid]
             name = self.owners[pid][team][0]
@@ -538,6 +540,8 @@ class ClubIndex:
 
     def review_rows(self):
         for key, row in self.decisions.items():
+            if identity_veto.excluded(self.provider, *key):
+                continue
             if (key[1] in self.active or key in self.unmarked) and row["section"] not in {
                 "automatic",
                 "previous",
@@ -547,7 +551,9 @@ class ClubIndex:
 
     def monitored(self):
         for (league, pid), tid in sorted(self.bound.items()):
-            if _canonical(self.aliases, league, pid):
+            if _canonical(self.aliases, league, pid) or identity_veto.excluded(
+                self.provider, league, pid
+            ):
                 continue
             games = [
                 g for g in self.by_team[tid] if g.source == self.provider and g.league == league

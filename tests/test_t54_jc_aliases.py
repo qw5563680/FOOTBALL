@@ -199,7 +199,9 @@ def test_unknown_results_team_candidate_is_committed_but_rejected_row_is_not(dat
     path = candidate_file(database)
     assert path.exists(), "Successful result rows must persist new-name candidates"
     candidates = json.loads(path.read_bytes())["欧国联"]
-    assert set(candidates) == {"阿尔巴"}
+    # The synthetic Finland row has no fixtures when first seen (T237-4).
+    assert set(candidates) == {"阿尔巴", "芬兰"}
+    assert candidates["芬兰"]["evidence"][0]["match_id"] == "jc:accepted"
     assert candidates["阿尔巴"]["evidence"][0]["match_id"] == "jc:accepted"
 
 

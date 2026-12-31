@@ -364,7 +364,7 @@ def _database_evidence(
     output, issues = defaultdict(list), []
     page_hashes = {page["path"]: page["sha256"] for page in catalogue["pages"]}
     page_metadata_hashes = {page["path"]: page["metadata_sha256"] for page in catalogue["pages"]}
-    current_aliases_hash = _sha(ALIASES_PATH.read_bytes())
+    current_aliases = json.loads(ALIASES_PATH.read_bytes())
     cache = {}
     for manifest_path, matches_path, teams_path, aliases_path in sources:
         manifest_raw = manifest_path.read_bytes()
@@ -386,13 +386,17 @@ def _database_evidence(
                 raise ValueError(f"JC database {name} source SHA verification failed")
             file_hashes[name] = want
         aliases_raw = aliases_path.read_bytes()
-        if _sha(aliases_raw) != current_aliases_hash:
-            raise ValueError("JC database aliases snapshot SHA changed")
+        # New approvals must not change the interpretation or fingerprint of old evidence.
         aliases = json.loads(aliases_raw)
+        for league, entries in aliases.items():
+            for name, entry in entries.items():
+                if current_aliases.get(league, {}).get(name) != entry:
+                    raise ValueError(f"竞彩队名表旧条目被删改：{league}／{name}")
+        snapshot_hash = _sha(aliases_raw)
         columns = {name: manifest["columns"][name] for name in ("matches", "teams")}
         core = _sha(
             json.dumps(
-                dict(files=file_hashes, columns=columns, aliases_sha256=current_aliases_hash),
+                dict(files=file_hashes, columns=columns, aliases_sha256=snapshot_hash),
                 sort_keys=True,
             ).encode()
         )
@@ -476,7 +480,7 @@ def _database_evidence(
                             if aliases_path == ALIASES_PATH
                             else aliases_path.relative_to(root).as_posix()
                         ),
-                        aliases_sha256=current_aliases_hash,
+                        aliases_sha256=snapshot_hash,
                         snapshot_key=core,
                         matches_row_pointer=f"state/matches.jsonl#/line/{number}",
                         home_team_row_pointer=f"state/teams.jsonl#/line/{team_lines[match['home_team_id']]}",

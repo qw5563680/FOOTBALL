@@ -427,7 +427,32 @@ def _apif_plan(session, temporary, target, binding, games, row, existing):
     return IdentityMove(temporary, target, binding, games, row, conflicts, links)
 
 
-def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
+# Enabling this requires owner approval after the full T237-1 reconciliation.
+DAILY_AUTO_MERGE = False
+DAILY_LIMIT = 10
+
+
+def merge_daily(database, run_id):
+    """Narrow the ordinary transaction to new automatic decisions, never approvals."""
+    if not DAILY_AUTO_MERGE:
+        return ""
+    groups = {}
+    try:
+        report = reconcile(database, run_id, _daily=groups)
+    except Exception:
+        LOG.exception("每天并队出错，回滚后照常出预测")
+        failed = list(groups.values()) or ["核对名单时出错，未能列出各组"]
+    else:
+        if len(groups) > DAILY_LIMIT:
+            return (
+                f"程序自己认了 {len(groups)} 组要并，超过 {DAILY_LIMIT} 组，"
+                "一组都没并，请派全量并队。"
+            )
+        failed = report.get("failed_groups", [])
+    return f"每天并队没并上：{'、'.join(failed)}。预测照常。" if failed else ""
+
+
+def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None, _daily=None):
     """The legacy flag is accepted for compatibility, never as merge authority."""
     del allow_legacy_reuse
     database = Path(database)
@@ -468,7 +493,7 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
     try:
         with session_scope(engine) as session:
             session.execute(text("BEGIN IMMEDIATE"))
-            if _preview is None:
+            if _preview is None and _daily is None:
                 report["coverage_before"] = _coverage(session)
                 # Flush before the provider lookups and the raw SQLite club index take snapshots.
                 created = create_first_teams(session, FIRST_TEAM_APPROVALS, formal["apif"])
@@ -499,12 +524,26 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                 if _preview is None
                 else {}
             )
-            audit_database_exclusions(
-                guard_rows["apif"],
-                excluded,
-                [session.get(Match, mid) for mid in excluded],
-                formal["apif"],
-            )
+            if _daily is not None:
+                # Count under the same write lock as the moves, before changing any row.
+                for provider, decisions in rules.items():
+                    for (league, pid), decision in decisions.items():
+                        if decision["section"] == "automatic" and not _canonical(
+                            formal[provider], league, pid
+                        ):
+                            _daily[provider, league, pid] = (
+                                f"{provider} {league}／{pid} {decision['canonical']}"
+                            )
+                if not _daily or len(_daily) > DAILY_LIMIT:
+                    session.rollback()
+                    return report
+            else:
+                audit_database_exclusions(
+                    guard_rows["apif"],
+                    excluded,
+                    [session.get(Match, mid) for mid in excluded],
+                    formal["apif"],
+                )
             for temporary in provisional:
                 provider, key = PROVISIONAL.fullmatch(temporary.name).groups()
                 aliases = formal[provider]
@@ -515,6 +554,9 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                 existing_by_target_league = {}
                 blocked = False
                 for league in leagues:
+                    if _daily is not None and (provider, league, key) not in _daily:
+                        blocked = True  # Keep the FDORG whole-team guard for linked FD fixtures.
+                        continue
                     automatic = rules.get(provider, {}).get((league, key))
                     if (
                         league not in aliases
@@ -846,13 +888,30 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None):
                 _preview.finish(session, audits["apif"])
                 session.rollback()
                 return report
-            report["coverage_after"] = _coverage(session)
+            if _daily is None:
+                report["coverage_after"] = _coverage(session)
+            else:
+                waiting = _daily.copy()
+                for provider, rows in audits.items():
+                    for row in rows:
+                        if row["matches_rekeyed"]:
+                            key = provider, row["league"], row["team_id"]
+                            waiting.pop(key)
+                            evidence = json.loads(row["alias_source"])
+                            evidence["daily_utc"] = datetime.now(UTC).isoformat()
+                            evidence["match_ids"] = [
+                                m["match_id"] for m in rules[provider][key[1:]]["matches"]
+                            ]
+                            row["alias_source"] = json.dumps(
+                                evidence, ensure_ascii=False, sort_keys=True
+                            )
+                report["failed_groups"] = list(waiting.values())
             if not merged and not report.get("created_first_teams"):
                 # A rejected savepoint must not increment SQLite's change counter.
                 session.rollback()
             for provider, rows in audits.items():
                 audit_path = database.parent / f"state/audit/{provider}_identity_merges.csv"
-                if not rows and not audit_path.exists():
+                if not rows and (_daily is not None or not audit_path.exists()):
                     continue
                 previous_audits[audit_path] = (
                     audit_path.read_bytes() if audit_path.exists() else None

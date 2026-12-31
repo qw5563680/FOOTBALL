@@ -105,14 +105,18 @@ def _category_veto(label, category):
     """Negative tokens may veto; their absence never supplies a positive type."""
     if not category:
         return False
-    youth = re.search(r"\bU[- ]?\d{2}\b", label, re.I)
+    marked = re.sub(r"(?<=[一-龥])(?=U[- ]?\d{2}|B队)", " ", label, flags=re.I)
+    youth = re.search(r"\b(?:U|Sub)[- ]?(\d{2})s?(?=\b|队)", marked, re.I)
+    women = re.search(
+        r"\b(?:Women|W|Féminin(?:es?)?|Frauen|Femenino|Femení|Femminile|Ladies|WFC|Vrouwen|Kvinner)\b|女",
+        marked.removeprefix("女王巡游"),
+        re.I,
+    )
+    reserves = re.search(r"\b(?:II|B|Jong|Castilla|Reserves?)\b|B队|预备|二队", marked, re.I)
     return bool(
-        (re.search(r"\b(?:Women|W)\b|女", label, re.I) and "/women/" not in category)
-        or (
-            re.search(r"\b(?:II|B|Jong|Castilla|Reserves?)\b|预备", label, re.I)
-            and not category.endswith("/reserve")
-        )
-        or (youth and re.sub(r"[- ]", "", youth[0]).upper() not in category)
+        (women and "/women/" not in category)
+        or (reserves and not category.endswith("/reserve"))
+        or (youth and f"U{youth[1]}" not in category)
     )
 
 

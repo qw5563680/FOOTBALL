@@ -1,5 +1,7 @@
 """Reviewed exact JC names with explicit competition or national-team scope."""
 
+import csv
+import io
 import json
 from contextlib import contextmanager
 from datetime import UTC
@@ -7,8 +9,9 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+from zucai import identity_veto
 from zucai.db import session_scope
-from zucai.models import Team
+from zucai.models import Match, Team
 from zucai.national_team_scope import RENAMED_NATIONAL_PREFIX, jc_national_competitions
 from zucai.nations import senior_approval_records
 from zucai.sources.base import _atomic_write
@@ -16,6 +19,7 @@ from zucai.sources.football_data import CONFIG_ROOT, read_json
 from zucai.sources.teams import find_team, normalize_team, upsert_team
 
 ALIASES_PATH = CONFIG_ROOT / "team_aliases/sporttery.json"
+FULL_NAMES = "state/audit/jc_full_names.csv"
 JC_OTHER_NAME_USES = "state/jc_national_other_names.json"
 NATIONAL_TEAM_COMPETITIONS = frozenset({"欧国联", "友谊赛", "世预赛", "欧洲杯", "世界杯"})
 
@@ -114,22 +118,74 @@ def lookup_teams(session, league, home, away, *, aliases=None):
     return tuple(find_team(session, lookup) for _, _, _, _, lookup in names)
 
 
+def _has_match(session, team):
+    return (
+        team is not None
+        and session.scalar(
+            select(Match.match_id)
+            .where((Match.home_team_id == team.id) | (Match.away_team_id == team.id))
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def _from_full_name(session, known, game, side, raw):
+    # The results page sometimes has only the short spelling. Reuse the original
+    # proof on this exact fixture and side only, never as a new global alias.
+    if identity_veto.excluded("jc-full", game.league, raw):
+        return None
+    full = getattr(game, side + "_full", None)
+    if not full:
+        saved = session.info.get("jc_full_names", {}).get((game.match_id, side, raw))
+        current = session.get(Match, game.match_id)
+        if saved and current and current.league == game.league:
+            team_id = getattr(current, side + "_team_id")
+            if int(saved["team_id"]) == team_id:
+                return session.get(Team, team_id)
+        return None
+    if not isinstance(full, str):
+        return None
+    matches = [
+        team
+        for team in known
+        if full in (team.name, *team.aliases)
+        and not team.name.startswith(("apif:", "fdorg:", "jc:", "fd:"))
+        and ":" not in full
+    ]
+    if len(matches) != 1 or not _has_match(session, matches[0]):
+        return None
+    team = matches[0]
+    if any(name.startswith(RENAMED_NATIONAL_PREFIX) for name in team.aliases) and (
+        game.league not in jc_national_competitions() or full != team.name
+    ):
+        return None
+    return team
+
+
 def resolve_teams(session, game, captured, *, aliases=None, candidates=None, other_name_uses=None):
     """Reuse approved canonical names without adding a globally active short alias."""
     known = list(session.scalars(select(Team)))
-    existing = {team.id for team in known}
     teams = []
     names = _team_names(session, known, game.league, game.home, game.away, aliases)
     for side, raw_name, canonical, alternate, lookup in names:
-        team = upsert_team(session, lookup, "jc")
+        unresolved = canonical is None and not _has_match(session, find_team(session, lookup))
+        full = _from_full_name(session, known, game, side, raw_name) if unresolved else None
+        team = full or upsert_team(session, lookup, "jc")
         if alternate is not None and other_name_uses is not None:
             other_name_uses.append((alternate, raw_name, captured))
-        if canonical is None and candidates is not None and team.id not in existing:
+        if (
+            unresolved
+            and candidates is not None
+            and (not full or getattr(game, side + "_full", None))
+        ):
             candidates.append(
                 dict(
                     league=game.league,
                     raw_name=raw_name,
                     team_id=team.id,
+                    full_name=getattr(game, side + "_full") if full else None,
+                    canonical=team.name,
                     evidence=dict(
                         match_id=game.match_id,
                         side=side,
@@ -142,7 +198,6 @@ def resolve_teams(session, game, captured, *, aliases=None, candidates=None, oth
                     ),
                 )
             )
-            existing.add(team.id)
         teams.append(team)
     return tuple(teams)
 
@@ -186,6 +241,28 @@ def _save_other_name_uses(target, uses, run_id):
         _write_name_state(target, first_uses)
 
 
+def _full_uses(path):
+    if not path.exists():
+        return {}
+    with path.open(encoding="utf-8", newline="") as f:
+        return {
+            (r["match_id"], r["side"], r["raw_name"]): r for r in csv.DictReader(f, strict=True)
+        }
+
+
+def _save_full_names(path, saved, found):
+    for row in found:
+        proof = row["evidence"]
+        key = (proof["match_id"], proof["side"], row["raw_name"])
+        saved.setdefault(key, {**{k: v for k, v in row.items() if k != "evidence"}, **proof})
+    out = io.StringIO(newline="")
+    writer = csv.DictWriter(out, fieldnames=next(iter(saved.values())).keys())
+    writer.writeheader()
+    writer.writerows(saved.values())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(path, out.getvalue().encode())
+
+
 @contextmanager
 def candidate_transaction(engine, *, run_id=None):
     """Keep the JC name evidence in step with the accepted database writes."""
@@ -197,7 +274,13 @@ def candidate_transaction(engine, *, run_id=None):
         with session_scope(engine) as session:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             candidates, uses = [], []
+            path = root / FULL_NAMES
+            saved = session.info["jc_full_names"] = _full_uses(path)
             yield session, candidates, uses
+            if found := [r for r in candidates if r.get("full_name")]:
+                previous[path] = path.read_bytes() if path.exists() else None
+                _save_full_names(path, saved, found)
+                candidates = [r for r in candidates if not r.get("full_name")]
             if candidates:
                 previous[queue] = queue.read_bytes() if queue.exists() else None
                 save_candidates(engine.url.database, candidates)

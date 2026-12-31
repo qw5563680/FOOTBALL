@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 
+from zucai import identity_veto
 from zucai.identity_clubs import (
     AUTO,
     CLASHED,
@@ -156,6 +157,8 @@ def fd_decisions(db, aliases, *, incoming=()):
             sources=sources,
             matches=[game.detail() for game in games],
         )
+        if identity_veto.excluded("fd", league, row["provider_team_id"]):
+            continue
         if key in ambiguous:
             label(row, "manual", "归一后的原名对应多个独立身份")
         else:

@@ -112,6 +112,8 @@ class JcMatch:
     away: str
     kickoff_utc: datetime
     odds: list[OddsQuote]
+    home_full: str | None = None
+    away_full: str | None = None
 
 
 def selection(pool: str, key: str) -> str | None:
@@ -265,6 +267,8 @@ class SportteryCalculator(Source[JcMatch]):
                             row["awayTeamAbbName"],
                             beijing_kickoff(f"{row['matchDate']} {row['matchTime']}"),
                             quotes,
+                            row.get("homeTeamAllName"),
+                            row.get("awayTeamAllName"),
                         )
                     )
         return matches

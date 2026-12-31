@@ -65,23 +65,27 @@ def _program_step(row):
     )
 
 
+def current_program(archive, feed):
+    if LIST in feed["files"]:
+        text = _path(archive, LIST).read_text(encoding="utf-8")
+        # A later top-up changes the run of the feed, but reads no new matches.
+        collection = feed.get("collection", {})
+        runs = {part.get("run_id") for key in ("apif", "jc") if (part := collection.get(key))}
+        return {
+            row["team_id"]: row
+            for row in csv.DictReader(io.StringIO(text, newline=""), strict=True)
+            if row["run_id"] in (runs or {feed.get("run")})
+        }
+    return {}
+
+
 def pending_name_lines(archive, feed, now, *, run_id=None):
     """List pending entries and the name decisions made in this collection."""
     path = "state/alias_candidates/jc.json"
     candidates = json.loads(_path(archive, path).read_bytes()) if path in feed["files"] else {}
     at = instant(now)
     feed_run = feed.get("run")
-    program = {}
-    if LIST in feed["files"]:
-        text = _path(archive, LIST).read_text(encoding="utf-8")
-        # A later top-up changes the run of the feed, but reads no new matches.
-        collection = feed.get("collection", {})
-        runs = {part.get("run_id") for key in ("apif", "jc") if (part := collection.get(key))}
-        program = {
-            row["team_id"]: row
-            for row in csv.DictReader(io.StringIO(text, newline=""), strict=True)
-            if row["run_id"] in (runs or {feed_run})
-        }
+    program = current_program(archive, feed)
     pending, resolved, named = [], [], set()
     for league, names in sorted(candidates.items()):
         for name, entry in sorted(names.items()):
