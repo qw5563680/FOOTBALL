@@ -58,15 +58,17 @@ football-data.co.uk 只按归一后的原名查本来源其他联赛，国家取
 以下文件放在 `state/audit/`，随采集清单一起校验、还原。都只读手上的比赛和存档，不增加请求。
 
 - `apif_daily_teams.csv` 是这一次的清点。按来源、赛事和编号或原名记录队名、队号、原因、
-  例子比赛、首次发现日期和认出日期。编号是各接口自己的，不能跨接口通用。
+  例子比赛、首次发现日期和认出日期。有比赛记录时，例子列出北京日期、对阵双方和场次编号。
+  编号是各接口自己的，不能跨接口通用。
   `review` 请所有者看，`wait` 等轮次，`auto` 已认出，`hidden` 是已认后两场还没都踢完的撞车。
-  `unsold`、`history` 留下没卖的队名，日报只报数。原名和时间取各来源的
+  `unsold`、`history` 留下没卖的队名，日报只报本班采集日新来的和累计的数量。原名和时间取各来源的
   `*_unmatched_teams.csv`，比赛以库内非取消行和 `apif_held_unbound.csv` 为准。
 - `apif_auto_teams.csv` 留每组自动认队时的来源赛事、队名、例子比赛和北京日期。
   首次清点前已认的标 `existing`，不猜早先的批准日期。以后退出当前清单也保留证据。
   每日并队若获准启用，每组还在 `apif_identity_merges.csv` 或 `fdorg_identity_merges.csv`
   中留下班号、来源条目、`daily_utc` 和 `match_ids`。没并成的说明随 `collection.jc.merge_notice` 进日报。
 - `jc_full_names.csv` 逐场记竞彩简称、官方全名、认出的正式名和队号、主客、赛事、开球及采集时间。
+  官方全名在开售页取 `homeTeamAllName`、`awayTeamAllName`，开奖页取 `allHomeTeam`、`allAwayTeam`。
   和比赛一起提交或回滚。新队借老比赛的原始见证仍只写甲的 `jc_new_teams.csv`。
   竞彩待核提示根据泛称赛事的同场证明消掉时，`state/alias_candidates/jc.json` 的
   `resolution.provider_matches` 保留相应的接口比赛号。

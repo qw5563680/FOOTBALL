@@ -1126,7 +1126,9 @@ def generate(
             experiment_lines = ["", "## 实验模型"]
     displayed_ids = set()
     training_run = (manifest or {}).get("runs", {}).get(run_id)
+    pending_teams = []
     try:
+        pending_teams = pending_name_lines(archive, feed, at, run_id=run_id, daily=True)
         team_summary, *team_details = team_lines(archive, feed, at, run_id=run_id)
     except Exception as exc:  # The rest of the report must still come out.
         LOG.error("新冒出来的队这一节没写成（%s：%s），别的照旧", type(exc).__name__, exc)
@@ -1173,7 +1175,7 @@ def generate(
         f"采集状态：{states}。",
         daily_line(archive, feed, official_catalog, coverage, at),
         *(missed_date_lines(archive, at) if MISSED_DATES_FILE in feed["files"] else []),
-        *pending_name_lines(archive, feed, at, run_id=run_id, daily=True),
+        *pending_teams,
         *team_details,
         *([] if DAILY_FILE in feed["files"] else review_lines(archive, feed, today)),
         *filter(None, [standings_digest(archive, at)]),
