@@ -1169,8 +1169,8 @@ def generate(
         f"采集状态：{states}。",
         daily_line(archive, feed, official_catalog, coverage, at),
         *(missed_date_lines(archive, at) if MISSED_DATES_FILE in feed["files"] else []),
+        *pending_name_lines(archive, feed, at, run_id=run_id, daily=True),
         *team_details,
-        *pending_name_lines(archive, feed, at, run_id=run_id),
         *([] if DAILY_FILE in feed["files"] else review_lines(archive, feed, today)),
         *filter(None, [standings_digest(archive, at)]),
         f"采集归档 UTC：{_text(feed.get('created_utc'))}；"

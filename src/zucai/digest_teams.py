@@ -15,8 +15,8 @@ def _pending(archive, feed, at):
     if path not in feed["files"]:
         return
     queue = json.loads(_path(archive, path).read_bytes())
-    for league, names in queue.items():
-        for name, r in names.items():
+    for names in queue.values():
+        for r in names.values():
             seen = [
                 _instant(e["captured_utc"])
                 for e in r.get("evidence", [])
@@ -24,7 +24,7 @@ def _pending(archive, feed, at):
             ]
             if not seen or r.get("status") != "pending":
                 continue
-            yield str(r.get("team_id")), league, name, _day(min(seen))
+            yield str(r.get("team_id")), _day(min(seen))
 
 
 def _age(day, today):
@@ -51,7 +51,9 @@ def team_lines(archive, feed, at):
     unsold = Counter()
     history = 0
     lines = []
-    pending = {tid: (league, name, day) for tid, league, name, day in _pending(archive, feed, at)}
+    pending = {}
+    for tid, first in _pending(archive, feed, at):
+        pending[tid] = min(first, pending.get(tid, first))
     for r in rows:
         kind = r["kind"]
         day = date.fromisoformat(r["first_seen"])
@@ -66,7 +68,7 @@ def team_lines(archive, feed, at):
         tid = r["team_id"]
         key = tid or (r["provider"], r["league"], r["number"])
         if tid in pending:
-            day = min(day, pending[tid][2])
+            day = min(day, pending[tid])
         witnessed = (
             tid in recognised
             and program[tid]["provider"] == r["provider"]
@@ -85,7 +87,7 @@ def team_lines(archive, feed, at):
         label = f"{_text(r['name'])}（{_text(r['league'])}，{_text(_label(r))}）"
         if kind == "auto":
             if witnessed:
-                continue  # The original JC notice below carries the actual witness.
+                continue  # The original JC notice carries the actual witness.
             action = "程序自己认了"
             step = ""
         elif kind == "wait":
@@ -98,17 +100,9 @@ def team_lines(archive, feed, at):
             f"- {action}{_age(day, today)}，{label}。{_text(r['reason'])}，"
             f"例子 {_text(r['example'])}{step}。"
         )
-    for tid, (league, name, day) in pending.items():
-        if tid in listed:
-            continue
-        kind = "auto" if tid in recognised else "review"
-        if day == today:
-            new[tid] = kind
-        if kind == "review":
-            lines.append(
-                f"- 要你看{_age(day, today)}，{_text(name)}（{_text(league)}，竞彩）。"
-                "简称还没核实，请看下面的比赛证据，确认是不是同一支队。"
-            )
+    for tid, day in pending.items():
+        if tid not in listed and day == today:
+            new[tid] = "auto" if tid in recognised else "review"
     counts = Counter(new.values())
     n = sum(counts.values())
     header = (

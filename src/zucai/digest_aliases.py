@@ -5,7 +5,7 @@ import io
 import json
 import re
 
-from zucai.digest_display import BEIJING, _text
+from zucai.digest_display import BEIJING, _day, _text
 from zucai.forecast_archive import _path
 from zucai.predict.goal_pricing.new_teams import LIST, SCORE
 from zucai.scoreboard.score import instant
@@ -79,7 +79,7 @@ def current_program(archive, feed):
     return {}
 
 
-def pending_name_lines(archive, feed, now, *, run_id=None):
+def pending_name_lines(archive, feed, now, *, run_id=None, daily=False):
     """List pending entries and the name decisions made in this collection."""
     path = "state/alias_candidates/jc.json"
     candidates = json.loads(_path(archive, path).read_bytes()) if path in feed["files"] else {}
@@ -119,7 +119,17 @@ def pending_name_lines(archive, feed, now, *, run_id=None):
             if row is not None and (not steps or row["reason"] in ("", SCORE)):
                 steps.append(_program_step(row))
             step = "；".join(steps) or "从未处置，待审查者核对"
-            pending.append(f"- {label}，首次比赛 {_text(first.get('match_id'))}：{step}。")
+            detail = f"- {label}，首次比赛 {_text(first.get('match_id'))}：{step}。"
+            if daily and (row is None or row["reason"]):
+                days = (_day(at) - _day(first["captured_utc"])).days + 1
+                age = f"（第 {days} 天）" if days > 1 else ""
+                action = (
+                    "请看证据，确认是不是同一支队"
+                    if conclusion not in _REVIEW_STEPS
+                    else "请按上面的处置结论跟进"
+                )
+                detail += f"要你看{age}，{action}。"
+            pending.append(detail)
 
     lines = []
     if pending:

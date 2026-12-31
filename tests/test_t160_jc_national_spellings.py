@@ -87,6 +87,17 @@ def national_teams(database, approvals):
     return database
 
 
+def _assert_only_empty_opponent_pending(database):
+    # The approved spelling still needs no review. The synthetic opponent has
+    # no earlier matches, so T237-4 requires a separate notice for it.
+    pending = json.loads(candidate_file(database).read_bytes())
+    assert set(pending) == {"国际赛"}
+    assert set(pending["国际赛"]) == {"芬兰"}
+    opponent = pending["国际赛"]["芬兰"]
+    assert opponent["team_id"] == 1148 and opponent["status"] == "pending"
+    assert [(r["match_id"], r["side"]) for r in opponent["evidence"]] == [("jc:2042694", "away")]
+
+
 def _schedule_response():
     body = schedule_body(OTHER)
     body["value"]["matchInfoList"][0]["subMatchList"][0]["leagueAbbName"] = "国际赛"
@@ -111,7 +122,7 @@ def test_sale_uses_existing_row_preserves_raw_name_and_notifies_only_first_batch
             assert session.get(Match, "jc:2042694").home_team_id == TEAM_ID
             assert session.get(Team, TEAM_ID).aliases == []
             assert len(session.scalars(select(Team)).all()) == 3
-        assert not candidate_file(national_teams).exists()
+        _assert_only_empty_opponent_pending(national_teams)
         catalog = database.parent / "state/audit/jc_catalog/2026-11.csv"
         with catalog.open(encoding="utf-8", newline="") as stream:
             assert [row["home"] for row in csv.DictReader(stream)] == [OTHER]
@@ -119,7 +130,10 @@ def test_sale_uses_existing_row_preserves_raw_name_and_notifies_only_first_batch
         export_feeds(database, archive, CAPTURED.date(), RUN)
         rendered = generate(archive, tmp_path / "daily", now=CAPTURED, run_id=RUN).read_text()
         assert rendered.count(NOTICE) == 1
-        assert "竞彩待核新队名" not in rendered
+        assert "竞彩待核新队名 1 个。" in rendered
+        assert [line.split("，")[0] for line in rendered.splitlines() if "首次比赛" in line] == [
+            "- 芬兰（国际赛）"
+        ]
 
         restored = tmp_path / "next" / "feeds.db"
         restore_feeds(archive, restored)
@@ -166,7 +180,7 @@ def test_missing_canonical_row_is_created_and_first_use_is_saved(database, appro
     assert json.loads(path.read_bytes()) == {
         canonical: {OTHER: {"run_id": RUN, "captured_utc": CAPTURED.isoformat()}}
     }
-    assert not candidate_file(database).exists()
+    _assert_only_empty_opponent_pending(database)
 
     with session_scope(database) as session:
         assert save_schedule(session, [replace(fixture, home=canonical)], CAPTURED) == (1, 0)
@@ -214,7 +228,7 @@ def test_results_keep_only_successful_alternate_uses(national_teams, monkeypatch
     rows[:] = [(item, SEEN)]
     fetch_results(item.play_date, item.play_date, run_id=LATER)
     assert json.loads(path.read_bytes())["样本甲国"][OTHER]["run_id"] == LATER
-    assert not candidate_file(national_teams).exists()
+    _assert_only_empty_opponent_pending(national_teams)
     with session_scope(national_teams) as session:
         assert session.get(Match, item.match_id).home_team_id == TEAM_ID
 

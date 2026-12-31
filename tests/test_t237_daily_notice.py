@@ -274,14 +274,22 @@ def test_jc_name_and_its_witness_count_once(tmp_path, recognised):
         )
         _rows(db, "jc_new_teams", " ".join(LIST_FIELDS), [[row.get(k, "") for k in LIST_FIELDS]])
         feed["files"]["state/audit/jc_new_teams.csv"] = ""
-    note = "\n".join(team_lines(root, feed, AT) + pending_name_lines(root, feed, AT))
-    assert "今天新冒出来 1 支队" in note and "同城" in note and "jc:1" in note
+
+    def report(at):
+        return "\n".join(
+            team_lines(root, feed, at) + pending_name_lines(root, feed, at, daily=True)
+        )
+
+    note = report(AT)
+    assert "今天新冒出来 1 支队" in note and note.count("同城") == 1 and "jc:1" in note
     if recognised:
         assert "程序自己认了 1 支" in note and "接口 3 号" in note and "客队" in note
     else:
         assert "要你看 1 支" in note
-        later = "\n".join(team_lines(root, feed, AT + timedelta(days=1)))
+        later = report(AT + timedelta(days=1))
         assert "第 2 天" in later and "今天没有新冒出来的队" in later
+        (detail,) = [line for line in later.splitlines() if "同城" in line]
+        assert all(word in detail for word in ("从未处置", "jc:1", "第 2 天", "请看证据"))
 
 
 def test_veto_after_recognition_does_not_delete_evidence_or_move_matches(tmp_path, monkeypatch):
