@@ -3,12 +3,14 @@
 import csv
 import io
 import json
+import logging
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
 from zucai.sources.base import _atomic_write
 
+LOG = logging.getLogger(__name__)
 REVIEW_FILE = "state/audit/apif_identity_review.csv"
 FD_REVIEW_FILE = "state/audit/fd_identity_review.csv"
 _FIELDS = (
@@ -103,6 +105,7 @@ def _rejected_bindings(database, clubs):
 
 def write_review(database, today, *, apif_aliases=None, fdorg_aliases=None, fd_aliases=None):
     from zucai.identity_clubs import ClubIndex
+    from zucai.identity_crosscheck import inspect, write_checks
     from zucai.identity_fd import fd_decisions
     from zucai.identity_inventory import inventory
     from zucai.sources.fdorg_verify import DEFAULT_ALIASES
@@ -112,6 +115,13 @@ def write_review(database, today, *, apif_aliases=None, fdorg_aliases=None, fd_a
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("BEGIN")
         snapshot = inventory(db, apif_aliases)
+        try:
+            _, checks = inspect(db, database, snapshot)
+        except Exception as exc:  # Only a report: the day's matches must still be saved.
+            LOG.error(
+                "球队反查没算成（%s：%s），清单留着上一次的，别的照旧", type(exc).__name__, exc
+            )
+            checks = None
         if fdorg_aliases is None:
             fdorg_aliases = read_json(DEFAULT_ALIASES)
         fdorg = ClubIndex(db, "fdorg", fdorg_aliases, excluded=snapshot.excluded)
@@ -122,6 +132,8 @@ def write_review(database, today, *, apif_aliases=None, fdorg_aliases=None, fd_a
         for clubs in (snapshot.clubs, fdorg):
             api.extend(clubs.review_rows())
             api.extend(_rejected_bindings(database, clubs))
+    if checks is not None:
+        write_checks(database, checks, today)
     rows = _write(database.parent / REVIEW_FILE, api, today)
     rows.extend(write_fd_review(database, fd.values(), today))
     return {"rows": rows}

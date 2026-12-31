@@ -842,6 +842,8 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             JC_OTHER_NAME_USES,
             "state/jc_fixture_backup.json",
             "state/audit/apif_identity_review.csv",
+            "state/audit/apif_identity_crosscheck.csv",
+            "state/audit/apif_identity_matches.csv",
             "state/audit/fd_identity_review.csv",
             "state/audit/jc_identity_merges.csv",
             "state/audit/fdorg_relink.csv",

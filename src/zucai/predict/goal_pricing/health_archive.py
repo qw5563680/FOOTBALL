@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from itertools import combinations, pairwise
 
-from zucai import identity_inventory
+from zucai import identity_crosscheck, identity_inventory
 from zucai.predict.base import utc
 from zucai.pregame_import import complete_lineups
 from zucai.stats_link_gaps import LINK_AUDIT, latest_fixture_audit
@@ -73,7 +73,7 @@ def duplicate_games(history):
     return {key: dict(count=len(items), pairs=sorted(items)) for key, items in pairs.items()}
 
 
-def _identity(db, cutoff, technical, any_detail):
+def _identity(db, cutoff, technical, any_detail, database=None):
     state = identity_inventory.inventory(db)
     census = state.counts()
     split = state.split
@@ -89,6 +89,7 @@ def _identity(db, cutoff, technical, any_detail):
                 counts["technical"] += int(match in technical)
                 counts["any_detail"] += int(match in any_detail)
     return dict(
+        crosscheck=identity_crosscheck.inspect(db, database, state)[0],
         temporary=len(state.temporary),
         approved_pending=census["approved_pending"],
         automatic_pending=census["automatic_pending"],
@@ -219,7 +220,7 @@ def inventory(db, database, cutoff, linked_inputs):
         complete_pregame=len(complete_lineups(db, database)),
         years=years,
         incorrect_teams=incorrect,
-        teams=_identity(db, cutoff, technical, any_detail),
+        teams=_identity(db, cutoff, technical, any_detail, database),
         coaches=_coaches(db),
         links=_links(db, database),
         unlinked_injuries=unlinked,

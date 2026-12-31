@@ -313,6 +313,12 @@ def _counts(targets):
     return years
 
 
+def _unverified(corpus):
+    dropped = corpus._results.attrs.get("unverified_source_rows", ())
+    leagues = Counter(corpus._fixtures[mid]["league"] for mid in dropped)
+    return dict(total=len(dropped), by_league=leagues)
+
+
 def table_inputs(database, *, with_absences):
     """Use the full model's history and round labels in both offline checks."""
     corpus = history.load_corpus(
@@ -351,6 +357,7 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False, standings=No
     with reads.observe():
         with _measure(times, "corpus"):
             corpus, venues, zones, rounds = table_inputs(database, with_absences=True)
+            archive["teams"]["unverified"] = _unverified(corpus)
         with _measure(times, "history"):
             rows = t164_context.full_history(corpus, cutoff, neutral_venues=venues)
             fixtures, excluded = _fixtures(batch, corpus, rows, cutoff)
