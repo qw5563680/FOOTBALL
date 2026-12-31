@@ -200,6 +200,7 @@ def test_archive_counts_and_stable_output(injury_database, tmp_path, capsys):
     assert archived["teams"]["matches"] == 2
     assert archived["teams"]["technical"] == 1
     assert archived["teams"]["any_detail"] == 2
+    assert archived["teams"]["unverified"] == {"total": 0, "by_league": {}}
     assert archived["incorrect_teams"]["match_stats"] == 1
     assert archived["unlinked_injuries"]["matches"] == 1
     assert doc["duplicates"]["same_order"]["count"] == 1
@@ -303,6 +304,9 @@ def test_health_and_proposal_commands_count_alias_only_owner_once(
     assert "重号 2 个" in report and "本赛事有批准仍有未排除存量的编号 0 个" in report
     assert before["database_sha256"] == after["database_sha256"]
     assert changes(before, after).splitlines()[2:] == [
+        "| 库内 / 球队 / 球队反查 / 未并组 / 分类 / 要人看 | 1 | 2 |",
+        "| 库内 / 球队 / 球队反查 / 未并组 / 要人看的原因 / 轮次不知道 | 1 | 2 |",
+        "| 库内 / 球队 / 球队反查 / 未并组 / 合计 | 1 | 2 |",
         "| 库内 / 球队 / 要人看 / 轮次不知道 / 组数 | 1 | 2 |",
         "| 库内 / 球队 / 要人看 / 轮次不知道 / 编号数 | 1 | 2 |",
         "| 库内 / 球队 / 重号球队数 | 1 | 2 |",

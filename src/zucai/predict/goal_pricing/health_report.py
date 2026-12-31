@@ -108,6 +108,19 @@ LABELS = {
     "same_order": "同主客同日",
     "reversed": "主客对调",
     "teams": "球队",
+    "crosscheck": "球队反查",
+    "pending": "待核",
+    "split_groups": "未并组",
+    "classes": "分类",
+    "blocked": "规矩挡着的原因",
+    "manual": "要人看的原因",
+    "friendly": "两场都是友谊赛",
+    "under40": "不到40小时",
+    "friendly40": "不到40小时且都是友谊赛",
+    "distinct": "已证实分队的同名组",
+    "bindings": "在用对照",
+    "other_matches": "别的来源未取消的比赛",
+    "unverified": "身份未核实而未参加训练",
     "split": "重号球队数",
     "split_matches": "重号涉及的全部比赛数",
     "automatic_pending": "程序自己认待并组数",
@@ -542,6 +555,57 @@ def _awarded(awarded):
     ]
 
 
+def _crosscheck_lines(teams):
+    audit = teams["crosscheck"]
+    groups = audit["split_groups"]
+    yield f"重号未并共 {groups['total']} 组，按赛事和接口编号计。"
+    reasons = {"规矩挡着": groups["blocked"], "要人看": groups["manual"]}
+    for name, n in groups["classes"].items():
+        yield f"- {name} {n} 组。"
+        for reason, number in sorted(reasons.get(name, {}).items()):
+            yield f"  - {reason} {number} 组。"
+    yield ""
+    p = audit["pending"]
+    yield f"- 两支当一支待核，正式球队绑多个编号 {p['正式球队绑多个编号']} 支。"
+    yield (
+        f"- 开球相隔不到 48 小时 {p['相隔不到48小时']} 对，"
+        f"其中两场都是友谊赛 {audit['friendly']} 对。"
+        f"不到 40 小时 {audit['under40']} 对，其中两场都是友谊赛 {audit['friendly40']} 对。"
+    )
+    yield f"- 同一来源同场重复待核 {p['同场重复']} 对。"
+    yield f"- 三小时内对手不同待核 {p['三小时内对手不同']} 对队号。"
+    yield (
+        f"- 别的来源有而接口在同赛事没有的待核 {p['别的来源有而接口没有']} 支，"
+        "按赛事、来源、球队计。"
+    )
+    if audit["audit_present"]:
+        yield f"- 接口编号跨国或跨洲待核 {p['跨国或跨洲']} 个。"
+        yield (
+            f"- 接口一队两号待核，同国同名不同号 {p['同国同名不同号']} 组，"
+            f"已另扣有分队证据的 {audit['distinct']} 组。"
+        )
+        bindings = audit["bindings"]
+        other = audit["other_matches"]
+        yield (
+            f"- 在用对照 {sum(bindings.values())} 条，{_counts(bindings)}。"
+            f"对不上待核 {p['在用对照对不上']} 条，索引指向别队待核 {p['索引指向别队']} 条。"
+        )
+        yield (
+            f"- 别的来源未取消 {sum(other.values())} 场，其中接口有该赛事 "
+            f"{sum(other.values()) - other['接口没有该赛事']} 场。{_counts(other)}。"
+            f"只有一队相同待核 {p['只有一队相同']} 场。"
+        )
+    else:
+        yield "- 没有接口逐场审计，跨国跨洲、同国同名、在用对照与跨来源同场核对暂不能统计。"
+    if "unverified" in teams:
+        omitted = teams["unverified"]
+        yield (
+            f"- 接口比赛因一方身份未核实而未参加训练 {omitted['total']} 场。"
+            f"按赛事分列为{_counts(omitted['by_league'])}。"
+        )
+    yield ""
+
+
 def _swapped(pages):
     return [
         "",
@@ -673,6 +737,8 @@ def render(doc):
                 f"- 要人看（{reason}）{counts['groups']} 组，{counts['identities']} 个编号。"
             )
         lines.append("")
+    if "crosscheck" in teams:
+        lines.extend(_crosscheck_lines(teams))
     for key, label in (("by_year", "年份"), ("by_league", "赛事")):
         lines.append(f"重号涉及的比赛按{label}分列，每项为有赛果场数 / 其中有技术场数。")
         lines.extend(
