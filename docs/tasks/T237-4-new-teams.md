@@ -23,9 +23,9 @@
 
 ## 写单时查过的三样（`AGENTS.md`）
 
-1. **会不会改到同一个文件**（12-31 06:48 拿附二的参考改法写成一个临时提交，和下面每一个试着并过）：
-   - 主干 `515ea696`、#607（T237-1，头 `1bbbf2db`）、T269、T275：不撞。#579（T197-2）、T263-1 自己和主干撞的那几个文件，没有本单的。
-   - #599（T264）、[T277](T277-late-history-in-the-exam.md)：撞 `history.py`。都是给 `HistoryCorpus.__init__`、`load_corpus` 加开关，或者动了旁边几行。谁后合并，谁把两边都留下。
+1. **会不会改到同一个文件**（12-31 08:23 拿附二、附三写成一个临时提交，和下面每一个试着并过）：
+   - 主干 `515ea696`、#607（T237-1，头 `1bbbf2db`）、#579（T197-2，头 `70b1a0fc`）、#609（T263-1，头 `994886c9`）、T269、T275：不撞。
+   - #599（T264）：撞 `history.py`。[T277](T277-late-history-in-the-exam.md)：撞 `history.py`、`t164_daily.py`、`health_check.py`。都是加开关、传开关，或者动了旁边几行。谁后合并，谁把两边都留下。
    - T263-2（转会，单子还没写完）：撞 `cloud_predict.py`，都往送到预测目录的那张文件单子里加东西，都留。
    - T237-4 乙和本单改同两个文件（`digest_aliases.py`、`cloud_feeds.py`）：甲进主干以后再写乙。
 2. **数法**：「它有几场老比赛」＝预测存档里的 `training_matches`，就是那个截点上拿去训练的场数，同一场的两行算一场。倒回去看那张表数的是库里踢完的场数；帕纳辛纳（74）、圣图尔登（6）两种数法一样。
@@ -63,7 +63,11 @@
 
 ### 四、日报怎么写
 
-采集那一步收尾时（`cloud_feeds.py` 第 1794 行 `resolve_pending` 后面）把每一支判过的队写进 `state/audit/jc_new_teams.csv`，每班重写。`digest_aliases.pending_name_lines` 原来写「从未处置，待审查者核对」的地方，换成程序的话；清单的班号和这一班采集的班号不一样就不用它，还写原来那句。所有者那边批过、否过的写法不变。
+采集那一步收尾时（`cloud_feeds.py` 第 1794 行 `resolve_pending` 后面）把每一支判过的队写进 `state/audit/jc_new_teams.csv`（带上队名、赛事），每班重写。`digest_aliases.pending_name_lines` 原来写「从未处置，待审查者核对」的地方，换成程序的话。所有者那边批过、否过的写法不变。
+
+1. **认了的、撤了的，一支都不漏**，在不在「待核」名单上都要写。在名单上的写在那一行（同一支队在两个赛事里都待核，两处都写），不在名单上的另起几行：「不在待核名单上、程序认过的队 1 支。」没认上、又不在名单上的，和今天一样不提。（审查窗口拿数据提交 `10d2fd39` 跑出来的：判 45 支，在名单上的只有 2 支；大宫松鼠认出来了，用上 611 场老比赛，不在名单上。）
+2. **待核名单上已经有处置结论的**（重复、未决）：结论照写，后面接上程序认了谁、撤了谁；没认上的不接。
+3. **清单是不是这一班的**：拿清单的班号，和存档里记着的采集那一班比（`feed_manifest.json` 的 `collection`，`apif`、`jc` 两格的 `run_id`）；对不上就不用它，还写原来那句。**不能和存档自己的班号比**：补采存档时，会把存档的班号换成补采的，这时候单派一班预测，日报会把认了的又写成「从未处置」。
 
 - 先认：「程序先认成接口 617 号，拿它的老比赛算：12-11 01:45 客场对弗赖堡这一场，开球一样、对手认得、主客没反、只有一种对法；踢完再对比分」
 - 正式：「程序认成接口 617 号（库里叫 帕纳辛奈科斯）：12-11 01:45 客场对弗赖堡，踢完比分也一样（1:2），正式认下」
@@ -112,6 +116,7 @@
    - 清单存得进存档、还原得出、送得到预测那个目录。
    - 所有者登记过的不认。
    - 整支队的比赛编号都换、票面名字不换；存档那一格真假都查得出。
+   - 日报：认了的、撤了的一支不漏，不在待核名单上的也写，有处置结论的接在后面；补采把存档班号换掉以后照样写得出；不是这一班采集写的清单不用。
    - 这一步里头出错，预测照旧；打开开关的只有每天那条路和体检。
 3. `pytest -q` 全绿，`ruff check src tests`、`ruff format --check src tests` 通过。
 
@@ -141,9 +146,9 @@
 
 ## 试做（Claude，12-31；断网，公开仓库里的数据）
 
-- 附二（程序）SHA-256 `0aa27d35538a0071c9faefde2300f8d62048a0872e0186a690cd54cf0589464c`，附三（测试）SHA-256 `8b04f673d8eee8f3cc5a13a6821917a2f18df8b80b5687ded28daf6a5812742d`；对着主干 `515ea696`，`git apply` 直接装得上，`ruff` 两样都过。附二改 10 份老程序、加 1 份新的（339 行）。
-- 附三 30 条全过。和改动有关的测试文件 227 份、3,657 条（连附三），贴在主干 `515ea696` 上断网跑，没过的 0。
-- 故意改坏 29 处（开球差一点也算、主客不管、几个编号随便挑、比分不一样也不撤、比分清单不送过去这一类），一处一处跑新测试，处处都有测试变红。
+- 附二（程序）SHA-256 `2ba64a6a59ac092ac9aa0c53aed8f17c01d32da982e94041cb4e12a98305b5a1`，附三（测试）SHA-256 `e26c93b17f397e316dd2679190a1c64d053d0612eb0edbec44049b3247a69137`；对着主干 `515ea696`，`git apply` 直接装得上，`ruff` 两样都过。附二改 10 份老程序、加 1 份新的（345 行）。
+- 附三 34 条全过。和改动有关的测试文件 227 份、3,657 条，贴在主干 `515ea696` 上断网跑，没过的 0（那时候附三是 30 条）。日报那几条是审查窗口 07:39 查出来、写好改法的；Claude 照着并进来，改了一行标题，多管了一种「同一支队在两个赛事里都待核」，又跑了和日报、队名有关的 98 份、1,392 条，没过的 0。
+- 故意改坏 38 处（开球差一点也算、主客不管、几个编号随便挑、比分不一样也不撤、比分清单不送过去、名单以外认了的不写这一类），一处一处跑新测试，处处都有测试变红。
 - 附一的数，除了第四节，都是拿附二那份程序跑出来的；第一节另写了一份不用它的脚本，逐支一样。第四节用的是正式模型的底，把球队假装认不得，不经过这份程序。
 - 没试的：另外那些不相干的测试；在正式机器上走一整条链。
 - 脚本在试做脚本分支 `claude/trial-scripts-vu4wzz` 的 `trial-scripts/T237/t237-4/`。
@@ -259,7 +264,7 @@ index c03c4ebac..47c15169a 100644
                  if key in files:
                      raw = git_read(archive, "show", f"{commit}:{key}")
 diff --git a/src/zucai/digest_aliases.py b/src/zucai/digest_aliases.py
-index ddc353640..55d91967a 100644
+index ddc353640..583c9c49e 100644
 --- a/src/zucai/digest_aliases.py
 +++ b/src/zucai/digest_aliases.py
 @@ -1,10 +1,13 @@
@@ -277,7 +282,7 @@ index ddc353640..55d91967a 100644
  from zucai.scoreboard.score import instant
  from zucai.sources.sporttery_aliases import JC_OTHER_NAME_USES
  
-@@ -34,12 +37,44 @@ def _resolution_reason(resolution):
+@@ -34,13 +37,48 @@ def _resolution_reason(resolution):
      return reason
  
  
@@ -311,31 +316,50 @@ index ddc353640..55d91967a 100644
      candidates = json.loads(_path(archive, path).read_bytes()) if path in feed["files"] else {}
      at = instant(now)
      feed_run = feed.get("run")
+-    pending, resolved = [], []
 +    program = {}
-+    if candidates and LIST in feed["files"]:
++    if LIST in feed["files"]:
 +        text = _path(archive, LIST).read_text(encoding="utf-8")
++        # A later top-up changes the run of the feed, but reads no new matches.
++        collection = feed.get("collection", {})
++        runs = {part.get("run_id") for key in ("apif", "jc") if (part := collection.get(key))}
 +        program = {
 +            row["team_id"]: row
 +            for row in csv.DictReader(io.StringIO(text, newline=""), strict=True)
-+            if row["run_id"] == feed_run
++            if row["run_id"] in (runs or {feed_run})
 +        }
-     pending, resolved = [], []
++    pending, resolved, named = [], [], set()
      for league, names in sorted(candidates.items()):
          for name, entry in sorted(names.items()):
-@@ -66,7 +101,12 @@ def pending_name_lines(archive, feed, now, *, run_id=None):
+             observations = [
+@@ -66,12 +104,26 @@ def pending_name_lines(archive, feed, now, *, run_id=None):
              )
              reviewed = review.get("recorded_utc")
              conclusion = review.get("conclusion") if reviewed and instant(reviewed) <= at else None
 -            step = _REVIEW_STEPS.get(conclusion, "从未处置，待审查者核对")
-+            if conclusion in _REVIEW_STEPS:
-+                step = _REVIEW_STEPS[conclusion]
-+            elif (row := program.get(str(entry.get("team_id")))) is not None:
-+                step = _program_step(row)
-+            else:
-+                step = "从未处置，待审查者核对"
++            team_id = str(entry.get("team_id"))
++            row = program.get(team_id)
++            named.add(team_id)
++            steps = [_REVIEW_STEPS[conclusion]] if conclusion in _REVIEW_STEPS else []
++            if row is not None and (not steps or row["reason"] in ("", SCORE)):
++                steps.append(_program_step(row))
++            step = "；".join(steps) or "从未处置，待审查者核对"
              pending.append(f"- {label}，首次比赛 {_text(first.get('match_id'))}：{step}。")
  
      lines = []
+     if pending:
+         lines += [f"竞彩待核新队名 {len(pending)} 个。", "", *pending, ""]
++    # Names outside the queue are forecast with the borrowed matches too, so say so.
++    others = [
++        f"- {_text(row['name'])}（{_text(row['league'])}）：{_program_step(row)}。"
++        for team_id, row in program.items()
++        if team_id not in named and row["reason"] in ("", SCORE)
++    ]
++    if others:
++        lines += [f"不在待核名单上、程序认过的队 {len(others)} 支。", "", *others, ""]
+     if resolved:
+         lines += [f"本班自动出队 {len(resolved)} 个。", "", *resolved, ""]
+     if JC_OTHER_NAME_USES in feed["files"]:
 diff --git a/src/zucai/predict/goal_pricing/daily.py b/src/zucai/predict/goal_pricing/daily.py
 index 631831001..aa2c810ab 100644
 --- a/src/zucai/predict/goal_pricing/daily.py
@@ -471,10 +495,10 @@ index 2459ed14e..c1f79ac10 100644
  
 diff --git a/src/zucai/predict/goal_pricing/new_teams.py b/src/zucai/predict/goal_pricing/new_teams.py
 new file mode 100644
-index 000000000..d52ad9d72
+index 000000000..3718cc5dc
 --- /dev/null
 +++ b/src/zucai/predict/goal_pricing/new_teams.py
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,345 @@
 +"""Read a lottery team nobody has recognised yet as the club a provider names in the same match.
 +
 +Only ids decide: one kickoff, an opponent both sources already share, the same side, and a
@@ -508,7 +532,7 @@ index 000000000..d52ad9d72
 +SCORES = "state/audit/{}_unattached_scores.csv"
 +LIST = "state/audit/jc_new_teams.csv"
 +LIST_FIELDS = (
-+    *("run_id", "team_id", "reason", "provider", "number", "borrowed_name"),
++    *("run_id", "team_id", "name", "league", "reason", "provider", "number", "borrowed_name"),
 +    *("kickoff_utc", "side", "rival", "score", "provider_score"),
 +)
 +CLASH = pd.Timedelta(hours=48)
@@ -658,7 +682,13 @@ index 000000000..d52ad9d72
 +        writer = csv.DictWriter(output, LIST_FIELDS)
 +        writer.writeheader()
 +        for team in found.values():
-+            row = dict(run_id=run_id, team_id=team.team_id, reason=team.reason)
++            row = dict(
++                run_id=run_id,
++                team_id=team.team_id,
++                name=team.name,
++                league=team.league,
++                reason=team.reason,
++            )
 +            if team.witnesses:
 +                # The match that settled it: a wrong score first, then an equal one.
 +                order = {False: 0, True: 1, None: 2}
@@ -949,10 +979,10 @@ index 47bdb5efb..4bafb4584 100644
      paired = _build(daily_database, technical.read_technical_inputs(daily_database), {})
 diff --git a/tests/test_t237_new_teams.py b/tests/test_t237_new_teams.py
 new file mode 100644
-index 000000000..6a79c5cba
+index 000000000..9dcbe945d
 --- /dev/null
 +++ b/tests/test_t237_new_teams.py
-@@ -0,0 +1,539 @@
+@@ -0,0 +1,606 @@
 +"""T237-4: a lottery team nobody has recognised yet reads the history of the club it plays as."""
 +
 +import csv
@@ -1333,19 +1363,21 @@ index 000000000..6a79c5cba
 +    assert not (path.parent / new_teams.LIST).exists()
 +
 +
-+def _digest(path, *, run="run-1"):
++def _digest(path, *, run="run-1", **review):
 +    entry = dict(
 +        source="jc",
 +        canonical=None,
 +        status="pending",
 +        team_id=NEW,
 +        evidence=[dict(match_id="jc:900", side="away", captured_utc="2026-12-09T00:00:00Z")],
++        **review,
 +    )
 +    queue = "state/alias_candidates/jc.json"
 +    (path.parent / queue).parent.mkdir(parents=True, exist_ok=True)
 +    (path.parent / queue).write_text(json.dumps({CUP: {"帕纳辛纳": entry}}), "utf-8")
 +    feed = dict(run=run, files={queue: "", new_teams.LIST: ""})
-+    header, blank, line, *_ = pending_name_lines(path.parent, feed, "2026-12-12T00:00:00Z")
++    header, blank, line, *rest = pending_name_lines(path.parent, feed, "2026-12-12T00:00:00Z")
++    assert rest == [""]  # Named once.
 +    assert (header, blank) == ("竞彩待核新队名 1 个。", "")
 +    assert line.startswith("- 帕纳辛纳（欧协联），首次比赛 jc:900：")
 +    return line.partition("jc:900：")[2]
@@ -1385,6 +1417,71 @@ index 000000000..6a79c5cba
 +    session.commit()
 +    new_teams.write_list(path, "run-1")
 +    assert _digest(path) == ("程序没认上（接口那边没有对得上的一场），先当没有老比赛的队算。")
++
++
++def test_digest_also_names_recognised_teams_outside_the_queue(store):
++    session, path = store
++    session.commit()
++    new_teams.write_list(path, "run-1")
++
++    def lines(**feed):
++        return pending_name_lines(
++            path.parent, dict(files={new_teams.LIST: ""}) | feed, "2026-12-12T00:00:00Z"
++        )
++
++    expected = [
++        "不在待核名单上、程序认过的队 1 支。",
++        "",
++        "- 帕纳辛纳（欧协联）：程序先认成接口 617 号，拿它的老比赛算："
++        "12-11 01:45 客场对弗赖堡这一场，"
++        "开球一样、对手认得、主客没反、只有一种对法；踢完再对比分。",
++        "",
++    ]
++    assert lines(run="run-1") == expected
++    # A top-up after the collection changes the run of the feed only.
++    collection = {key: dict(run_id="run-1") for key in ("apif", "jc")}
++    assert lines(run="tail-1", collection=collection) == expected
++    # A list that a later collection failed to rewrite is not today's.
++    assert lines(run="tail-1", collection=dict(jc=dict(run_id="run-2"))) == []
++    _finish(session, "jc:900", (1, 2))
++    _finish(session, "apif:900", (0, 2))
++    session.commit()
++    new_teams.write_list(path, "run-1")
++    assert "程序不认接口 617 号" in lines(run="run-1")[2]
++    # Teams outside the queue were silent before. Only a use or a withdrawal needs a line.
++    session.get(Match, "apif:900").kickoff_utc = KICKOFF + pd.Timedelta(hours=2)
++    session.commit()
++    new_teams.write_list(path, "run-1")
++    assert lines(run="run-1") == []
++
++
++@pytest.mark.parametrize("conclusion", ["duplicate", "unresolved"])
++def test_a_reviewed_name_still_says_whose_history_was_used(store, conclusion):
++    session, path = store
++    session.commit()
++    new_teams.write_list(path, "run-1")
++    review = dict(conclusion=conclusion, recorded_utc="2026-12-10T00:00:00Z")
++    line = _digest(path, review=review)
++    assert line.startswith("处置结论") and "；程序先认成接口 617 号" in line
++    # Nobody's history was used, so the conclusion stands alone, as before.
++    session.get(Match, "apif:900").kickoff_utc = KICKOFF + pd.Timedelta(hours=2)
++    session.commit()
++    new_teams.write_list(path, "run-1")
++    line = _digest(path, review=review)
++    assert line.startswith("处置结论") and "程序" not in line
++
++
++def test_a_name_waiting_in_two_competitions_is_explained_in_both(store):
++    session, path = store
++    session.commit()
++    new_teams.write_list(path, "run-1")
++    _digest(path)
++    queue = "state/alias_candidates/jc.json"
++    names = json.loads((path.parent / queue).read_text("utf-8"))
++    (path.parent / queue).write_text(json.dumps(names | {"杯赛": names[CUP]}), "utf-8")
++    feed = dict(run="run-1", files={queue: "", new_teams.LIST: ""})
++    lines = pending_name_lines(path.parent, feed, "2026-12-12T00:00:00Z")
++    assert ["程序先认成接口 617 号" in line for line in lines] == [False, False, True, True, False]
 +
 +
 +def test_only_teams_without_a_number_or_a_history_are_judged(store):
