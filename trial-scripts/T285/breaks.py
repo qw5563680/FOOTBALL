@@ -55,6 +55,12 @@ B = [
  ("send", '    urls["index"] = f"{site}/{here}#issue-{issue[\'id\']}"\n', '    urls["index"] = f"{site}/{here}"\n', "回目录的链接不往上跳"),
  # 接在哪
  ("cmd", "            monthly_review.quotes(database, scored)\n            if as_of is None and replay_days is None\n            else None\n", "            monthly_review.quotes(database, scored)\n", "回看时也读赔率"),
+ # 第三版改的四处，各退回第二版
+ ("page", '    if len(rows) >= FEW:\n        text += f"，命中率', '    if True:\n        text += f"，命中率', "头一句不到十场也写百分比"),
+ ("page", "    if len(hot) >= FEW:\n", "    if hot:\n", "一边倒不到十场也写爆冷率"),
+ ("page", "    if crowded:\n", "    if True:\n", "没有够五场的联赛也放一张空表"),
+ ("page", "LIMIT = 60000", "LIMIT = 65000", "太长的那条线没给换网址留余地"),
+ ("send", "if _text(c).startswith(marker(month))]", "if marker(month) in _text(c)]", "话里提到记号的评论也当成那个月"),
  ("cmd", "        monthly_review.update(archive, forecasts, at, review_quotes)\n", "", "记分板没接上"),
  ("dig", "        if history_root and report_day is None:\n            api.github", "        if history_root:\n            api.github", "补发老日报也去改那一页"),
  ("dig", "            api.github = GitHubApi(wait_for_quota=False)  # Extra pages never wait for quota.\n", "", "接口忙的时候干等，拖住日报那一步"),

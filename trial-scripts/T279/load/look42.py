@@ -4,7 +4,7 @@ from pathlib import Path
 from zucai.identity_inventory import inventory
 from zucai.league_registry import load_registry
 db, rows = Path(sys.argv[1]), [json.loads(l) for l in open(sys.argv[2], encoding="utf-8")]
-routes = load_registry()["providers"]["apif"]; new = {k: v["config"]["league"] for k, v in routes.items() if v.get("new_model_only")}; name = {v: k for k, v in new.items()}
+routes = load_registry()["providers"]["apif"]; new = {k: v["config"]["league"] for k, v in routes.items() if v.get("history_only") and v["config"]["api_country"] == "World"}; name = {v: k for k, v in new.items()}
 bad = [r for r in csv.DictReader(open(db.parent / "state/audit/apif_rejected_rows.csv", encoding="utf-8")) if r["league"] in name]
 print("拒收", len(bad), collections.Counter(r["reason"] for r in bad).most_common())
 for r in bad[:0]: print(r)

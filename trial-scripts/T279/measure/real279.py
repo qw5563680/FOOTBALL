@@ -11,7 +11,7 @@ import overlay_clubs
 from zucai.league_registry import load_registry
 from zucai.predict.derive import crs, had
 from zucai.predict.goal_pricing import history, model as B
-from zucai.predict.goal_pricing.learned_competitions import full_version_only, switched_off, without
+from zucai.predict.goal_pricing.learned_competitions import extra_competitions, switched_off, without
 from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
 from zucai.predict.goal_pricing.replay import _score_label
 from zucai.predict.goal_pricing.same_level_form import between_national_sides, competition_kind
@@ -19,7 +19,7 @@ from zucai.predict.goal_pricing.t157_model import _current_baseline
 from zucai.predict.goal_pricing.t164_context import full_history
 from zucai.predict.goal_pricing.version_parameters import read_version_parameters
 db, games, table, helper, first, last, out = sys.argv[1:8]; assert last < "2025-08"; t0 = time.time(); say = lambda *a: print(*a, flush=True)
-names = {int(k): v["config"]["league"] for k, v in load_registry()["providers"]["apif"].items() if v.get("new_model_only")}; assert len(names) == 42 and set(names.values()) == full_version_only()
+names = {int(k): v["config"]["league"] for k, v in load_registry()["providers"]["apif"].items() if v.get("history_only") and v["config"]["api_country"] == "World"}; ALL = frozenset().union(*extra_competitions().values()); assert len(names) == 42 and set(names.values()) == ALL
 games = [g for g in json.loads(Path(games).read_text(encoding="utf-8")) if g[1] in names and g[2] >= 2023]
 overlay_clubs.NAMES = names; more, results, teams, skipped, own = overlay_clubs.extras(db, games, set(names)); touched = {i for r in more for i in r[3:5]}
 say("加", len(more), "场，库里本来有的", skipped, "，临时球队", len(teams))
@@ -37,7 +37,7 @@ LF = {(h, a): _score_label(h, a) for h in range(25) for a in range(25)}
 def price(rates, level, rho, dispersion, h, a):
     m = B.score_matrix(*np.exp(np.clip(rates, -40, 35)), league_mean=np.exp(level), dispersion=dispersion, rho=rho); w = had(m); y = "h" if h > a else "d" if h == a else "a"
     return -np.log(max(w[y], 1e-15)), -np.log(max(crs(m)[LF[h, a]], 1e-15)), max(w, key=w.get) == y, w["h"], w["d"], w["a"]
-extra = full_version_only(); info, res, outer_order, outer = [], {w: [] for w in ways}, [], {}; clock = {w: 0.0 for w in ways}
+extra = ALL; info, res, outer_order, outer = [], {w: [] for w in ways}, [], {}; clock = {w: 0.0 for w in ways}
 for at in pd.date_range(first, last, freq="MS", tz="UTC"):
     end = at + pd.DateOffset(months=1); at0 = at.tz_localize(None).to_datetime64().astype("datetime64[D]").astype(int)
     todo = [r for r in H["都不学"] if at <= r["kickoff_utc"] < end]

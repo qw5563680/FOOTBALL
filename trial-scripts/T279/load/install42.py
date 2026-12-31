@@ -7,11 +7,11 @@ W, ROWS = Path(sys.argv[1]), Path(sys.argv[2])
 read = lambda p: json.loads((W / p).read_text(encoding="utf-8"))
 def write(p, value): (W / p).write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 routes = read("data/league_map.json")["providers"]["apif"]
-new = {k: v for k, v in routes.items() if v.get("new_model_only")}; assert len(new) == 42
+new = {k: v for k, v in routes.items() if v.get("history_only") and v["config"]["api_country"] == "World"}; assert len(new) == 42
 nations_only = {k for k, v in new.items() if v.get("identity_national")}; assert len(nations_only) == 20
 categories = read("data/identity_categories.json"); done = next(v for v in categories["competitions"].values() if v["status"] == "approved")
 for code in new:
-    row = categories["competitions"][code]; assert row["status"] == "proposed"
+    row = categories["competitions"][code]; assert row["status"] in ("proposed", "approved")  # 队名第二份那一档把待批的类别全改成了批准
     row.update(status="approved", review_url=done["review_url"], owner_approval=done["owner_approval"])
 write("data/identity_categories.json", categories)
 played, names = defaultdict(set), {}
