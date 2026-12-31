@@ -17,7 +17,6 @@ from zucai.predict.goal_pricing import t157_replay, t164_replay
 
 def test_all_36_rules_and_members_match_evidence():
     zones = ls.read_league_zones()
-    assert ("日职", "2026T") not in zones
     sheet = Path(__file__).resolve().parents[1] / "docs/tasks/T196-evidence.md"
     seen = set()
     for line in sheet.read_text(encoding="utf8").splitlines():
@@ -59,6 +58,50 @@ def test_all_36_rules_and_members_match_evidence():
         else:
             assert z.format == "fixed" and z.rounds == int(cells[2])
     assert len(seen) == 36
+
+
+def test_j1_special_season_is_the_only_shootout_rule():
+    zones = ls.read_league_zones()
+    assert {key for key, zone in zones.items() if zone.shootout_points} == {("日职", "2026T")}
+    assert zones["日职", "2026T"] == ls.LeagueZone(
+        teams=20,
+        rounds=18,
+        europe_slots=0,
+        europe_ceiling=0,
+        relegation_slots=0,
+        regular_only=False,
+        evidence=("https://en.wikipedia.org/wiki/J1_100_Year_Vision_League",),
+        format="conferences",
+        members=(
+            (
+                "东京",
+                "东京绿茵",
+                "千叶市原",
+                "川崎前锋",
+                "柏太阳神",
+                "横滨水手",
+                "水户蜀葵",
+                "浦和红钻",
+                "町田泽维",
+                "鹿岛鹿角",
+            ),
+            (
+                "京都",
+                "冈山绿雉",
+                "名古屋鲸",
+                "大阪樱花",
+                "大阪钢巴",
+                "广岛三箭",
+                "神户胜利",
+                "福冈黄蜂",
+                "长崎航海",
+                "清水鼓动",
+            ),
+        ),
+        leader="conference",
+        shootout_points=(2, 1),
+    )
+    assert ("日乙", "2026T") not in zones
 
 
 def _write(path, **data):
