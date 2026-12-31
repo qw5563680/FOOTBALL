@@ -16,6 +16,7 @@ from zucai.league_registry import load_registry
 from zucai.models import ApifFixtureIndex, MatchRound
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.league_standings import league_round
+from zucai.predict.goal_pricing.learned_competitions import learn_only, without
 from zucai.predict.seasons import season_for
 
 _EIGHT_DAYS = pd.Timedelta(days=8)
@@ -41,6 +42,13 @@ _CALENDAR_CUPS = {"巴西杯", "日联赛杯", "日天皇杯", "日本天皇杯"
 # Japan moved its leagues and cups to an autumn start; the first such editions began in August.
 _AUTUMN_CUPS = {"日联赛杯", "日天皇杯", "日本天皇杯"}
 _AUTUMN_START = utc("2026-07-01T00:00Z")
+
+
+def _cup_kind(entry):
+    """Cups between countries are filed like the ones the master table already lists."""
+    if entry.get("identity_national"):
+        return "national"
+    return "tournament" if entry["config"].get("api_country") == "World" else "cup"
 
 
 @cache
@@ -70,7 +78,7 @@ def _competition_kinds():
             and entry["status"] == "verified"
             and config.get("api_type") == "Cup"
         ):
-            kinds.setdefault(config["league"], "cup")
+            kinds.setdefault(config["league"], _cup_kind(entry))
         elif entry["status"] == "verified" and config["league"] in {"丹超", "中超"}:
             kinds.setdefault(config["league"], "league")
     kinds.update({league: "uefa" for league in _UEFA})
@@ -255,7 +263,7 @@ class _Fixture:
 
 def _schedule_groups(fixtures, rounds, names):
     pairs = defaultdict(list)
-    for row in fixtures.values() if isinstance(fixtures, Mapping) else fixtures:
+    for row in fixtures:
         label = row.get("round_name") or rounds.get(row["match_id"])
         kickoff, checked = utc(row["kickoff_utc"]), row.get("result_checked_utc")
         f = _Fixture(
@@ -348,7 +356,10 @@ class MotivationSchedule:
         self._autumn_cups = {self.competition(name) for name in _AUTUMN_CUPS}
         self._stored_editions = full_profile
         self._unknown_kind = "unknown" if full_profile else "other"
-        canonical, self._aliases = _schedule_groups(fixtures, rounds or {}, self._competition_names)
+        rows = fixtures.values() if isinstance(fixtures, Mapping) else fixtures
+        if not full_profile:
+            rows = without(rows, learn_only())
+        canonical, self._aliases = _schedule_groups(rows, rounds or {}, self._competition_names)
         members = _season_members(canonical, zones)
         seen, paired = defaultdict(set), set()
         approved = []

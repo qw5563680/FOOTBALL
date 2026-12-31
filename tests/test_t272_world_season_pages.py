@@ -24,17 +24,8 @@ from zucai import cloud_season_pages_probe as probe
 from zucai.cloud_feeds import MANIFEST
 
 
-def test_approved_list_matches_appendix_one():
-    entries = json.loads((ROOT / "data/api_football/world_season_pages.json").read_bytes())
-    assert len(entries) == len({row["league_id"] for row in entries}) == 42
-    assert sum(len(row["seasons"]) for row in entries) == 107
-    assert all(row["seasons"] == sorted(set(row["seasons"])) for row in entries)
-    assert 2026 in next(r["seasons"] for r in entries if r["league_id"] == 11)
-    draft = json.dumps(entries, ensure_ascii=False, indent=2).encode()
-    assert (
-        sha256(draft).hexdigest()
-        == "8d5af4cf3ea906fa0aa3e423410235c0000485529d2127473d972c7f78b4b739"
-    )
+def test_nothing_is_left_on_the_list_once_t279_registered_all_42():
+    assert json.loads((ROOT / "data/api_football/world_season_pages.json").read_bytes()) == []
 
 
 def listed(*years, code=9001):
