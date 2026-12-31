@@ -3,8 +3,10 @@
 import json
 import logging
 import os
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -13,6 +15,7 @@ from urllib.request import Request, urlopen
 LOG = logging.getLogger(__name__)
 SLOTS = (2, 7, 9)
 ACTIVE = ("queued", "in_progress", "pending", "requested", "waiting")
+READ_WAITS = (2, 5)
 DAILY_MARKER = "Identify manual daily chain"
 GATE_RUN_TITLE = "Football feed deadline gate"
 EARLY_CHAIN_TITLE = "Football feed early scheduled chain"
@@ -142,8 +145,19 @@ class GitHub:
                 "X-GitHub-Api-Version": "2022-11-28",
             },
         )
-        with urlopen(request, timeout=10) as response:
-            payload = response.read()
+        # A dispatch can be accepted without an answer. Only reads are safe to repeat.
+        for wait in (*(READ_WAITS if body is None else ()), None):
+            try:
+                with urlopen(request, timeout=10) as response:
+                    payload = response.read()
+                break
+            except (OSError, HTTPException) as exc:
+                if wait is None or (isinstance(exc, HTTPError) and not 500 <= exc.code < 600):
+                    if isinstance(exc, OSError):
+                        raise
+                    raise OSError("GitHub 响应没读全") from exc
+                LOG.warning("GitHub 读取遇到 %s，%d 秒后重试", type(exc).__name__, wait)
+                time.sleep(wait)
         return json.loads(payload) if payload else None
 
     def listing(self, path, key, **query):

@@ -97,6 +97,10 @@ class ApifResponseError(LocalValidationError):
     """Only safely archived plan/access error text may be included in cloud summaries."""
 
 
+class ApifConnectionError(LocalValidationError):
+    """No HTTP answer arrived. The local quota already counts this attempt."""
+
+
 def check_api_errors(doc, raw):
     if isinstance(doc, dict) and doc.get("errors") in ([], {}):
         return
@@ -261,7 +265,7 @@ class ApiFootball(Source[ApiGame]):
                     url, headers={"x-apisports-key": token}, allow_redirects=False, timeout=30
                 )
             except (requests.RequestException, OSError):
-                raise LocalValidationError("API-Football 网络请求失败，已计入本地配额") from None
+                raise ApifConnectionError("API-Football 网络请求失败，已计入本地配额") from None
             finally:
                 self._last_sent = time.monotonic()
             seen = datetime.now(UTC)
