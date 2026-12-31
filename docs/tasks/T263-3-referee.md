@@ -54,8 +54,8 @@
 2. **每天的页**：`ApiGame` 最后加一格 `referee`（默认空），`parse` 取它；`sources/apif_command.py` 在记没认上的比分之后（第 201 行）调 `record_referees`。只记这一页里本来要入库的赛事。出错只写日志，比赛照常入库。
 3. **新文件 `src/zucai/referee_backfill.py`**：把存着的页读一遍，每份内容只读一次。
    - 先读存档里的整季页；再按 `apif_fixture_index` 和 `match_rounds` 指着的原件，去长期附件库的包里取。哪一页在哪个包里，点球补旧那张清单（`apif_shootout_packages.csv`）已经列好了，不用再清点一遍。
-   - 取包只在 GitHub Actions 的 `apis` 作业里做，走公开地址，不带令牌，不占接口次数。每包最多 60 秒，合起来最多 5 分钟；没读完、取不到、哈希不对的，下一班再读。
-   - 看过的页记在 `state/audit/apif_referee_sources.csv`，列和 `apif_round_sources.csv` 一样。没有配套采集记录、哈希对不上、读不开的页，也记一行，写明原因，不再读。
+   - 取包只在 GitHub Actions 的 `apis` 作业里做，走公开地址，不带令牌，不占接口次数。每包最多 60 秒，合起来最多 5 分钟；没读完的、取不到的、取来和清单对不上的包，这一班跳过，下一班再取。
+   - 看过的页记在 `state/audit/apif_referee_sources.csv`，列和 `apif_round_sources.csv` 一样。存档里没有配套采集记录的、和采集记录对不上的，还有读不开的页，也记一行，写明原因，不再读。一页里有几场写了名字、几场没写，都记数。
    - 整个补旧出错只写日志，当天那条链照常往下走。
 4. **`cloud_feeds.py`**：导出前紧跟点球补旧（第 1888 行那一段）调一次；还原老存档时把这十三个文件一起清掉（第 834 行后面）。
 5. **文档**：`docs/ARCHITECTURE.md`、`docs/DATA_SOURCES.md` 各加一段（附一里有）。
@@ -81,7 +81,7 @@
 **甲一、Codex 交审时**
 
 1. `tests/test_t263_referees.py` 全过（12 条）；下面这几份一起贴结果：`tests/test_t68_evidence_generation.py`、`tests/test_t217_shootout_packages.py`、`tests/test_t215_shootout_points.py`、`tests/test_apif_ingest.py`、`tests/test_cloud_feeds.py`、`tests/test_t237_new_teams.py`。整套看自动检查；`ruff check src tests`、`ruff format --check src tests` 不报错。
-2. PR 里写明：和附一、附二不一样的地方，每处为什么；改过的旧测试只有第 6 条那一条。
+2. PR 里写明：和附一、附二不一样的地方，每处为什么；改过的旧测试只有「范围」第 6 条那一条。
 
 **甲二、合并前核对（核对窗口）**
 
@@ -95,7 +95,7 @@
 **甲三、合并以后（Claude）**
 
 1. 确认那一班：日志有「裁判名字补旧：… 页」，页数、行数和核对窗口的说得通；接口请求次数和平常一样；存档的文件清单里有这十三个文件；预测照常出，正式模型的版本、参数指纹不变。
-2. 再下一班：补旧只读新来的页；当天踢的比赛，名字当天就在。
+2. 再下一班：补旧只读新来的页；当天的页上写了名字的比赛，当天就存下来。
 
 ## 没试过的
 
@@ -119,7 +119,7 @@
 ## 以后要补
 
 - 赛程页上的球场、城市，和裁判在同一格旁边，这张没取。要用的时候再说（中立场那张表现在用别的办法）。
-- 五个没写裁判的杯赛，要从别处补得先问所有者，这张不补。
+- 接口自己多半没写裁判的那几个赛事（英足总杯、挪威杯这些），要从别处补得先问所有者，这张不补。
 
 ## 附一 甲的参考改法（程序、文档、改过的那条旧测试；382 行，SHA-256 `d3df62181721abef732aec9e098d375c55c440b5a92ac4da660cce9fe664e19c`）
 
