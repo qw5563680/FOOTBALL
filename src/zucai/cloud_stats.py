@@ -200,8 +200,6 @@ def main(argv=None):
         selection = plan(args.leagues, args.seasons, endpoints, now)
         if args.command == "daily" and "index" in selection["endpoints"]:
             raise ValueError("daily 不额外请求索引页；fd 只复用本次已下载文件")
-        if not args.db.exists():
-            restore_feeds(args.archive, args.db)
         budget = None
         if args.command == "tail":
             if not set(selection["endpoints"]) <= set(defaults["tail"].split(",")):
@@ -212,6 +210,20 @@ def main(argv=None):
             budget = TailBudget(
                 datetime.fromtimestamp(started, UTC), lambda: queue_waiting(client, run_id)
             )
+            if budget.queue_stop() == "queued":
+                # The run behind can do all of this. Unpacking first would hold it up for nothing.
+                report = {
+                    "status": "complete",
+                    "requests": 0,
+                    "mode": "tail",
+                    "tail_stop": "queued",
+                }
+                write_outputs(report)
+                write_summary(report)
+                LOG.info("技术数据没有开始：%s", STOP_LABELS["queued"])
+                return 0
+        if not args.db.exists():
+            restore_feeds(args.archive, args.db)
         release = ReleaseStore()
         charge = (
             confirmed_fixture_charge()
