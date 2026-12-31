@@ -85,6 +85,11 @@ def effective_technical_time(kickoff, captured, available, basis, *, policy=CONS
     return max(captured, utc(available)) if available is not None else None
 
 
+def _dated(kickoff, known):
+    """A fact stored more than seven days late counts as known like back-filled statistics."""
+    return effective_technical_time(kickoff, known, known, "captured")
+
+
 @dataclass(frozen=True, slots=True)
 class _Observation:
     captured: pd.Timestamp
@@ -263,6 +268,45 @@ def _read_links(session, fixtures):
         ):
             legacy.add(tuple(sorted((left, right))))
     return [(left, right, None) for left, right in sorted(legacy)] + timed
+
+
+def _date_links(fixtures, links):
+    """Date late same-match proofs. Without its proof a provider row lends no statistics."""
+    dated = []
+    for left, right, known in links:
+        if known is not None:
+            kickoff = max(fixtures[left]["kickoff_utc"], fixtures[right]["kickoff_utc"])
+            known = _dated(kickoff, known)
+        dated.append((left, right, known))
+    return dated
+
+
+def _date_results(fixtures, results):
+    """Date late results and late rulings on one match booked twice. Count them by league."""
+    if results.empty:
+        return results, {}
+    results = results.copy()
+    late = results.available_utc - results.kickoff_utc > _7_DAYS
+    # T126 already gives lottery rows with a football-data counterpart a clock of their own.
+    late &= ~(results.source.eq("jc") & results.counterpart_id.str.startswith("fd:", na=False))
+    rows = results.loc[late]
+    results.loc[late, "available_utc"] = [
+        _dated(row.kickoff_utc, row.available_utc) for row in rows.itertuples()
+    ]
+    if "penalties_available_utc" in results:
+        # A shootout belongs to its match. It cannot stay hidden for months after the score.
+        known = results.penalties_available_utc.notna()
+        results.loc[known, "penalties_available_utc"] = [
+            max(row.available_utc, _dated(row.kickoff_utc, row.penalties_available_utc))
+            for row in results.loc[known].itertuples()
+        ]
+    for row in results.attrs.get("cross_day_decisions", ()):
+        kickoff = max(fixtures[key]["kickoff_utc"] for key in row["match_ids"])
+        known = utc(row["effective_utc"])
+        dated = _dated(kickoff, known)
+        if dated != known:
+            row["effective_utc"] = dated.isoformat()
+    return results, rows.league.value_counts().to_dict()
 
 
 def _groups(fixtures, links, cutoff):
@@ -624,7 +668,7 @@ def _full_training_rows(rows):
 class HistoryCorpus:
     """One offline archive scan with independent training and target-time views."""
 
-    def __init__(self, session, *, with_absences=False, absence_root=None):
+    def __init__(self, session, *, with_absences=False, absence_root=None, date_late=False):
         fixtures = _read_fixtures(session)
         team_names = dict(session.execute(select(Team.id, Team.name)).all())
         entries, stored = _read_awarded(session)
@@ -636,6 +680,12 @@ class HistoryCorpus:
         self._fixtures = fixtures
         self._links = _read_links(session, fixtures)
         self._results = _read_results(session, fixtures, self._links)
+        self.dated_late = None
+        if date_late:
+            links, self._links = self._links, _date_links(fixtures, self._links)
+            self._results, leagues = _date_results(fixtures, self._results)
+            proofs = sum(old != new for old, new in zip(links, self._links, strict=True))
+            self.dated_late = dict(results=leagues, proofs=proofs)
         usable = set(self._results.match_id) if entries and not self._results.empty else set()
         self.awarded = awarded_results.bind(entries, stored, usable)
         unread = awarded_results.unread_pages(listed)
@@ -1258,15 +1308,24 @@ class HistoryCorpus:
         return [dict(row, **archive.cells(row, cutoff, mode=mode)) for row in targets]
 
 
-def load_corpus(database, *, with_absences=False):
-    """Open the existing archive as an immutable read-only SQLite file."""
+def load_corpus(database, *, with_absences=False, date_late=False):
+    """Open the existing archive as an immutable read-only SQLite file.
+
+    Only the full version passes date_late. An early week, in the replay or in the training
+    rows of a daily run, then reads the old matches that this archive stored months later.
+    """
     path = Path(database).resolve(strict=True)
     uri = path.as_uri() + "?mode=ro&immutable=1"
     engine = create_engine("sqlite+pysqlite://", creator=lambda: sqlite3.connect(uri, uri=True))
     try:
         with Session(engine) as session:
             session.connection().exec_driver_sql("PRAGMA query_only=ON")
-            return HistoryCorpus(session, with_absences=with_absences, absence_root=path.parent)
+            return HistoryCorpus(
+                session,
+                with_absences=with_absences,
+                absence_root=path.parent,
+                date_late=date_late,
+            )
     finally:
         engine.dispose()
 
