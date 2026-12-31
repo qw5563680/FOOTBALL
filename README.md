@@ -162,7 +162,7 @@ PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
 
 加 `--reference <已发布的goal_pricing.json>` 可核对技术清单、恢复行数和概率，并带回原用时和生成时刻以比较整份附件。
 
-T257 用 `python -m zucai.predict.goal_pricing.exam_extras <产物目录> --archive <数据分支检出目录> --database <feeds.db> --out <新文件夹>` 离线核算抓冷门、单关和二串一，默认只算 `t148-v1`，正式大考完成后才可加 `--model t164-v1` 同场比较。
+T257、T274 用 `python -m zucai.predict.goal_pricing.exam_extras <产物目录> --archive <数据分支检出目录> --database <feeds.db> --out <新文件夹>` 离线核算抓冷门、单关和二串一、平局、各类赛事，默认只算 `t148-v1`，正式大考完成后才可加 `--model t164-v1` 同场比较。
 
 T270 用 `python -m zucai.predict.goal_pricing.exam_handicap <产物目录> --database <feeds.db> --tables <九个联赛的原表目录> --out <新文件夹>` 离线对照让球盘，默认只算 `t148-v1`，正式大考完成后才可加 `--model t164-v1`。
 
