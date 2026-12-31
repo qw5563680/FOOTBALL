@@ -289,6 +289,7 @@ def _counts(targets):
         counts = years[str(row["year"])]
         counts["sides"] += 1
         counts["reference_only"] += int(row["reference_only"])
+        counts["away_ground"] += int(row["away_ground"])
         if not row["absence"]["listed"]:
             counts["absence." + str(row["absence"]["reason"])] += 1
         for key, visible in dict(

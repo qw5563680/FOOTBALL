@@ -16,6 +16,7 @@ from zucai.predict.goal_pricing.model import (
     _context_values,
     _known_coach_changes,
     _visible,
+    at_home,
     score_matrix,
     training_weights,
 )
@@ -82,9 +83,10 @@ def _current_baseline(model, fixture):
     strength = attacks + defenses
     competition = np.array([level, level])
     baseline = level + attacks + defenses
-    if not fixture.get("neutral_venue", False):
-        competition[0] += advantage
-        baseline[0] += advantage
+    for side, own_ground in enumerate(at_home(fixture)):
+        if own_ground:
+            competition[side] += advantage
+            baseline[side] += advantage
     adjustment = (
         model.absence_factors.adjustment(_absence_values(fixture))
         if model.absence_factors is not None

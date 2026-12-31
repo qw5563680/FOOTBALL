@@ -35,7 +35,11 @@ from zucai.predict.experiments.evaluate import fold_cutoff
 from zucai.predict.goal_pricing import awarded_results
 from zucai.predict.goal_pricing.absence_replay import BASELINE, BASELINE_FILE, AbsenceReplay
 from zucai.predict.goal_pricing.evaluation import Comparisons, actual_buckets
-from zucai.predict.goal_pricing.history import future_rows_used, load_corpus
+from zucai.predict.goal_pricing.history import (
+    _full_training_rows,
+    future_rows_used,
+    load_corpus,
+)
 from zucai.predict.goal_pricing.known_schedule import (
     MotivationSchedule,
     conditional_schedule_audit,
@@ -54,6 +58,7 @@ from zucai.predict.goal_pricing.model import (
     prepare,
     read_parameters,
 )
+from zucai.predict.goal_pricing.national_targets import route_national_target
 from zucai.predict.goal_pricing.neutral_venues import CONFIG as NEUTRAL_VENUES_PATH
 from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
 from zucai.predict.goal_pricing.replay import AUDIT_SIZE, _digest, _folds, _json, _read_session
@@ -158,10 +163,17 @@ def read_lock(directory):
     return choice, digest
 
 
+def _questions(corpus, rows):
+    """Ask each real match once, under the competition its daily forecast uses."""
+    questions = []
+    for row in _full_training_rows(rows):
+        target, _ = route_national_target(corpus.fixture(row["match_id"]), corpus._fixtures)
+        questions.append(dict(row, league=target["league"]))
+    return questions
+
+
 def _visible(worker, cutoff):
     # Count only the common, time-filtered input. Do not open or score an evaluation fold.
-    from zucai.predict.goal_pricing.history import _full_training_rows
-
     rows = worker.corpus._known_results(cutoff)
     if worker.metric_profile == FULL_METRIC_PROFILE:
         rows = _full_training_rows(rows)
@@ -632,6 +644,8 @@ class Replay:
 
     def fixtures(self, start, end):
         rows = self.corpus.matches(start, end)
+        if self.metric_profile == FULL_METRIC_PROFILE:
+            rows = _questions(self.corpus, rows)
         if self.trial_weeks:
             window = 0 if start == SELECTION_START else 1
             weeks = _slice(_folds(rows), *self.trial_weeks[window])

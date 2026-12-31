@@ -33,6 +33,7 @@ from zucai.predict.goal_pricing.model import (
     earned_feature_names,
     same_coach,
 )
+from zucai.predict.goal_pricing.promotion_playoffs import PromotionPlayoffs
 from zucai.predict.pooled import SOURCES, _known_training_history, source_eligible_history
 from zucai.predict.seasons import season_bounds, season_for
 from zucai.predict.training_sources import actual_result_leagues
@@ -48,6 +49,7 @@ CONSERVATIVE = "conservative"
 THREE_HOURS = "three_hours"
 POLICIES = (CONSERVATIVE, THREE_HOURS)
 _SIDES = ("home", "away")
+_RED_CARDS = ("red card", "second yellow card", "yellow red card")
 _SOURCE_RANK = {source: rank for rank, source in enumerate(SOURCES)}
 _7_DAYS = pd.Timedelta(days=7)
 _14_DAYS = pd.Timedelta(days=14)
@@ -350,6 +352,40 @@ def _event_value(row):
     return row.event_type, row.detail or "", row.elapsed, row.extra
 
 
+def _coach_cards(session):
+    """The provider also books coaches: no player number, and eleven stay on the pitch."""
+    tables = inspect(session.connection())
+    if not all(tables.has_table(model.__tablename__) for model in (MatchEvent, MatchLineup)):
+        return frozenset()
+    cards = {}
+    query = select(
+        MatchEvent.provider_fixture_id,
+        MatchEvent.side,
+        MatchEvent.record_key,
+        MatchEvent.version,
+        MatchEvent.value,
+    ).where(
+        MatchEvent.event_type == "Card",
+        MatchEvent.player_id.is_(None),
+        func.lower(MatchEvent.detail).in_(_RED_CARDS),
+    )
+    for *card, value in session.execute(query):
+        player = value.get("player") if isinstance(value, dict) else None
+        name = coach_name_key(player.get("name")) if isinstance(player, dict) else ""
+        if name:
+            cards[tuple(card)] = name
+    names = defaultdict(set)
+    query = select(MatchLineup.provider_fixture_id, MatchLineup.side, MatchLineup.value).where(
+        MatchLineup.role == "team",
+        MatchLineup.provider_fixture_id.in_({fixture for fixture, *_ in cards}),
+    )
+    for fixture, side, value in session.execute(query):
+        coach = value.get("coach") if isinstance(value, dict) else None
+        if isinstance(coach, dict):
+            names[fixture, side].add(coach_name_key(coach.get("name")))
+    return frozenset(card for card, name in cards.items() if name in names[card[:2]])
+
+
 def _coach_value(row):
     coach = row.value.get("coach") if isinstance(row.value, dict) else None
     coach_id = coach.get("id") if isinstance(coach, dict) else None
@@ -502,7 +538,7 @@ def _events_by_side(rows):
             detail = detail.casefold()
             penalties += kind == "Goal" and detail == "penalty"
             own_goals += kind == "Goal" and detail == "own goal"
-            if kind == "Card" and detail in ("red card", "second yellow card", "yellow red card"):
+            if kind == "Card" and detail in _RED_CARDS:
                 if elapsed is None:
                     unknown_red_time = True
                 else:
@@ -689,6 +725,7 @@ class HistoryCorpus:
         usable = set(self._results.match_id) if entries and not self._results.empty else set()
         self.awarded = awarded_results.bind(entries, stored, usable)
         unread = awarded_results.unread_pages(listed)
+        self._playoffs = PromotionPlayoffs.read(session)
         self._statistics = _read_observations(
             session,
             fixtures,
@@ -726,12 +763,20 @@ class HistoryCorpus:
                 return read(reader)
 
         self._full_statistics_loader = load_full_statistics
+        coach_cards = _coach_cards(session)
+
+        def event_value(row):
+            kind, detail, *when = _event_value(row)
+            # The row stays: a complete page is unfit for use when one of its rows is gone.
+            card = row.provider_fixture_id, row.side, row.record_key, row.version
+            return kind, "" if card in coach_cards else detail, *when
+
         self._events = _read_observations(
             session,
             fixtures,
             MatchEvent,
             (MatchEvent.event_type, MatchEvent.detail, MatchEvent.elapsed, MatchEvent.extra),
-            _event_value,
+            event_value,
             MatchEvent.endpoint == "events",
             MatchEvent.match_id.not_in(unread),
         )
@@ -865,6 +910,8 @@ class HistoryCorpus:
                 continue
             best = min(rows, key=lambda row: (_SOURCE_RANK.get(row["source"], 99), row["match_id"]))
             selected.append(best)
+        if not awards_only:
+            self._playoffs.mark(selected)
         selected.sort(key=lambda row: (row["kickoff_utc"], row["match_id"]))
         if not rulings:
             return selected, []
@@ -1181,6 +1228,7 @@ class HistoryCorpus:
         }
         cropped._results = self._eligible_results(cutoff).copy(deep=True)
         cropped.awarded = self.awarded
+        cropped._playoffs = self._playoffs
         provenance = cropped._results.attrs
         if provenance.get("pending_fd_identity_overlaps"):
             retained = set(cropped._results.match_id)
