@@ -27,20 +27,24 @@ from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE, LEGACY_METRIC_
 from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
 from zucai.predict.goal_pricing.t164_context import DailySchedule, prepare_fold
 from zucai.predict.goal_pricing.version_parameters import (
+    EXTRAS,
     read_version_parameters,
     write_version_parameters,
 )
 
 
-@pytest.mark.parametrize("version", ["t164-pre", "t164-v2", "t164-v3"])
+@pytest.mark.parametrize("version", ["t164-pre", "t164-v2", "t164-v3", "t164-v4"])
 def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs(
     daily_database, tmp_path, version
 ):
     params = dict(selected_document(), model_version=version)
     if version != "t164-pre":
         params["metric_profile"] = FULL_METRIC_PROFILE
-    if version == "t164-v3":
+    guessed = version in ("t164-v3", "t164-v4")
+    if guessed:
         params["selected_configuration"].update(personnel_mode="expected", use_absence_counts=False)
+    if version == "t164-v4":
+        params["selected_configuration"]["extras"] = [*EXTRAS]
     path = tmp_path / f"goal_pricing_{version}.json"
     write_version_parameters(path, params)
     config = read_version_parameters(version, path=path)
@@ -70,11 +74,11 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
         fields.update(("absence", "coach", "neutral_venue"))
     assert row["status"] == "predicted" and row["t164_inputs"].keys() == fields
     assert row["model_version"] == version
-    if version == "t164-v3":
+    if guessed:
         slot = row["t164_inputs"]["personnel"]["home"]["expected_lineup"]
         assert slot["source"] == "unavailable" and slot["reason"] == "看得清的场不足"
         receipt = doc["expected_lineup_models"]
-        assert len(receipt["fields"]) == 20
+        assert len(receipt["fields"]) == (26 if version == "t164-v4" else 20)
         assert len(receipt["months"][slot["month"]]["groups"]) == 4
     for values in next(
         row for row in doc["absence_variant"]["predictions"] if row["match_id"] == KNOWN
@@ -123,7 +127,7 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
     assert repeat["hand_lists"] == doc["hand_lists"]
     predicted = {row["match_id"]: row for row in repeat["absence_variant"]["predictions"]}
     assert rebuilt
-    if version == "t164-v3":
+    if guessed:
         from zucai.predict.goal_pricing.history import load_corpus
         from zucai.predict.goal_pricing.known_schedule import MotivationSchedule
         from zucai.predict.goal_pricing.t164_model import Trial

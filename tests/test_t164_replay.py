@@ -43,6 +43,7 @@ class Trial:
     use_absence_counts: bool = True
     widen: bool = True
     draws: bool = False
+    extras: tuple = ()
 
 
 def _fixture(mid, kickoff):

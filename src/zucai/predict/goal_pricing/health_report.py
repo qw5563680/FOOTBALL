@@ -223,6 +223,17 @@ LABELS = {
     "actual_teams": "出现队数",
     "expected_teams": "配置队数",
     "most_played": "踢得最多的队已赛场数",
+    "added_inputs": "新加的几样",
+    "bench": "写了替补席的队次",
+    "video": "有录像裁判记录的场数",
+    "sent_off": "有球员编号的红牌",
+    "stitched": "换人和进球拼得通的场数",
+    "on_pitch": "在场攻防分",
+    "stints": "段数",
+    "goals_per_side": "一队一场的进球",
+    "extra_man": "多一个人多进的球",
+    "absent_minutes": "缺阵的人平时踢多少",
+    "average": "平均缺几个踢满的人",
 }
 _STATUS = {"ok": "照常", LISTED: "只列", PROBLEM: "要处理"}
 _KINDS = {"result": "改判", "points": "加扣分", "playoff": "附加赛不进表"}
@@ -538,6 +549,32 @@ def _swapped(pages):
     ]
 
 
+def _added(added):
+    names = ("bench", "event_pages", "video", "sent_off", "stitched")
+    lines = [
+        "",
+        "## 10 替补席、红牌和在场时进几个丢几个",
+        "",
+        "| UTC 年 | " + " | ".join(map(_label, names)) + " |",
+        "|---|" + "---:|" * len(names),
+    ]
+    for year, counts in sorted(added["years"].items()):
+        cells = [str(counts.get(name, 0)) for name in names]
+        if any(counts.values()):
+            lines.append(f"| {year} | " + " | ".join(cells) + " |")
+    lines.extend(["", f"{added['month_utc'][:7]} 用的在场攻防分 " + _counts(added["on_pitch"])])
+    missing = added["absent_minutes"]
+    if missing["sides"]:
+        lines.extend(
+            [
+                "",
+                f"有缺阵名单、最近十场里又有五场上场时间的 {missing['sides']} 队次，"
+                f"平均缺 {missing['average']:.2f} 个踢满的人。",
+            ]
+        )
+    return lines
+
+
 def render(doc):
     audit = doc["red_lines"]
     archive = doc["archive"]
@@ -752,4 +789,5 @@ def render(doc):
                 )
     lines.extend(["", *_hand_lists(lists), *_awarded(doc["awarded_results"])])
     lines.extend(_swapped(doc["swapped_pages"]))
+    lines.extend(_added(doc["added_inputs"]))
     return "\n".join(lines) + "\n"

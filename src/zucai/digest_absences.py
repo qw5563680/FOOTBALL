@@ -314,9 +314,42 @@ def _weighted_side(label, players, roster, *, brief):
     return text
 
 
+def _lineup_change(slot, weights, usual):
+    """Today's eleven and missing men against the usual ones, as the fitted model weighs them."""
+    extras, changes = slot.get("extras") or {}, []
+    missing = extras.get("absent_minutes")
+    fewer = usual - missing if missing is not None and usual is not None else None
+    for axis, names in (
+        ("attack", ("expected_own_attack", "own_today_attack", "own_absent_minutes")),
+        ("defense", ("expected_other_defense", "other_today_defense", "other_absent_minutes")),
+    ):
+        change = slot[f"lineup_{axis}_delta"]
+        if any(name in weights for name in names[1:]):
+            values = change, extras.get(f"today_{axis}"), fewer
+            terms = [
+                weights[name] * value
+                for name, value in zip(names, values, strict=True)
+                if name in weights and value is not None
+            ]
+            change = sum(terms) if terms else None
+        changes.append(change)
+    return changes
+
+
 def _expected_note(match):
     weights = match["t164_fit"].get("personnel", {})
-    zero = weights.get("expected_own_attack", 0) == weights.get("expected_other_defense", 0) == 0
+    usual = match["t164_fit"].get("usual_absent_minutes")
+    zero = not any(
+        weights.get(name, 0)
+        for name in (
+            "expected_own_attack",
+            "expected_other_defense",
+            "own_today_attack",
+            "other_today_defense",
+            "own_absent_minutes",
+            "other_absent_minutes",
+        )
+    )
     parts, changes = [], []
     for side, label in (("home", "主队"), ("away", "客队")):
         impact = match["absences"][side]
@@ -337,7 +370,9 @@ def _expected_note(match):
             continue
         if info.get("reason"):
             reason = info["reason"].replace("看得清的场不足", "最近看得清首发的比赛不足 3 场")
-            parts.append(f"{label}猜不出首发（{reason}），缺阵没有计入")
+            known = (slot.get("extras") or {}).get("absent_minutes") is not None
+            how = "只按缺的人平时踢多少时间计入" if known else "缺阵没有计入"
+            parts.append(f"{label}猜不出首发（{reason}），{how}")
             continue
         if info["source"] == "official":
             text = "按官方首发计入：" + count
@@ -350,7 +385,7 @@ def _expected_note(match):
             if info["would_start"]:
                 text += f"（{names('would_start')}），顶上来的是 {names('replacements')}"
             text += f"；猜的阵型 {info['formation']}"
-        attack, defense = slot["lineup_attack_delta"], slot["lineup_defense_delta"]
+        attack, defense = _lineup_change(slot, weights, usual)
         if attack is None or defense is None:
             text += "，缺少实力对照，缺阵没有计入"
         elif attack == defense == 0:

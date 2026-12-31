@@ -8,7 +8,7 @@ from zucai.predict.base import utc
 from zucai.predict.goal_pricing.replay import HOLDOUT_START as _HOLDOUT_START
 from zucai.predict.goal_pricing.replay import SELECTION_START as _SELECTION_START
 from zucai.predict.goal_pricing.selection import COORDINATES, TOLERANCE
-from zucai.predict.goal_pricing.version_parameters import OWNER_PERSONNEL_MODE
+from zucai.predict.goal_pricing.version_parameters import EXTRAS, OWNER_PERSONNEL_MODE
 
 SELECTION_START = datetime.fromisoformat(_SELECTION_START).astimezone(UTC)
 HOLDOUT_START = datetime.fromisoformat(_HOLDOUT_START).astimezone(UTC)
@@ -38,6 +38,14 @@ AXES = (
     # Start with draw corrections enabled. Keep them when the losses are tied.
     ("draws", (True, False)),
 )
+# The owner asked for these inputs, so every trial starts with all of them. Each is then
+# taken out alone, and at last all together. An input stays unless that is clearly better.
+# The minutes of missing men sit that last round out: no roster in the selection window was
+# captured before kickoff, so what the others cost must not take these along.
+EXTRA_AXES = (
+    *(("extras", (item,)) for item in EXTRAS),
+    ("extras", tuple(item for item in EXTRAS if item != "absent_minutes")),
+)
 
 
 def assert_window(rows, start, end):
@@ -66,18 +74,30 @@ def canonical_sections(rows, end):
     return windows
 
 
+def trial_values(trial):
+    """What files say about a trial. Those frozen before T263 never mention extras."""
+    values = asdict(trial)
+    if extras := values.pop("extras", ()):
+        values["extras"] = list(extras)
+    return values
+
+
+def _options(trial, coordinate, options):
+    if coordinate != "extras":
+        return tuple(replace(trial, **{coordinate: value}) for value in options)
+    kept = tuple(item for item in trial.extras if item not in options)
+    return tuple(dict.fromkeys((trial, replace(trial, extras=kept))))
+
+
 def tune_trials(trial_type, score_candidates, *, axes=AXES):
     """Return both frozen configurations, exact scores, and the rounds examined."""
     losses, rounds = {}, []
-    starts = {field: options[0] for field, options in axes}
+    starts = {field: EXTRAS if field == "extras" else options[0] for field, options in axes}
     current = {
         name: trial_type(variant=name, use_absence_counts=False, **starts) for name in VARIANTS
     }
     for coordinate, options in axes:
-        groups = {
-            name: tuple(replace(trial, **{coordinate: value}) for value in options)
-            for name, trial in current.items()
-        }
+        groups = {name: _options(trial, coordinate, options) for name, trial in current.items()}
         unseen = tuple(
             candidate for group in groups.values() for candidate in group if candidate not in losses
         )
@@ -94,7 +114,7 @@ def tune_trials(trial_type, score_candidates, *, axes=AXES):
                     candidate=name,
                     coordinate=coordinate,
                     trials=[
-                        dict(config=asdict(t), log_loss=losses[t], selected=t == winner)
+                        dict(config=trial_values(t), log_loss=losses[t], selected=t == winner)
                         for t in group
                     ],
                 )
