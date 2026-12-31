@@ -18,7 +18,7 @@ TOLERANCE = 0.0005
 
 
 def select_parameters(score_candidates, *, coordinates=COORDINATES):
-    # The full version starts with its three extra pulls on. They go only when clearly worse.
+    # The full version starts with its extra widths on. They go only when clearly worse.
     names = {name for name, _ in coordinates}
     start = current = LevelParameters() if "level_sd" in names else Parameters()
     trials = []
@@ -30,7 +30,11 @@ def select_parameters(score_candidates, *, coordinates=COORDINATES):
             raise ValueError("选参候选须在相同非空场次上都有有限损失")
         best = min(losses)
         winner = min(
-            (position for position, loss in enumerate(losses) if loss - best < TOLERANCE),
+            (
+                position
+                for position, loss in enumerate(losses)
+                if (loss <= best + TOLERANCE if name == "national_sd" else loss - best < TOLERANCE)
+            ),
             key=lambda position: (abs(values[position] - getattr(start, name)), losses[position]),
         )
         trials.extend(

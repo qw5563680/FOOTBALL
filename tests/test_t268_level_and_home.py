@@ -22,7 +22,7 @@ from zucai.predict.goal_pricing.version_parameters import (
 
 CUT = pd.Timestamp("2026-08-01T12:00Z")
 FORMAL = Parameters(half_life_days=730)
-OFF = LevelParameters(half_life_days=730, level_sd=0.0, home_sd=0.0, open_sd=0.0)
+OFF = LevelParameters(half_life_days=730, level_sd=0.0, home_sd=0.0, open_sd=0.0, national_sd=0.0)
 
 
 def _game(league, home, away, age, score):
@@ -82,9 +82,9 @@ def test_formal_parameters_keep_five_fields_and_widths_must_be_valid():
     five = dict(half_life_days=730, mix=0.5, shrink=0.3, season_discount=1.0, coach_discount=1.0)
     assert model.read_parameters(five) == Parameters(**five)
     assert asdict(model.read_parameters(five)) == five
-    eight = five | dict(level_sd=0.3, home_sd=0.0, open_sd=0.05)
-    assert model.read_parameters(eight) == LevelParameters(**eight)
-    assert asdict(model.read_parameters(eight)) == eight
+    nine = five | dict(level_sd=0.3, home_sd=0.0, open_sd=0.05, national_sd=0.0)
+    assert model.read_parameters(nine) == LevelParameters(**nine)
+    assert asdict(model.read_parameters(nine)) == nine
     nan = float("nan")
     for wrong in (dict(level_sd=-0.1), dict(home_sd=nan), dict(open_sd=nan), dict(open_sd=-1)):
         with pytest.raises(ValueError, match="参数无效"):
@@ -240,7 +240,8 @@ def test_unseen_team_takes_the_same_group_level_in_all_three_readers(rows):
 
 def test_full_search_starts_with_all_pulls_on_and_drops_them_only_when_clearly_worse():
     names = [name for name, _ in FULL_BASE_COORDINATES]
-    assert names == [*(name for name, _ in COORDINATES), "level_sd", "home_sd", "open_sd"]
+    widths = ["level_sd", "home_sd", "open_sd", "national_sd"]
+    assert names == [*(name for name, _ in COORDINATES), *widths]
     chosen, trials = select_parameters(
         lambda candidates: [0.0] * len(candidates), coordinates=FULL_BASE_COORDINATES
     )
@@ -324,13 +325,13 @@ def _version(profile, parameters):
 
 
 def test_version_file_carries_the_widths_only_in_the_full_version(tmp_path):
-    eight, five = asdict(LevelParameters()), asdict(Parameters())
+    nine, five = asdict(LevelParameters()), asdict(Parameters())
     path = tmp_path / "version.json"
-    write_version_parameters(path, _version(FULL_METRIC_PROFILE, eight))
+    write_version_parameters(path, _version(FULL_METRIC_PROFILE, nine))
     assert read_version_parameters("t164-v99", path=path).parameters == LevelParameters()
     for profile in (None, FULL_METRIC_PROFILE):
         assert validate_version_parameters(_version(profile, five))["parameters"] == five
-    half = {key: value for key, value in eight.items() if key != "open_sd"}
-    for profile, wrong in ((None, eight), (FULL_METRIC_PROFILE, half), (None, half)):
+    half = {key: value for key, value in nine.items() if key != "open_sd"}
+    for profile, wrong in ((None, nine), (FULL_METRIC_PROFILE, half), (None, half)):
         with pytest.raises(ValueError, match="版本参数"):
             validate_version_parameters(_version(profile, wrong))

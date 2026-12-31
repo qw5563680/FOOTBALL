@@ -8,6 +8,7 @@ from zucai.predict.goal_pricing.model import (
     Parameters,
     _known_coach_changes,
 )
+from zucai.predict.goal_pricing.same_level_form import between_national_sides
 from zucai.predict.goal_pricing.t164_model import Trial
 from zucai.predict.goal_pricing.t164_selection import FULL_BASE_COORDINATES
 from zucai.predict.seasons import season_bounds, season_for
@@ -32,6 +33,7 @@ _MISSING_EVIDENCE = {
     "level_sd": "缺截点前可用的历史赛果",
     "home_sd": "缺截点前可用的历史赛果",
     "open_sd": "缺截点前可用的历史赛果",
+    "national_sd": "不是国家队的比赛，或缺截点前可用的历史赛果",
     "half_life": "缺截点前可用的历史赛果",
     "roster": "缺至少三场看得清的首发，没法猜",
     "on_pitch": "缺至少三场看得清的首发，没法和近来比",
@@ -146,6 +148,7 @@ def comparison_plan(parameters, trial, base_trials, *, neutral_empty):
         ("level_sd", "联赛水平分层", 0.0),
         ("home_sd", "各赛事主场往平均收", 0.0),
         ("open_sd", "各队开放程度往平均收", 0.0),
+        ("national_sd", "国家队之间的差距另外放宽", 0.0),
     ):
         scores = {n: loss for n, loss in _last_round_scores(base_trials, key).items() if n != off}
         active = getattr(parameters, key)
@@ -253,6 +256,7 @@ def _availability(target, inputs, training, neutral_venues):
         "level_sd": bool(teams & clubs),
         "home_sd": bool(teams & clubs),
         "open_sd": bool(teams & clubs),
+        "national_sd": bool(teams & clubs) and between_national_sides(target["league"]),
         "half_life": bool(teams & clubs),
     }
 
