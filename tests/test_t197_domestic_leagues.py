@@ -35,7 +35,7 @@ def registered():
     return {
         code: entry
         for code, entry in load_registry()["providers"]["apif"].items()
-        if entry.get("history_only")
+        if entry.get("history_only") and entry["config"]["api_country"] != "World"
     }
 
 
