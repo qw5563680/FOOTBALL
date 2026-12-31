@@ -191,11 +191,13 @@ def _statistics(rows, identity, field="statistics"):
     return result
 
 
-def parse_half_statistics(raw, *, fixture, captured_utc):
+def parse_half_statistics(raw, *, fixture, captured_utc, mismatched=None):
     """First/second-half rows of a `half=true` response; [] when the provider has none.
 
     The full-time group in the same response is only the check: integer counts and xG
     must add up to it, otherwise the whole response is refused. Nulls stay null.
+    A caller that hands in a list keeps the response: an item whose halves do not add
+    up is named there and loses both halves, on that side only.
     """
     identity = fixture_identity(fixture)
     instant(captured_utc)
@@ -225,7 +227,11 @@ def parse_half_statistics(raw, *, fixture, captured_utc):
         if (whole["unit"] == "count" and difference != 0) or (
             key[1] == "expected_goals" and difference > XG_HALF_TOLERANCE + 1e-9
         ):
-            raise ValueError(f"{key[0]}:{key[1]} 上下半场相加不等于全场")
+            if mismatched is None:
+                raise ValueError(f"{key[0]}:{key[1]} 上下半场相加不等于全场")
+            mismatched.append(":".join(key))
+            for row in (first, second):
+                row.update(value=None, missing_reason="halves_do_not_add_up")
     result = []
     for half, _ in HALVES:
         for row in halves[half].values():
