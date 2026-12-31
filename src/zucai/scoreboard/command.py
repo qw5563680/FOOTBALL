@@ -20,7 +20,7 @@ from zucai.parlay import paper as parlay_paper
 from zucai.parlay.archive import load_documents
 from zucai.predict.experiments.global_rating_contract import RATING_RUN_KEY, RATING_VERSION
 from zucai.publication_history import publication_updates
-from zucai.scoreboard import baselines, monthly, team_market_blend
+from zucai.scoreboard import baselines, monthly, monthly_review, team_market_blend
 from zucai.scoreboard import paper as paper_accounts
 from zucai.scoreboard.experimental import (
     load_experiments,
@@ -302,6 +302,11 @@ def run(archive: Path, *, as_of=None, replay_days=None):
                 LOG.exception("独立融合计分失败，保留已归档评分证据")
                 blend_raw = None
                 blend_summary = dict(previous_blend or {}, status="unavailable")
+        review_quotes = (
+            monthly_review.quotes(database, scored)
+            if as_of is None and replay_days is None
+            else None
+        )
         try:
             from zucai import sfc_draws_half
 
@@ -464,6 +469,7 @@ def run(archive: Path, *, as_of=None, replay_days=None):
     )
     if as_of is None and replay_days is None:
         monthly.update(archive, forecasts, at)
+        monthly_review.update(archive, forecasts, at, review_quotes)
     try:
         from zucai.web_research_score import update as update_web_research
 

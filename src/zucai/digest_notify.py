@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import requests
 
+from zucai import monthly_review_notify
 from zucai.daily_digest import DISCLAIMER, _day
 from zucai.digest_history import notification_path, read_notification, rendered_versions
 from zucai.forecast_archive import _path
@@ -516,7 +517,8 @@ def publish(body, repository, *, now=None, history_root=None, report_day=None, v
                     json={
                         "title": title,
                         "body": DISCLAIMER
-                        + "\n\n本月每日摘要；同日第二班更新原评论。请订阅此 Issue 查看通知。",
+                        + "\n\n本月每日摘要；同日第二班更新原评论。请订阅此 Issue 查看通知。"
+                        + monthly_review_notify.links(issues, repository),
                     },
                 )
             elif manage_month and issue["state"] == "closed":
@@ -577,6 +579,9 @@ def publish(body, repository, *, now=None, history_root=None, report_day=None, v
                 api.request(
                     "PATCH", f"{api.root}/issues/{previous['number']}", json={"state": "closed"}
                 )
+        if history_root and report_day is None:
+            api.github = GitHubApi(wait_for_quota=False)  # Extra pages never wait for quota.
+            monthly_review_notify.update(api, issues, Path(history_root).parent, repository)
     return issue["number"], comment_id
 
 
