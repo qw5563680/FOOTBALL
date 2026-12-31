@@ -109,10 +109,11 @@ def _split_groups(games, state):
             and _canonical(state.clubs.aliases, *key)
         ):
             classes["程序自己认待并"] += 1
-        elif section == "rejected":
+        elif section == "rejected" or reason.endswith("目标赛事未登记国家或足联"):
+            # Worldwide competitions have no country to compare: they wait for an approved list.
             classes["规矩挡着"] += 1
             why = "国别不符" if reason.startswith("国别不符") else "类别"
-            blocked[why] += 1
+            blocked[why if section == "rejected" else "全球性赛事"] += 1
         else:
             classes["要人看"] += 1
             manual["撞车" if section in ("collision", "late_clash") else reason.split("，")[0]] += 1

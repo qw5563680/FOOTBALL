@@ -105,6 +105,7 @@ def test_four_checks_daily_csv_and_exact_owner_rulings(sample):
         "在用对照对不上",
     }
     assert all(json.loads(r["evidence"]) and r["day"] == today.isoformat() for r in rows)
+    assert [(r["kind"], r["key"]) for r in rows] == sorted((r["kind"], r["key"]) for r in rows)
     decisions = [
         dict(
             kind=r["kind"],
@@ -255,21 +256,21 @@ def test_merged_bindings_and_split_partition(sample):
         "UPDATE teams SET aliases=? WHERE id=1",
         (json.dumps(["apif:荷甲:team:1", "apif:荷乙:team:55"]),),
     )
-    for i, league in enumerate(("荷甲", "荷乙", "荷兰杯", "法甲", "英超")):
+    for i, league in enumerate(("荷甲", "荷乙", "荷兰杯", "法甲", "英超", "俱世界杯")):
         game(db, f"apif:{i}", 6, 2, 100 * i, league)
     before = inventory(db, ALIASES).counts()
     counts, _ = run(sample, excluded={"apif:4"})
     split = counts["split_groups"]
-    assert split["total"] == sum(split["classes"].values()) == 5
-    assert split["classes"] == {"程序自己认待并": 1, "规矩挡着": 2, "要人看": 1, "登记了排除": 1}
-    assert split["blocked"] == {"国别不符": 1, "类别": 1}
+    assert split["total"] == sum(split["classes"].values()) == 6
+    assert split["classes"] == {"程序自己认待并": 1, "规矩挡着": 3, "要人看": 1, "登记了排除": 1}
+    assert split["blocked"] == {"国别不符": 1, "类别": 1, "全球性赛事": 1}
     assert split["manual"] == {"轮次不知道": 1}
     assert sum(split["blocked"].values()) == split["classes"]["规矩挡着"]
     assert sum(split["manual"].values()) == split["classes"]["要人看"]
     assert counts["pending"]["正式球队绑多个编号"] == 1
     assert not counts["audit_present"]
     assert before == inventory(db, ALIASES).counts()
-    assert before["matches"] == 5 and before["identities"] == 1
+    assert before["matches"] == 6 and before["identities"] == 1
 
 
 def test_opponent_pairs_and_one_side_are_independent_of_confirmed_mapping(sample):
@@ -432,3 +433,105 @@ def test_a_failed_crosscheck_leaves_the_collection_alone(sample, caplog, broken)
 def test_the_registry_in_this_repository_is_readable():
     # Daily runs only log a broken registry, so it must be refused here.
     assert isinstance(checks._decided(), set)
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("approved_by", "someone"),
+        ("reason", " "),
+        ("evidence", []),
+        ("decision", "也许"),
+        ("key", []),
+    ],
+)
+def test_incomplete_ruling_is_refused(sample, field, value):
+    ruling = dict(
+        kind="跨国或跨洲",
+        key=["1", ["Netherlands"], []],
+        decision="是",
+        status="approved",
+        approved_by="qw5563680",
+        approved_utc=stamp(20),
+        approval_pr="https://github.com/qw5563680/FOOTBALL/pull/123",
+        reason="合成复核",
+        evidence=[{"kind": "合成"}],
+    )
+    checks.REGISTRY.write_text(json.dumps(dict(version=1, decisions=[ruling])))
+    assert len(checks._decided()) == 1
+    ruling[field] = value
+    checks.REGISTRY.write_text(json.dumps(dict(version=1, decisions=[ruling])))
+    with pytest.raises(ValueError):
+        checks._decided()
+
+
+def test_short_rest_edges(sample):
+    db, _ = sample
+    game(db, "apif:1", 7, 2, 0, "国际友谊赛")
+    game(db, "apif:2", 7, 3, 40)  # Exactly 40 hours, and only one of the two is a friendly.
+    game(db, "apif:3", 4, 5, 200)
+    game(db, "apif:4", 5, 4, 204)  # One source, one pair, but more than three hours apart.
+    game(db, "apif:5", 1, 3, 400)
+    game(db, "fd:6", 1, 4, 425, linked="apif:5")  # The later row holds the link.
+    counts, _ = run(sample)
+    assert counts["pending"]["相隔不到48小时"] == 3
+    assert counts["under40"] == 2
+    assert counts["friendly"] == counts["friendly40"] == 0
+
+
+def test_other_sources_and_excluded_rows_are_no_errors(sample):
+    db, _ = sample
+    game(db, "apif:1", 1, 2)
+    game(db, "fd:2", 2, 1, 3)  # Another source wrote the same match.
+    game(db, "apif:3", 1, 5, 2)
+    game(db, "fd:4", 3, 4, 300, "英超")  # The provider has no match of this competition.
+    assert not run(sample, excluded={"apif:3"})[1]
+
+
+def test_one_excluded_match_does_not_settle_its_group(sample):
+    from zucai.predict.goal_pricing.health_report import _crosscheck_lines
+
+    db, _ = sample
+    game(db, "apif:1", 1, 2)
+    game(db, "apif:2", 6, 3, 20, "荷兰杯")
+    game(db, "apif:3", 6, 4, 300, "荷兰杯")
+    counts, _ = run(sample, excluded={"apif:3"})
+    split = counts["split_groups"]
+    assert split["classes"] == {"程序自己认待并": 0, "规矩挡着": 0, "要人看": 1, "登记了排除": 0}
+    assert split["manual"] == {"撞车": 1}
+    assert "  - 撞车 1 组。" in _crosscheck_lines(dict(crosscheck=counts))
+
+
+def test_one_opponent_in_one_round_does_not_prove_two_teams(sample):
+    db, path = sample
+    for i in (1, 2):
+        capture(path, i, i, 5, hour=100 * i, home="AFC Assyríska")
+        game(db, f"apif:{i}", i, 5, hour=100 * i)
+        db.execute(
+            """INSERT INTO match_rounds
+            (match_id,provider,provider_match_id,round_label,via,captured_utc)
+            VALUES(?, 'apif', ?, 'Round 1', 'own_row', ?)""",
+            (f"apif:{i}", str(i), stamp(0)),
+        )
+    assert run(sample)[0]["pending"]["同国同名不同号"] == 1
+
+
+def test_domestic_side_on_another_continent_is_reported(sample):
+    _, path = sample
+    capture(path, 1)
+    capture(path, 2, 1, 3, hour=50, league="亚冠精英")
+    (row,) = [r for r in run(sample)[1] if r["kind"] == "跨国或跨洲"]
+    assert json.loads(row["key"])[0] == "1"
+
+
+def test_page_match_is_found_within_its_limits(sample):
+    db, path = sample
+    game(db, "fd:1", 1, 2)
+    capture(path, 1, hour=30)
+    game(db, "fd:2", 1, 2, 500)
+    capture(path, 2, 1, 5, hour=510)  # One side alone counts within three hours only.
+    game(db, "fd:3", 3, 4, 800)
+    game(db, "apif:3", 3, 4, 800, status="cancelled", result=False)
+    capture(path, 3, 3, 4, hour=800)
+    found = run(sample)[0]["other_matches"]
+    assert found == {"两队相同": 1, "只有一队相同": 0, "没找到同场": 2, "接口没有该赛事": 0}
