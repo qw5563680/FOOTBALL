@@ -413,3 +413,39 @@ def test_each_match_looks_up_its_own_two_provider_numbers_once():
         assert asked == [(1, 2, "英超"), (3, 4, "英超")]
         with pytest.raises(ValueError, match="主客身份"):
             identity.validate(row("72", "away", 4, 20))
+
+
+def test_the_api_takes_over_only_after_the_public_readers_stop(store, tmp_path, monkeypatch):
+    reading, replaced = threading.Event(), threading.Event()
+
+    def public(self, tag, name, dest):
+        if name == "1.gz":
+            reading.set()
+            # A late public failure could overwrite and then delete the API's good copy.
+            replaced.wait(0.5)
+            dest.write_text("half")
+        else:
+            reading.wait(20)  # Keep the second file in flight when the first fails.
+        raise requests.ConnectionError("cut off")
+
+    def api(tag, name, dest):
+        dest.write_text(f"api {name}")
+        if name == "1.gz":
+            replaced.set()
+
+    monkeypatch.setattr(PublicAssets, "download", public)
+    monkeypatch.setattr(store, "download", api)
+    files = list(fetch(store, _assets(tmp_path, 20)))
+    assert reading.is_set() and replaced.is_set()
+    assert [dest.read_text() for dest in files] == [f"api {i}.gz" for i in range(20)]
+
+
+def test_a_failed_api_copy_leaves_no_half_file_either(store, tmp_path, monkeypatch):
+    def api(tag, name, dest):
+        dest.write_text("half")
+        raise requests.ConnectionError("cut off")
+
+    monkeypatch.setattr(store, "download", api)
+    with pytest.raises(requests.ConnectionError, match="cut off"):
+        list(fetch(store, _assets(tmp_path, 3)))
+    assert list(tmp_path.iterdir()) == []
