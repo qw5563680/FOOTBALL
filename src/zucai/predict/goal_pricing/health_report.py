@@ -544,13 +544,6 @@ def _awarded(awarded):
     ]
 
 
-def _swapped(pages):
-    return [
-        "",
-        f"两队写反、读的时候调过来的：首发名单 {pages['xi']} 页，球员数据 {pages['players']} 页。",
-    ]
-
-
 def _crosscheck_lines(teams):
     audit = teams["crosscheck"]
     groups = audit["split_groups"]
@@ -600,6 +593,13 @@ def _crosscheck_lines(teams):
             f"按赛事分列为{_counts(omitted['by_league'])}。"
         )
     yield ""
+
+
+def _swapped(pages):
+    return [
+        "",
+        f"两队写反、读的时候调过来的：首发名单 {pages['xi']} 页，球员数据 {pages['players']} 页。",
+    ]
 
 
 def render(doc):

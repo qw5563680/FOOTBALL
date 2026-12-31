@@ -337,9 +337,9 @@ def inspect_inputs(database, batch_dir, parameters, *, paths=False):
     with reads.observe():
         with _measure(times, "corpus"):
             corpus = history.load_corpus(database, with_absences=True, date_late=True)
-            archive["teams"]["unverified"] = _unverified(corpus)
             venues = NeutralVenues.read()
             zones = read_league_zones()
+            archive["teams"]["unverified"] = _unverified(corpus)
             engine = _read_session(database)
             try:
                 with Session(engine) as session:

@@ -385,3 +385,50 @@ def test_cross_continent_national_is_ignored_and_duplicate_capture_does_not_add_
     counts, rows = run(sample)
     assert counts["pending"]["跨国或跨洲"] == 2
     assert {json.loads(r["key"])[0] for r in rows} == {"1", "3"}
+
+
+def test_a_decided_short_rest_pair_leaves_every_total(sample):
+    db, _ = sample
+    game(db, "apif:1", 7, 2, 0, "国际友谊赛")
+    game(db, "apif:2", 7, 3, 39, "国际友谊赛")
+    names = ("friendly", "under40", "friendly40")
+    counts, _ = run(sample)
+    assert [counts[n] for n in names] == [1, 1, 1]
+    row = dict(
+        kind="相隔不到48小时",
+        key=[7, "apif:1", "apif:2"],
+        decision="不是",
+        status="approved",
+        approved_by="qw5563680",
+        approved_utc=stamp(20),
+        approval_pr="https://github.com/qw5563680/FOOTBALL/pull/123",
+        reason="合成复核",
+        evidence=[{"kind": "合成"}],
+    )
+    checks.REGISTRY.write_text(json.dumps(dict(version=1, decisions=[row])))
+    counts, _ = run(sample)
+    assert counts["pending"]["相隔不到48小时"] == 0
+    assert [counts[n] for n in names] == [0, 0, 0]
+
+
+@pytest.mark.parametrize("broken", ["registry", "audit"])
+def test_a_failed_crosscheck_leaves_the_collection_alone(sample, caplog, broken):
+    db, path = sample
+    capture(path, 1)
+    db.commit()
+    today = date(2025, 1, 12)
+    whole = write_review(path, today, apif_aliases=ALIASES, fdorg_aliases={}, fd_aliases={})
+    kept = (path.parent / checks.FILE).read_bytes()
+    if broken == "registry":
+        checks.REGISTRY.write_text('{"version": 1}')
+    else:
+        (path.parent / "state/audit/apif_identity_matches.csv").write_text("old,columns\n1,2\n")
+    later = today + timedelta(days=1)
+    assert whole == write_review(path, later, apif_aliases=ALIASES, fdorg_aliases={}, fd_aliases={})
+    assert (path.parent / checks.FILE).read_bytes() == kept
+    assert "球队反查没算成（ValueError" in caplog.text
+
+
+def test_the_registry_in_this_repository_is_readable():
+    # Daily runs only log a broken registry, so it must be refused here.
+    assert isinstance(checks._decided(), set)
