@@ -1,6 +1,6 @@
 # T285 每月复盘那一页：程序自己更新
 
-第二版（2027-01-01）。第一版写的是「最近一个月放最上面，早的折起来」；所有者 02:29 看过实物，定成现在这样，第一版作废。
+第三版（2027-01-01）。第一版写的是「最近一个月放最上面，早的折起来」；所有者 02:29 看过实物，定成现在这样，第一版作废。第三版照审查窗口的评论 8263790237（#632）改了三处小的：月初场次少的时候头一句不写百分比，别处提到记号的评论不算那个月，太长的那条线多留些余地。
 
 ## 来源
 
@@ -32,7 +32,7 @@
 ## 怎么交
 
 - 做的人看任务表。分支 `codex/T285-monthly-review`，一个 PR，标题 `【AI交接】T285: 每月复盘那一页，程序自己更新`。
-- 附一是程序和文档的参考改法，附二是测试，可以直接用：在主干 `536666b13eacea60a81c15ae4787cf0b3c17d21b` 上两份一起贴，树是 `74c69bb3c2513dfd13d19a60e2bef443a777555a`。发现哪里不对就照「范围」改，在 PR 里写明。
+- 附一是程序和文档的参考改法，附二是测试，可以直接用：在主干 `536666b13eacea60a81c15ae4787cf0b3c17d21b` 上两份一起贴，树是 `7bd18e9ab2b8e72680e07859252a6ce5bb0c5a30`。发现哪里不对就照「范围」改，在 PR 里写明。
 - 审查：DeepSeek；合并前核对：核对窗口。不动 `data/`，不动工作流文件，**能整张退**：退了以后数据分支上多出来的那个文件夹没人读，#631 停在最后一版。
 - 合并后不单派确认运行，看下一班定时的。
 
@@ -55,9 +55,9 @@
 照附一的 `monthly_review_render.py`，一个字不差。要守住的几条：
 
 1. 一份目录（`index.md`）：一年一行的月份链接、每个月一行的合计、所有月份合起来的命中率、每个联赛合起来。每个月一份（`<年-月>.md`）：头一行是藏着的记号 `<!-- zucai-monthly-review:<年-月> -->`，第二行是回目录、上一个、下一个；下面十节：每种玩法、每个联赛、爆冷、比分、我们都报了什么、越有把握是不是越准、和赔率看法不一样的时候、每一周、纸上记账、每一场。
-2. **每个命中率都带着场数和猜中几场。** 不到十场的只写猜中几场，不写百分比；不到十场的联赛折起来。
+2. **每个命中率都带着场数和猜中几场。** 不到十场的只写猜中几场，不写百分比，**最上面那句「一句话」和爆冷那一句也一样**（新的一个月头一两天，开头看见的就是这两句）；不到十场的联赛折起来。一边倒五场以上的联赛一个都没有，就不放那张空表。
 3. **「数到北京时间几点」只写在目录和还没过完的那个月上**，过完的月不写。这样过完的月份，数字不变，文件就一个字节不变，下面「一样就不写」才管用。
-4. **太长**：一个月的整页超过 65,000 个字（GitHub 一条评论最多 65,536），先不放第十节「每一场」那张大表，换成一句话加链接，指到数据分支上那个月的每月战绩明细 `scoreboard/monthly/<年-月>.md`；别的节照放。12 月 278 场是 31,873 个字，光那张表占 20,557 个；照这样要七百场上下才碰得到。
+4. **太长**：一个月的整页超过 60,000 个字（GitHub 一条评论最多 65,536，剩下的留给换成网址的链接和手写的那一段），先不放第十节「每一场」那张大表，换成一句话加链接，指到数据分支上那个月的每月战绩明细 `scoreboard/monthly/<年-月>.md`；别的节照放。12 月 278 场是 31,873 个字，光那张表占 20,557 个；照这样要六百场上下才碰得到。
 5. 目录和每个月都有一对记号（`<!-- zucai-review-note:start -->`、`<!-- zucai-review-note:end -->`），程序写的时候中间空着，留给手写。
 
 ### 三、什么时候写，放到哪
@@ -65,7 +65,7 @@
 1. **记分板那一步**：`monthly.update` 后面接着写 `scoreboard/monthly_review/` 里的几份。赔率要趁还原的库还在的时候读。带 `--as-of`、`--replay-days` 回看时不读也不写。读不到赔率或者哪一步出错，只记日志，留着上一次的，记分板照常。
 2. **日报那一步**：`digest_notify.publish` 里，日报的评论、目录、置顶、关上个月都做完，最后才更新这一页。
    - 认哪一页：标题一字不差是「每月复盘（给所有者看）：点月份，看那个月」的 Issue。没有，或者有两个同名的，一处都不写，记一行日志；**不自己新开。**
-   - **每个月是它下面的一条评论，靠头一行的记号认。先找，找到就改那一条；找不到才贴一条新的。** 重跑多少遍，一个月也只有一条。只认程序自己（`github-actions[bot]`）和仓库所有者的号写的；别人照抄记号的不算。同一个月找到两条，一处都不写，记日志。
+   - **每个月是它下面的一条评论，靠头一行的记号认。先找，找到就改那一条；找不到才贴一条新的。** 重跑多少遍，一个月也只有一条。只认程序自己（`github-actions[bot]`）和仓库所有者的号写的，**而且一开头就是这个记号的**；别人照抄记号的、话里提到记号的，都不算。同一个月找到两条，一处都不写，记日志。
    - 多了一个月：目录多一格，上一个月那条多一个「下一个」。这不用另写，每一班都把所有月份照存档重出一遍，**和现在的一样就不写，不一样才写**。过完的月也这样：晚到的赛果会让它变，变了就跟着改。
    - 相对链接换成网址：月份指到那一条评论，「回到目录」指到正文，明细指到数据分支。
    - 手写的那一段原样搬过来。动笔以前把那一块再取一遍，刚写进去的字也留得住。记号不是正好一对、先后反了，那一块不改，记日志，别的照改。
@@ -91,12 +91,12 @@
    - `2026-12.md`：`f03f3a49424e56fd29a40b1c0c341c9ecd18de3b5e23a607db359b3481eb877d`
 
    脚本 `real.py` 和怎么跑，在试做脚本分支 `claude/trial-scripts-vu4wzz` 的 `trial-scripts/T285/`。
-2. `tests/test_t285_monthly_review.py`（附二）全过，Claude 跑是 31 条。旧测试一条不改、全过；整套看自动检查。`ruff check src tests`、`ruff format --check src tests` 通过。
+2. `tests/test_t285_monthly_review.py`（附二）全过，Claude 跑是 32 条。旧测试一条不改、全过；整套看自动检查。`ruff check src tests`、`ruff format --check src tests` 通过。
 
 ### 乙、合并前（核对窗口，断网）
 
 1. 同一份存档、同一个库，装前装后各跑一遍记分板和日报：预测、日报正文、记分板别的文件逐字节一样，只多 `scoreboard/monthly_review/` 那几份。记分板那一步多用几秒，照实写（Claude 拿两个月的存档试，读赔率 0.3 秒、写页 0.6 秒；整库没量过）。
-2. 逐处改坏，每一种都有测试抓住。Claude 改坏 51 种，全抓住了，脚本 `trial-scripts/T285/breaks.py`。
+2. 逐处改坏，每一种都有测试抓住。第二版的程序 Claude 改坏 51 种，全抓住了，脚本 `trial-scripts/T285/breaks.py`；第三版改的四处，审查窗口各退回去一次，都有测试变红。
 3. 对得上就写「可以合并、每天的预测没变」。
 
 ### 丙、合并以后（Claude）
@@ -115,7 +115,7 @@
 - 每个联赛连着几个月的走势，攒够三个月再加。
 - 每周一给 ChatGPT、Gemini 查的那一份，直接指到这一页，不再另列一遍数。
 
-## 附一：程序和文档的参考改法（围栏里的内容连同末尾那个换行，SHA-256 `cc76917df71a69f4fa7a72f728df80ea82b019650818b65e2c11561bc03fd64d`）
+## 附一：程序和文档的参考改法（围栏里的内容连同末尾那个换行，SHA-256 `3cb7f64bddeb3e508398cb75cd2893545064cc78d3b4b2736e3b9242a80e61c6`）
 
 存成文件，用 `git apply` 贴。
 
@@ -173,10 +173,10 @@ index 8d1d1a6..b425ae0 100644
  
 diff --git a/src/zucai/monthly_review_notify.py b/src/zucai/monthly_review_notify.py
 new file mode 100644
-index 0000000..c51cb25
+index 0000000..de70a5c
 --- /dev/null
 +++ b/src/zucai/monthly_review_notify.py
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,104 @@
 +"""Keep the owner's monthly review Issue equal to the archived pages.
 +
 +One Issue holds everything: its body is the directory and every month is one comment below it.
@@ -229,7 +229,10 @@ index 0000000..c51cb25
 +def _comments(api, path, months):
 +    """That month's comment, written by the program or by the repository owner."""
 +    ours = [c for c in api.pages(path) if c["user"]["login"] in {"github-actions[bot]", api.owner}]
-+    return {month: _only([c for c in ours if marker(month) in _text(c)], month) for month in months}
++    return {
++        month: _only([c for c in ours if _text(c).startswith(marker(month))], month)
++        for month in months
++    }
 +
 +
 +def _publish(api, issues, archive, repository):
@@ -451,10 +454,10 @@ index 0000000..278250f
 +        LOG.exception("每月复盘没写成，保留上一次的文件")
 diff --git a/src/zucai/scoreboard/monthly_review_render.py b/src/zucai/scoreboard/monthly_review_render.py
 new file mode 100644
-index 0000000..42dce88
+index 0000000..d969982
 --- /dev/null
 +++ b/src/zucai/scoreboard/monthly_review_render.py
-@@ -0,0 +1,516 @@
+@@ -0,0 +1,518 @@
 +"""Render the owner's monthly review: one directory and one block per Beijing month.
 +
 +On GitHub the directory is an Issue and every block is a comment below it, so a new month
@@ -482,7 +485,7 @@ index 0000000..42dce88
 +NOTE_END = "<!-- zucai-review-note:end -->"
 +TITLE = "每月复盘（给所有者看）：点月份，看那个月"
 +FEW = 10  # Below this a percentage says nothing, so only counts are shown.
-+LIMIT = 65000
++LIMIT = 60000  # GitHub takes 65,536 characters; the rest is for full links and the note.
 +
 +
 +def month_name(month):
@@ -631,8 +634,9 @@ index 0000000..42dce88
 +    hot, cold = _favourites(rows)
 +    priced = [r for r in rows if r["fav"]]
 +    right = sum(r["hit"] for r in rows)
-+    rate = _share(right, len(rows))
-+    text = f"**一句话**：报了 {len(rows)} 场，胜平负猜中 {right} 场，命中率 **{rate}**"
++    text = f"**一句话**：报了 {len(rows)} 场，胜平负猜中 {right} 场"
++    if len(rows) >= FEW:
++        text += f"，命中率 **{_share(right, len(rows))}**"
 +    text += (f"（上个月 {_hits(old, 'hit')}）" if old else "") + "。"
 +    if priced:
 +        ours, theirs = sum(r["hit"] for r in priced), sum(r["fhit"] for r in priced)
@@ -691,9 +695,9 @@ index 0000000..42dce88
 +        return [*out, "这个月没有这样的比赛。", ""]
 +    last, last_cold = _favourites(old)
 +    caught = [r for r in cold if r["hit"]]
-+    text = (
-+        f"- 一边倒的 {len(hot)} 场，冷了 {len(cold)} 场，**爆冷率 {_share(len(cold), len(hot))}**"
-+    )
++    text = f"- 一边倒的 {len(hot)} 场，冷了 {len(cold)} 场"
++    if len(hot) >= FEW:
++        text += f"，**爆冷率 {_share(len(cold), len(hot))}**"
 +    if last:
 +        rate = _share(len(last_cold), len(last))
 +        text += f"（上个月 {len(last)} 场冷 {len(last_cold)} 场，{rate}）"
@@ -715,7 +719,8 @@ index 0000000..42dce88
 +    ]
 +    out += _upset_table(groups, "赔率给热门的把握")
 +    crowded = [item for item in leagues if len(_favourites(item[1])[0]) >= 5]
-+    out += _upset_table(crowded, "联赛（一边倒五场以上的）")
++    if crowded:
++        out += _upset_table(crowded, "联赛（一边倒五场以上的）")
 +    if cold:
 +        lines = [
 +            (
@@ -973,7 +978,7 @@ index 0000000..42dce88
 +    return text.split(NOTE_START)[0] + NOTE_START + note + NOTE_END + text.split(NOTE_END)[1]
 ````
 
-## 附二：测试 `tests/test_t285_monthly_review.py`（算法同上，SHA-256 `62810bf258d7958ca7efe09c9c00f3912386966cdf3561ea43682b851c8674b0`）
+## 附二：测试 `tests/test_t285_monthly_review.py`（算法同上，SHA-256 `f36826673de5ae5b2e21b7b3287c73bbca9a7aeaf3a7fbb3abb887ff478a171b`）
 
 整份存成这个文件。
 
@@ -1169,6 +1174,23 @@ def test_small_groups_show_counts_only():
     assert "合成杯" in index
 
 
+def test_the_first_days_of_a_month_show_counts_only():
+    def lines(rows):
+        page = render.month_page("2026-12", rows, [], {}, ["2026-12"])
+        top = next(line for line in page.split("\n") if line.startswith("**一句话**"))
+        cold = next(line for line in page.split("\n") if line.startswith("- 一边倒的"))
+        return page, top, cold
+
+    won = _flat(hit=True, actual="h", hg=2, fhit=True)
+    page, top, cold = lines([won, won, won, _flat()])
+    assert "报了 4 场，胜平负猜中 3 场。" in top and "%" not in top
+    assert "4 场，冷了 1 场。照赔率自己算" in cold and "%" not in cold
+    assert "一边倒五场以上" not in page  # No league has enough: no empty table.
+    page, top, cold = lines([won] * 9 + [_flat()])
+    assert "猜中 9 场，命中率 **90%**" in top and "**爆冷率 10%**" in cold
+    assert "一边倒五场以上" in page
+
+
 def test_full_list_gives_way_when_the_page_is_too_long(monkeypatch):
     page = render.month_page("2026-12", [_flat()], [], {}, ["2026-12"])
     assert "1 场全在这里" in page and "../monthly/" not in page
@@ -1299,11 +1321,16 @@ OWNER_PAGE = monthly_review_notify.OWNER_TITLE
 def test_every_month_is_one_comment_on_the_same_issue(tmp_path):
     archive = _archive(tmp_path, "2026-12", "2027-01")
     stranger = _month(60, "2027-01", login="somebody")
+    # A comment that merely quotes a marker is not that month's comment.
+    quoting = _comment(59, f"十二月那条开头是 {render.marker('2026-12')}")
     api = GitHub(
-        _issue(5, render.TITLE), _issue(7, OWNER_PAGE), comments=[stranger, _month(61, "2026-12")]
+        _issue(5, render.TITLE),
+        _issue(7, OWNER_PAGE),
+        comments=[quoting, stranger, _month(61, "2026-12")],
     )
     monthly_review_notify.update(api, api.listing(), archive, REPOSITORY)
-    assert set(api.issues) == {5, 7} and set(api.comments) == {60, 61, 62}
+    assert set(api.issues) == {5, 7} and set(api.comments) == {59, 60, 61, 62}
+    assert api.comments[59] == quoting
     assert api.comments[60] == stranger  # Only the owner's and the program's comments count.
     december, january = api.comments[61]["body"], api.comments[62]["body"]
     assert NOTE in december and january.count(START) == 1
