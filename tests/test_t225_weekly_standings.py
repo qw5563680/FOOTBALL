@@ -10,6 +10,7 @@ from urllib.parse import parse_qsl, urlsplit
 import pytest
 import responses
 
+from test_daily_digest import digest_archive as digest_archive
 from test_t225_standings_check import AT, A, B, census, page
 from test_t225_standings_probe import env as env
 from test_t225_standings_probe import sample
@@ -220,6 +221,8 @@ def test_weekly_digest_and_old_changes(tmp_path):
     source["unconfigured"] = ["中超", "美职"]
     write(tmp_path, weekly.WEEKLY, source)
     assert "2 个联赛这一季没配积分表" in weekly.digest(tmp_path, now)
+    assert "没配积分表" in weekly.digest(tmp_path, now + timedelta(hours=23))
+    assert "没配积分表" not in weekly.digest(tmp_path, now + timedelta(days=1))
     assert "没对成" not in weekly.digest(tmp_path, now + timedelta(days=8))
     assert "没对成" in weekly.digest(tmp_path, now + timedelta(days=9))
     assert not weekly.digest(tmp_path / "empty", now)
@@ -280,3 +283,24 @@ def test_digest_limit_includes_stopped_seasons(tmp_path):
     write(tmp_path, weekly.CHECK, doc)
     msg = weekly.digest(tmp_path, AT)
     assert "4 个联赛对不上" in msg and msg.count("咱们的表停了") == 3
+
+
+def test_a_configured_season_is_not_fetched_before_it_begins():
+    # 巴甲 already has 2027 on file while 2026 is still the season being played.
+    for now, season in (("2026-12-31T23:59Z", "2026"), ("2027-01-01T00:00Z", "2027")):
+        pages, _ = weekly._plan(utc(now))
+        assert {r["season"] for r in pages if r["league"] == "巴甲"} == {season}
+        assert len(pages) == 30
+
+
+def test_the_report_shows_the_line_next_to_the_other_open_checks(digest_archive, tmp_path):
+    from zucai.daily_digest import generate
+
+    at = utc("2026-11-03T10:00Z")
+    doc = report(result("只差积分"), at=at)
+    write(digest_archive, weekly.WEEKLY, doc)
+    write(digest_archive, weekly.CHECK, dict(doc, last_success_utc=at.isoformat()))
+    text = generate(digest_archive, tmp_path / "out", now=at).read_text(encoding="utf-8")
+    line = "官方积分榜：现在这一季 1 个联赛对不上（中超 只差积分）。"
+    assert text.count(line) == 1
+    assert text.index("采集状态：") < text.index(line) < text.index("采集归档 UTC：")

@@ -233,7 +233,8 @@ def _notice(weekly, report, now):
             else "取到了没对成"
         )
         yield f"{elapsed.days} 天没对成（{reason}）"
-    if missing := weekly["unconfigured"]:
+    # The next season is on the list months before its first match. Once a week is enough.
+    if (missing := weekly["unconfigured"]) and now - utc(weekly["fetched_utc"]) < timedelta(days=1):
         yield f"{len(missing)} 个联赛这一季没配积分表，没对"
 
 

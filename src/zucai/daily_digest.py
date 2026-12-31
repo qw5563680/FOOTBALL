@@ -1128,8 +1128,6 @@ def generate(
     weekly_lines = []
     if card := digest_card(archive, weekly_scorecard, today):
         weekly_lines.append(f"本周成绩单已出。{_link(card, repository)}")
-    if note := standings_digest(archive, at):
-        weekly_lines.append(note)
     lines = [
         DISCLAIMER,
         f"<!-- zucai-daily:{today} -->",
@@ -1170,6 +1168,7 @@ def generate(
         *(missed_date_lines(archive, at) if MISSED_DATES_FILE in feed["files"] else []),
         *pending_name_lines(archive, feed, at, run_id=run_id),
         *review_lines(archive, feed, today),
+        *filter(None, [standings_digest(archive, at)]),
         f"采集归档 UTC：{_text(feed.get('created_utc'))}；"
         f"记分板截点 UTC：{_text((summary or {}).get('as_of_utc'))}。",
         "缺失状态不推断为成功；以下均为已归档快照，不代表实时信息。",

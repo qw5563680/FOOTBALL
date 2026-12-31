@@ -124,6 +124,17 @@ def test_lead_remembers_the_exact_unmatched_rows_not_just_club_or_played_count()
         compare(again, (-1, [C, D]), (1, [B, A]), (4, other), previous=past)["outcome"]
         == "官方多 2 场，等下周"
     )
+    # The missing game came in later with its own, earlier clock. Another one is late now.
+    late = page((4, 12, 8, 0), (4, 0, 0, 8), at=AT + timedelta(days=7))
+    assert (
+        compare(late, (-1, [C, D]), (-0.5, [A, B]), previous=past)["outcome"]
+        == "官方多 1 场，等下周"
+    )
+    # One that was already in the older table does not count as having come in since.
+    assert (
+        compare(late, (-2, [A, B]), (-1, [C, D]), (4, other), previous=past)["outcome"]
+        == "进失球也差"
+    )
     for t in later["tables"][0]["teams"]:
         t["team_id"] += 7
     assert compare(later, (-1, [C, D]), previous=past)["outcome"] == past["outcome"]

@@ -151,13 +151,17 @@ def _unmatched(official, latest, snapshots):
 def _waiting(rows, previous, at, history):
     """Keep the first missing scores until they appear, not just a count or a team ID."""
     old = {r["team_id"]: r for r in (previous or {}).get("waiting", [])}
+    history = [(stamp, table) for (stamp, _), table in history if stamp <= at]
     waiting = []
     for row in rows:
         prior = old.get(row["team_id"])
+        # A result collected late keeps the clock of its match. Once here, it already stands
+        # in the table that was in force at the first sighting, so start from that one.
+        start = prior and sum(stamp <= utc(prior["first_utc"]) for stamp, _ in history) - 1
         if prior and not any(
             _values(c) == _line(prior)
-            for (stamp, _), table in history
-            if table and utc(prior["first_utc"]) < stamp <= at
+            for _, table in history[max(0, start) :]
+            if table
             for c in table
         ):
             waiting.append(prior)
