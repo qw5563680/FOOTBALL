@@ -856,6 +856,7 @@ def generate(
     from zucai.forecast_publication import publication_times
     from zucai.scoreboard.experimental import render_experiments
     from zucai.scoreboard.weekly import digest_card
+    from zucai.standings_weekly import digest as standings_digest
 
     pending_history = {}
     publications = publication_times(archive, manifest, pending=pending_history)
@@ -1167,6 +1168,7 @@ def generate(
         *(missed_date_lines(archive, at) if MISSED_DATES_FILE in feed["files"] else []),
         *pending_name_lines(archive, feed, at, run_id=run_id),
         *review_lines(archive, feed, today),
+        *filter(None, [standings_digest(archive, at)]),
         f"采集归档 UTC：{_text(feed.get('created_utc'))}；"
         f"记分板截点 UTC：{_text((summary or {}).get('as_of_utc'))}。",
         "缺失状态不推断为成功；以下均为已归档快照，不代表实时信息。",

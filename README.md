@@ -135,6 +135,11 @@ T215-1、T217-2 补点球胜负。每天的 `apis` 作业用最多 10 分钟读 
 本地运行 `python -m zucai.shootout_backfill --database data/zucai.db`，只读还原库旁的目录页和已存审计，断网也能重对后来入库的比赛。
 
 T185 离线体检用 `python -m zucai.predict.goal_pricing.health_check --database <只读库> --batch <冻结批次目录> --parameters data/model/goal_pricing_t164-pre.json --out <输出目录>`。加 `--paths` 对照每日和回放，单用 `--compare <旧输出目录> <新输出目录>` 列出变化。
+
+- 体检加 `--standings <存档>/state/audit/standings_probe.json <存档>/scoreboard/standings/weekly.json` 对官方积分榜，可只给一份。
+- 主干每天的 `apis` 作业运行 `python -m zucai.standings_weekly collect --archive cloud-data --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"`，UTC 周五起每周取一次。
+- 记分板作业运行 `python -m zucai.standings_weekly check --archive cloud-data`，只在本周榜单或三份配置变化后还原临时库对数。
+
 核对接口登记数时，把同一数据提交的 `state/audit/stats_link_audit.csv` 放到只读库所在目录下的相同相对路径。贴对比表时附上两份数据的提交号，同一提交多次还原得到的库文件 SHA256 可能不同。
 
 T191-2、T191-3 断网核对胜负游戏往期开奖用 `python -m zucai.sfc_draws report --archive <数据分支目录>`。完整归档只读核对，按年列出官方没给的半场比分、已补场数及来源、还差的场次及原因、没认出的队名和比分差异。复核时半场比分相同的仍算「已补」，另列「比赛编号或来源变化」。只有开奖文件的旧归档仍将原报告写入 `sfc/draws-state.json`。

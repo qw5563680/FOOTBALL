@@ -205,6 +205,7 @@ LABELS = {
     "max_difference": "概率最大差",
     "over_tolerance": "超出容差的场数",
     "hand_lists": "手写名单与积分榜",
+    "official_standings": "对官方积分榜",
     "awarded_results": "判出来的比分清单",
     "entries": "清单条数",
     "effective": "生效条数",
@@ -435,6 +436,38 @@ def _outcome(row):
     return f"{_STATUS[row['status']]}：{OUTCOMES[row['outcome']][1]}"
 
 
+def _official_standings(result):
+    yield ""
+    yield "### 对官方积分榜"
+    yield ""
+    if result is None:
+        yield "没给官方表，没对。"
+        return
+    yield "，".join(f"{kind} {n} 季" for kind, n in sorted(result["counts"].items())) + "。"
+    for item in result["unused"]:
+        yield f"- 已查清条目用不上了：{item['league']} {item['season']}，{item['note']}。"
+    for season in result["seasons"]:
+        if season["outcome"] == "一样":
+            continue
+        yield f"- {season['league']} {season['season']}，{season['outcome']}。" + season.get(
+            "reason", ""
+        )
+        if item := season.get("exception"):
+            yield f"  - {item['note']}（{'、'.join(item['evidence'])}）"
+        for side, label in (("official", "官方"), ("ours", "本库")):
+            for row in season[side]:
+                local = f"（库中 {row['local_name']}）" if side == "official" else ""
+                yield (
+                    f"  - {label} {row['name']}（{row['team_id']}）{local}，{row['played']} 场，"
+                    f"{row['points']} 分，进 {row['goals_for']} 球，失 {row['goals_against']} 球。"
+                )
+        for i, diff in enumerate(season.get("point_differences", ())):
+            yield (
+                f"  - 官方 {season['official'][i]['name']} 减本库 {season['ours'][i]['name']}，"
+                f"相差 {diff:+d} 分。"
+            )
+
+
 def _hand_lists(lists):
     counts = lists["problem_counts"]
     lines = [
@@ -646,6 +679,10 @@ def render(doc):
     if audit["violations"]:
         lines.extend([f"**红线违规 {audit['violations']}，请检查第 4 项。**", ""])
     lists = doc["hand_lists"]
+    comparison = doc.get("official_standings")
+    if comparison is not None:
+        counts = {**lists["problem_counts"], "official_standings": comparison["problems"]}
+        lists = dict(lists, problem_counts=counts, problems=sum(counts.values()))
     lines.extend(
         [
             f"**手写名单和积分榜要处理 {lists['problems']} 条，请检查第 9 项。**"
@@ -853,7 +890,14 @@ def render(doc):
                 lines.append(
                     f"  - 人数超过 {_ABSENCE_LIMIT}：{row['match_id']} {_label(side)}，原数 {raw}"
                 )
-    lines.extend(["", *_hand_lists(lists), *_awarded(doc["awarded_results"])])
+    lines.extend(
+        [
+            "",
+            *_hand_lists(lists),
+            *_official_standings(comparison),
+            *_awarded(doc["awarded_results"]),
+        ]
+    )
     lines.extend(_swapped(doc["swapped_pages"]))
     lines.extend(_added(doc["added_inputs"]))
     return "\n".join(lines) + "\n"
