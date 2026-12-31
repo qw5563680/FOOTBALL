@@ -362,6 +362,19 @@ class PreparedFold:
             weights["team_blank_counts"] = earned.blank_counts
         return weights
 
+    def later_absences(self, targets):
+        """Display only: give the targets without a roster the one that was found later."""
+        absences = self.personnel.players._absences
+        result = {}
+        for index, target in enumerate(targets):
+            if any((target.get(f"{side}_absence") or {}).get("listed") for side in _SIDES):
+                continue
+            rosters, cells = absences.later_players(target, self.cutoff)
+            if any(roster is not None for roster in rosters):
+                roster = dict(zip(_SIDES, rosters, strict=True))
+                result[index] = dict(target, **cells, absence_roster=roster, later_absences=True)
+        return result
+
     def targets(self, batch, *, frozen_absences=None):
         """Use identities only from callers, enriching them at this one cutoff."""
         if self.neutral_venues is not None:

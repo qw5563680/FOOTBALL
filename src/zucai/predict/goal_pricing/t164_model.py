@@ -198,7 +198,7 @@ def _full_personnel_fields(trial):
 
 
 def _full_absence_counts(row, at, *, training):
-    """A training roster must be known at fit time, a target roster before kickoff."""
+    """Keep the fit and prediction clocks strict except for marked display-only targets."""
     clean = {}
     kickoff = utc(row["kickoff_utc"])
     for side in SIDES:
@@ -212,6 +212,8 @@ def _full_absence_counts(row, at, *, training):
         source = item.get("source")
         if training and source in BACKFILL_SOURCES:
             usable = known < at
+        elif not training and row.get("later_absences") is True:
+            usable = True
         elif source != "captured" or pd.isna(stamp):
             continue
         else:
