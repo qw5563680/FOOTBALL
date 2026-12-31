@@ -7,7 +7,9 @@ import csv
 import io
 from collections import defaultdict
 
-from zucai.digest_display import _day, _instant
+from zucai.digest_display import BEIJING, _day, _instant
+from zucai.identity_clubs import CLASHED, LATE
+from zucai.identity_cups import ELIMINATED, UNKNOWN_ROUND
 from zucai.identity_review import AUTO_FILE, DAILY_FILE, _read
 from zucai.league_registry import provider_entries
 from zucai.sources.apif_identity_guard import load_exclusions, matching_exclusions
@@ -27,6 +29,17 @@ _FIELDS = (
     "team_id",
     "recognised",
 )
+
+
+# The list keeps the program's own wording in front, so it can still be searched for.
+_PLAIN = {
+    CLASHED: "两天之内两边都有比赛，同一支队踢不过来",
+    LATE: "两天之内两边都有比赛，同一支队踢不过来",
+    ELIMINATED: "这个杯赛里输了，后面的轮次又出场",
+    UNKNOWN_ROUND: "查不出它是不是已经淘汰",
+    "需人工核，洲际来源赛事无法确定俱乐部所属国家": "只在洲际比赛里批过，不知道它是哪国的",
+    "需人工核，目标赛事未登记国家或足联": "这个赛事该有哪些国家的队，还没登记",
+}
 
 
 def _rows(path):
@@ -202,6 +215,22 @@ def _fd_unknown(db, root, aliases, names):
                 )
 
 
+def _shown(db, names, row):
+    """The match itself says more than its number does."""
+    own = f"{row['provider']}:team:{row['number']}"  # Still without a name in the library.
+    games = []
+    for mid in row["example"].split("、"):
+        game = db.execute(
+            "SELECT kickoff_utc,home_team_id,away_team_id FROM matches WHERE match_id=?", (mid,)
+        ).fetchone()
+        if game is None:
+            return row["example"]
+        day = _instant(game[0]).astimezone(BEIJING).date()
+        home, away = (row["name"] if names[t] == own else names[t] for t in game[1:])
+        games.append(f"{day} {home} 对 {away}（{mid}）")
+    return "、".join(games)
+
+
 def _decisions(db, clubs, fd, review):
     for r in review:
         kind = "wait" if r["section"] == "round_unknown" else "review"
@@ -308,6 +337,10 @@ def write_daily(db, root, today, clubs, fd, fd_aliases, review, excluded, previo
                 else today.isoformat()
             )
             row["recognised"] = records.setdefault(key, row)["recognised"]
+        if row["kind"] in ("review", "wait", "auto"):
+            row["example"] = _shown(db, names, row)
+            if plain := _PLAIN.get(row["reason"]):
+                row["reason"] += f"（{plain}）"
 
     _save(root / AUTO_FILE, records.values())
     _save(root / DAILY_FILE, rows.values())

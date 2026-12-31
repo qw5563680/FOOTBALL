@@ -127,10 +127,14 @@ def before_first_collection(database):
         return set()
     from zucai.identity_daily import _decisions, _key
 
-    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        db.execute("BEGIN")
-        snapshot, fdorg, fd, _ = _indexes(db)
-        return {_key(r) for r in _decisions(db, (snapshot.clubs, fdorg), fd, [])}
+    try:
+        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            db.execute("BEGIN")
+            snapshot, fdorg, fd, _ = _indexes(db)
+            return {_key(r) for r in _decisions(db, (snapshot.clubs, fdorg), fd, [])}
+    except Exception as exc:  # Only a report: the day's collection must still run.
+        LOG.error("以前认过的队没清点成（%s：%s），采集照旧", type(exc).__name__, exc)
+        return set()
 
 
 def write_review(
@@ -156,17 +160,24 @@ def write_review(
             api.extend(_rejected_bindings(database, clubs))
         rows = _write(database.parent / REVIEW_FILE, api, today)
         rows.extend(write_fd_review(database, fd.values(), today))
-        write_daily(
-            db,
-            database.parent,
-            today,
-            (snapshot.clubs, fdorg),
-            fd,
-            fd_aliases,
-            rows,
-            snapshot.excluded,
-            previously_known,
-        )
+        try:
+            write_daily(
+                db,
+                database.parent,
+                today,
+                (snapshot.clubs, fdorg),
+                fd,
+                fd_aliases,
+                rows,
+                snapshot.excluded,
+                previously_known,
+            )
+        except Exception as exc:  # Only a report: the day's matches must still be saved.
+            LOG.error(
+                "当天新冒出来的队没写成（%s：%s），清单留着上一次的，别的照旧",
+                type(exc).__name__,
+                exc,
+            )
     if checks is not None:
         write_checks(database, checks, today)
     return {"rows": rows}

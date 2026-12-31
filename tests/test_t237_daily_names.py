@@ -11,6 +11,7 @@ import pytest
 from test_t54_jc_aliases import CAPTURED, candidate_file, schedule_body
 from test_t54_jc_aliases import database as database
 from zucai.models import Match
+from zucai.sources.results import SportteryResults
 from zucai.sources.sporttery import SportteryCalculator, save_schedule
 from zucai.sources.sporttery_aliases import candidate_transaction
 
@@ -88,3 +89,11 @@ def test_full_name_is_literal_unique_and_has_games(database, kind, monkeypatch):
     else:
         assert owner not in (1, 2) and not uses_path.exists()
         assert json.loads(candidate_file(database).read_bytes())["荷乙"]["短名"]["team_id"] == owner
+
+
+def test_results_page_has_its_own_fields_for_the_full_names():
+    """The page on sale says homeTeamAllName, the real results page allHomeTeam."""
+    source = SportteryResults()
+    (game,) = source.parse(Path("data/fixtures/t65/jc-one-result-real.json").read_bytes())
+    source.session.close()
+    assert (game.home_full, game.away_full) == ("加的夫城", "切尔西")

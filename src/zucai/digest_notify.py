@@ -186,7 +186,7 @@ def _report_header(body):
     header = f"{DISCLAIMER}\n{markers[0]}\n"
     generated_header = re.match(
         r"\n# 每日摘要 [^\n]+\n\n"
-        r"(?P<teams>今天(?:新冒出来 [^\n]+|没有新冒出来的队。)\n)?"
+        r"(?P<teams>(?:今天(?:新冒出来 [^\n]+|没有新冒出来的队。)|新冒出来的队这一节[^\n]+)\n)?"
         r"(?P<watchdog>(?:自动保险检查：[^\n]+|本档自动保险检查没有运行。)\n\n)?"
         r"(?P<apif>(?:接口(?:订阅|每日额度|数据本班|额度)[^\n]+\n\n)*)"
         r"(?P<cup_exclusions>杯赛模型池有球队暂未纳入：[^\n]+\n)?"

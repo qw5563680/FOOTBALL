@@ -1126,7 +1126,11 @@ def generate(
             experiment_lines = ["", "## 实验模型"]
     displayed_ids = set()
     training_run = (manifest or {}).get("runs", {}).get(run_id)
-    team_summary, *team_details = team_lines(archive, feed, at)
+    try:
+        team_summary, *team_details = team_lines(archive, feed, at, run_id=run_id)
+    except Exception as exc:  # The rest of the report must still come out.
+        LOG.error("新冒出来的队这一节没写成（%s：%s），别的照旧", type(exc).__name__, exc)
+        team_summary, team_details = "新冒出来的队这一节没写成，别的照旧。", []
     weekly_lines = []
     if card := digest_card(archive, weekly_scorecard, today):
         weekly_lines.append(f"本周成绩单已出。{_link(card, repository)}")
