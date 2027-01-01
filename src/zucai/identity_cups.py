@@ -31,8 +31,15 @@ _NUMBERED = {
     "日联赛杯": (r"1st round - (\d+)", 30, True),
     "亚冠乙": (r"qualification round - (\d+)", 0, True),
     "解放者杯": (r"qualification round (\d+)", 0, False),
+    "南美杯": (r"qualification round (\d+)", 0, False),
+    "非洲冠军联赛": (r"regular season - (\d+)", 50, True),
+    "非洲联合会杯": (r"caf confederation cup - (\d+)", 50, True),
+    "大洋洲冠军联赛": (r"ofc champions league - (\d+)", 50, True),
 }
 _KNOCKOUT = {
+    "大洋洲冠军联赛": {"preliminary": 0},
+    "阿联酋卡塔尔超级杯": {"qatar - final": 206},
+    "中美洲俱乐部杯": {"play-in round": 100},
     "英锦标赛": {
         "sectional quarter-finals": 90,
         "sectional semi-finals": 91,
@@ -47,6 +54,13 @@ _KNOCKOUT = {
 }
 
 
+# Some pages name the stage alone. The third-place match is played by the two beaten semi-finalists.
+_GROUPS = frozenset({"group stage", "leaders group", "challengers group"})
+_THIRD_PLACE = frozenset(
+    {"3rd place final", "3rd place", "third place", "match for 3rd place", "third runner"}
+)
+
+
 def cup_stage(league, label):
     rank = _round_order(label)
     name = label.strip().lower() if label else ""
@@ -56,6 +70,10 @@ def cup_stage(league, label):
         pattern, base, group = _NUMBERED[league]
         if found := re.fullmatch(pattern, name):
             return base + int(found[1]), group
+    if name in _GROUPS:
+        return 50, True
+    if name in _THIRD_PLACE:
+        return 205, False
     return _KNOCKOUT.get(league, {}).get(name), False
 
 

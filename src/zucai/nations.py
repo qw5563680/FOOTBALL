@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from functools import lru_cache
 
-from zucai.national_team_scope import senior_competitions
+from zucai.national_team_scope import classified_senior_leagues
 from zucai.sources.apif_aliases import binding_scope_allows, validate_approvals
 from zucai.sources.base import _atomic_write
 from zucai.sources.football_data import CONFIG_ROOT, read_json
@@ -124,7 +124,7 @@ def senior_approval_records():
         groups, {entry["canonical"] for entry in current_europe.values()}
     )
     verified, held = {}, {}
-    senior = set(senior_competitions().values())
+    senior = classified_senior_leagues()
     for key, entries in groups.items():
         entry = entries[0]
         scope = entry.get("binding_scope")
