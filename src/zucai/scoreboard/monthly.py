@@ -170,7 +170,10 @@ def build(archive, forecasts, at):
             picks[row["sale_day"][:7]].append(row)
     issues, draw_hashes = monthly_sfc.collect(archive)
     months = {}
+    current_month = instant(at).astimezone(BEIJING).strftime("%Y-%m")
     for month in sorted(set(matches) | set(picks) | set(issues or {}), reverse=True):
+        if month > current_month:
+            continue
         record = _month(matches[month], markets, picks[month])
         if issues is not None:
             record["sfc"] = monthly_sfc.summarize(issues.get(month, []))

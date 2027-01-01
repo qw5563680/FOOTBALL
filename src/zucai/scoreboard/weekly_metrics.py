@@ -150,12 +150,11 @@ def archived_scores(score, market, result):
     """Use the recorded model and blind scores. Do not regenerate a blind prior."""
     model, blind = {}, {}
     actual = actual_buckets(result)
-    for destination, name in ((model, "model"), (blind, "uniform")):
-        block = score[name]
-        destination["had"] = dict(
-            log_loss=block["log_loss"],
-            hit=max(BUCKETS["had"], key=block["probabilities"].__getitem__) == score["actual"],
-        )
+    forecast = score["model"]
+    model["had"] = dict(
+        log_loss=forecast["log_loss"],
+        hit=max(BUCKETS["had"], key=forecast["probabilities"].__getitem__) == score["actual"],
+    )
     for pool, field in MARKET_FIELDS.items():
         if (block := market.get(field)) and block["actual"] == actual.get(pool):
             model[pool] = dict(log_loss=block["model_log_loss"], hit=block["model_hit"])
@@ -163,6 +162,11 @@ def archived_scores(score, market, result):
             for key in ("top_five_hit", "expected_goals", "actual_goals"):
                 if key in block:
                     model[pool][key] = block[key]
+            if pool == "crs" and (delta := block.get("outcome_log_loss_difference")) is not None:
+                # The score sidecar froze model loss minus the three-year outcome prior.
+                blind["had"] = dict(
+                    log_loss=forecast["log_loss"] - delta, hit=score["actual"] == "h"
+                )
             if pool == "ttg":
                 blind[pool]["actual_goals"] = block["actual_goals"]
     half = score.get("half_full_time") or {}

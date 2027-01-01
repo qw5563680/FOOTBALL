@@ -18,6 +18,7 @@ from zucai.predict.goal_pricing.version_parameters import EXTRAS
 
 NOW = utc("2025-03-01T00:00:00Z")
 FOUR = "roster", "on_pitch", "shape", "video"
+FIVE = (*FOUR, "absent_minutes")
 TAUGHT = {
     "absence_own_known",
     "absence_other_known",
@@ -99,7 +100,7 @@ def _named(trial, rows):
 
 
 def test_columns_can_only_cost_own_goals_and_add_the_opponents():
-    trial = _trial()
+    trial = _trial(FIVE)
     # The last columns are the ones whose slopes cannot go below 0.
     assert model._full_personnel_fields(trial)[1][-2:] == model._MINUTES
     assert _named(trial, _rows(trial, 2.0, 0.5)) == [[1, -2, 1, 0.5], [1, -0.5, 1, 2]]
@@ -248,14 +249,14 @@ def test_versions_frozen_before_these_inputs_learn_each_half_alone():
 def test_versions_without_this_input_never_mention_it(injury_database):
     context, target = _small_fold(injury_database)
     fold, targets = context.fold, [target]
-    five, four = (fold.inputs(_trial(extras), targets)[0] for extras in (EXTRAS, FOUR))
+    five, four = (fold.inputs(_trial(extras), targets)[0] for extras in (FIVE, FOUR))
     for side in ("home", "away"):
         assert "absent_minutes" not in four["personnel"][side]["extras"]
         del five["personnel"][side]["extras"]["absent_minutes"]
     assert five == four
-    for extras in (EXTRAS, FOUR):
+    for extras in (FIVE, FOUR):
         said = fold.predict(_trial(extras), targets)[0]["t164_fit"]
-        assert ("usual_absent_minutes" in said) == (extras == EXTRAS)
+        assert ("usual_absent_minutes" in said) == (extras == FIVE)
 
 
 def test_report_says_where_the_minutes_were_known():
@@ -298,7 +299,8 @@ def test_health_check_counts_listed_sides_and_whom_they_miss(monkeypatch):
     assert found == dict(sides=2, average=0.5) and asked == [("a", 1), ("b", 1), ("a", 2)]
     assert health_inputs._absent_minutes(players, [], NOW) == dict(sides=0, average=None)
     added = dict(years={}, month_utc="2025-03", on_pitch={}, absent_minutes=found)
-    assert _added(added)[-1].endswith(" 2 队次，平均缺 0.50 个踢满的人。")
+    added["transfers"] = dict(reason="没有名单")
+    assert _added(added)[-3].endswith(" 2 队次，平均缺 0.50 个踢满的人。")
 
 
 def test_health_check_reads_the_rosters_it_counts(injury_database, tmp_path, monkeypatch):

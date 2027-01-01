@@ -40,10 +40,10 @@ def named(names):
 def quote(fixture, at, books=("甲公司", "乙公司")):
     # Two layouts of the same line: inside the text, or in a field of its own.
     values = {
-        "甲公司": [dict(value="Home -0.5", odd="1.93"), dict(value="Away -0.5", odd="1.97")],
-        "乙公司": [dict(value=side, handicap="-0.5", odd="1.93") for side in ("Home", "Away")],
+        "甲公司": [dict(value="Home -0.5", odd="71.93"), dict(value="Away -0.5", odd="81.97")],
+        "乙公司": [dict(value=side, handicap="-0.5", odd="71.93") for side in ("Home", "Away")],
     }
-    other = dict(id=1, name="Match Winner", values=[dict(value="Home", odd="2.10")])
+    other = dict(id=1, name="Match Winner", values=[dict(value="Home", odd="92.10")])
     return dict(
         league=dict(id=39, name="Premier League", country="England", season=2026),
         fixture=dict(id=fixture, date=f"{at}T15:00:00+00:00"),
@@ -182,8 +182,8 @@ def test_fifteen_fixed_questions_answer_whether_whose_where_and_how_long(env, ca
     changed = {name for name in after if after[name] != before[name]}
     assert changed == {probe.QUOTA, "feed_manifest.json"}
     for shown in (json.dumps(report), text, caplog.text, *map(bytes.decode, after.values())):
-        assert "1.97" not in shown and "2.10" not in shown
-        assert "1.93" not in shown and "offline-odds-placeholder" not in shown
+        assert "81.97" not in shown and "92.10" not in shown
+        assert "71.93" not in shown and "offline-odds-placeholder" not in shown
     assert not any("甲公司".encode() in raw or b"Handicap" in raw for raw in after.values())
 
 
@@ -417,7 +417,7 @@ def test_tied_kinds_no_prices_and_no_disclosure_on_refusal(env, caplog):
         if endpoint == "odds":
             return [quote(1, asked["date"], ("丙公司",))], 1
         if endpoint == "odds/bookmakers":
-            return dict(http=403, errors={"plan": "price 2.89"})
+            return dict(http=403, errors={"plan": "price 62.89"})
         return offered(endpoint, asked)
 
     caplog.set_level("INFO")
@@ -427,7 +427,7 @@ def test_tied_kinds_no_prices_and_no_disclosure_on_refusal(env, caplog):
     assert "没拿到价" in text and "HTTP 403" in text
     assert "登记的公司 0 家" not in text
     for shown in (text, json.dumps(report), caplog.text):
-        assert "2.89" not in shown
+        assert "62.89" not in shown
 
 
 @pytest.mark.parametrize(

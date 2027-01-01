@@ -12,6 +12,7 @@ from zucai.predict.goal_pricing.t164_expected_lineup import ExpectedLineups
 from zucai.predict.goal_pricing.t164_model import _full_absence_counts
 from zucai.predict.goal_pricing.t164_players import FULL_PLAYER_FEATURES
 from zucai.predict.goal_pricing.t263_on_pitch import minutes_evidence
+from zucai.predict.goal_pricing.t263_transfers import TransfersMissing
 
 TEAM = model.earned_feature_names(extended=True, metric_profile=model.FULL_METRIC_PROFILE)
 STANDINGS = (
@@ -422,6 +423,7 @@ def added_inputs(pitch, rows, cutoff):
         month_utc=month.isoformat(),
         on_pitch=pitch.scores(month, known).receipt,
         absent_minutes=_absent_minutes(pitch.players, rows, cutoff),
+        transfers=_transfers(pitch.players, rows, cutoff),
     )
 
 
@@ -436,6 +438,33 @@ def _absent_minutes(players, rows, cutoff):
                 counts.append(minutes_evidence(absent, recent)["absent_minutes"])
     counts = [count for count in counts if count is not None]
     return dict(sides=len(counts), average=fmean(counts) if counts else None)
+
+
+def _transfers(players, rows, cutoff):
+    """By year, the sides this input knows and the full matches they lost and gained on average."""
+    try:
+        moves = players.transfers
+    except TransfersMissing as exc:
+        return dict(reason=str(exc))
+    lineups, memo = ExpectedLineups(players, rows, cutoff, None, {}, {}), {}
+    years = defaultdict(list)
+    for row in rows:
+        at = row["kickoff_utc"]
+        for side in SIDES:
+            team = row[f"{side}_id"]
+            games = lineups.recent(team, at)
+            gone = moves.gone(team, at, games)
+            values, _ = moves.evidence(team, at, games, gone, None, lineups.recent, memo)
+            if values["left_minutes"] is not None:
+                years[str(at.year)].append((values["left_minutes"], values["joined_minutes"]))
+    return dict(
+        rows=moves.receipt["rows"],
+        years={
+            year: dict(sides=len(sides), left=fmean(left), joined=fmean(joined))
+            for year, sides in years.items()
+            for left, joined in [zip(*sides, strict=True)]
+        },
+    )
 
 
 def target_rows(rows, form_history, schedule, tables, trial, audit):

@@ -163,8 +163,11 @@ def test_ineligible_daily_source_is_rejected(changes, digest, manual):
 
 def test_clock_is_checked_after_source_completion_and_other_writers_block():
     client = _Actions(statuses=["in_progress", "completed"])
-    clock = _Clock(datetime(2026, 12, 8, 2, 19, 45, tzinfo=UTC))
-    assert _admit(client, clock=clock) == (False, "距下一班不超过 20 分钟", 2)
+    clock = _Clock(datetime(2026, 12, 8, 1, 59, 45, tzinfo=UTC))
+    assert _admit(client, clock=clock) == (False, "距下一班不超过 40 分钟", 2)
+    client = _Actions(statuses=["in_progress", "completed"])
+    clock = _Clock(datetime(2026, 12, 8, 1, 59, 44, tzinfo=UTC))
+    assert _admit(client, clock=clock) == (True, "已核实整条每日链完成，允许补采", 2)
     client = _Actions()
     client.waiting = [{"id": 321}]
     assert _admit(client) == (False, "有其他数据写入在排队", 1)

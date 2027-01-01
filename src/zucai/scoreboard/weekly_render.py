@@ -28,7 +28,8 @@ def _point(number):
     return "场次太少" if number is None else f"{number:+.4f}"
 
 
-def _progress(name, current, cumulative, previous):
+def _progress(name, pair, cumulative, previous):
+    current = pair["difference"]
     last = previous["formal_odds"][name] if previous else None
     if last is None and previous is None:
         return (
@@ -41,9 +42,12 @@ def _progress(name, current, cumulative, previous):
     )
     if last is None or current is None:
         return text + "场次太少，不下结论。"
-    diff = abs(current) - abs(last)
-    trend = "差距扩大" if diff > 0 else "差距缩小" if diff < 0 else "差距持平"
-    return text + trend + ("，相对表现有进展。" if current < last else "。没有进展。")
+    lower, upper = pair["ci95"]
+    if last > upper:
+        return text + "比上期好。"
+    if last < lower:
+        return text + "比上期差。"
+    return text + "和上期比说不准，一周的起伏比这个差别大。"
 
 
 def _table_line(scope, name, row, pool):
@@ -113,9 +117,14 @@ def render(card):
                 "| --- | --- | ---: | ---: | ---:" + divider + " |",
             ]
         )
+        counts = set()
         for scope, block in (("本期", period[pool]), ("累计", cumulative[pool])):
             for model, label in MODELS.items():
-                lines.append(_table_line(scope, label, block["models"][model], pool))
+                row = block["models"][model]
+                counts.add(row["n"])
+                lines.append(_table_line(scope, label, row, pool))
+        if len(counts) > 1:
+            lines.extend(["", "场数不一样的两行不能直接比，同一批比赛的比较看下一张表。"])
         lines.extend(
             [
                 "",
@@ -137,7 +146,7 @@ def render(card):
                 "",
                 _progress(
                     pool,
-                    period[pool]["comparisons"]["formal_odds"]["difference"],
+                    period[pool]["comparisons"]["formal_odds"],
                     cumulative[pool]["comparisons"]["formal_odds"]["difference"],
                     card["previous"],
                 ),
@@ -150,7 +159,8 @@ def render(card):
             "区间按北京时间比赛日整块重抽样 2,000 次，使用固定种子。少于 30 场时只列场数。",
             "正式和后台模型的比分前五按精确比分算，竞彩按 31 档算。"
             "总进球的 7+ 档只支持竞彩预期进球下界。",
-            "闭眼基线取原记分表成绩。原表未保存基线比分前五和预期进球时留空。",
+            "闭眼基线按每场预测前的三年国内联赛频率算，胜平负命中按猜主胜算。"
+            "原记分表未保存胜平负损失差、基线比分前五或预期进球时，对应项留空。",
             "",
         ]
     )

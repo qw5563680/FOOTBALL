@@ -76,6 +76,17 @@ def competition_kind(league):
     return _competition_kinds().get(league, "other")
 
 
+@cache
+def _registered_national_leagues():
+    rows = load_categories(load_registry()).values()
+    return frozenset(row["league"] for row in rows if row["category"].startswith("national/"))
+
+
+def between_national_sides(league):
+    """Senior, youth and women's sides alike. competition_kind only knows the senior men's."""
+    return competition_kind(league) == "national" or league in _registered_national_leagues()
+
+
 @lru_cache(maxsize=32768)
 def _season_window(day, league):
     current = season_for(pd.Timestamp(day * _DAY_NS, unit="ns", tz="UTC"), league)

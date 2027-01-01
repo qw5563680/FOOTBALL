@@ -42,7 +42,7 @@ from zucai.predict.model_definitions import (
     legacy_definition_compatible,
     validate_definition_metadata,
 )
-from zucai.predict.pooled import model_targets
+from zucai.predict.pooled import POOL, POOL_FITTING_METHOD, model_targets
 from zucai.prediction_disclosure import (
     prior_disclosure,
     prior_export_label,
@@ -558,6 +558,18 @@ def _row_reason(row, default, *, export=False):
     return "；".join(part for part in (reason, note, pending_label(row)) if part)
 
 
+def _model_label(row, batch):
+    """When the old model steps in, say what the daily digest says (see its _pool_label)."""
+    label = row.get("p2_label") or "P2 实验"
+    if batch.get("formal_model") in (None, GOAL_PRICING):
+        return label
+    definition = row.get("model_definition") or {}
+    cup_pool = (
+        definition.get("fitting_method") == POOL_FITTING_METHOD and definition.get("league") != POOL
+    )
+    return label if cup_pool and label == "P2 实验" else "正式预测"
+
+
 def unconfirmed_mapping_status(row):
     """Keep a disclosed mapping gap visible without exposing unpublished probabilities."""
     reason = row.get("reason") or ""
@@ -809,7 +821,7 @@ def _markdown(report):
             *[_percent(p.get(k)) for k in "hda"],
             OPTIONS.get(r["top_outcome"], "—"),
             "+".join(OPTIONS[k] for k in r["selection"]) if r["selection"] else "—",
-            _row_reason(r, r.get("p2_label") or "P2 实验"),
+            _row_reason(r, _model_label(r, batch)),
         ]
         lines.append("|" + "|".join(_md(c) for c in columns) + "|")
     if note := prior_footnote(rows):

@@ -8,6 +8,7 @@ from zucai.predict.goal_pricing.model import (
     Parameters,
     _known_coach_changes,
 )
+from zucai.predict.goal_pricing.same_level_form import between_national_sides
 from zucai.predict.goal_pricing.t164_model import Trial
 from zucai.predict.goal_pricing.t164_selection import FULL_BASE_COORDINATES
 from zucai.predict.seasons import season_bounds, season_for
@@ -32,12 +33,14 @@ _MISSING_EVIDENCE = {
     "level_sd": "缺截点前可用的历史赛果",
     "home_sd": "缺截点前可用的历史赛果",
     "open_sd": "缺截点前可用的历史赛果",
+    "national_sd": "不是国家队的比赛，或缺截点前可用的历史赛果",
     "half_life": "缺截点前可用的历史赛果",
     "roster": "缺至少三场看得清的首发，没法猜",
     "on_pitch": "缺至少三场看得清的首发，没法和近来比",
     "shape": "缺至少五场十一个人位置都全的首发",
     "video": "缺至少五场事件记录，或这个赛事没有录像裁判的记录",
     "absent_minutes": "缺截点前已核对的赛前伤停名单，或最近十场里有上场时间的不到五场",
+    "transfers": "转会名单里没有这两队，或最近十场里看得清首发的不到三场",
 }
 _EXTRA_LABELS = {
     "roster": "替补席和红牌停赛（只用来猜首发）",
@@ -45,6 +48,7 @@ _EXTRA_LABELS = {
     "shape": "阵型变化",
     "video": "被录像裁判取消的进球",
     "absent_minutes": "缺的人平时踢多少分钟",
+    "transfers": "谁转走了、谁转来了",
 }
 
 
@@ -146,6 +150,7 @@ def comparison_plan(parameters, trial, base_trials, *, neutral_empty):
         ("level_sd", "联赛水平分层", 0.0),
         ("home_sd", "各赛事主场往平均收", 0.0),
         ("open_sd", "各队开放程度往平均收", 0.0),
+        ("national_sd", "国家队之间的差距另外放宽", 0.0),
     ):
         scores = {n: loss for n, loss in _last_round_scores(base_trials, key).items() if n != off}
         active = getattr(parameters, key)
@@ -218,6 +223,7 @@ def _availability(target, inputs, training, neutral_venues):
         "shape": any(values.get("defenders") is not None for values in extras),
         "video": any(values.get("cancelled_for") is not None for values in extras),
         "absent_minutes": any(values.get("absent_minutes") is not None for values in extras),
+        "transfers": any(values.get("left_minutes") is not None for values in extras),
         "absence_count": any(slot["known"] for slot in inputs["absence"].values()),
         "weighted_absence": weighted
         or any(
@@ -253,6 +259,7 @@ def _availability(target, inputs, training, neutral_venues):
         "level_sd": bool(teams & clubs),
         "home_sd": bool(teams & clubs),
         "open_sd": bool(teams & clubs),
+        "national_sd": bool(teams & clubs) and between_national_sides(target["league"]),
         "half_life": bool(teams & clubs),
     }
 

@@ -98,7 +98,7 @@ def move_kickoff(
         writer=writer,
         captured_utc=captured,
         raw_sha256=raw_sha256 or "",
-        raw_location=raw_location or "",
+        raw_location=_archived_location(raw_location or ""),
         applied=int(not (refused or refusal)),
         reason=REFUSAL if refused else refusal,
         moved_index_fixtures=[],
@@ -136,7 +136,8 @@ def move_kickoff(
 def _archived_location(location):
     """Keep a stable member name, never a runner's temporary directory."""
     path = str(location).replace("\\", "/")
-    if path.startswith("release:"):
+    # The lottery backup and the 14-match list have a web address instead of a stored page.
+    if path.startswith(("release:", "http://", "https://")):
         return path
     if "state/catalogue/" in path:
         return "state/catalogue/" + path.split("state/catalogue/", 1)[1]
@@ -280,7 +281,7 @@ def schedule_observation(
         writer="reschedule_replay" if replay and not link_only else f"{source}_schedule",
         captured_utc=seen,
         raw_sha256=raw_sha256,
-        raw_location=_archived_location(raw_location),
+        raw_location=raw_location,
         status_only=cancelled,
         refusal=refusal,
         released_claims=[] if refusal else [claim.match_id for claim in releases],

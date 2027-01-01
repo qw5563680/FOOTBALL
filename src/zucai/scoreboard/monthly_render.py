@@ -47,9 +47,9 @@ def _plans(block):
     return "。".join(parts)
 
 
-def _brief(data, month="", *, short=False):
+def _brief(data, month="", *, short=False, late=False):
     market = data["market"]
-    label = f"{month}到现在，" if month and not short else f"{month}，" if month else ""
+    label = f"{month}到现在，" if month and not (short or late) else f"{month}，" if month else ""
     start = f"- {label}报了 {data['count']} 场，胜平负猜中 {data['hits']} 场"
     prices = (
         f"有赔率可比的 {market['count']} 场里，我们猜中 {market['hits']} 场，"
@@ -78,14 +78,17 @@ def section(archive, at, repository):
             or instant(doc["as_of_utc"]) > instant(at)
         ):
             return []
+        late = instant(at) - instant(doc["as_of_utc"]) > timedelta(days=1)
         first = instant(at).astimezone(BEIJING).date().replace(day=1)
         lines = []
         for day in (first, first - timedelta(days=1)):
             data = doc["months"].get(day.strftime("%Y-%m"))
             if data:
-                lines.extend(_brief(data, f"{day.month} 月", short=day != first))
+                lines.extend(_brief(data, f"{day.month} 月", short=day != first, late=late))
         if not lines:
             return []
+        if late:
+            lines.append(f"- 这张表只数到北京时间 {_when(doc['as_of_utc'])}，后面的还没数进去。")
         link = _link("scoreboard/monthly.md", repository).replace(
             "[scoreboard/monthly.md]", "[整张表]", 1
         )

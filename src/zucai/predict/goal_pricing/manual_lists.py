@@ -27,6 +27,7 @@ OUTCOMES = {
     "ruling_by_id": (OK, "按编号找到改判"),
     "ruling_by_names": (OK, "按主客队名和开球时刻找到改判"),
     "added": (OK, "补进表"),
+    "added_turned": (PROBLEM, "补进表了，可这两队同样的主客比反过来多两场，主客可能写反"),
     "points_applied": (OK, "加扣分用上了"),
     "not_effective": (LISTED, "未生效（生效时刻在截点以后）"),
     "season_empty": (PROBLEM, "本季截点前一场比赛也没有"),
@@ -50,6 +51,7 @@ _ACTIONS = {
     "ruling_by_names": "改判",
     "names_differ": "改判",
     "added": "加进表",
+    "added_turned": "加进表",
     "name_not_unique": "队名未唯一对上",
     "season_empty": "队名未唯一对上",
 }
@@ -143,7 +145,10 @@ def _rulings(zone, active, audit, games, aliases, clubs, *, ended, results):
                 differs = by_id and written != named
                 outcome = "names_differ" if differs else f"ruling_by_{'id' if by_id else 'names'}"
             elif home is not None and away is not None and home != away:
-                outcome = "added"
+                played = Counter((g.home, g.away) for g in results.values())
+                # Every format gives both clubs about as many home games against each other.
+                turned = played[home, away] - played[away, home] >= 2
+                outcome = "added_turned" if turned else "added"
                 row.update(home_id=home, away_id=away)
             else:
                 outcome = "name_not_unique"

@@ -71,7 +71,7 @@ def test_late_draw_rebuilds_in_kickoff_order_and_census_uses_the_same_clock():
 
 
 def test_motivation_cache_waits_for_penalties_and_separates_revisions():
-    rows = [*GAMES[:2], shootout(), GAMES[3], match(6, 1, 2)]
+    rows = [dict(row) for row in (*GAMES[:2], shootout(), GAMES[3], match(6, 1, 2))]
     for row in rows:
         for name in ("kickoff_utc", "available_utc"):
             row[name] = utc(row[name])

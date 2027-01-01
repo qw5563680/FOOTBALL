@@ -18,7 +18,7 @@ DIRECTORY = Path(__file__).resolve().parents[4] / "data/model"
 VERSION = re.compile(r"t164-(?:pre|v[1-9][0-9]*)")
 OWNER_PERSONNEL_MODE = "expected"
 # Inputs added by T263, always written in this order.
-EXTRAS = ("roster", "on_pitch", "shape", "video", "absent_minutes")
+EXTRAS = ("roster", "on_pitch", "shape", "video", "absent_minutes", "transfers")
 TRIAL_FIELDS = {
     "variant",
     "shrinkage",
@@ -31,7 +31,7 @@ TRIAL_FIELDS = {
     "player_half_life_days",
 }
 PARAMETER_FIELDS = {"half_life_days", "mix", "shrink", "season_discount", "coach_discount"}
-LEVEL_FIELDS = {"level_sd", "home_sd", "open_sd"}
+LEVEL_FIELDS = {"level_sd", "home_sd", "open_sd", "national_sd"}
 FIELDS = {
     "schema_version",
     "algorithm_family",

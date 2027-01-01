@@ -348,6 +348,9 @@ def _expected_note(match):
             "other_today_defense",
             "own_absent_minutes",
             "other_absent_minutes",
+            # A newcomer on the list counts for less than one who can play.
+            "own_joined_minutes",
+            "other_joined_minutes",
         )
     )
     parts, changes = [], []

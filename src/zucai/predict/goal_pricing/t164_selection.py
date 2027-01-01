@@ -20,6 +20,7 @@ FULL_BASE_COORDINATES = (
     ("level_sd", (0.0, 0.15, 0.3, 0.5, 0.9)),
     ("home_sd", (0.0, 0.05, 0.1, 0.2)),
     ("open_sd", (0.0, 0.05, 0.1, 0.15)),
+    ("national_sd", (0.0, 0.4, 0.6, 0.8)),
 )
 
 # Each coordinate is evaluated on the same selection matches and frozen once.
@@ -136,6 +137,7 @@ def selection_edges(parameters):
         "level_sd",
         "home_sd",
         "open_sd",
+        "national_sd",
     }
     edges = []
     for field, candidates in FULL_BASE_COORDINATES:

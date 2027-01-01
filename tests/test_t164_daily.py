@@ -20,6 +20,7 @@ from test_t147_goal_pricing_daily import (
 )
 from test_t149_goal_pricing_formal import _shell
 from test_t164_version_parameters import selected_document
+from test_t263_transfers import write_transfers
 from test_train_output_t16 import training_db
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing import formal, manual_lists, t157_model, t164_daily, technical
@@ -45,6 +46,7 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
         params["selected_configuration"].update(personnel_mode="expected", use_absence_counts=False)
     if version == "t164-v4":
         params["selected_configuration"]["extras"] = [*EXTRAS]
+        shard = write_transfers(daily_database.parent)
     path = tmp_path / f"goal_pricing_{version}.json"
     write_version_parameters(path, params)
     config = read_version_parameters(version, path=path)
@@ -78,6 +80,10 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
         slot = row["t164_inputs"]["personnel"]["home"]["expected_lineup"]
         assert slot["source"] == "unavailable" and slot["reason"] == "看得清的场不足"
         receipt = doc["expected_lineup_models"]
+        if version == "t164-v4":
+            assert receipt["transfers"] == {"sha256": shard["sha256"], "rows": shard["rows"]}
+        else:
+            assert "transfers" not in receipt
         assert len(receipt["fields"]) == (26 if version == "t164-v4" else 20)
         assert len(receipt["months"][slot["month"]]["groups"]) == 4
     for values in next(

@@ -900,12 +900,70 @@ Claude 写。上面正文和前七个补充里跟本条不一样的，以本条�
    | | 做什么 | 分支／PR 标题 | 什么时候能开工 | 谁点合并 |
    | --- | --- | --- | --- | --- |
    | **甲** | 正文第 3 条：竞彩新冒出来的队，程序自己认，先拿它的老比赛算。全文在 [T237-4-new-teams.md](T237-4-new-teams.md) | 写在那张单子里 | 单子进主干就能 | **所有者**（会动预测） |
-   | **乙** | 正文第 1、2、4、5、6、7 条；补充一第 6 条的 `identity_binding`；补充六第 13、14 条；补充七第 4 款第一条保险（「编号不一样」要写明）；本条第 3 款 | `codex/T237-4-daily-names`；`【AI交接】T237-4 乙: 每天冒出来的新队当天写清楚` | 甲、#607 都进主干以后（和甲改同两个文件；第 2 条要用 #607 的认法） | 合并前核对写了「每天的预测没变」、第 2 条的开关还关着，DeepSeek 自己合；开关打开那一下另问所有者 |
+   | **乙** | 正文第 1、2、4、5、6、7 条；补充一第 6 条的 `identity_binding`；补充六第 13、14 条；补充七第 4 款第一条保险（「编号不一样」要写明）；本条第 3、5 款 | `codex/T237-4-daily-names`；`【AI交接】T237-4 乙: 每天冒出来的新队当天写清楚` | 甲、#607 都进主干以后（和甲改同两个文件；第 2 条要用 #607 的认法） | 合并前核对写了「每天的预测没变」、第 2 条的开关还关着，DeepSeek 自己合；开关打开那一下另问所有者 |
 
 3. **乙多做两样：**
    - 挡「二队、少年队、女足」的词表漏了几种写法（`identity_binding.py` 第 104–118 行；`identity_clubs.py` 第 168–174 行用的是同一个函数）。中文：「二队」「U21队」；外文：Féminin(es)、Frauen、Femenino、Femení、Femminile、Ladies、WFC、U21s、Sub-20、Vrouwen、Kvinner。中文队名后面紧跟着的「U21」「B队」，第一处认不出来（中间没有空格），第二处认得出。补齐，每种一条测试；「女王巡游」「Willem II」不许误伤。今天库里 6,706 支队都查过，没有一支成年队因为这个并错。
    - 正文第 5 条要的「每一条程序自己认的都留记录」：甲认的，记录就是 `state/audit/jc_new_teams.csv`，每班存档，乙不用另写。
 4. **更正**：补充七第 3 款那张表，「程序自己认」289 组、7,445 场改成 **288 组、7,390 场**，「留给人看」15 组、390 场改成 **16 组、445 场**。差的那一组是法国杯／80 里昂（55 场）：竞彩那一行 `jc:2043584`（里昂–南锡）的轮次查不到，照正文的规矩要留给人看，程序写的原因是「轮次不知道」。写 #607 时 Codex 问出来的，Claude 12-31 定的（#607 评论 8233019099），表里已经改了。
+5. **01-01 加一样，归乙：同一场比赛的第二行，不算「前后两天还有别的比赛」。** `predict/goal_pricing/new_teams.py` 第 380 行 `_clash`：十四场给同一场比赛另存了一行（`c500:`，同一分钟、同样两支队），现在被当成那支队的另一场比赛，于是不敢认。审查窗口拿早就认得的 449 支队假装认不得，它挡下 17 支，17 支都是这个原因（[评论 8244236440](https://github.com/qw5563680/FOOTBALL/pull/614#issuecomment-8244236440) 第 2 条；那条评论里的另外几处，#614 合进来以前已经补上了）。
+   - 改成：开球一样、主客两支队都一样的那一行不算。时间差一点、主客反过来、对手不一样的，照样挡。
+   - 只会多认，不会认错；眼下的新队碰不到，每天的预测不变。
+   - 参考改法连测试在下面，SHA-256 `214c90af72bf9444b961e7b6b8de203dcab342eb982e0c2537b2001c65593e00`。贴在主干 `536666b1` 上，`tests/test_t237_new_teams.py` 47 条全过；只加测试、不改程序，头一条不过。
+
+```diff
+diff --git a/src/zucai/predict/goal_pricing/new_teams.py b/src/zucai/predict/goal_pricing/new_teams.py
+index d7880dd..922b5b1 100644
+--- a/src/zucai/predict/goal_pricing/new_teams.py
++++ b/src/zucai/predict/goal_pricing/new_teams.py
+@@ -380,8 +380,16 @@ def _score(row):
+ def _clash(around, witnesses):
+     """A wrong number on the provider's page usually shows as two matches in two days."""
+     same = {key for w in witnesses for key in (w.match_id, w.provider_match_id)}
++
++    def pairing(at, row):
++        return at, row.home_team_id, row.away_team_id
++
++    # The 14-match pool keeps a row of its own for a match the provider also lists.
++    witnessed = {
++        pairing(at, row) for at, row in around if {row.match_id, row.counterpart_id} & same
++    }
+     return any(
+-        abs(at - witness.kickoff) < CLASH and same.isdisjoint((row.match_id, row.counterpart_id))
++        abs(at - witness.kickoff) < CLASH and pairing(at, row) not in witnessed
+         for witness in witnesses
+         for at, row in around
+     )
+diff --git a/tests/test_t237_new_teams.py b/tests/test_t237_new_teams.py
+index 848731c..7016d7b 100644
+--- a/tests/test_t237_new_teams.py
++++ b/tests/test_t237_new_teams.py
+@@ -535,6 +535,24 @@ def test_two_new_teams_do_not_share_their_busy_days(store):
+     assert (found[6].reason, found[6].borrowed_id) == (new_teams.CLASHED, 7)
+ 
+ 
++def test_a_second_row_of_the_same_match_is_not_another_match(store):
++    session, _ = store
++    _match(session, "c500:900", KNOWN, STORED)
++    assert _judge(session).reason is None
++    # Another opponent in the same minute is what a wrong number looks like.
++    _match(session, "c500:901", STORED, OTHER)
++    assert _judge(session).reason == new_teams.CLASHED
++
++
++@pytest.mark.parametrize(
++    ("home", "away", "hours"), [(STORED, KNOWN, 0), (KNOWN, STORED, 24), (KNOWN, STORED, -1)]
++)
++def test_the_same_two_teams_at_another_time_or_turned_round_still_count(store, home, away, hours):
++    session, _ = store
++    _match(session, "c500:900", home, away, KICKOFF + pd.Timedelta(hours=hours))
++    assert _judge(session).reason == new_teams.CLASHED
++
++
+ def test_only_teams_without_a_number_or_a_history_are_judged(store):
+     session, _ = store
+     session.commit()
+```
 
 ## 补充九：T237-3 每支球队只写一条，别的赛事程序自己认（12-31）
 
@@ -925,3 +983,14 @@ Claude 写。T237-3 正文和前面补充里的条数、先后跟本条不一样
 3. **先后定死：#607 先装 → 全量并队跑一遍 → 这两份再装 → 再并一遍。** 名单先装的话，544 条不够用。补充七第 3 款末尾、第 4 款倒数第三条讲的「大单先装」那种走法不用了；第 4 款说「大单里那 45 条照旧备着」，改成只写程序自己认不出的那几条。
 4. **请批之前重切一遍。** #607 装好、全量并队跑完那天，拿那天的数据用同一套脚本重做（脚本在 Claude 手上，交给核对窗口试装的时候一起推上试做脚本分支）。#607 留给人看的多几组少几组，条目跟着变。核对窗口在副本上试装过了，才请所有者批。两份现在贴在 [评论 8139036033](https://github.com/qw5563680/FOOTBALL/issues/228#issuecomment-8139036033) 、[评论 8153083880](https://github.com/qw5563680/FOOTBALL/issues/228#issuecomment-8153083880) ，都还没批、没装。
 5. **顺手查出来的，跟 T197-2 第四步一起改**：五个国家的英文名，我们和接口写得不一样；蒙特利尔在中北美冠要单写一条。写在 [T197-2](T197-2-domestic-leagues-backfill.md) 的「请所有者批的」里。
+
+## 补充十：日报里新队那几行要短；T237-4 乙补五条（01-01）
+
+Claude 写。T237-4 正文第 1、7 条，补充六第 13 条跟本条不一样的，以本条为准。乙已经交在 [#642](https://github.com/qw5563680/FOOTBALL/pull/642) 上，照这几条在那张 PR 里接着改。
+
+1. **没解决的，头七天逐条写、写「第几天」；满七天的合成一行**，写几支、最久第几天、清单文件在哪。同一类一天超过 20 条，也合成一行，按赛事写个数。竞彩没卖的新编号只写今天新来的，加一个总数。
+   - 为什么改：原来写的是「没解决的，第二天起还在名单里」。放到真数据上，日报最前头天天多出一百五十行、一万五千字，没有一条是新的，最久的写着「第 60 天」；装上队名大单那天要多四百多行。所有者要的是认不出的当天写进日报，这样改照样做到。数是审查窗口在 [#642 的评论](https://github.com/qw5563680/FOOTBALL/pull/642#issuecomment-8266143033)里量的，Claude 拿另一天的数据量过，一样。
+2. **「今天」照这一班采集的那天算**，不照写日报的时刻。晚上那班常常半夜以前采完、半夜以后才写日报；照写日报的时刻算，新来的队一上来就成了「第 2 天」，程序自己认上的哪一天都不写。
+3. **写清单这一步出错，不许挡住当天的比赛存进库。** `write_review` 里写当天清单、采集开始以前清点老的，这两处照同一个函数里「球队反查」的写法兜住：记一条警告，清单留着上一次的，别的照旧。日报里这一节自己出错，写一句「没写成」，日报别的照出。
+4. **开奖页的官方全名叫 `allHomeTeam`、`allAwayTeam`**，开售页才叫 `homeTeamAllName`、`awayTeamAllName`；补充六第 13 条只写了开售页的。两种页都要读得到，拿真样本 `data/fixtures/t65/jc-one-result-real.json` 做测试。
+5. 「为什么没认上」写成看得懂的一句，例子写出日期和两队的名字，不只写编号。

@@ -165,6 +165,7 @@ def test_real_technical_worker_then_published_legacy_and_revert(
         ("bad_hash", "technical_data_invalid"),
         ("bad_count", "technical_data_invalid"),
         ("crash", "goal_pricing_failed"),
+        ("no_transfers", "goal_pricing_transfers_missing"),
         ("timeout", "goal_pricing_timeout"),
     ],
 )
@@ -206,9 +207,11 @@ def test_whole_batch_falls_back_after_formal_worker_failure(
         portable["technical_data"] = manifest
         path.write_text(json.dumps(portable), encoding="utf-8")
     prepare_remote(archive, (NOW - timedelta(minutes=1)).isoformat())
-    if mode in {"crash", "timeout"}:
+    if mode in {"crash", "no_transfers", "timeout"}:
 
         def broken_worker(*_):
+            if mode == "no_transfers":
+                return dict(reason_code=reason)
             if mode == "crash":
                 raise subprocess.CalledProcessError(2, "worker")
             raise subprocess.TimeoutExpired("worker", 0.01)
