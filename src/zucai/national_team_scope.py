@@ -51,7 +51,7 @@ def official_competitions():
 
 def jc_national_competitions():
     """Exact JC labels, including the generic senior international sale category."""
-    return frozenset({"国际赛", *senior_competitions().values()})
+    return frozenset({"国际赛", "世预赛", *senior_competitions().values()})
 
 
 def classified_senior_leagues():
