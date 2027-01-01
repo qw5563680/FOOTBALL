@@ -1,7 +1,7 @@
 """T216-2: cup progress follows the stored edition, and a match already called off is not next."""
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text, update
 from sqlalchemy.orm import Session
 
 from zucai.models import Base, Match, MatchRound, Result, Team
@@ -234,6 +234,19 @@ def test_the_season_is_read_for_the_schedule_only(rounds, season):
     assert fixtures["fd:2"]["season"] is None
     assert len(results) == 2
     assert not {"season", "status"} & set(results.columns)
+
+
+def test_two_sources_that_disagree_give_no_season():
+    with stored(True) as session:
+        assert history._read_seasons(session) == {"apif:1": 2026}
+        session.execute(update(MatchRound).values(season=2025).filter_by(provider="fdorg"))
+        assert history._read_seasons(session) == {}
+
+
+def test_a_library_from_before_the_season_column_still_reads():
+    with stored(True) as session:
+        session.execute(text("ALTER TABLE match_rounds DROP COLUMN season"))
+        assert history._read_fixtures(session)["apif:1"]["season"] is None
 
 
 ROW = tie("2027-01-02", ME, OTHER, "Regular Season - 24", cup="英超")
