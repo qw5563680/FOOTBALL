@@ -1,0 +1,214 @@
+diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
+index 7c5d8f1bd..48a6638d3 100644
+--- a/docs/ARCHITECTURE.md
++++ b/docs/ARCHITECTURE.md
+@@ -554,6 +554,7 @@ T160 允许在同一批准条目内加可选的 `other_jc_names` 字符串数组
+ 明确选择该赛事的并队操作可把已有占位行原地改名，保留球队行号、比赛、赛果及技术数据。内部标记保留该行原有的 APIF 编号，
+ 供其他成年男子国家队赛事恢复既有技术数据。启用新的赛事关联仍需该赛事批准。之后竞彩成年男子国家队比赛可用完全相同的中文名复用该行。
+ 竞彩入库先查原有赛事别名表，再在 `jc_national_competitions()` 清单内精确查生效条目的备用写法。
++清单里有竞彩的两个统称：「国际赛」和「世预赛」（T287）。竞彩把世界杯预选赛各大洲的场次都卖成「世预赛」；对接口那一场时，「世预赛」只对得上接口名以「世预赛」开头的赛事，对上以后预测用接口那一场的赛事名。
+ 两种批准对照有冲突时拒绝入库。命中备用写法时，按竞彩直接使用规范名的流程查找球队，已有球队行则复用，缺少时用规范名新建。
+ 无对照时沿用原来的普通队名解析。
+ 赛程和官方赛果保留原始写法，备用写法不写入全局球队别名，也不加入待核新队名队列。
+@@ -886,6 +887,7 @@ T59 不加数据库表。新增可选的归档目录
+ 采集时的本地球队行号是快照。T155 的 `people_as_of` 先按截点确定可见记录，再按供应商和球队编号从所读库的比赛与并队审计解析当前归属。
+ 转会的转出和转入两侧独立处理。解析需有明确批准、适用赛事和唯一的当前球队。有日期范围的批准还要覆盖人员记录的有效日期。
+ 本地行号变化时，需同时有按赛事并队、普通并队或竞彩定名的已执行审计。原行号、快照键、原件哈希和可知时间按原样返回。
++T287：批准条目和并队审计里写的队名，是当前球队的现名或它留着的旧名（别名）就算同一支。球队改官方名时旧名留在别名里，改名前后的人员记录归属不变。
+ 无法确认时，当前行号留空并列出原因码和中文说明。对照报告仍按供应商球队编号计数，附带按原因汇总的待核记录数。
+ 读取可使用库旁清单校验过哈希的 `state/team_aliases/api_football.json`。旧归档用同版本代码的批准表并以库内证据核实。
+ 复核历史截点时，用 `--aliases` 指定随该库冻结的批准表。对照报告记录所用批准表的来源和 SHA256。模型读取范围由各项模型任务单单独审批。
+diff --git a/src/zucai/national_match_links.py b/src/zucai/national_match_links.py
+index e2a2d42a4..12c4fb684 100644
+--- a/src/zucai/national_match_links.py
++++ b/src/zucai/national_match_links.py
+@@ -31,7 +31,9 @@ def _utc(value):
+ 
+ 
+ def compatible_national_league(jc, apif):
+-    return apif in senior_competitions().values() and jc in {"国际赛", apif}
++    # The lottery sells every World Cup qualifier under one label.
++    generic = {"国际赛", "世预赛"} if apif.startswith("世预赛") else {"国际赛"}
++    return apif in senior_competitions().values() and jc in {*generic, apif}
+ 
+ 
+ def current_national_pair(jc, apif, *, sides=("home_team_id", "away_team_id"), fixtures=()):
+diff --git a/src/zucai/national_team_scope.py b/src/zucai/national_team_scope.py
+index e68076b6f..13fb19127 100644
+--- a/src/zucai/national_team_scope.py
++++ b/src/zucai/national_team_scope.py
+@@ -51,7 +51,7 @@ def official_competitions():
+ 
+ def jc_national_competitions():
+     """Exact JC labels, including the generic senior international sale category."""
+-    return frozenset({"国际赛", *senior_competitions().values()})
++    return frozenset({"国际赛", "世预赛", *senior_competitions().values()})
+ 
+ 
+ def classified_senior_leagues():
+diff --git a/src/zucai/stats_people_identity.py b/src/zucai/stats_people_identity.py
+index a16e2f55c..c10cc735b 100644
+--- a/src/zucai/stats_people_identity.py
++++ b/src/zucai/stats_people_identity.py
+@@ -289,9 +289,11 @@ class PeopleIdentity:
+         allowed = False
+         candidates = set()
+         for (league, current), kickoffs in eligible.items():
+-            name, _ = self.teams[current]
++            name, former = self.teams[current]
+             jc = self._canonical_receipt(current, provider, league)
+-            labels = {name, jc[1]} if jc else {name}
++            # A renamed club keeps its earlier names as aliases; approvals and
++            # merge receipts written before the rename still name the same row.
++            labels = {name, *former, jc[1]} if jc else {name, *former}
+             absorbed = jc is not None and old == jc[0]
+             ordinary = self.ordinary.get((league, provider, old))
+             scoped = self.scoped.get((league, old, str(provider)))
+diff --git a/tests/test_t237_world_cup_sales.py b/tests/test_t237_world_cup_sales.py
+new file mode 100644
+index 000000000..81a2db050
+--- /dev/null
++++ b/tests/test_t237_world_cup_sales.py
+@@ -0,0 +1,65 @@
++"""The lottery sells World Cup qualifiers of every confederation as 世预赛."""
++
++from dataclasses import replace
++
++import pytest
++from sqlalchemy import select
++
++from test_t54_jc_aliases import CAPTURED, KICKOFF, schedule
++from test_t54_jc_aliases import database as database
++from zucai.db import session_scope
++from zucai.models import Match, Team
++from zucai.national_match_links import compatible_national_league, national_jc_candidate
++from zucai.national_team_scope import RENAMED_NATIONAL_PREFIX
++from zucai.predict.goal_pricing.national_targets import route_national_target, valid_national_route
++from zucai.sources.sporttery import save_schedule
++
++PLAYED = "世预赛亚洲区"
++TEAMS = {"样本甲国": "990101", "样本乙国": "990102"}
++
++
++def test_a_qualifier_is_stored_beside_the_rest_and_finds_its_own_match(database):
++    home, away = TEAMS
++    with session_scope(database) as session:
++        teams = [
++            Team(name=name, aliases=[RENAMED_NATIONAL_PREFIX + key, f"apif:{PLAYED}:team:{key}"])
++            for name, key in TEAMS.items()
++        ]
++        session.add_all(teams)
++        session.flush()
++        ids = dict(home_team_id=teams[0].id, away_team_id=teams[1].id)
++        game = dict(source="apif", league=PLAYED, kickoff_utc=KICKOFF, status="scheduled")
++        session.add(Match(match_id="apif:237001", **ids, **game))
++    other = schedule(home="阿尔巴尼亚", match_id="jc:2042693")
++    sold = replace(schedule(home=home, league="世预赛"), away=away)
++    with session_scope(database) as session:
++        assert save_schedule(session, [other, sold], CAPTURED) == (2, 0)
++        target = national_jc_candidate(session, session.get(Match, "apif:237001"))
++        assert target.match_id == sold.match_id
++        target.counterpart_id = "apif:237001"
++        session.flush()
++        fields = ("match_id", "source", "league", "kickoff_utc", "status", "counterpart_id")
++        fixtures = {
++            row.match_id: {key: getattr(row, key) for key in fields}
++            | dict(home_id=row.home_team_id, away_id=row.away_team_id)
++            for row in session.scalars(select(Match))
++        }
++    # The model knows the competition by the name the interface match carries.
++    forecast, route = route_national_target(fixtures[sold.match_id], fixtures)
++    assert forecast["league"] == route["model_league"] == PLAYED
++    assert valid_national_route(sold.match_id, "世预赛", route)
++
++
++@pytest.mark.parametrize(
++    ("sold", "played", "same"),
++    [
++        ("世预赛", "世预赛南美区", True),
++        ("世预赛", "世预赛洲际附加赛", True),
++        ("国际赛", "世预赛亚洲区", True),
++        ("世预赛", "国际友谊赛", False),
++        ("世预赛", "亚洲杯", False),
++        ("欧预赛", "世预赛欧洲区", False),
++    ],
++)
++def test_the_label_stands_for_the_qualifiers_only(sold, played, same):
++    assert compatible_national_league(sold, played) is same
+diff --git a/tests/test_t287_people_after_rename.py b/tests/test_t287_people_after_rename.py
+new file mode 100644
+index 000000000..72ed0d395
+--- /dev/null
++++ b/tests/test_t287_people_after_rename.py
+@@ -0,0 +1,71 @@
++"""T287: people rows keep their club after an owner-approved rename of that club."""
++
++import json
++import sqlite3
++
++import pytest
++
++from test_apif_reconcile import seed as ordinary_seed  # noqa: F401
++
++NEW = "合成甲官方名"
++RENAME = "https://github.com/qw5563680/FOOTBALL/pull/646"
++
++
++def _rename_team(db, team, *, keep_old_name=True):
++    """What the daily rename step does: new name, old name kept as an alias."""
++    with sqlite3.connect(db) as conn:
++        old, names = conn.execute("SELECT name,aliases FROM teams WHERE id=?", (team,)).fetchone()
++        names = [*json.loads(names), *([old] if keep_old_name else [])]
++        conn.execute(
++            "UPDATE teams SET name=?, aliases=? WHERE id=?",
++            (NEW, json.dumps(names, ensure_ascii=False), team),
++        )
++
++
++def _rename_entries(path, provider):
++    """One provider id carries one canonical name, so every entry follows the rename."""
++    aliases = json.loads(path.read_bytes())
++    entries = [league[str(provider)] for league in aliases.values() if str(provider) in league]
++    for entry in entries:
++        if entry.get("status") == "approved":
++            entry.update(canonical=NEW, approval_pr=[entry["approval_pr"], RENAME])
++    path.write_text(json.dumps(aliases, ensure_ascii=False))
++    return len(entries)
++
++
++def _people_case(request, old_row):
++    from test_t155_people_identity import _people, _snapshot, _start_ordinary, _teams
++
++    case = _start_ordinary(request.getfixturevalue("ordinary_seed"))
++    database, aliases, change, provider, old, new, other, other_old, other_new, league = case
++    audit = _people(
++        database,
++        provider=provider,
++        old=old if old_row else None,
++        second=other,
++        second_local=other_old,
++        league=league,
++    )
++    change(database, "t287")
++
++    def owners():
++        return _teams(_snapshot(database, audit, aliases)[0])
++
++    assert owners() == (new, other_new, new, new)
++    return database, aliases, provider, new, other_new, owners
++
++
++@pytest.mark.parametrize("entry_too", [False, True])
++@pytest.mark.parametrize("old_row", [True, False])
++def test_people_keep_their_club_after_rename(request, old_row, entry_too):
++    database, aliases, provider, new, other_new, owners = _people_case(request, old_row)
++    _rename_team(database, new)
++    if entry_too:
++        assert _rename_entries(aliases, provider) == 3
++    assert owners() == (new, other_new, new, new)
++
++
++def test_people_need_the_approved_name_among_the_club_names(request):
++    database, _, _, new, other_new, owners = _people_case(request, False)
++    _rename_team(database, new, keep_old_name=False)
++    assert owners() == (None, other_new, None, None)
