@@ -11,6 +11,7 @@ import pytest
 
 from test_cups_history import export_history, inventory
 from test_cups_history import history as history
+from zucai import identity_categories
 from zucai.cli import main
 from zucai.db import get_engine, session_scope
 from zucai.sources.apif_reconcile import reconcile
@@ -62,9 +63,18 @@ def test_propagate_cli_preserves_provenance_archive_and_existing_entries(history
 
 
 @pytest.mark.parametrize("provider,league,temporary", [("apif", "丹超", 10), ("fdorg", "英冠", 16)])
-def test_reconcile_skips_unpropagated_daily_league(history, provider, league, temporary):
+def test_reconcile_skips_unpropagated_daily_league(
+    history, provider, league, temporary, tmp_path, monkeypatch
+):
     db, paths = history
     if provider == "fdorg":
+        # The reason under test needs a daily league without an approved category;
+        # 英冠 has had one since the name lists were installed, so take it away here.
+        document = json.loads(identity_categories.PATH.read_bytes())
+        del document["competitions"]["40"]
+        table = tmp_path / "categories.json"
+        table.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+        monkeypatch.setattr(identity_categories, "PATH", table)
         with sqlite3.connect(db) as con:
             con.execute("UPDATE matches SET league=? WHERE home_team_id=?", (league, temporary))
     report = reconcile(db, "unpropagated")

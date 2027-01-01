@@ -92,10 +92,14 @@ def test_fixture_bytes_and_each_approved_entry_have_source_evidence():
         for line in (FIXTURE / "teams.jsonl").read_text().splitlines()
         if (row := json.loads(line))
     }
+    checked = 0
     for key, entry in aliases.items():
         assert entry["status"] == "approved"
         assert identities()["teams"][str(entry["apif_id"])]["canonical"] == entry["canonical"]
         assert entry["evidence"]
+        if entry["approval_source"] != "docs/tasks/T58-sfc-name-table-and-small-fixes.md":
+            continue  # Approved later from another archive; this sample is the T58 one.
+        checked += 1
         for proof in entry["evidence"]:
             assert proof["archive_commit"] == provenance["archive_commit"]
             source = next(r for r in snapshot if r["fixture_id"] == proof["sfc_fixture_id"])
@@ -110,6 +114,7 @@ def test_fixture_bytes_and_each_approved_entry_have_source_evidence():
             team = teams[game[3 if side == "home" else 4]]
             assert team[1] == entry["canonical"]
             assert f"apif:欧国联:team:{entry['apif_id']}" in json.loads(team[2])
+    assert checked == 14
 
 
 @pytest.mark.parametrize("changed", [{"status": "proposed"}, {"scope": "club"}, {"evidence": []}])
