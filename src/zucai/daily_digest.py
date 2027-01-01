@@ -856,6 +856,7 @@ def generate(
     from zucai.forecast_publication import publication_times
     from zucai.scoreboard.experimental import render_experiments
     from zucai.scoreboard.weekly import digest_card
+    from zucai.season_refresh import directory_alerts
     from zucai.standings_weekly import digest as standings_digest
 
     pending_history = {}
@@ -1165,6 +1166,7 @@ def generate(
         ),
         f"采集状态：{states}。",
         daily_line(archive, feed, official_catalog, coverage, at),
+        *directory_alerts(archive, feed, at),
         *(missed_date_lines(archive, at) if MISSED_DATES_FILE in feed["files"] else []),
         *pending_name_lines(archive, feed, at, run_id=run_id),
         *review_lines(archive, feed, today),

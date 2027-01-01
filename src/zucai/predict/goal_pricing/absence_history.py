@@ -20,6 +20,7 @@ from zucai.injuries_identity import (
 from zucai.models import ApifFixtureIndex, Match, MatchInjury
 from zucai.predict.base import SFC_FIXTURE_SOURCE, utc
 from zucai.stats_match_identity import matches_provider_fixture
+from zucai.stats_scope import read_directory
 from zucai.t110_absence_pages import (
     UNKNOWN_COUNTS,
     latest_page,
@@ -219,8 +220,8 @@ class _ReadTimeRows(dict):
 class _ReadTimePages(InjuryPages):
     """Project frozen receipts into the daily reader only when fixture lookup failed."""
 
-    def __init__(self, indices, *, previous, seasons, with_players):
-        super().__init__(indices, _ReadTimeRows(previous, seasons))
+    def __init__(self, indices, *, previous, seasons, with_players, directory=None):
+        super().__init__(indices, _ReadTimeRows(previous, seasons), directory=directory)
         self.with_players = with_players
 
     def add(self, page, injuries):
@@ -240,6 +241,7 @@ class _ReadTimePages(InjuryPages):
             tuple(row for row in self.indices if utc(row["captured_utc"]) < cutoff),
             previous=self.previous,
             seasons=self.seasons,
+            directory=self.directory,
             with_players=self.with_players,
         )
         cropped.injuries.update(
@@ -385,6 +387,7 @@ class AbsenceHistory:
             tuple(indices.values()),
             previous=injuries.previous,
             seasons=injuries.seasons,
+            directory=read_directory(root),
             with_players=with_players,
         )
         if injuries:

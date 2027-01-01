@@ -36,7 +36,7 @@ from zucai.sources.apif_stats import instant
 from zucai.sources.football_data import read_json
 from zucai.stats_client import INJURY_LEAGUES
 from zucai.stats_direct import technical_season
-from zucai.stats_scope import TECHNICAL_LEAGUES, unsupported_reason
+from zucai.stats_scope import TECHNICAL_LEAGUES, read_directory, unsupported_reason, use_directory
 from zucai.stats_storage import read_audit
 
 VERSION = "t38-injury-features-v1"
@@ -157,7 +157,8 @@ def _cell(value=None, *, reason=None, n=0, evidence=None, provenance=None, **ext
 class InjuryPages:
     """Strict daily page selection and read-time identity, shared with offline replay."""
 
-    def __init__(self, indices, injuries):
+    def __init__(self, indices, injuries, *, directory=None):
+        self.directory = directory
         self.indices = indices
         self.injuries = injuries
         self.previous = getattr(injuries, "previous", {})
@@ -478,11 +479,17 @@ class InjuryPages:
             code = self.injury_leagues[league]
             return code, technical_season(kickoff, code, self._recorded_season(game))
         if catalogue_scope and (code := _catalogue_injury_routes().get(league)) is not None:
-            season = technical_season(
-                kickoff, code, self._recorded_season(game), catalogue_only=True
-            )
-            if season is not None and unsupported_reason(code, season, "injuries") is None:
-                return code, season
+            with use_directory(self.directory):
+                season = technical_season(
+                    kickoff, code, self._recorded_season(game), catalogue_only=True
+                )
+                # A later coverage switch cannot revoke an existing receipt.
+                # _capture_page still enforces the cutoff and identity checks.
+                if season is not None and (
+                    self.page_scopes.get((code, season))
+                    or unsupported_reason(code, season, "injuries") is None
+                ):
+                    return code, season
         return None
 
 
@@ -496,9 +503,12 @@ class InjuryFeatures(InjuryPages):
     def __init__(self, session):
         bind = session.get_bind()
         tables = set(inspect(bind).get_table_names())
+        database = bind.engine.url.database
+        root = Path(database).parent if database and database != ":memory:" else None
         super().__init__(
             tuple(_read_rows(session, ApifFixtureIndex, tables)),
             InjuryLookup(session),
+            directory=read_directory(root),
         )
         self.matches = {row["match_id"]: row for row in _read_rows(session, Match, tables)}
         self.result_links = load_result_links(session)
@@ -509,10 +519,7 @@ class InjuryFeatures(InjuryPages):
         self._session = session
         self._has_lineups = MatchLineup.__tablename__ in tables
         self._fixture_lineups = {}
-        database = bind.engine.url.database
-        directory = (
-            Path(database).parent / "state/audit" if database and database != ":memory:" else None
-        )
+        directory = root / "state/audit" if root else None
         self.pages = _injury_pages(directory)
         self.lineup_receipts = [
             row

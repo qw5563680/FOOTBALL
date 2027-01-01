@@ -1513,6 +1513,7 @@ def _goal_pricing_technical_source(archive, run, directory, *, restore):
     from zucai.stats_archive import ROWS_MANIFEST
     from zucai.stats_audit import is_audit_file
     from zucai.stats_failures import SCOPED_AUDIT
+    from zucai.stats_scope import copy_directory
 
     commit = run.get("feed_snapshot", {}).get("commit")
     manifest_sha = None
@@ -1547,6 +1548,7 @@ def _goal_pricing_technical_source(archive, run, directory, *, restore):
                     destination = directory / key
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     destination.write_bytes(frozen_file(key))
+            copy_directory(directory, frozen_file)
             # The optional list must not invalidate the technical rows or their proofs.
             if TRANSFERS_MANIFEST in files:
                 try:

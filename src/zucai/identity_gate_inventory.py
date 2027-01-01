@@ -48,39 +48,43 @@ def season_windows(archive, cutoff):
 
     manifest = json.loads((archive / "feed_manifest.json").read_bytes())
     windows = defaultdict(list)
+    at = datetime.fromisoformat(cutoff.replace("Z", "+00:00"))
+    available = []
     for path, digest in manifest["files"].items():
         if not path.startswith("state/catalogue/") or not path.endswith("/apif-raw.json"):
             continue
-        doc = json.loads(proof(archive, dict(path=path, sha256=digest)))
         meta_path = path.replace("/apif-raw.json", "/apif-meta.json")
         meta = document(archive, dict(path=meta_path, sha256=manifest["files"][meta_path]))
-        if (
-            meta["url"] != "https://v3.football.api-sports.io/leagues"
-            or meta["status_code"] != 200
-            or meta["sha256"] != digest
-            or doc["get"] != "leagues"
-            or doc["parameters"] not in ({}, [])
-            or doc["errors"]
-            or doc["paging"] != {"current": 1, "total": 1}
-            or doc["results"] != len(doc["response"])
-            or datetime.fromisoformat(meta["fetched_at_utc"].replace("Z", "+00:00"))
-            > datetime.fromisoformat(cutoff.replace("Z", "+00:00"))
-        ):
-            raise ValueError("season catalogue original/source/cutoff invalid")
-        for index, row in enumerate(doc["response"]):
-            code = str(row["league"]["id"])
-            for item in row["seasons"]:
-                windows[code].append(
-                    dict(
-                        year=item["year"],
-                        start=item["start"],
-                        end=item["end"],
-                        current=item["current"],
-                        provenance=dict(
-                            path=path, sha256=digest, pointer=f"/response/{index}/seasons"
-                        ),
-                    )
+        stamp = datetime.fromisoformat(meta["fetched_at_utc"].replace("Z", "+00:00"))
+        if stamp <= at:
+            available.append((stamp, path, digest, meta))
+    if not available:
+        return {}
+    _, path, digest, meta = max(available)
+    doc = json.loads(proof(archive, dict(path=path, sha256=digest)))
+    if (
+        meta["url"] != "https://v3.football.api-sports.io/leagues"
+        or meta["status_code"] != 200
+        or meta["sha256"] != digest
+        or doc["get"] != "leagues"
+        or doc["parameters"] not in ({}, [])
+        or doc["errors"]
+        or doc["paging"] != {"current": 1, "total": 1}
+        or doc["results"] != len(doc["response"])
+    ):
+        raise ValueError("season catalogue original/source/cutoff invalid")
+    for index, row in enumerate(doc["response"]):
+        code = str(row["league"]["id"])
+        for item in row["seasons"]:
+            windows[code].append(
+                dict(
+                    year=item["year"],
+                    start=item["start"],
+                    end=item["end"],
+                    current=item["current"],
+                    provenance=dict(path=path, sha256=digest, pointer=f"/response/{index}/seasons"),
                 )
+            )
     return dict(windows)
 
 

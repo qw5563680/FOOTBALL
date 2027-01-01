@@ -15,8 +15,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
+from zucai import stats_scope
 from zucai.cloud_api_backfill import collect_planned_api_backfill
 from zucai.cloud_apis import failure_reason
+from zucai.cloud_catalogue import _CatalogueRawStore
 from zucai.cloud_catalogue_backfill import (
     _bytes,
     _catalogue,
@@ -29,7 +31,7 @@ from zucai.cloud_feeds import archive_info, daily_collection, export_feeds
 from zucai.league_registry import load_registry, provider_config
 from zucai.sources.api_football import ApiFootball
 from zucai.sources.apif_ingest import COUNT_KEYS, LIVE, TBD
-from zucai.sources.base import RawStore, _atomic_write
+from zucai.sources.base import _atomic_write
 from zucai.stats_batch import _adopt
 from zucai.stats_tail import STOP_LABELS
 
@@ -194,7 +196,7 @@ def _last_success(evidence, row):
 
 def _queue(candidates, rows, day, *, weekly=None):
     """Charge failures too. An untouched overflow season goes first tomorrow."""
-    today = {k: r for k, r in rows.items() if r["day"] == day.isoformat()}
+    today = {k: r for k, r in rows.items() if k != "leagues" and r["day"] == day.isoformat()}
     left = max(0, LIMIT - sum(r["attempts"] for r in today.values()))
     skipped = {}
     ready = []
@@ -218,7 +220,9 @@ def _queue(candidates, rows, day, *, weekly=None):
     return ready, skipped
 
 
-def preview(root, day, *, registry=None, checkpoint=None, rows=None, plan=None):
+def preview(
+    root, day, *, registry=None, checkpoint=None, rows=None, plan=None, directory_root=None
+):
     """Read a restored data root or a feed checkout. No DB, network or writes."""
     root = Path(root)
     stamp = (
@@ -235,8 +239,9 @@ def preview(root, day, *, registry=None, checkpoint=None, rows=None, plan=None):
             json.loads(path.read_bytes()) if path.exists() else dict(version=1, completed={})
         )
     rows = progress(root) if rows is None else rows
-    plan = plan or catalogue_scopes(root, "apif", registry=registry)
-    catalogue, _ = _catalogue(root, "apif")
+    directory_root = directory_root or root
+    plan = plan or catalogue_scopes(directory_root, "apif", registry=registry)
+    catalogue, _ = _catalogue(directory_root, "apif")
     completed, originals = _originals(root, registry, checkpoint, rows)
     active, skip, request, candidates, inactive, reprobe = [], [], [], {}, {}, set()
     weekly, deferred = {}, {}
@@ -478,6 +483,168 @@ def _download(database, report, source, rows, plan, budget, now):
     return paths
 
 
+def _last_read(directory, row):
+    # An unchanged response advances the clock without replacing the pointer.
+    stamps = [directory.fetched] if directory.fetched else []
+    if row.get("fetched_at_utc"):
+        stamps.append(datetime.fromisoformat(row["fetched_at_utc"]))
+    return max(stamps, default=None)
+
+
+def _registered(raw, entries):
+    return {
+        str(item["league"]["id"]): item
+        for item in json.loads(raw)["response"]
+        if str(item["league"]["id"]) in entries
+    }
+
+
+def _season_rows(item):
+    return {
+        s["year"]: s
+        for s in sorted(
+            (item or {}).get("seasons", []),
+            key=lambda s: s.get("start") or "9999",
+            reverse=True,
+        )
+    }
+
+
+def _switch(season, key):
+    coverage = season.get("coverage")
+    if not isinstance(coverage, dict):
+        return "未知"
+    group = coverage if key == "injuries" else coverage.get("fixtures")
+    value = group.get(key) if isinstance(group, dict) else None
+    return "开" if value is True else "关" if value is False else "未知"
+
+
+def _differences(before, after, entries):
+    changes = []
+    for code, entry in entries.items():
+        label = entry["config"]["league"]
+        old, new = before.get(code), after.get(code)
+        if new is None:
+            if old:
+                changes.append(f"{label} 目录里没有")
+            continue
+        if old and old["league"]["name"] != new["league"]["name"]:
+            changes.append(f"{label} 目录改名")
+
+        prev, curr = _season_rows(old), _season_rows(new)
+        for year in sorted(prev.keys() | curr.keys()):
+            name = f"{label} {year}"
+            if year not in curr:
+                changes.append(f"{name} 目录里没有这一季")
+            elif year not in prev:
+                changes.append(f"{name} 新增")
+            else:
+                a, b = prev[year], curr[year]
+                if (a["start"], a["end"]) != (b["start"], b["end"]):
+                    changes.append(
+                        f"{name} 日期 {a['start']} 至 {a['end']} → {b['start']} 至 {b['end']}"
+                    )
+                for key, title in (
+                    ("statistics_fixtures", "统计"),
+                    ("events", "事件"),
+                    ("lineups", "首发"),
+                    ("statistics_players", "球员"),
+                    ("injuries", "伤停"),
+                ):
+                    prior, current = _switch(a, key), _switch(b, key)
+                    if prior != current:
+                        changes.append(f"{name} {title} {prior} → {current}")
+    return changes
+
+
+def _weekly_directory(root, scratch, report, source, rows, registry, budget, stamp, directory):
+    """Use the manual probe's checks and format. Never change a live pointer here."""
+    from zucai import cloud_catalogue as probe
+
+    latest = _safe_path(root, stats_scope.LATEST)
+    row = rows.get("leagues", {})
+    last = _last_read(directory, row)
+    attempts = row["attempts"] if row.get("day") == report["day"] else 0
+    if not last or stamp - last < timedelta(days=7) or attempts >= 3:
+        return None
+    reason = budget.check(stamp, source.request_count, _quota(source))
+    if reason:
+        report["directory"] = "本班未读，" + STOP_LABELS[reason]
+        return None
+
+    current = dict(
+        scope="leagues",
+        run_id=report["run_id"],
+        day=report["day"],
+        attempts=attempts + 1,
+        raw_path="",
+        raw_sha256="",
+        outcome="failed",
+        # On failure retain the last success for both the weekly and stale clocks.
+        fetched_at_utc=last.isoformat(),
+        unfinished=0,
+        last_date="",
+    )
+    count = source.request_count
+    try:
+        path = source._request(probe.APIF_API + "/leagues", name="leagues", remaining_after=999)
+        folder = scratch / "state/catalogue" / report["run_id"]
+        folder.mkdir(parents=True)
+        raw, metadata, proof = probe._archive_response(scratch, folder, "apif", path, source.store)
+        parsed = probe.parse_apif_catalogue(raw, raw_path=proof["raw_path"])
+        entries = registry["providers"]["apif"]
+        pointers = json.loads(latest.read_bytes())
+        previous = {}
+        if directory.run:
+            prior = _safe_path(root, f"state/catalogue/{directory.run}/apif-raw.json")
+            previous = _registered(prior.read_bytes(), entries)
+        registered = _registered(raw, entries)
+        if directory.run and _bytes(previous) == _bytes(registered):
+            current["outcome"] = "unchanged"
+            report["directory"] = "没变"
+            return None
+        parsed["provenance"] = proof
+        payload = probe._json_bytes(parsed)
+        probe._write_new(folder / "apif.json", payload)
+        pointers["providers"]["apif"] = dict(
+            path=proof["raw_path"].replace("-raw.json", ".json"),
+            sha256=_sha(payload),
+            raw_sha256=proof["raw_sha256"],
+            run_id=report["run_id"],
+        )
+        _atomic_write(scratch / stats_scope.LATEST, probe._json_bytes(pointers))
+        report["directory_changes"] = _differences(previous, registered, entries)
+        report["directory"] = "已存新目录"
+        current["outcome"] = "saved"
+        return scratch
+    except Exception as exc:
+        message = failure_reason(exc)
+        report["errors"].append(f"leagues: {message}")
+        report["directory"] = "没有读成，继续用原目录"
+        return None
+    finally:
+        if source.request_count > count:
+            if current["outcome"] != "failed":
+                current.update(
+                    fetched_at_utc=metadata["fetched_at_utc"], raw_sha256=proof["raw_sha256"]
+                )
+            rows["leagues"] = current
+
+
+def _directory_notes(directory):
+    notes = []
+    for (code, year), reason in sorted(directory.bad_dates.items()):
+        kept = year in directory.table["season_windows"][code]
+        notes.append(f"{code}/{year} {reason}，" + ("沿用代码表日期" if kept else "日期留空"))
+    for (code, year), (old, new) in sorted(directory.disjoint.items()):
+        notes.append(
+            f"{code}/{year} 日期不重叠，沿用 {old[0]} 至 {old[1]}，目录为 {new[0]} 至 {new[1]}"
+        )
+    for code, year in sorted(directory.duplicates):
+        notes.append(f"{code}/{year} 同年重复，选开始日早的")
+    return notes
+
+
 def collect_refresh(database, run_id, budget, *, now, registry=None, quota_path=None, staged=None):
     """Read the current state, then stage writes only if a request was actually sent."""
     from zucai.cloud_stats import require_actions
@@ -492,19 +659,13 @@ def collect_refresh(database, run_id, budget, *, now, registry=None, quota_path=
     day = stamp.date()
     registry = registry if registry is not None else load_registry()
     rows = progress(root)
-    plan = preview(root, stamp, registry=registry, rows=rows)
     relative = f"state/catalogue/{run_id}"
-    if plan["refresh"] and _safe_path(root, relative).exists():
+    if _safe_path(root, relative).exists():
         raise FileExistsError("整季刷新运行目录已存在")
-    skipped = Counter(plan["skipped"].values())
-    skipped["inactive"] = len(plan["inactive"])
     report = dict(
         operation="season-refresh",
         run_id=run_id,
         day=day.isoformat(),
-        skipped=skipped,
-        reprobe=plan["reprobe"],
-        missing=plan["missing"],
         leagues={},
         scopes=[],
         raw_bytes=0,
@@ -515,26 +676,47 @@ def collect_refresh(database, run_id, budget, *, now, registry=None, quota_path=
     )
     with TemporaryDirectory() as temp:
         source = ApiFootball(
-            store=RawStore(temp),
+            store=_CatalogueRawStore(temp),
             leagues=provider_config("apif"),
             quota_path=quota_path or root / "state/api_football_quota.json",
             reserve=registry["download_policy"]["daily_reserve"],
         )
         with closing(source.session):
             report["quota_before"] = _quota(source)
-            paths = _download(database, report, source, rows, plan, budget, now)
+            directory = stats_scope.read_directory(root)
+            updated = _weekly_directory(
+                root, Path(temp) / "new", report, source, rows, registry, budget, stamp, directory
+            )
+            if updated:
+                directory = stats_scope.read_directory(updated)
+            plan = preview(root, stamp, registry=registry, rows=rows, directory_root=updated)
+            skipped = Counter(plan["skipped"].values())
+            skipped["inactive"] = len(plan["inactive"])
+            report.update(skipped=skipped, reprobe=plan["reprobe"], missing=plan["missing"])
+            report["directory_notes"] = _directory_notes(directory)
+            if "leagues: HTTP 429" in report["errors"]:
+                skipped["rate_limited"] += len(plan["refresh"])
+                paths = {}
+            else:
+                paths = _download(database, report, source, rows, plan, budget, now)
             report["requests"] = source.request_count
             report["quota_after"] = _quota(source)
             if not report["requests"]:
                 return _finish_report(report)
 
-            # Unchanged pages and HTTP failures still consume an attempt. Copy
-            # after download so the snapshot includes the updated quota too.
+            # Copy only after all requests so the checkpoint includes the actual quota.
             if staged is not None:
                 shutil.copytree(root, staged.parent)
                 database, root = staged, staged.parent
             folder = _safe_path(root, relative)
             folder.mkdir(parents=True, exist_ok=False)
+            if updated:
+                for path in (updated / relative).iterdir():
+                    shutil.copyfile(path, folder / path.name)
+                    report["raw_bytes"] += path.stat().st_size
+                _atomic_write(
+                    root / stats_scope.LATEST, (updated / stats_scope.LATEST).read_bytes()
+                )
             if paths:
                 _import(database, folder, report, source, paths, rows)
     _save_progress(root, rows)
@@ -578,10 +760,16 @@ def _summary(report):
     lines.append("")
     for code, count in report["skipped"].items():
         lines.append(f"- {labels[code]}，跳过 {count} 季")
+    if report.get("directory"):
+        lines.append("- 每周读目录，" + report["directory"])
+    for key in ("directory_changes", "directory_notes"):
+        lines.extend("- " + note for note in report.get(key, []))
     if report["reprobe"]:
-        lines.append("- 待所有者同意后重新探测目录 " + "、".join(report["reprobe"]))
+        lines.append(
+            "- 目录里还没有新一季的赛事（最新一季结束 30 天以上）：" + "、".join(report["reprobe"])
+        )
     for gap in report["missing"]:
-        lines.append(f"- {gap['code']} 缺目录范围")
+        lines.append(f"- {gap['code']} 缺目录范围，{gap['reason']}")
     lines.extend("- " + error for error in report["errors"])
     return "\n".join(lines)
 
@@ -626,3 +814,81 @@ def _write_summary(detail):
                 stream.write(f"\n{detail}\n\n")
         except OSError:
             LOG.warning("无法写入比分刷新摘要")
+
+
+def _already_reported(root, directory, today):
+    # Daily Markdown versions are immutable. Do not introduce a second state cursor.
+    first = directory.fetched.astimezone(BEIJING).date().isoformat()
+    marker = f"目录 {directory.run} 日期不重叠"
+    for path in (root / "daily").glob("????-??-??/*.md"):
+        if first <= path.parent.name <= today and not path.is_symlink():
+            if marker in path.read_text(encoding="utf-8"):
+                return True
+    return False
+
+
+def directory_alerts(root, feed, at):
+    """One optional digest line. A malformed directory never invalidates the daily report."""
+    if stats_scope.LATEST not in feed["files"]:
+        return []
+    directory = stats_scope.read_directory(root, files=feed["files"])
+    if not directory.fetched:
+        return ["赛季目录：目录原件读不出来，沿用代码里那张表。"] if directory.stopped else []
+    try:
+        return _alerts(root, directory, progress(root).get("leagues", {}), at)
+    except (OSError, ValueError, KeyError, TypeError):
+        LOG.warning("无法核对赛季目录进度")
+        return ["赛季目录：无法核对读取进度。"]
+
+
+def _alerts(root, directory, row, at):
+    from zucai.stats_schedule import injury_units, plan
+
+    entries = provider_config("apif")
+    today = at.astimezone(BEIJING).date().isoformat()
+    notices = []
+    if at - _last_read(directory, row) >= timedelta(days=14):
+        notices.append("已满 14 天没有成功读取")
+    for code, reason in sorted(directory.stopped.items()):
+        notices.append(f"{entries[code]['league']} 停住，{reason}")
+    for (code, year), reason in sorted(directory.bad_dates.items()):
+        relevant = year >= today[:4] or (code, year) in directory.current
+        if relevant and year not in directory.table["season_windows"][code]:
+            notices.append(f"{entries[code]['league']} {year} {reason}，没有可用日期")
+    if (
+        directory.disjoint
+        and row.get("outcome") == "saved"
+        and row.get("run_id") == directory.run
+        and not _already_reported(root, directory, today)
+    ):
+        for (code, year), (old, new) in sorted(directory.disjoint.items()):
+            notices.append(
+                f"目录 {directory.run} 日期不重叠，{entries[code]['league']} {year} "
+                f"保留 {old[0]} 至 {old[1]}，新日期 {new[0]} 至 {new[1]}"
+            )
+    base = stats_scope._catalogue(stats_scope.CATALOGUE_PATH)
+    previous = next(stats_scope._earlier(root, directory.fetched, base["source_sha256"]), {})
+    for code, years in sorted(directory.present.items()):
+        old = base["leagues"].get(code, {}).keys()
+        if code in previous:
+            old = old | previous[code][0].keys()
+        for year in sorted(old - years):
+            notices.append(f"{entries[code]['league']} {year} 目录里没有这一季")
+    with stats_scope.use_directory(directory):
+        for unit in injury_units(plan(None, None, "injuries", at), at):
+            lid, year = unit["league_id"], str(unit["season"])
+            if lid in stats_scope.ALWAYS_ASK_INJURIES or str(lid) in directory.stopped:
+                continue
+            switch = stats_scope.catalogue_supports(lid, year, "injuries")
+            if switch is True:
+                continue
+            older = previous.get(str(lid), ({},))[0]
+            flags = base["leagues"].get(str(lid), {}) | older
+            if (
+                flags.get(year, {}).get("injuries")
+                or year not in flags
+                and flags.get(str(int(year) - 1), {}).get("injuries")
+            ):
+                status = "关了" if switch is False else "未确认"
+                notices.append(f"{unit['league']} {year} 伤停开关{status}")
+    return ["赛季目录：" + "；".join(notices) + "。"] if notices else []

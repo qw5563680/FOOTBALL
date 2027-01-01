@@ -4,6 +4,7 @@ import argparse
 import json
 import logging
 import os
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from zucai.stats_batch_policy import confirmed_fixture_charge
 from zucai.stats_failures import REASON_CODES, reason_code
 from zucai.stats_release import ReleaseStore, validate_name, write_release_summary
 from zucai.stats_schedule import plan
-from zucai.stats_scope import DETAILS
+from zucai.stats_scope import DETAILS, read_directory, use_directory
 from zucai.stats_tail import (
     STOP_LABELS,
     TailBudget,
@@ -179,6 +180,7 @@ def main(argv=None):
     parser.add_argument("--resume", action=argparse.BooleanOptionalAction, default=True)
     args = parser.parse_args(argv)
     release = None
+    directories = ExitStack()
     try:
         require_actions(args.command)
         validate_name(args.run_id)
@@ -197,6 +199,8 @@ def main(argv=None):
             "tail": "statistics,events,lineups,players",
         }
         endpoints = args.endpoints or defaults.get(args.command)
+        root = args.db.parent if args.db.exists() else args.archive
+        directories.enter_context(use_directory(read_directory(root)))
         selection = plan(args.leagues, args.seasons, endpoints, now)
         if args.command == "daily" and "index" in selection["endpoints"]:
             raise ValueError("daily 不额外请求索引页；fd 只复用本次已下载文件")
@@ -243,6 +247,9 @@ def main(argv=None):
                 _publish_refresh,
                 now=lambda: datetime.now(UTC),
             )
+            # The adopted checkpoint may already contain next season.
+            directories.enter_context(use_directory(read_directory(args.db.parent)))
+            selection = plan(args.leagues, args.seasons, endpoints, now)
             retry_before_stats(
                 args.db,
                 args.archive,
@@ -303,6 +310,7 @@ def main(argv=None):
         LOG.error("技术数据启动或归档失败，原因码：%s", code)
         return 1
     finally:
+        directories.close()
         if release is not None:
             release.session.close()
 
