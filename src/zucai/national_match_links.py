@@ -31,7 +31,10 @@ def _utc(value):
 
 
 def compatible_national_league(jc, apif):
-    return apif in senior_competitions().values() and jc in {"国际赛", apif}
+    # The lottery sells every World Cup qualifier under one label.
+    return apif in senior_competitions().values() and (
+        jc in {"国际赛", apif} or (jc == "世预赛" and apif.startswith("世预赛"))
+    )
 
 
 def current_national_pair(jc, apif, *, sides=("home_team_id", "away_team_id"), fixtures=()):

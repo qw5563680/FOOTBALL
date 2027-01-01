@@ -22,6 +22,7 @@ from zucai.predict.goal_pricing.model import (
     fit_pair,
 )
 from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
+from zucai.predict.goal_pricing.t263_referees import Referees
 
 _SIDES = ("home", "away")
 _INCLUSIVE = pd.Timedelta(nanoseconds=1)
@@ -268,6 +269,17 @@ class PersonnelAdapter:
             self.cache["pitch"] = PitchHistory(self.corpus, self.players)
         return self.cache["pitch"]
 
+    def referees(self, history, cutoff):
+        """The men of this fold's training matches, for the names of its targets."""
+        return Referees(self.players.referees, history, cutoff, self._pitch())
+
+    def receipts(self, extras):
+        """What the chosen version read, for the exam and for the day's document."""
+        receipt = self.expected.receipts()
+        if "referee" in extras:
+            receipt["referees"] = self.players.referees.receipt
+        return receipt
+
     def lineups(
         self,
         history,
@@ -409,6 +421,14 @@ class PreparedFold:
                 result[index] = dict(target, **cells, absence_roster=roster, later_absences=True)
         return result
 
+    def later_referees(self, targets):
+        """Display only: the targets whose referee was first named after the forecast."""
+        return {
+            index: dict(target, later_referee=True)
+            for index, target in enumerate(targets)
+            if self.fold.referees.found_later(target)
+        }
+
     def targets(self, batch, *, frozen_absences=None):
         """Use identities only from callers, enriching them at this one cutoff."""
         if self.neutral_venues is not None:
@@ -446,7 +466,9 @@ def prepare_fold(
     neutral_venues=None,
     captured_training_only=False,
     disabled_features=(),
+    last_history=None,
 ):
+    """last_history: a list of its own for each cutoff, kept by folds that differ in more."""
     from zucai.predict.goal_pricing.t164_model import CandidateFold
     from zucai.predict.goal_pricing.t164_players import PlayerHistory
     from zucai.predict.goal_pricing.technical_form import TechnicalFormHistory
@@ -474,9 +496,14 @@ def prepare_fold(
         feature_cache = feature_cache.setdefault(key, {})
     if full_metrics:
         venues = neutral_venues if neutral_venues is not None else NeutralVenues.read()
-        history = full_history(
-            corpus, cutoff, neutral_venues=venues, captured_training_only=captured_training_only
-        )
+        choices = dict(captured_training_only=captured_training_only)
+        kept = [] if last_history is None else last_history
+        # Folds only read these rows. Most arms of one week learn from the very same ones.
+        if not kept or kept[0] is not venues or kept[1] != choices:
+            kept.clear()
+            rows = full_history(corpus, cutoff, neutral_venues=venues, **choices)
+            kept.extend((venues, choices, rows))
+        history = kept[2]
     else:
         venues = None
         history = corpus.view(cutoff, extended_technical=True)

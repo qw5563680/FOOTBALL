@@ -111,6 +111,7 @@ def test_exact_45_owner_approved_aliases_and_narrow_fd_alias():
         read(FIX / "t68_same_club_renames_heyi.json"),
         read(FIX / "same_club_renames_pr210.json"),
         read(FIX / "same_club_renames_pr214.json"),
+        read(FIX / "same_club_renames_t237.json"),
     ]
     aliases = read(ALIASES_PATH)
     assert sum(map(len, expected["approved"].values())) == 45
@@ -165,6 +166,7 @@ def test_fourth_batch_formal_aliases_match_only_the_owner_approved_table():
         read(FIX / "t68_same_club_renames.json"),
         read(FIX / "same_club_renames_pr210.json"),
         read(FIX / "same_club_renames_pr214.json"),
+        read(FIX / "same_club_renames_t237.json"),
     ]
     for league, records in expected["new_apif"].items():
         for pid, entry in records.items():

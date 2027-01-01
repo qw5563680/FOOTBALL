@@ -74,6 +74,8 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
     fields = {"form", "motivation", "personnel"}
     if version != "t164-pre":
         fields.update(("absence", "coach", "neutral_venue"))
+    if version == "t164-v4":
+        fields.add("referee")
     assert row["status"] == "predicted" and row["t164_inputs"].keys() == fields
     assert row["model_version"] == version
     if guessed:
@@ -82,8 +84,9 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
         receipt = doc["expected_lineup_models"]
         if version == "t164-v4":
             assert receipt["transfers"] == {"sha256": shard["sha256"], "rows": shard["rows"]}
+            assert receipt["referees"]["files"] == 0
         else:
-            assert "transfers" not in receipt
+            assert not {"transfers", "referees"} & receipt.keys()
         assert len(receipt["fields"]) == (26 if version == "t164-v4" else 20)
         assert len(receipt["months"][slot["month"]]["groups"]) == 4
     for values in next(
@@ -159,7 +162,8 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
                 np.testing.assert_allclose(
                     stored["score_matrix"], replayed["score_matrix"], atol=1e-9, rtol=0
                 )
-        assert repeat["expected_lineup_models"] == context.personnel.expected.receipts()
+        found = context.personnel.receipts(config.trial.get("extras", ()))
+        assert repeat["expected_lineup_models"] == found
     for target, forecast in rebuilt:
         np.testing.assert_allclose(
             predicted[target["match_id"]]["score_matrix"], forecast["score_matrix"], atol=1e-9
@@ -353,3 +357,48 @@ def test_bad_report_does_not_poison_next_batch_at_same_cutoff(daily_database, mo
     assert docs["bad"]["hand_lists"]["status"] == "unavailable"
     assert docs["bad"]["predictions"][0]["status"] == "predicted"
     assert "problem_counts" in docs["next"]["hand_lists"]
+
+
+def test_unreadable_referees_leave_the_day_on_the_requested_version(
+    daily_database, tmp_path, caplog
+):
+    from test_t263_strictness import UNKNOWN, write_referees
+    from zucai.referees import FILES
+
+    version = "t164-v4"
+    params = dict(selected_document(), model_version=version, metric_profile=FULL_METRIC_PROFILE)
+    params["selected_configuration"].update(
+        personnel_mode="expected", use_absence_counts=False, extras=["referee"]
+    )
+    path = tmp_path / f"goal_pricing_{version}.json"
+    write_version_parameters(path, params)
+    config = read_version_parameters(version, path=path)
+    engine = create_engine(f"sqlite:///{daily_database}")
+    shell = _shell(engine)
+    engine.dispose()
+
+    def build():
+        batches, docs = formal.build_formal_batches(
+            daily_database,
+            [shell],
+            RUN,
+            technical=technical.read_technical_inputs(daily_database),
+            code_sha=CODE_SHA,
+            requested_version=version,
+            version_parameters=dict(document=config.document, sha256=config.sha256),
+            generated_utc=utc(CUT),
+            absences={},
+        )
+        batch, doc = batches[shell["batch_id"]], docs[shell["batch_id"]]
+        assert batch["formal_model_version"] == version
+        assert doc["expected_lineup_models"]["referees"]["files"] == 0
+        row = next(row for row in batch["predictions"] if row["match_id"] == KNOWN)
+        assert row["status"] == "predicted" and row["t164_inputs"]["referee"] == UNKNOWN
+        return row["score_matrix"]
+
+    missing = build()
+    [good] = write_referees(daily_database.parent)
+    (good.parent / FILES[0]).write_bytes(b"broken csv")
+    caplog.clear()
+    assert build() == missing
+    assert caplog.text.count("裁判的名字没有还原") == 1

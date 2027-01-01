@@ -1,16 +1,25 @@
-"""Synthetic first-team approvals and provider IDs. No real decisions are installed."""
+"""Synthetic first-team approvals and provider IDs, plus one check of the committed list.
 
+tests/conftest.py points every other test at an empty list.
+"""
+
+import hashlib
 import json
 import sqlite3
 import sys
 from datetime import date
+from pathlib import Path
 
 import pytest
 import responses
 
 from zucai.cloud_feeds import export_feeds, main, restore_feeds
 from zucai.db import get_engine, init_db
+from zucai.identity_categories import load_categories
+from zucai.identity_first_teams import _approved
+from zucai.league_registry import load_registry
 from zucai.sources import apif_reconcile
+from zucai.sources.football_data import read_json
 
 PR = "https://github.com/qw5563680/FOOTBALL/pull/99"
 APPROVAL = dict(
@@ -271,3 +280,27 @@ def test_preview_does_not_even_read_first_team_approvals(team_archive, monkeypat
     report = apif_reconcile.reconcile(db, "preview", _preview=_Trial(aliases, []))
     assert "created_first_teams" not in report and not report["rekeyed_matches"]
     assert db.read_bytes() == before
+
+
+@pytest.mark.committed_team_aliases
+def test_committed_first_teams_pass_the_program_check_and_match_their_formal_entries():
+    root = Path(__file__).resolve().parents[1]
+    document = read_json(apif_reconcile.FIRST_TEAM_APPROVALS)
+    aliases = read_json(apif_reconcile.ALIASES)
+    categories = load_categories(load_registry())
+    assert document["version"] == 1 and document["decisions"]
+    ids, names = set(), set()
+    for row in document["decisions"]:
+        key, name, league = _approved(row, categories)
+        assert key not in ids and name.casefold() not in names
+        ids.add(key)
+        names.add(name.casefold())
+        # The same check create_first_teams makes before it adds a team row.
+        entry = aliases[league][key]
+        assert entry["status"] == "approved" and entry["canonical"] == name
+        assert entry.get("binding_scope", {}).get("category", row["category"]) == row["category"]
+        assert row["evidence"]
+        for proof in row["evidence"]:
+            if "path" in proof:
+                digest = hashlib.sha256((root / proof["path"]).read_bytes()).hexdigest()
+                assert digest == proof["sha256"]

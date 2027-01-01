@@ -74,6 +74,9 @@ def alias_tables():
         root / "team_aliases" / name: root / "fixtures/t208" / name
         for name in ("api_football.json", "football_data_co_uk.json", "football_data_org.json")
     }
+    # The approved first teams are a live list as well; the samples start without any.
+    first = "t237-first-team-approvals.json"
+    tables[root / "identity_reviews" / first] = root / "fixtures/t208" / first
     before = {path: path.read_bytes() for path in tables}
     yield tables
     assert {path: path.read_bytes() for path in tables} == before
@@ -81,7 +84,7 @@ def alias_tables():
 
 @pytest.fixture(autouse=True)
 def frozen_team_aliases(request, alias_tables, monkeypatch):
-    """Pin only the three default reads, including paths bound at import time.
+    """Pin only the default reads of the live tables, including paths bound at import time.
 
     Cloud entry points have no aliases_path parameter. Leave custom paths and
     approval checks alone. Keep verifying the actual files for accidental writes.

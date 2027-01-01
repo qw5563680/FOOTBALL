@@ -11,6 +11,7 @@ import responses
 from test_apif_ingest import db as db
 from test_apif_ingest import game, ingest
 from test_stats_client import client
+from zucai import identity_categories
 from zucai.db import session_scope
 from zucai.identity_categories import load_categories
 from zucai.identity_clubs import ClubIndex
@@ -35,11 +36,11 @@ def registered():
     return {
         code: entry
         for code, entry in load_registry()["providers"]["apif"].items()
-        if entry.get("history_only")
+        if entry.get("history_only") and entry["config"]["api_country"] != "World"
     }
 
 
-def test_two_batches_are_history_only_and_pending(registered):
+def test_two_batches_are_history_only_with_approved_categories(registered):
     categories = load_categories(load_registry())
     assert len(registered) == 241
     # T197 补正二 §八, sorted numerically, comma-separated.
@@ -58,7 +59,8 @@ def test_two_batches_are_history_only_and_pending(registered):
         assert entry["backfill"] and not entry["daily"] and entry["groups"] == ["B"]
         assert entry["technical"] is False
         assert categories[code]["category"] == "club/men/senior/first"
-        assert categories[code]["status"] == "proposed"
+        # The owner approved the categories with the second name list (2026-12-31).
+        assert categories[code]["status"] == "approved"
         config = entry["config"]
         if code not in "42 144 179 128 265 262 147 181 185 130 267".split():
             assert config["league"] == f"{config['api_country']} {config['api_name']}"
@@ -93,7 +95,17 @@ def test_disabled_details_rejected_before_transport(tmp_path, monkeypatch, regis
         assert not http.calls and source.request_count == 0
 
 
-def test_pending_category_cannot_borrow_same_country_id(db):
+def test_pending_category_cannot_borrow_same_country_id(db, tmp_path, monkeypatch):
+    # Every registered domestic category is approved by now, so make one pending again.
+    document = json.loads(identity_categories.PATH.read_bytes())
+    pending = document["competitions"]["42"]
+    assert pending["league"] == "英乙" and pending["status"] == "approved"
+    document["competitions"]["42"] = {
+        key: pending[key] for key in ("league", "category", "evidence")
+    } | {"status": "proposed"}
+    table = tmp_path / "categories.json"
+    table.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(identity_categories, "PATH", table)
     aliases = {"英甲": {"551": dict(status="auto_verified", canonical="北港")}}
     with session_scope(db) as session:
         conn = session.connection().connection.driver_connection

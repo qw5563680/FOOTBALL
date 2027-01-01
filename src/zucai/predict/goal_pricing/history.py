@@ -36,6 +36,7 @@ from zucai.predict.goal_pricing.absence_history import (
     TARGET_MODES,
     AbsenceHistory,
 )
+from zucai.predict.goal_pricing.learned_competitions import learn_only, without
 from zucai.predict.goal_pricing.model import (
     FULL_METRIC_PROFILE,
     LEGACY_METRIC_PROFILE,
@@ -60,6 +61,9 @@ CONSERVATIVE = "conservative"
 THREE_HOURS = "three_hours"
 POLICIES = (CONSERVATIVE, THREE_HOURS)
 _SIDES = ("home", "away")
+# One training pass already visits 32,462 league-days and 46,935 revision keys.
+# Keep a pass of each, including room for the next 90,000 domestic matches.
+_HISTORY_CACHE_ENTRIES = 150_000
 _RED_CARDS = ("red card", "second yellow card", "yellow red card")
 _SOURCE_RANK = {source: rank for rank, source in enumerate(SOURCES)}
 _7_DAYS = pd.Timedelta(days=7)
@@ -668,7 +672,7 @@ def _whole_event_page(rows, pages, cutoff):
     return tuple((item, seen) for item, seen in rows if item.key in keys), stamp
 
 
-@lru_cache(maxsize=8192)
+@lru_cache(maxsize=_HISTORY_CACHE_ENTRIES)
 def _season_start(kickoff_day, league, *, legacy):
     season = season_for(kickoff_day, league, legacy=legacy)
     return season_bounds(season, league, legacy=legacy)[0]
@@ -941,6 +945,8 @@ class HistoryCorpus:
             for row, entry in self._published_awards(cutoff)
             if entry.kind in ("abandoned", "unknown_90")
         ]
+        if not full_profile:
+            abandoned = without(abandoned, learn_only())
         for row in abandoned:
             self._add_technical(
                 row,
@@ -1190,7 +1196,7 @@ class HistoryCorpus:
 
     @cached_property
     def _cached_technical_revisions(self):
-        return lru_cache(maxsize=32768)(self._technical_revisions)
+        return lru_cache(maxsize=_HISTORY_CACHE_ENTRIES)(self._technical_revisions)
 
     def _technical_revisions(
         self, match_id, members, metric_profile=LEGACY_METRIC_PROFILE, equivalents=()
@@ -1264,14 +1270,16 @@ class HistoryCorpus:
         extended_technical=False,
         metric_profile=LEGACY_METRIC_PROFILE,
     ):
-        """One representative label per verified component, known strictly before as_of."""
+        """One representative label per verified component, known strictly before as_of.
+
+        Only the full version reads the competitions registered with history_only.
+        """
         _check_policy(policy)
         earned_feature_names(extended=extended_technical, metric_profile=metric_profile)
         cutoff = utc(as_of)
         rows = self._known_results(cutoff)
         full_profile = metric_profile == FULL_METRIC_PROFILE
-        if full_profile:
-            rows = _full_training_rows(rows)
+        rows = _full_training_rows(rows) if full_profile else without(rows, learn_only())
         options = dict(extended_technical=extended_technical, metric_profile=metric_profile)
         observed = [self._statistics, self._events]
         observed += [self._full_statistics, self._full_coaches] if full_profile else [self._coaches]
@@ -1303,7 +1311,8 @@ class HistoryCorpus:
         """Select scored fixtures for a replay horizon without using their labels in targets."""
         _check_policy(policy)
         lower, upper = utc(since), utc(as_of)
-        rows = [row for row in self._known_results(upper) if row["kickoff_utc"] >= lower]
+        rows = without(self._known_results(upper), learn_only())
+        rows = [row for row in rows if row["kickoff_utc"] >= lower]
         for row in rows:
             self._add_technical(row, upper, policy)
         return rows
