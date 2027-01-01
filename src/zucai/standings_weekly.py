@@ -137,9 +137,8 @@ def model_tables(database, cutoff):
 
 
 def _signature(row):
-    return row["outcome"], *(
-        sorted(team["team_id"] for team in row[side]) for side in ("official", "ours")
-    )
+    # Our own numbers change when two records of one club are merged. The provider's stay.
+    return row["outcome"], sorted(team["team_id"] for team in row["official"]), len(row["ours"])
 
 
 def mark_history(report, previous, source, now):

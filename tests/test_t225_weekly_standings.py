@@ -228,6 +228,31 @@ def test_weekly_digest_and_old_changes(tmp_path):
     assert not weekly.digest(tmp_path / "empty", now)
 
 
+@pytest.mark.parametrize(
+    "official,ours,known",
+    [
+        ([10], [5], True),  # Two records of the club are merged and our number changes.
+        ([12], [4], False),
+        ([10, 11], [4, 6], False),
+        ([10], [4, 6], False),
+    ],
+)
+def test_a_merged_club_is_no_new_difference_of_a_past_season(official, ours, known):
+    def past(official, ours):
+        sides = dict(official=official, ours=ours)
+        return result("只差积分", "2025") | {
+            side: [{"team_id": number} for number in numbers] for side, numbers in sides.items()
+        }
+
+    now = utc("2027-01-02T00:00Z")
+    source = report(page(A), at=now)
+    before, after = report(past([10], [4])), report(past(official, ours))
+    weekly.mark_history(before, None, source, now - timedelta(days=7))
+    weekly.mark_history(after, before, source, now)
+    (row,) = after["seasons"]
+    assert row["original"] is known and ("notice_utc" in row) is not known
+
+
 def test_workflow_steps_are_bounded_and_independent_of_first_friday():
     workflow = (Path(__file__).parents[1] / ".github/workflows/football-feeds.yml").read_text()
     apis = workflow.split("\n  apis:", 1)[1].split("      - name: Publish verified data")[0]
