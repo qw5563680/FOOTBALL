@@ -232,6 +232,76 @@ def test_missing_approved_id_cannot_create_from_same_label_or_other_source(team_
     assert _snapshot(db) == before
 
 
+RENAMED = "合成新名"
+
+
+def _competition_names(name):
+    for path, key in ((apif_reconcile.ALIASES, "91001"), (apif_reconcile.FDORG_ALIASES, "92001")):
+        aliases = json.loads(path.read_bytes())
+        aliases["欧冠"][key]["canonical"] = name
+        _write(path, aliases)
+
+
+def _created_renamed_and_seen_again(team_archive, *, keep_old_name=True):
+    """The approved team exists, took a new name later, and its provider ID turns up bare again."""
+    db, install = team_archive
+    install(FIRST)
+    apif_reconcile.reconcile(db, "first")
+    with sqlite3.connect(db) as con:
+        tid, aliases = con.execute("SELECT id,aliases FROM teams WHERE name='合成甲'").fetchone()
+        labels = json.loads(aliases) + ["合成甲"] * keep_old_name
+        con.execute(
+            "UPDATE teams SET name=?,aliases=? WHERE id=?", (RENAMED, json.dumps(labels), tid)
+        )
+        con.execute("INSERT INTO teams VALUES(9,'apif:team:91001','[]')")
+        con.execute(
+            "INSERT INTO matches(match_id,source,league,home_team_id,away_team_id,"
+            "kickoff_utc,status) VALUES('apif:77','apif','欧冠',9,1,"
+            "'2025-04-02T12:00:00Z','scheduled')"
+        )
+    return db, tid
+
+
+@pytest.mark.parametrize("competition_name", ["合成甲", RENAMED])
+def test_renamed_first_team_is_not_created_again_and_takes_the_bare_row(
+    team_archive, competition_name
+):
+    db, tid = _created_renamed_and_seen_again(team_archive)
+    _competition_names(competition_name)
+    report = apif_reconcile.reconcile(db, "renamed")
+    assert not report.get("created_first_teams")
+    assert report["merged_teams"] == report["deleted_teams"] == report["rekeyed_matches"] == 1
+    teams, matches = _snapshot(db)
+    assert [(i, n) for i, n, _ in teams if i in (tid, 9) or n == "合成甲"] == [(tid, RENAMED)]
+    assert ("apif:77", tid, 1) in matches
+    again = apif_reconcile.reconcile(db, "again")
+    assert again["merged_teams"] == again["rekeyed_matches"] == 0
+    assert _snapshot(db) == (teams, matches)
+
+
+@pytest.mark.parametrize(
+    "broken", ["old name dropped", "competition names another", "row not renamed"]
+)
+def test_rename_that_does_not_meet_in_one_row_stops_whole_list(team_archive, broken):
+    db, install = team_archive
+    if broken == "row not renamed":
+        install(FIRST)
+        apif_reconcile.reconcile(db, "first")
+        with sqlite3.connect(db) as con:
+            con.execute("INSERT INTO teams VALUES(9,'apif:team:91001','[]')")
+        _competition_names(RENAMED)
+        install(dict(FIRST, canonical=RENAMED))
+    else:
+        db, _ = _created_renamed_and_seen_again(
+            team_archive, keep_old_name=broken != "old name dropped"
+        )
+        _competition_names(RENAMED if broken == "old name dropped" else "合成对手")
+    before = db.read_bytes()
+    with pytest.raises(ValueError, match="不符|占用"):
+        apif_reconcile.reconcile(db, "broken")
+    assert db.read_bytes() == before
+
+
 @pytest.mark.parametrize("name", ["合成 B", "合成女", "合成 U21"])
 def test_creation_vetoes_category_marker_even_when_approved_names_match(team_archive, name):
     db, install = team_archive

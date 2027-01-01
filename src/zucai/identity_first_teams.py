@@ -74,12 +74,23 @@ def create_first_teams(session, path, aliases):
         if (
             not isinstance(entry, dict)
             or entry.get("status") != "approved"
-            or entry.get("canonical") != name
             or entry.get("binding_scope", {}).get("category", row["category"]) != row["category"]
         ):
             raise ValueError(f"一线队建档与已批准的赛事对照不符：{league}/{key}")
+        canonical = entry.get("canonical")
         existing = lookup.one(name)
         bound = lookup.one(f"apif:{league}:team:{key}")
+        if (
+            bound is not None
+            and bound is existing
+            and isinstance(canonical, str)
+            and lookup.one(canonical) is bound
+        ):
+            # Created earlier and renamed since. The approved name, the competition's own
+            # name and the provider ID still meet in one row: there is nothing to create.
+            continue
+        if canonical != name:
+            raise ValueError(f"一线队建档与已批准的赛事对照不符：{league}/{key}")
         if (existing and existing.name != name) or (bound and bound is not existing):
             raise ValueError(f"一线队建档规范名或来源编号已被占用：{name}")
         if existing is None:
