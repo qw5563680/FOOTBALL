@@ -37,7 +37,7 @@
 | `state/audit/stats_ingest_audit.csv` | 62,881,919 字节（62.9 MB） | 12-07 以后没再改过，后来的都写进 `state/audit/stats_ingest_audit/` 下面 40 MB 一份的分片 |
 | `state/apif_fixture_index.jsonl` | 41,708,126 字节（41.7 MB） | 还在长：12-15 是 28.0 MB，12-25 是 32.3 MB，12-31 是 32.5 MB，01-01 接上英冠、巴甲、法乙以后 41.7 MB（T256 写单时估的就是 41.4 MB）。21,514 行，一行 1,939 字节上下 |
 | 分片 `state/audit/stats_ingest_audit/00000N.csv` | 每份 40.0 MB 封顶 | 不会再长 |
-| `state/audit/apif_identity_matches.csv` | 26.8 MB | 一直在长（T197-2 第 66 行记过） |
+| `state/audit/apif_identity_matches.csv` | 26.8 MB | 每场只留整季页最新那一行（T197-2 范围第 9 条，随 #579 装上了），页变了不再加行；T197-2 补完估到 42 MB 上下（审查窗口推的） |
 | `state/match_rounds.jsonl` | 24.5 MB | T197-2 补完估到 37 MB |
 | `state/matches.jsonl` | 21.6 MB | T197-2 补完估到 34 MB |
 
@@ -92,7 +92,7 @@
 
 - **`state/apif_fixture_index.jsonl`（41.7 MB，还在长）**：一行将近 2 KB，是把接口的原件整段存在 `evidence` 里。T197-2 照「从接口导入」走不往这里加行（T197-2 第 67 行），所以大批补老比赛不会顶到线；可它每接一个带技术数据的联赛就长一截。要不要照审计文件那样拆成分片，另量另出单。这一张装上以后，它到 76 MB 日报会喊。
 - `state/audit/stats_ingest_audit.csv`（62.9 MB，12-07 以后没动）：读它的地方有十来处，是不是还都要它，另查。
-- `state/audit/apif_identity_matches.csv`、`state/audit/apif_round_sources.csv` 一直在长（T197-2 第 66、198 行记过要搬），这一张不搬。
+- `state/audit/apif_round_sources.csv`（今天 5.9 MB，审查窗口数的）每变一页加一行（T197-2 第 198 行记过要搬），这一张不搬。
 - 埋点里原来写的「Claude 每周一看一次文件大小」，这一张装上以后不用了。
 - 整套测试写单时没跑（Claude 只跑了日报那五份测试文件 106 条），归验收甲。
 
