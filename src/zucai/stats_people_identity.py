@@ -289,9 +289,11 @@ class PeopleIdentity:
         allowed = False
         candidates = set()
         for (league, current), kickoffs in eligible.items():
-            name, _ = self.teams[current]
+            name, former = self.teams[current]
             jc = self._canonical_receipt(current, provider, league)
-            labels = {name, jc[1]} if jc else {name}
+            # A renamed club keeps its earlier names as aliases; approvals and
+            # merge receipts written before the rename still name the same row.
+            labels = {name, *former, jc[1]} if jc else {name, *former}
             absorbed = jc is not None and old == jc[0]
             ordinary = self.ordinary.get((league, provider, old))
             scoped = self.scoped.get((league, old, str(provider)))
