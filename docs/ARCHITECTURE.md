@@ -3176,6 +3176,12 @@ T190 对官方 `Selling/2` 的未开球赛程，按在售行的核准别名、�
 `jc_sale_status: "not_yet_on_sale"`，旧模型后台及新来源候选沿用同场标记。日报标「竞彩未开售」，
 模型照常计分，无赔率不做市场对照或融合，纸面账户及串关均不接收。已见在售记录的场次不加字段。
 
+官方 `Selling/1` 的在售行一场一个保存点。哪一场存不进（队名对不上、同一时刻两种报价、和库里那场的主客队不符等），
+只退回这一场和它的报价、候选队名、备用写法记录及 500 网备用对账，别的场次照存。丢下的按比赛编号记在
+`collection.jc.schedule_rejected`（比赛编号、竞彩编号、赛事、两队、开球、原因），日报头部写明是哪一场、为什么。
+有在售场次存入时，`errors` 不加，`schedule_status` 仍是 `complete`。有场次被拒且没有在售场次存入时，
+整页退回、记失败。没有拒收时不加这个字段，官方空名单和暂停销售的处理照旧。
+
 T114 将 HTTP 200 且 `success: true`、`errorCode: "0"`、`value` 为空对象或仅含
 `vtoolsConfig` 的赛程应答记为官方当前没有在售名单。归档保存 `collection.jc.official_empty_roster=true`、
 `schedule_status=complete` 和场数 0，`schedule_updated_utc` 记本次官方接口读取时刻。日报说明
