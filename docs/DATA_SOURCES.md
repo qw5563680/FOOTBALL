@@ -81,6 +81,7 @@ API-Football 赛程页每场带 `fixture.referee`，就是一段文字，没有�
 - 踢完以后，2023 年以来的比赛，五大联赛、荷甲、葡超九成六以上有名字；
   英足总杯、韩国杯、挪威杯、葡萄牙杯不到三成，是接口自己没写。
 - 文件和补旧的做法见 [ARCHITECTURE.md](ARCHITECTURE.md)「裁判名字」。
+- T263-3 乙起，名字进新模型，现在的正式版不用。做法见 [ARCHITECTURE.md](ARCHITECTURE.md)「T263-3 乙 这场谁吹」。
 
 ## T109 DeepSeek 赛前事实
 

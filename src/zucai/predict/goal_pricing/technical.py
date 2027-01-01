@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from zucai.predict.goal_pricing import t263_transfers
+from zucai.referees import FILES as REFEREES
 from zucai.stats_archive import (
     INDEX_FILE,
     ROW_TABLES,
@@ -34,7 +35,7 @@ TECHNICAL_RESTORE_REASONS = {
     "technical_training_empty",
 }
 _PROOF = "state/goal_pricing_input.json"
-_AUDITS = ("stats_ingest_audit.csv", "injuries_ingest_audit.csv")
+_AUDITS = ("stats_ingest_audit.csv", "injuries_ingest_audit.csv", *REFEREES)
 
 
 @dataclass(frozen=True)

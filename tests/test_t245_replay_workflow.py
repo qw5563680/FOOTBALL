@@ -331,6 +331,7 @@ def test_two_cold_restores_and_one_transfer_share_the_same_proof(
     """Use both production restore steps with a local T38 Release, including a capture."""
     import test_t142_history as history
     from test_injuries_archive import LocalRelease, ingest, publish
+    from test_t263_strictness import write_referees
     from zucai.cloud_feeds import export_feeds
     from zucai.db import get_engine, session_scope
     from zucai.stats_audit import AUDIT_FIELDS, AUDIT_FILE
@@ -346,6 +347,7 @@ def test_two_cold_restores_and_one_transfer_share_the_same_proof(
     release = LocalRelease(tmp_path / "release")
     publish(db, tmp_path / "assets", release)
     (db.parent / AUDIT_FILE).write_text(",".join(AUDIT_FIELDS) + "\n", encoding="utf-8")
+    write_referees(db.parent)
     archive = tmp_path / "archive"
     export_feeds(db, archive, date(2024, 9, 9), "offline")
 

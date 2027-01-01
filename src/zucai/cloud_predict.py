@@ -1510,6 +1510,7 @@ def _goal_pricing_technical_source(archive, run, directory, *, restore):
     from zucai.predict.goal_pricing.t263_transfers import MANIFEST as TRANSFERS_MANIFEST
     from zucai.predict.goal_pricing.technical import TechnicalRestoreError
     from zucai.publication_history import git_read
+    from zucai.referees import FILES as REFEREES
     from zucai.stats_archive import ROWS_MANIFEST
     from zucai.stats_audit import is_audit_file
     from zucai.stats_failures import SCOPED_AUDIT
@@ -1553,6 +1554,20 @@ def _goal_pricing_technical_source(archive, run, directory, *, restore):
                     _atomic_write(directory / TRANSFERS_MANIFEST, frozen_file(TRANSFERS_MANIFEST))
                 except (OSError, ValueError) as exc:
                     LOG.warning("转会名单没有还原，要用它的版本这一班出不来：%s", exc)
+            # All of them or none: half a record would change what a man is like.
+            written = []
+            try:
+                names = [key for name in REFEREES if (key := f"state/audit/{name}") in files]
+                if not names:
+                    raise ValueError("采集清单里没有")
+                (directory / "state/audit").mkdir(parents=True, exist_ok=True)
+                for key, raw in {key: frozen_file(key) for key in names}.items():
+                    _atomic_write(directory / key, raw)
+                    written.append(directory / key)
+            except (OSError, ValueError) as exc:
+                for path in written:
+                    path.unlink(missing_ok=True)
+                LOG.warning("裁判的名字没有还原，要用它的版本这一班都当普通裁判：%s", exc)
     except (KeyError, TypeError, ValueError, OSError) as exc:
         raise TechnicalRestoreError(
             "technical_data_invalid", str(exc), manifest_sha256=manifest_sha

@@ -40,7 +40,8 @@ from zucai.stats_people_store import PEOPLE_COLUMNS
 NOW = utc("2024-09-01T00:00:00Z")
 OURS, OTHER, FOREIGN = 100, 200, 300  # Provider clubs. The first two are teams of ours.
 NUMBERS = ((1, OURS), (2, OTHER), (3, OTHER))
-BEFORE = EXTRAS[:-1]
+BEFORE = EXTRAS[: EXTRAS.index("transfers")]
+AFTER = (*BEFORE, "transfers")
 
 
 def move(player, date, origin, target, *, known=None, doubtful=0):
@@ -404,7 +405,7 @@ def test_columns_can_only_cost_the_team_that_lost_men_and_help_the_one_that_gain
     # Leagues do not lend these slopes to cups. Cups have enough of their own.
     assert not {*names} & model._LEAGUE_TAUGHT
     before = sum(model._full_personnel_fields(_trial(BEFORE)), ())
-    after = sum(model._full_personnel_fields(_trial(EXTRAS)), ())
+    after = sum(model._full_personnel_fields(_trial(AFTER)), ())
     added = [name for name in after if name not in before]
     assert added == [f"{name}_known" for name in names] + names
     assert [name for name in after if name in before] == [*before]
@@ -420,9 +421,9 @@ def test_only_a_version_that_reads_transfers_opens_the_list(injury_database):
     assert "left_minutes" not in json.dumps(before, default=str)
     (injury_database.parent / MANIFEST).unlink()
     with pytest.raises(TransfersMissing, match="转会名单"):
-        fold.inputs(_trial(), targets)
+        fold.inputs(_trial(AFTER), targets)
     write_transfers(injury_database.parent)
-    after = fold.inputs(_trial(), targets)[0]
+    after = fold.inputs(_trial(AFTER), targets)[0]
     for side in ("home", "away"):
         extras = after["personnel"][side]["extras"]
         for name in ("left_minutes", "joined_minutes", "nominal_joined_minutes"):
@@ -430,7 +431,7 @@ def test_only_a_version_that_reads_transfers_opens_the_list(injury_database):
         assert after["personnel"][side].pop("transfers") is None
     assert after == before
     # The training rows of both versions go through one cache.
-    row, trials = fold.rows[-1], (_trial(BEFORE), _trial())
+    row, trials = fold.rows[-1], (_trial(BEFORE), _trial(AFTER))
     kept = [fold._training_evidence(trial, row, row["kickoff_utc"]) for trial in trials]
     assert kept[0] is not kept[1] and fold.personnel_cache_hits == 0
 
@@ -569,6 +570,7 @@ def test_an_exam_records_the_list_it_read(tmp_path):
 
 
 def test_an_exam_stops_when_its_list_cannot_be_fetched(tmp_path, monkeypatch):
+    from test_t263_strictness import write_referees
     from zucai import cloud_feeds
     from zucai.predict.goal_pricing import t245_restore
 
@@ -578,8 +580,8 @@ def test_an_exam_stops_when_its_list_cannot_be_fetched(tmp_path, monkeypatch):
 
     def feeds(archive, source):
         source.write_bytes(b"")
+        write_referees(source.parent)
         if archive == kept:
-            (source.parent / "state").mkdir()
             (source.parent / MANIFEST).write_bytes((archive / MANIFEST).read_bytes())
 
     def lost(tag, name, path):

@@ -2,6 +2,7 @@
 
 from collections import Counter
 from datetime import timedelta
+from math import expm1
 
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.evaluation import BUCKETS, _paired
@@ -18,6 +19,9 @@ _PREVIOUS = {
     181812: "0.290 / 0.0286 / 0.0154",
     161897: "0.151 / 0.0165 / 0.0080",
 }
+
+
+_WINDOWS = (("holdout", "留出"), ("fresh", "全新"), ("combined", "合计"))
 
 
 def strict_prediction(prediction):
@@ -73,17 +77,31 @@ def absence_summary(blocks, primary):
     result = dict(blocks=summary, coverage=dict(coverage), team_matches=dict(teams))
     if any("later_absences" in row["predictions"] for row, _, _ in blocks["combined"]):
         result["later"] = later_summary(blocks, primary)
+    if any("later_referees" in row["predictions"] for row, _, _ in blocks["combined"]):
+        result["referees"] = dict(
+            blocks={name: _referee_counts(rows, primary) for name, rows in blocks.items()},
+            later=later_summary(blocks, primary, "later_referees"),
+        )
     return result
 
 
-def later_summary(blocks, primary):
-    """Compare the display-only row on the matches whose roster was found after the cutoff."""
+def _referee_counts(rows, primary):
+    seen = [row["predictions"][primary]["t164_inputs"]["referee"] for row, _, _ in rows]
+    return dict(
+        matches=len(seen),
+        named=sum(referee["name"] is not None for referee in seen),
+        measured=sum(referee["matches"] > 0 for referee in seen),
+    )
+
+
+def later_summary(blocks, primary, shown="later_absences"):
+    """Compare a display-only row on the matches whose page was found after the cutoff."""
     summary = {}
     for name, rows in blocks.items():
         used = [
             (week, scores)
             for row, week, scores in rows
-            if (row["predictions"].get("later_absences") or {}).get("used")
+            if (row["predictions"].get(shown) or {}).get("used")
         ]
         summary[name] = dict(
             n=len(used),
@@ -91,9 +109,9 @@ def later_summary(blocks, primary):
             pools={
                 pool: _pair(
                     (
-                        (week, scores[pool]["later_absences"], scores[pool][primary])
+                        (week, scores[pool][shown], scores[pool][primary])
                         for week, scores in used
-                        if {"later_absences", primary} <= scores.get(pool, {}).keys()
+                        if {shown, primary} <= scores.get(pool, {}).keys()
                     ),
                     minimum=2,
                 )
@@ -191,6 +209,48 @@ def _example(sample, commit):
     yield ""
 
 
+def _later_table(later, names):
+    yield ""
+    yield "| 窗口 | 玩法 | 场数 / UTC 周数，每场差和 95% 区间 |"
+    yield "| --- | --- | --- |"
+    for key, label in _WINDOWS:
+        block = later[key]
+        for pool, pair in block["pools"].items():
+            yield (
+                f"| {label}（{block['n']} 场 / {block['weeks']} 周） | "
+                f"{names[pool]} | {pair_text(pair)} |"
+            )
+
+
+def _referees(result, weights, names):
+    """How often a page names the man in time, what he is worth, and the display-only row."""
+    yield ""
+    yield "### 裁判"
+    yield ""
+    for key, label in _WINDOWS:
+        block = result["blocks"][key]
+        yield (
+            f"- {label} {block['matches']} 场：截点前、开球前的页上写着裁判的 {block['named']} 场，"
+            f"其中这个人以前的黄牌数得出的 {block['measured']} 场。其余都按普通裁判算。"
+        )
+    goals, home = (100 * expm1(weights.get(key, 0)) for key in ("referee_goals", "referee_home"))
+    yield ""
+    yield (
+        "最后一个月初联赛组学到的：一个裁判平均每场比同赛事多给一张黄牌（场次少的已经往平均收），"
+        f"两队进球各变 {goals:+.1f}%，主场那一边再变 {home:+.1f}%，客场那一边反过来。"
+    )
+    yield ""
+    yield "### 只给看、不算数：后来才写上的裁判也用上"
+    yield ""
+    yield (
+        "正式成绩只认截点前、开球前的页上写着的裁判。"
+        "这里仅重算当时没写、后来才写上的比赛，黄牌照样只数截点前的。"
+        "结果不算数，不参与选参或挑候选。"
+        "每场差用补上裁判后的 Log Loss 减去正式值，负数表示损失降低。"
+    )
+    yield from _later_table(result["later"], names)
+
+
 def render_absences(result, commit):
     # Loaded here, not at the top: the replay module needs the optional model engine, and
     # the scoreboard and the daily digest load this file in jobs that do not install it.
@@ -252,7 +312,7 @@ def render_absences(result, commit):
     yield ""
     yield "| 窗口 | 玩法 | 场数 / UTC 周数，每场差和 95% 区间 | 说明 |"
     yield "| --- | --- | --- | --- |"
-    for key, label in (("holdout", "留出"), ("fresh", "全新"), ("combined", "合计")):
+    for key, label in _WINDOWS:
         block = result["blocks"][key]
         for pool, pair in block["pools"].items():
             note = "周数不够，区间不可靠" if pair["blocks"] < 12 else ""
@@ -269,16 +329,9 @@ def render_absences(result, commit):
             "名单里可能有开球后才确认缺阵的人，成绩会偏乐观。结果不算数，不参与选参或挑候选。"
             "每场差用换名单后的 Log Loss 减去正式值，负数表示损失降低。"
         )
-        yield ""
-        yield "| 窗口 | 玩法 | 场数 / UTC 周数，每场差和 95% 区间 |"
-        yield "| --- | --- | --- |"
-        for key, label in (("holdout", "留出"), ("fresh", "全新"), ("combined", "合计")):
-            block = later[key]
-            for pool, pair in block["pools"].items():
-                yield (
-                    f"| {label}（{block['n']} 场 / {block['weeks']} 周） | "
-                    f"{MARKET_NAMES[pool]} | {pair_text(pair)} |"
-                )
+        yield from _later_table(later, MARKET_NAMES)
+    if referees := result.get("referees"):
+        yield from _referees(referees, latest, MARKET_NAMES)
     if not expected:
         c = Counter(result["coverage"])
         yield ""

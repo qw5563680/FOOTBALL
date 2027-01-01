@@ -22,6 +22,7 @@ from zucai.predict.goal_pricing.model import (
     fit_pair,
 )
 from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
+from zucai.predict.goal_pricing.t263_referees import Referees
 
 _SIDES = ("home", "away")
 _INCLUSIVE = pd.Timedelta(nanoseconds=1)
@@ -268,6 +269,17 @@ class PersonnelAdapter:
             self.cache["pitch"] = PitchHistory(self.corpus, self.players)
         return self.cache["pitch"]
 
+    def referees(self, history, cutoff):
+        """The men of this fold's training matches, for the names of its targets."""
+        return Referees(self.players.referees, history, cutoff, self._pitch())
+
+    def receipts(self, extras):
+        """What the chosen version read, for the exam and for the day's document."""
+        receipt = self.expected.receipts()
+        if "referee" in extras:
+            receipt["referees"] = self.players.referees.receipt
+        return receipt
+
     def lineups(
         self,
         history,
@@ -408,6 +420,14 @@ class PreparedFold:
                 roster = dict(zip(_SIDES, rosters, strict=True))
                 result[index] = dict(target, **cells, absence_roster=roster, later_absences=True)
         return result
+
+    def later_referees(self, targets):
+        """Display only: the targets whose referee was first named after the forecast."""
+        return {
+            index: dict(target, later_referee=True)
+            for index, target in enumerate(targets)
+            if self.fold.referees.found_later(target)
+        }
 
     def targets(self, batch, *, frozen_absences=None):
         """Use identities only from callers, enriching them at this one cutoff."""

@@ -35,6 +35,7 @@ class EventPage:
     cancelled: tuple = (0, 0)
     video: bool = False
     timed: bool = True
+    booked: int = 0  # Yellow cards of both sides.
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,11 +51,12 @@ def read_page(items):
         return None
     goals, changes = [], []
     sent_off, cancelled = (set(), set()), [0, 0]
-    video, timed = False, True
+    video, timed, booked = False, True, 0
     for item in items:
         kind, detail, elapsed, extra, player, other = item.value
         side, detail = SIDES.index(item.side), detail.casefold()
         dismissal = kind == "Card" and detail in _DISMISSALS
+        booked += kind == "Card" and detail == "yellow card" and 0 <= (elapsed or 0) <= 90
         if kind == "Var" and elapsed is not None and 0 <= elapsed <= 90:
             video = True
             cancelled[side] += detail.startswith(("goal cancelled", "goal disallowed"))
@@ -82,6 +84,7 @@ def read_page(items):
         tuple(cancelled),
         video,
         timed,
+        booked,
     )
 
 
