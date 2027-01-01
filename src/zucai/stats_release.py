@@ -8,9 +8,13 @@ import re
 import shutil
 import time
 import zipfile
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event, local
 from urllib.parse import quote, urlparse
 
 import requests
@@ -28,6 +32,8 @@ MAX_RELEASE_NUMBER = 99
 # The separate GitHub rate handler repeats only an explicit rejection.
 RETRY_WAITS = (2, 5, 10)
 IDLE_RECONNECT = 60
+# A restore reads over a thousand small files. Six connections took a fifth of the time of one.
+DOWNLOAD_WORKERS = 6
 NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
 GITHUB_HOSTS = {"api.github.com", "uploads.github.com"}
 LOG = logging.getLogger(__name__)
@@ -190,6 +196,8 @@ class _ReleaseAction:
 class ReleaseStore:
     """Only github.com repositories and GitHub's API/upload hosts receive credentials."""
 
+    quick = False  # Give up early where another route can take over.
+
     def __init__(self, repository=None, token=None, session=None, *, api=None):
         repository = repository or os.environ.get("GITHUB_REPOSITORY", "")
         if repository.startswith("https://"):
@@ -214,6 +222,10 @@ class ReleaseStore:
         self._releases = {}
         self._asset_index = {}
 
+    def _patience(self):
+        """Seconds to wait for an answer, and between attempts."""
+        return (30, RETRY_WAITS[:1]) if self.quick else (120, RETRY_WAITS)
+
     def _request(self, method, url, *, before_retry=None, **kwargs):
         parsed = urlparse(url)
         if parsed.scheme != "https" or parsed.username or parsed.password:
@@ -226,6 +238,7 @@ class ReleaseStore:
             headers.pop("Authorization", None)
         # Request-level auth/header overrides also suppress a caller-supplied session token.
         headers.setdefault("Authorization", None)
+        timeout, waits = self._patience()
 
         def send():
             # Some runners drop an idle connection without a reset. Reusing it hangs until timeout.
@@ -241,7 +254,7 @@ class ReleaseStore:
                     headers=headers,
                     auth=(),
                     allow_redirects=False,
-                    timeout=120,
+                    timeout=timeout,
                     **kwargs,
                 )
             finally:
@@ -249,7 +262,8 @@ class ReleaseStore:
 
         # Each GET hop (including a signed redirect) has one shared retry budget.
         # A POST may already have succeeded. Only the caller can reconcile it.
-        waits = RETRY_WAITS if method == "GET" else ()
+        if method != "GET":
+            waits = ()
         for attempt, wait in enumerate((*waits, None), 1):
             try:
                 response = (
@@ -262,14 +276,16 @@ class ReleaseStore:
                     error = type(exc)("Release 网络请求失败")
                     error._release_attempts = attempt
                     raise error from None
-                LOG.warning("GitHub 读取遇到 %s，%d 秒后重试", type(exc).__name__, wait)
+                if not self.quick:  # Parallel downloads log only once on falling back.
+                    LOG.warning("GitHub 读取遇到 %s，%d 秒后重试", type(exc).__name__, wait)
             else:
                 if wait is None or not 500 <= response.status_code < 600:
                     if attempt > 1:
                         response._release_attempts = attempt
                     return response
                 response.close()
-                LOG.warning("GitHub 读取遇到 HTTP %d，%d 秒后重试", response.status_code, wait)
+                if not self.quick:
+                    LOG.warning("GitHub 读取遇到 HTTP %d，%d 秒后重试", response.status_code, wait)
             time.sleep(wait)
 
     def _raise_for_status(self, response, *, redact_body=False, upload=False):
@@ -432,7 +448,7 @@ class ReleaseStore:
     def _download_asset(self, asset, dest):
         # A transfer cut off half-way starts again from the asset's own address; the caller
         # still verifies the hash of whatever arrives.
-        for attempt, wait in enumerate((*RETRY_WAITS, None), 1):
+        for attempt, wait in enumerate((*self._patience()[1], None), 1):
             try:
                 return self._download_once(asset, dest)
             except _DownloadInterrupted as interrupted:
@@ -564,6 +580,90 @@ class ReleaseStore:
                 action.detail = f"，附件缺失，清单共 {len(assets)} 份"
                 raise ValueError(f"Release asset 缺失：{tag}/{name}")
             return self._download_asset(assets[name], dest)
+
+    def public_ahead(self, assets):
+        """Save public copies in order, a few at a time. Yield False where the API is still needed.
+
+        These addresses take no credentials and spend no hourly quota. The first file that cannot
+        be read, or is not the listed one, turns them off. The caller fetches the rest as before.
+        """
+        threads, off = local(), Event()
+        sessions = deque()
+
+        def save(tag, name, dest, digest):
+            if off.is_set():
+                return False
+            try:
+                if not hasattr(threads, "store"):
+                    threads.store = PublicAssets(self.repository)
+                    threads.store.quick = True
+                    sessions.append(threads.store.session)
+                threads.store.download(tag, name, dest)
+                if sha256(dest) != digest:
+                    raise ValueError("公开地址的内容和清单不符")
+            except Exception as exc:  # Whatever went wrong here, the API copy still decides.
+                off.set()
+                Path(dest).unlink(missing_ok=True)  # A shard cache must never keep half a file.
+                LOG.warning("公开地址取附件失败（%s），余下的改走接口逐个取", type(exc).__name__)
+                return False
+            return True
+
+        waiting = deque()
+        pool = ThreadPoolExecutor(DOWNLOAD_WORKERS)
+        try:
+            for asset in assets:
+                waiting.append(pool.submit(save, *asset))
+                if len(waiting) == 2 * DOWNLOAD_WORKERS:
+                    yield waiting.popleft().result()
+            while waiting:
+                yield waiting.popleft().result()
+        finally:
+            off.set()
+            pool.shutdown(wait=True, cancel_futures=True)
+            for session in sessions:
+                session.close()
+
+
+class PublicAssets(ReleaseStore):
+    """Read a public repository's assets by address, without credentials or the REST quota."""
+
+    def __init__(self, repository=None):
+        super().__init__(repository, token="")
+        self.session.trust_env = False
+
+    def _asset_url(self, asset):
+        tag, name = asset
+        validate_tag(tag)
+        validate_name(name)
+        return f"https://github.com/{self.repository}/releases/download/{tag}/{name}"
+
+    def download(self, tag, name, dest):
+        return self._download_asset((tag, name), dest)
+
+
+def fetch(release, assets):
+    """Yield each (tag, name, destination, sha256) once its file is there, in the given order.
+
+    Close it before removing the destination folder: it may still be reading ahead.
+    """
+    store = getattr(release, "release", release)  # The technical reader wraps a store.
+    if len(assets) > DOWNLOAD_WORKERS and isinstance(store, ReleaseStore):
+        with closing(store.public_ahead(assets)) as saved:
+            for index, done in enumerate(saved):
+                if not done:
+                    # Stop the writers before retrying even files already read ahead.
+                    assets = assets[index:]
+                    break
+                yield assets[index][2]
+            else:
+                return
+    for tag, name, dest, _ in assets:
+        try:
+            release.download(tag, name, dest)
+        except Exception:
+            Path(dest).unlink(missing_ok=True)
+            raise
+        yield dest
 
 
 def publish_raw(raw_root, out, *, release, tag, run_id):

@@ -15,7 +15,8 @@ from zucai.predict.goal_pricing.technical import TechnicalRestoreError
 from zucai.run_resources import MemoryExceeded, supervise
 from zucai.sources.base import _atomic_write
 from zucai.stats_archive import ROWS_MANIFEST
-from zucai.stats_release import ReleaseStore, sha256, validate_name, validate_tag
+from zucai.stats_release import PublicAssets as _PublicAttachments
+from zucai.stats_release import ReleaseStore, sha256
 
 LOG = logging.getLogger(__name__)
 TRANSFER_SECONDS = 3 * 60
@@ -27,23 +28,6 @@ def _write(path, data):
 
 def _identity(run):
     return {key: run[key] for key in ("run_id", "database_sha256", "feed_manifest_sha256")}
-
-
-class _PublicAttachments(ReleaseStore):
-    """Trial has no secrets. Fetch the same assets without the REST inventory quota."""
-
-    def __init__(self):
-        super().__init__(token="")
-        self.session.trust_env = False
-
-    def _asset_url(self, asset):
-        tag, name = asset
-        validate_tag(tag)
-        validate_name(name)
-        return f"https://github.com/{self.repository}/releases/download/{tag}/{name}"
-
-    def download(self, tag, name, dest):
-        return self._download_asset((tag, name), dest)
 
 
 def _release(cache):

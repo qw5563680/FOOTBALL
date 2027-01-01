@@ -307,6 +307,7 @@ class DirectArchiveIdentity:
         self.indexes = {}
         self.periods = {}
         self.linked_finished = {}
+        self.sides = {}  # Millions of rows share tens of thousands of matches.
 
     def _match(self, match_id):
         if match_id not in self.matches:
@@ -353,7 +354,9 @@ class DirectArchiveIdentity:
         if match is None or match.source != "apif":
             raise ValueError("直连技术数据分片缺少接口来源的比赛")
         team_ids = match.home_team_id, match.away_team_id
-        sides = self.teams.sides(*team_ids, match.league)
+        if match_id not in self.sides:
+            self.sides[match_id] = self.teams.sides(*team_ids, match.league)
+        sides = self.sides[match_id]
         _check_row(
             row,
             _DIRECT_FIXTURE.fullmatch(match_id),
