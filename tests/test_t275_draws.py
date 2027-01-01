@@ -125,6 +125,11 @@ def test_known_shapes_are_recovered_and_little_evidence_moves_little():
     few = _fit_shape(every, goals, seen / 10)
     assert (np.abs(few) < np.array(truth) / 2).all()
     assert _fit_shape(np.empty((0, 10, 10)), np.empty((0, 2)), np.empty(0)).tolist() == [0, 0]
+    # The table ends at nine goals. One 0:12 teaches what a 0:9 does.
+    scores = np.ones((2, 30, 2))
+    scores[:, 0] = [[0, 9], [0, 12]]
+    nine, twelve = (_fit_shape(tables, goals, np.ones(30)) for goals in scores)
+    assert nine[1] > 0 and np.array_equal(nine, twelve)
 
 
 def test_every_kind_learns_from_its_own_matches_only():
@@ -463,3 +468,12 @@ def test_training_tables_stay_finite_at_both_ends_of_the_clipped_rates():
         assert table == pytest.approx(expected, abs=1e-12)
         diagonal = np.diag(expected)
         assert share == pytest.approx([diagonal[:2].sum(), diagonal[2:].sum()], abs=1e-12)
+
+
+def test_the_factors_are_learned_on_the_corrected_goals_not_on_the_base():
+    fold = _fold([*LEVEL, *TIES], _row(25)["kickoff_utc"] - timedelta(hours=5))
+    trials = [Trial("t164-b", shrinkage, False, 0, "goals", "lineup", 3) for shrinkage in (3, 10)]
+    for trial in trials:
+        fold.fit(trial)
+    # Both start from one base. Only the fitted corrections can tell the two apart.
+    assert not np.array_equal(*(fold._training_rates[trial] for trial in trials))
