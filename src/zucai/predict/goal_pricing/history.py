@@ -9,6 +9,7 @@ from collections import defaultdict, deque
 from copy import copy
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
+from itertools import pairwise
 from math import isfinite
 from pathlib import Path
 
@@ -735,10 +736,26 @@ class _Schedule:
         return context
 
 
+def _met_again(rows):
+    """Where the same two teams stand again, in either order, within the hours looked at below."""
+    days, found = defaultdict(list), set()
+    for index, row in enumerate(rows):
+        teams = frozenset((row["home_id"], row["away_id"]))
+        days[teams].append((row["kickoff_utc"].value, index))
+    for meetings in days.values():
+        meetings.sort()
+        for (earlier, left), (later, right) in pairwise(meetings):
+            if later - earlier <= 2 * _3_HOURS.value:
+                found.update((left, right))
+    return found
+
+
 def _full_training_rows(rows):
     """Resolve same-score observations only after both scores are known at the fold."""
+    # Nearly every match stands alone: only these can share a group or be taken out below.
+    doubled = _met_again(rows)
     groups = defaultdict(list)
-    for row in rows:
+    for row in (rows[index] for index in sorted(doubled)):
         groups[row["home_id"], row["away_id"], row["kickoff_utc"]].append(row)
     excluded = set()
     previous = defaultdict(deque)
@@ -751,7 +768,7 @@ def _full_training_rows(rows):
                 excluded.update(((away, home, other), (home, away, kickoff)))
         previous[home, away].append(kickoff)
 
-    selected = []
+    selected = [row for index, row in enumerate(rows) if index not in doubled]
     for key, group in groups.items():
         if key in excluded:
             continue
@@ -895,10 +912,43 @@ class HistoryCorpus:
         self._event_page_loader = lambda: _read_event_pages(absence_root)
         self._absences = AbsenceHistory.read(session, root=absence_root) if with_absences else None
 
-    def _eligible_results(self, cutoff):
-        if self._results.empty:
-            return self._results
-        source = self._results
+    @cached_property
+    def _split_results(self):
+        """The rows that stand alone, each with its clock, the frame of all others, and its notes.
+
+        A link, an open identity question, a ruling or a football-data counterpart
+        makes a row depend on the cutoff. Any other row only waits for its own score.
+        """
+        results, tied = self._results, {entry.match_id for entry in self.awarded}
+        if results.empty:
+            return [], results, {}
+        # pandas copies these long lists at every step: hand them over where they are read.
+        notes = {key: value for key, value in results.attrs.items() if isinstance(value, list)}
+        overlaps = notes.get("pending_fd_identity_overlaps", ())
+        tied.update(key for left, right, _ in self._links for key in (left, right))
+        tied.update(row[key] for row in overlaps for key in ("match_id", "fd_candidate_id"))
+        results = results.copy(deep=False)
+        results.attrs = {key: value for key, value in results.attrs.items() if key not in notes}
+        dependent = results.match_id.isin(tied)
+        dependent |= results.source.eq("jc") & results.counterpart_id.notna()
+        alone = results[~dependent & (results.available_utc > results.kickoff_utc)]
+        rows = [self._shared(row) for row in alone.to_dict("records")]
+        for row in rows:
+            row["member_ids"] = (row["match_id"],)
+        return [(row["available_utc"].value, row) for row in rows], results[dependent], notes
+
+    def _shared(self, row):
+        """Point at the texts and clocks of the fixture table: do not keep a second copy."""
+        fixture = self._fixtures.get(row["match_id"], row)
+        for field in ("match_id", "source", "league", "kickoff_utc", "home", "away"):
+            if fixture.get(field) == row[field]:
+                row[field] = fixture[field]
+        return row
+
+    def _eligible_results(self, cutoff, source=None):
+        source = self._results if source is None else source
+        if source.empty:
+            return source
         # T126 may be absent during development. The formal replay is gated upstream.
         restore = getattr(availability, "restore_fd_counterpart_availability", None)
         if restore is not None:
@@ -956,25 +1006,25 @@ class HistoryCorpus:
         entries = {e.match_id: e for e in self.awarded if e.reason is None and e.score is not None}
         if awards_only and not entries:
             return [], []
-        visible = self._eligible_results(cutoff)
-        if visible.empty:
+        alone, rest, notes = self._split_results
+        at = utc(cutoff).value
+        selected = [] if awards_only else [dict(row) for clock, row in alone if clock < at]
+        visible = self._eligible_results(cutoff, rest)
+        if visible.empty and not selected:
             return [], []
         groups = _groups(self._fixtures, self._links, cutoff)
-        if visible.attrs.get("pending_fd_identity_overlaps"):
+        if notes.get("pending_fd_identity_overlaps"):
             representatives = {key: groups.get(key, (key,))[0] for key in visible.match_id}
+            visible.attrs = notes
             visible = exclude_pending_fd_overlaps(visible, groups=representatives, as_of=cutoff)
+            visible.attrs = {}
         if awards_only:
             members = {member for key in entries for member in groups.get(key, (key,))}
             visible = visible[visible.match_id.isin(members)]
         available = defaultdict(list)
         rulings = {}
-        selected = []
         for row in visible.to_dict("records"):
-            # The fixture table already holds these texts and clocks: do not keep a second copy.
-            fixture = self._fixtures.get(row["match_id"], row)
-            for field in ("match_id", "source", "league", "kickoff_utc", "home", "away"):
-                if fixture.get(field) == row[field]:
-                    row[field] = fixture[field]
+            self._shared(row)
             members = groups.get(row["match_id"], (row["match_id"],))
             # A link can predate the listed source's score. The link alone proves no ruling.
             if row["match_id"] in entries:
@@ -1078,6 +1128,45 @@ class HistoryCorpus:
                 census[key][state] += 1
         census_times.extend(seen for _, seen in api)
         return tuple(selected.values()), census, max(census_times, default=None)
+
+    @cached_property
+    def _kept_technical(self):
+        return {}
+
+    def _technical(self, members, cutoff, policy, **options):
+        """_add_technical for a row of these matches. Every reading shares it: never write to it.
+
+        It can change only when one of their records becomes known. Most matches have
+        long passed the last one, so a later cutoff finds the same.
+        """
+        key = members, policy, tuple(options.values())
+        since, until, fields = self._kept_technical.get(key, (0, 0, None))
+        at = cutoff.value
+        if fields is None or not since < at <= until:
+            clocks = self._technical_clocks(members, policy, options["metric_profile"])
+            index = bisect_left(clocks, at)
+            since = clocks[index - 1] if index else pd.Timestamp.min.value
+            until = clocks[index] if index < len(clocks) else pd.Timestamp.max.value
+            fields = {"member_ids": members}
+            self._add_technical(fields, cutoff, policy, **options)
+            del fields["member_ids"]
+            self._kept_technical[key] = since, until, fields
+        return fields
+
+    def _technical_clocks(self, members, policy, metric_profile):
+        """When each record of these matches becomes known, in order."""
+        observed = [self._statistics, self._events]
+        if metric_profile == FULL_METRIC_PROFILE:
+            observed += [self._full_statistics, self._full_coaches]
+        else:
+            observed.append(self._coaches)
+        items = [item for pages in observed for key in members for item in pages.get(key, ())]
+        clocks = {getattr(item, policy) for item in items} - {None}
+        if metric_profile == FULL_METRIC_PROFILE:
+            fixtures = {event.fixture_id for key in members for event in self._events.get(key, ())}
+            pages = (page for key in fixtures for page in self._event_pages.get(key, ()))
+            clocks.update(stamp for stamp, _ in pages)
+        return sorted(clock.value for clock in clocks)
 
     def _add_technical(
         self, row, cutoff, policy, *, extended_technical=False, metric_profile=LEGACY_METRIC_PROFILE
@@ -1281,7 +1370,7 @@ class HistoryCorpus:
         del blank["member_ids"]
         for row in rows:
             if any(member in pages for member in row["member_ids"] for pages in observed):
-                self._add_technical(row, cutoff, policy, **options)
+                row.update(self._technical(row["member_ids"], cutoff, policy, **options))
             else:
                 row.update(blank)
             if self._absences is not None:

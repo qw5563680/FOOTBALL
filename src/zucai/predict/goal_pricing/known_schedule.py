@@ -193,6 +193,7 @@ _SECTION_GROUP = re.compile(r"(?:group )?(?:north|south)(?:ern)?\s*-\s*(\d+)")
 _REPLAY = re.compile(r"\s+replays?$")
 
 
+@cache
 def _round_order(label):
     rank = _original_order(label)
     if rank is not None or not isinstance(label, str):

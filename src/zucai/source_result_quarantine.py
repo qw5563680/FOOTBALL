@@ -1,5 +1,6 @@
 """Quarantine unresolved source overlaps without inferring identity or rewriting results."""
 
+from bisect import bisect_left
 from collections import defaultdict
 from datetime import timedelta
 from itertools import chain
@@ -24,28 +25,31 @@ def _legacy_fd_identity_overlaps(session, frame, identities, links):
         return []
     matches = list(session.scalars(select(Match).where(Match.league.in_(set(added.league)))))
     teams = {team.id: team for team in session.scalars(select(Team))}
-    by_team, claims = defaultdict(dict), defaultdict(set)
+    by_team, claims = defaultdict(list), defaultdict(set)
     proven = {key for edge in links for key in edge[:2]}
-    for row in matches:
+    kickoffs = {row.match_id: instant(row.kickoff_utc) for row in matches}
+
+    def kickoff(row):
+        return kickoffs[row.match_id]
+
+    for row in sorted(matches, key=kickoff):
         for team in (row.home_team_id, row.away_team_id):
-            by_team[row.league, team][row.match_id] = row
+            by_team[row.league, team].append(row)
     for match_id, counterpart in session.execute(
         select(Match.match_id, Match.counterpart_id).where(Match.counterpart_id.is_not(None))
     ):
         claims[counterpart].add(match_id)
 
     def neighbors(row):
-        candidates = {
-            **by_team[row.league, row.home_team_id],
-            **by_team[row.league, row.away_team_id],
-        }
-        when = instant(row.kickoff_utc)
-        return [
-            other
-            for other in candidates.values()
-            if other.match_id != row.match_id
-            and abs(instant(other.kickoff_utc) - when) <= timedelta(hours=3)
-        ]
+        found, hours = {}, timedelta(hours=3)
+        for team in (row.home_team_id, row.away_team_id):
+            games = by_team[row.league, team]
+            for other in games[bisect_left(games, kickoff(row) - hours, key=kickoff) :]:
+                if kickoff(other) > kickoff(row) + hours:
+                    break
+                found[other.match_id] = other
+        del found[row.match_id]
+        return list(found.values())
 
     wanted = set(added.match_id) & set(identities)
     pending = []
