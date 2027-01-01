@@ -500,6 +500,16 @@ def run(archive: Path, *, as_of=None, replay_days=None):
     return summary
 
 
+def _weekly_card(archive, day, *, reissue=False):
+    from zucai.scoreboard import weekly
+
+    path = weekly.run(archive, day, reissue=reissue)
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        relative = path.relative_to(archive.resolve()).as_posix()
+        with Path(output).open("a", encoding="utf-8") as stream:
+            stream.write(f"weekly_scorecard={relative}\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["run", "weekly"])
@@ -512,7 +522,7 @@ def main():
     )
     weekly_date = parser.add_mutually_exclusive_group()
     weekly_date.add_argument("--period-end", help="每周成绩单的北京时间周五日期")
-    weekly_date.add_argument("--scheduled", action="store_true", help="周五早班出每周成绩单")
+    weekly_date.add_argument("--scheduled", action="store_true", help="到点还没出的那一期才出")
     parser.add_argument("--reissue", action="store_true", help="保留旧版，另存带序号的成绩单")
     parser.add_argument("--dispatch-options", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -530,6 +540,13 @@ def main():
                 parser.error(str(exc))
         if day is None:
             run(args.archive, as_of=args.as_of, replay_days=args.replay_days)
+            if args.as_of is None and args.replay_days is None:
+                # The scores are stored by now. A card that fails is left to the next run.
+                try:
+                    if day := weekly.due(args.archive):
+                        _weekly_card(args.archive, day)
+                except Exception as exc:
+                    LOG.error("每周成绩单没出成，记分不受影响，下一次记分再出（%r）", exc)
             return
     else:
         if args.dispatch_options is not None or not (args.period_end or args.scheduled):
@@ -537,8 +554,8 @@ def main():
         if args.scheduled:
             if args.reissue:
                 parser.error("--reissue 须指定 --period-end")
-            day = datetime.now(UTC).astimezone(weekly.BEIJING).date()
-            if day.weekday() != 4:
+            day = weekly.due(args.archive)
+            if day is None:
                 return
         else:
             try:
@@ -548,8 +565,4 @@ def main():
         reissue = args.reissue
     if args.as_of is not None or args.replay_days is not None:
         parser.error("weekly 使用现有记分截点，不接受 --as-of / --replay-days")
-    path = weekly.run(args.archive, day, reissue=reissue)
-    if output := os.environ.get("GITHUB_OUTPUT"):
-        relative = path.relative_to(args.archive.resolve()).as_posix()
-        with Path(output).open("a", encoding="utf-8") as stream:
-            stream.write(f"weekly_scorecard={relative}\n")
+    _weekly_card(args.archive, day, reissue=reissue)
