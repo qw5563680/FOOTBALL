@@ -33,6 +33,12 @@ _STANDINGS = (
     "relegation_pressure",
     "no_stakes",
 )
+# What each stage adds to a row of _context_features. An arm can do without any one of them.
+_SWITCHES = (
+    ("next_match", 2 + len(_KINDS)),
+    ("standings", 2 * len(_STANDINGS)),
+    ("cup_status", 4),
+)
 _RATIO_COLUMNS = 2 * len(WINDOWS)
 _FORM_COLUMNS = 4 * len(WINDOWS)
 _HISTORY_IDENTITY = (
@@ -431,27 +437,32 @@ class CandidateFold:
 
     def prepare_motivation(self, stage):
         """Build the widest required feature matrix just once for each replay week."""
-        width = 4 + int(self.full_context) + (6 if stage >= 1 else 0)
-        width += 2 * len(_STANDINGS) if stage >= 2 else 0
-        width += 4 if stage >= 3 else 0
+        start = 4 + int(self.full_context)
+        width = start + sum(size for _, size in _SWITCHES[:stage])
         if self._context_arrays is None or self._context_arrays.shape[1] < width:
             values = []
             if self.feature_cache is not None and stage and self._history_hashes is None:
                 self._history_hashes = _timed_hashes(self.official)
             for row in self.rows:
-                values.extend(self._training_motivation(row, stage))
+                values.extend(self._training_motivation(row, stage, width))
             self._context_arrays = np.asarray(values)
+            for name, size in _SWITCHES:
+                if name in self.disabled_features:
+                    self._context_arrays[:, start : start + size] = 0.0
+                start += size
         return width
 
-    def _training_motivation(self, row, stage):
+    def _training_motivation(self, row, stage, width):
+        """Whole rows. Arms without an input and narrower stages share the widest one stored."""
         at = row["kickoff_utc"]
         if self.feature_cache is None or not stage:
-            return self._context_features(row, self._motivation(row, at, stage), stage)
+            return _context_features(
+                row, self._motivation(row, at, stage), stage, full=self.full_context
+            )
         times, prefixes = self._history_hashes
         identity = (
             self.schedule,
             self.zones,
-            self.disabled_features,
             row["league"],
             row["home_id"],
             row["away_id"],
@@ -468,11 +479,13 @@ class CandidateFold:
                 if self.full_context
             ),
         )
-        key = ("motivation", stage, row["match_id"])
+        key = ("motivation", row["match_id"])
         prior = self.feature_cache.get(key)
-        if prior is not None and identity == prior[0]:
-            return prior[1]
-        values = np.asarray(self._context_features(row, self._motivation(row, at, stage), stage))
+        if prior is not None and identity == prior[0] and prior[1].shape[1] >= width:
+            return prior[1][:, :width]
+        values = np.asarray(
+            _context_features(row, self._motivation(row, at, stage), stage, full=self.full_context)
+        )
         self.feature_cache[key] = (identity, values)
         return values
 
