@@ -10,6 +10,7 @@ from sfc_publication_support import git
 from zucai import identity_trial
 from zucai.cloud_predict import _goal_pricing_technical_source
 from zucai.predict.experiments.injury_command import _input_hashes
+from zucai.predict.goal_pricing.t263_transfers import MANIFEST
 from zucai.predict.goal_pricing.technical import TechnicalRestoreError
 from zucai.stats_archive import ROWS_MANIFEST
 
@@ -34,6 +35,7 @@ def test_prediction_reopens_numbered_receipts_from_its_frozen_commit(tmp_path, t
         ROWS_MANIFEST: b"{}\n",
         SHARDS[0]: b"record_key\nfirst\n",
         SHARDS[1]: b"record_key\nsecond\n",
+        MANIFEST: b'{"shards": {}}\n',
         "state/audit/stats_ingest_audit/000000.csv": b"not a numbered audit\n",
     }
     for key, body in payloads.items():
@@ -64,6 +66,7 @@ def test_prediction_reopens_numbered_receipts_from_its_frozen_commit(tmp_path, t
         assert {(restored / key).read_bytes() for key in SHARDS} == {
             payloads[key] for key in SHARDS
         }
+        assert (restored / MANIFEST).read_bytes() == payloads[MANIFEST]
         assert not (restored / AUDIT).exists()
         assert not (restored / "state/audit/stats_ingest_audit/000000.csv").exists()
 

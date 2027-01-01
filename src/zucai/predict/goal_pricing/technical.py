@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import logging
 import re
 import shutil
 import sqlite3
@@ -11,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from zucai.predict.goal_pricing import t263_transfers
+from zucai.referees import FILES as REFEREES
 from zucai.stats_archive import (
     INDEX_FILE,
     ROW_TABLES,
@@ -23,6 +26,7 @@ from zucai.stats_failures import SCOPED_AUDIT
 from zucai.stats_release import ReleaseStore, sha256
 from zucai.stats_rows import restore_rows
 
+LOG = logging.getLogger(__name__)
 TECHNICAL_RESTORE_REASONS = {
     "technical_data_empty",
     "technical_restore_failed",
@@ -31,7 +35,7 @@ TECHNICAL_RESTORE_REASONS = {
     "technical_training_empty",
 }
 _PROOF = "state/goal_pricing_input.json"
-_AUDITS = ("stats_ingest_audit.csv", "injuries_ingest_audit.csv")
+_AUDITS = ("stats_ingest_audit.csv", "injuries_ingest_audit.csv", *REFEREES)
 
 
 @dataclass(frozen=True)
@@ -123,6 +127,7 @@ def restore_technical_database(
     expected_manifest_sha256=None,
     release=None,
     shard_cache=None,
+    transfers=True,
 ):
     """Restore pinned shards into a new DB in the caller's private working directory."""
     source, destination = Path(source_db), Path(dest_db)
@@ -157,7 +162,6 @@ def restore_technical_database(
         if scoped_snapshot:
             proof["scoped_snapshot"] = scoped_snapshot
         (destination.parent / _PROOF).write_bytes((json.dumps(proof) + "\n").encode())
-        return TechnicalInputs(original_sha, manifest_sha, rows)
     except TechnicalRestoreError:
         destination.unlink(missing_ok=True)
         raise
@@ -171,6 +175,17 @@ def restore_technical_database(
         raise TechnicalRestoreError(
             "technical_data_invalid", str(exc), manifest_sha256=manifest_sha
         ) from exc
+    if transfers:
+        stage_transfers(destination.parent, release)
+    return TechnicalInputs(original_sha, manifest_sha, rows)
+
+
+def stage_transfers(root, release):
+    """Only a version that reads transfers needs the list. Nothing here may stop the others."""
+    try:
+        t263_transfers.stage(root, release=release)
+    except Exception as exc:
+        LOG.warning("转会名单没有还原，要用它的版本这一班出不来：%s", exc)
 
 
 def read_technical_inputs(database, *, checked_sha256=None):
@@ -240,6 +255,10 @@ def main(argv=None):
                 audit = stage / "state/audit" / source.relative_to(directory)
                 audit.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, audit)
+        people = args.manifest.parent / Path(t263_transfers.MANIFEST).name
+        if people.exists():
+            (stage / "state").mkdir(exist_ok=True)
+            shutil.copyfile(people, stage / t263_transfers.MANIFEST)
         restore_technical_database(
             args.database,
             stage / "zucai.db",

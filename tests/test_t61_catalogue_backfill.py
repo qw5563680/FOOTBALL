@@ -194,3 +194,25 @@ def test_fdorg_hard_limit_counts_retry_and_can_replay_later(environment, tmp_pat
         assert report["status"] == "partial"
         assert report["requests"] == len(http.calls) == 1
         assert report["inserted"] == 0
+
+
+def test_history_only_seasons_start_in_2023_without_any_bound(tmp_path):
+    base = catalogue(tmp_path)
+    registry = load_registry()
+    registry["providers"]["apif"]["292"]["history_only"] = True
+    plan = catalogue_scopes(tmp_path, "apif", "292", registry=registry)
+    assert [s[1]["season"] for s in plan["scopes"]] == [2024]
+
+    # The fixture skips 2023. Include it to check the lower bound itself.
+    latest = json.loads((base / "latest.json").read_bytes())
+    pointer = latest["providers"]["apif"]
+    path = tmp_path / pointer["path"]
+    doc = json.loads(path.read_bytes())
+    seasons = doc["leagues"][0]["seasons"]
+    seasons.insert(1, dict(seasons[0], year=2023))
+    payload = json.dumps(doc).encode()
+    path.write_bytes(payload)
+    pointer["sha256"] = hashlib.sha256(payload).hexdigest()
+    (base / "latest.json").write_text(json.dumps(latest))
+    plan = catalogue_scopes(tmp_path, "apif", "292", registry=registry)
+    assert [s[1]["season"] for s in plan["scopes"]] == [2023, 2024]

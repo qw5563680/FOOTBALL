@@ -6,4 +6,6 @@
 - football-data.co.uk 保留 T32 的十组更名、荷甲两队、英超两队、T66 回放的三队及 T68 的日职两队。T198 夏令时回放另保留种子库中能对应到已有比赛的巴甲两队和美职七队，用于核对 1 场竞彩和 5 场 API-Football 关联。瑞超 Halmstad 按 2026-11-14 的回放条件不绑定。
 - football-data.org 保留阿森纳和考文垂，以及 T109 使用的利物浦和纽卡斯尔。T23 的欧冠在表内，但没有合成球队 9101 的绑定。专门验证正式表的测试仍读仓库正式文件。
 
-默认读取三张表的用例由 tests/conftest.py 定向到这里。专门核对仓库批准记录的测试标注 @pytest.mark.committed_team_aliases。显式指定的临时表不受影响。
+- 一线队建档名单（`t237-first-team-approvals.json`）是一份没有任何决定的空名单：样本里的杯赛建档都从「一支正式球队都没批」开始。
+
+默认读取三张表和一线队建档名单的用例由 tests/conftest.py 定向到这里。专门核对仓库批准记录的测试标注 @pytest.mark.committed_team_aliases。显式指定的临时表不受影响。

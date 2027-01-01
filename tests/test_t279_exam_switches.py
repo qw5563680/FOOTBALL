@@ -169,6 +169,21 @@ def test_every_fold_learns_what_its_parameters_say(worker, monkeypatch):
         assert _leagues(worker._new_fold(MONDAY, each).history) & {CLUBS, NATIONS} == leagues
 
 
+def test_reusing_a_weeks_history_requires_the_same_switches(worker):
+    kept = []
+
+    def rows(parameters):
+        return worker._new_fold(MONDAY, parameters, last_history=kept).history
+
+    both = rows(BOTH)
+    assert _leagues(both) & {NATIONS, CLUBS} == {NATIONS, CLUBS}
+    assert rows(replace(BOTH, shrink=0.5)) is both
+    assert _leagues(rows(NO_CLUBS)) & {NATIONS, CLUBS} == {NATIONS}
+    assert _leagues(rows(NO_NATIONS)) & {NATIONS, CLUBS} == {CLUBS}
+    assert not _leagues(rows(NEITHER)) & {NATIONS, CLUBS}
+    assert _leagues(rows(BOTH)) & {NATIONS, CLUBS} == {NATIONS, CLUBS}
+
+
 def test_each_history_is_read_once_and_let_go_before_the_next(monkeypatch):
     alive, calls = [], []
 

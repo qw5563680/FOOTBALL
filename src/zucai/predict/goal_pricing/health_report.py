@@ -248,6 +248,17 @@ LABELS = {
     "extra_man": "多一个人多进的球",
     "absent_minutes": "缺阵的人平时踢多少",
     "average": "平均缺几个踢满的人",
+    "transfers": "转会",
+    "left": "平均走了几个踢满的人",
+    "joined": "平均来了几个踢满的人",
+    "referees": "裁判",
+    "men": "认出的裁判",
+    "named": "写着裁判",
+    "early": "开球前就写着",
+    "measured": "这个人以前的黄牌数得出",
+    "lowest": "每场多给几张，最少",
+    "mean": "平均",
+    "highest": "最多",
 }
 _STATUS = {"ok": "照常", LISTED: "只列", PROBLEM: "要处理"}
 _KINDS = {"result": "改判", "points": "加扣分", "playoff": "附加赛不进表"}
@@ -669,6 +680,43 @@ def _added(added):
                 f"平均缺 {missing['average']:.2f} 个踢满的人。",
             ]
         )
+    moves = added["transfers"]
+    if "reason" in moves:
+        return [*lines, "", f"转会没数：{moves['reason']}。"]
+    names = ("sides", "left", "joined")
+    lines.extend(
+        [
+            "",
+            f"转会名单 {moves['rows']} 条。名单里有这支队、最近半年又有三场看得清首发的：",
+            "",
+            "| UTC 年 | " + " | ".join(map(_label, names)) + " |",
+            "|---|" + "---:|" * len(names),
+        ]
+    )
+    for year, found in sorted(moves["years"].items()):
+        lines.append(f"| {year} | {found['sides']} | {found['left']:.2f} | {found['joined']:.2f} |")
+    return lines
+
+
+def _referees(found):
+    if found is None:
+        return []  # A document from before this input.
+    if "reason" in found:
+        return ["", f"裁判没数：{found['reason']}。"]
+    names = ("matches", "named", "early", "measured", "lowest", "mean", "highest")
+    lines = [
+        "",
+        f"训练比赛里一共认出 {found['men']} 个裁判：",
+        "",
+        "| UTC 年 | " + " | ".join(map(_label, names)) + " |",
+        "|---|" + "---:|" * len(names),
+    ]
+    for year, counts in sorted(found["years"].items()):
+        cells = [
+            "—" if value is None else f"{value:+.2f}" if isinstance(value, float) else str(value)
+            for value in map(counts.get, names)
+        ]
+        lines.append(f"| {year} | " + " | ".join(cells) + " |")
     return lines
 
 
@@ -900,4 +948,5 @@ def render(doc):
     )
     lines.extend(_swapped(doc["swapped_pages"]))
     lines.extend(_added(doc["added_inputs"]))
+    lines.extend(_referees(doc["added_inputs"].get("referees")))
     return "\n".join(lines) + "\n"

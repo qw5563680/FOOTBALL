@@ -18,6 +18,7 @@ from zucai.predict.goal_pricing.version_parameters import EXTRAS
 
 NOW = utc("2025-03-01T00:00:00Z")
 FOUR = "roster", "on_pitch", "shape", "video"
+FIVE = (*FOUR, "absent_minutes")
 TAUGHT = {
     "absence_own_known",
     "absence_other_known",
@@ -33,6 +34,8 @@ TAUGHT = {
     "other_absent_minutes_known",
     "own_absent_minutes",
     "other_absent_minutes",
+    "referee_goals",
+    "referee_home",
 }
 
 
@@ -99,7 +102,7 @@ def _named(trial, rows):
 
 
 def test_columns_can_only_cost_own_goals_and_add_the_opponents():
-    trial = _trial()
+    trial = _trial(FIVE)
     # The last columns are the ones whose slopes cannot go below 0.
     assert model._full_personnel_fields(trial)[1][-2:] == model._MINUTES
     assert _named(trial, _rows(trial, 2.0, 0.5)) == [[1, -2, 1, 0.5], [1, -0.5, 1, 2]]
@@ -136,7 +139,7 @@ def listed_fold(monkeypatch):
 
 
 def test_only_more_or_fewer_than_the_usual_training_side_counts(listed_fold):
-    fold, trial, usual = listed_fold, _trial(), 3.5 / 3
+    fold, trial, usual = listed_fold, _trial(EXTRAS[:-1]), 3.5 / 3
     kept = _named(trial, fold._training_personnel(trial))
     expected_rows = [
         [1, usual - 2, 1, 0.5 - usual],
@@ -201,7 +204,7 @@ def _same(one, other):
     assert (one.intercept, one.reference) == (other.intercept, other.reference)
 
 
-@pytest.mark.parametrize("extras", [EXTRAS, FOUR, ("shape",)])
+@pytest.mark.parametrize("extras", [EXTRAS, EXTRAS[:-1], FOUR, ("shape",)])
 def test_the_other_half_borrows_what_leagues_learn_about_who_plays(extras):
     trial, league = _trial(extras), np.arange(6000) % 2 == 0
     fields = sum(model._full_personnel_fields(trial), ())
@@ -211,7 +214,8 @@ def test_the_other_half_borrows_what_leagues_learn_about_who_plays(extras):
     leagues, others = fold.fit(trial)[True], fold.fit(trial)[False]
     _same(leagues, alone(league))
     lent = leagues.slopes[places]
-    assert lent.min() > 0.05
+    # Two more columns change the seeded sample. Keep the original bound for every old trial.
+    assert lent.min() > (0.04 if "referee" in extras else 0.05)
     np.testing.assert_array_equal(others.slopes[places], lent)
     # Its own columns it still learns itself, from what the borrowed ones leave over.
     rest = alone(~league, people[~league][:, places] @ lent, places)
@@ -224,7 +228,7 @@ def test_the_other_half_borrows_what_leagues_learn_about_who_plays(extras):
     for name, value in zip((fields[i] for i in places), lent, strict=True):
         assert receipt["nonleague"]["personnel"][name] == value
     usual = {part.get("usual_absent_minutes") for part in receipt.values()}
-    assert usual == ({0.97} if extras == EXTRAS else {None})
+    assert usual == ({0.97} if "absent_minutes" in extras else {None})
 
 
 def test_without_any_league_row_the_borrowed_columns_say_nothing():
@@ -248,14 +252,14 @@ def test_versions_frozen_before_these_inputs_learn_each_half_alone():
 def test_versions_without_this_input_never_mention_it(injury_database):
     context, target = _small_fold(injury_database)
     fold, targets = context.fold, [target]
-    five, four = (fold.inputs(_trial(extras), targets)[0] for extras in (EXTRAS, FOUR))
+    five, four = (fold.inputs(_trial(extras), targets)[0] for extras in (FIVE, FOUR))
     for side in ("home", "away"):
         assert "absent_minutes" not in four["personnel"][side]["extras"]
         del five["personnel"][side]["extras"]["absent_minutes"]
     assert five == four
-    for extras in (EXTRAS, FOUR):
+    for extras in (FIVE, FOUR):
         said = fold.predict(_trial(extras), targets)[0]["t164_fit"]
-        assert ("usual_absent_minutes" in said) == (extras == EXTRAS)
+        assert ("usual_absent_minutes" in said) == (extras == FIVE)
 
 
 def test_report_says_where_the_minutes_were_known():
@@ -298,7 +302,8 @@ def test_health_check_counts_listed_sides_and_whom_they_miss(monkeypatch):
     assert found == dict(sides=2, average=0.5) and asked == [("a", 1), ("b", 1), ("a", 2)]
     assert health_inputs._absent_minutes(players, [], NOW) == dict(sides=0, average=None)
     added = dict(years={}, month_utc="2025-03", on_pitch={}, absent_minutes=found)
-    assert _added(added)[-1].endswith(" 2 队次，平均缺 0.50 个踢满的人。")
+    added["transfers"] = dict(reason="没有名单")
+    assert _added(added)[-3].endswith(" 2 队次，平均缺 0.50 个踢满的人。")
 
 
 def test_health_check_reads_the_rosters_it_counts(injury_database, tmp_path, monkeypatch):

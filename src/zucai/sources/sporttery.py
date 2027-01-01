@@ -14,6 +14,7 @@ from pathlib import Path
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from zucai.db import get_engine, init_db, upsert_match
@@ -536,6 +537,50 @@ def save_schedule(
     return matches, quotes
 
 
+def _save_listed(session, games, captured, *, candidates, uses, reconciled, **options):
+    """Publish each match's side records only after its savepoint succeeds."""
+    aliases = load_aliases()
+    matches = quotes = 0
+    rejected = {}
+    for game in games:
+        row_candidates, row_uses, row_reconciled = [], [], []
+        try:
+            with session.begin_nested():
+                saved, added = save_schedule(
+                    session,
+                    [game],
+                    captured,
+                    aliases=aliases,
+                    alias_candidates=row_candidates,
+                    other_name_uses=row_uses,
+                    backup_reconciled=row_reconciled,
+                    **options,
+                )
+        except (ValueError, IntegrityError) as exc:
+            reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+            LOGGER.warning("%s 在售但没存进：%s", game.match_id, reason)
+            rejected[game.match_id] = dict(
+                match_id=game.match_id,
+                jc_num=game.jc_num,
+                league=game.league,
+                home=game.home,
+                away=game.away,
+                kickoff_utc=utc_stamp(game.kickoff_utc),
+                reason=reason,
+            )
+            continue
+        candidates.extend(row_candidates)
+        uses.extend(row_uses)
+        reconciled.extend(row_reconciled)
+        matches += saved
+        quotes += added
+    # Already-started or settled matches also return zero. Only fail if a write was rejected.
+    if rejected and not matches:
+        first = next(iter(rejected.values()))
+        raise ValueError(first["reason"])
+    return matches, quotes, list(rejected.values())
+
+
 def fetch_schedule(
     number_date: date | None = None,
     *,
@@ -569,14 +614,14 @@ def fetch_schedule(
         save_schedule_audit(Path(engine.url.database).parent / "state/audit", feed)
         init_db(engine)
         with candidate_transaction(engine, run_id=run_id) as (session, candidates, uses):
-            matches, quotes = save_schedule(
+            matches, quotes, rejected = _save_listed(
                 session,
                 games,
                 captured,
-                alias_candidates=candidates,
-                other_name_uses=uses,
+                candidates=candidates,
+                uses=uses,
+                reconciled=reconciled,
                 backup_fixtures=backup_fixtures,
-                backup_reconciled=reconciled,
                 **original,
             )
             saved, _ = save_schedule(
@@ -602,6 +647,8 @@ def fetch_schedule(
         metadata["captured_utc"] = utc_stamp(captured)
         if feed.official_empty_roster:
             metadata["official_empty_roster"] = True
+        if rejected:
+            metadata["schedule_rejected"] = rejected
         counts = dict(paused_rows=len(paused), paused_saved=saved, paused_skipped=dict(skipped))
         metadata.update(counts)
         # The sync stage forwards only its reconciliation payload to collect_backup.

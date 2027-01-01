@@ -12,6 +12,8 @@ from zucai.predict.goal_pricing.t164_expected_lineup import ExpectedLineups
 from zucai.predict.goal_pricing.t164_model import _full_absence_counts
 from zucai.predict.goal_pricing.t164_players import FULL_PLAYER_FEATURES
 from zucai.predict.goal_pricing.t263_on_pitch import minutes_evidence
+from zucai.predict.goal_pricing.t263_referees import Referees
+from zucai.predict.goal_pricing.t263_transfers import TransfersMissing
 
 TEAM = model.earned_feature_names(extended=True, metric_profile=model.FULL_METRIC_PROFILE)
 STANDINGS = (
@@ -422,6 +424,8 @@ def added_inputs(pitch, rows, cutoff):
         month_utc=month.isoformat(),
         on_pitch=pitch.scores(month, known).receipt,
         absent_minutes=_absent_minutes(pitch.players, rows, cutoff),
+        transfers=_transfers(pitch.players, rows, cutoff),
+        referees=_referees(pitch, rows, cutoff),
     )
 
 
@@ -436,6 +440,63 @@ def _absent_minutes(players, rows, cutoff):
                 counts.append(minutes_evidence(absent, recent)["absent_minutes"])
     counts = [count for count in counts if count is not None]
     return dict(sides=len(counts), average=fmean(counts) if counts else None)
+
+
+def _transfers(players, rows, cutoff):
+    """By year, the sides this input knows and the full matches they lost and gained on average."""
+    try:
+        moves = players.transfers
+    except TransfersMissing as exc:
+        return dict(reason=str(exc))
+    lineups, memo = ExpectedLineups(players, rows, cutoff, None, {}, {}), {}
+    years = defaultdict(list)
+    for row in rows:
+        at = row["kickoff_utc"]
+        for side in SIDES:
+            team = row[f"{side}_id"]
+            games = lineups.recent(team, at)
+            gone = moves.gone(team, at, games)
+            values, _ = moves.evidence(team, at, games, gone, None, lineups.recent, memo)
+            if values["left_minutes"] is not None:
+                years[str(at.year)].append((values["left_minutes"], values["joined_minutes"]))
+    return dict(
+        rows=moves.receipt["rows"],
+        years={
+            year: dict(sides=len(sides), left=fmean(left), joined=fmean(joined))
+            for year, sides in years.items()
+            for left, joined in [zip(*sides, strict=True)]
+        },
+    )
+
+
+def _referees(pitch, rows, cutoff):
+    """By year, the matches with a name, with one before the kickoff, and with a number."""
+    history = pitch.players.referees
+    if not history.receipt["files"]:
+        return dict(reason="库旁边没有裁判名字的文件")
+    referees = Referees(history, rows, cutoff, pitch)
+    years = defaultdict(lambda: (Counter(matches=0, named=0, early=0), []))
+    for index, row in enumerate(rows):
+        counts, numbers = years[str(row["kickoff_utc"].year)]
+        counts["matches"] += 1
+        if referees.named[index]:
+            counts["named"] += 1
+            counts["early"] += referees.evidence(row)["name"] is not None
+        if referees.measured[index]:
+            numbers.append(float(referees.training[index]))
+    return dict(
+        men=len(set(referees.men.values())),
+        years={
+            year: dict(
+                counts,
+                measured=len(numbers),
+                lowest=min(numbers, default=None),
+                mean=fmean(numbers) if numbers else None,
+                highest=max(numbers, default=None),
+            )
+            for year, (counts, numbers) in years.items()
+        },
+    )
 
 
 def target_rows(rows, form_history, schedule, tables, trial, audit):

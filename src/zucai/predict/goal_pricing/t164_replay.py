@@ -105,7 +105,10 @@ ACTUAL_FIELDS = ("home_goals", "away_goals", "ht_home_goals", "ht_away_goals")
 TEAM_ABLATIONS = ("fouls", "offsides", "saves", "goals_prevented")
 AUDIT_SEED = 164
 TECHNICAL_CLOCK = "t148-v1/conservative"
-MAX_FEATURE_CACHE_ENTRIES = 150_000
+# The selection stores up to six rows for every training match, one for its motivation and one for
+# each way to read its form: 870,000 entries by now, 1,440,000 with the domestic leagues. A limit
+# below one fold's own rows empties the store before every fold, which then computes them all again.
+MAX_FEATURE_CACHE_ENTRIES = 1_500_000
 SOURCE_ROOT = Path(__file__).resolve().parents[4]
 _PROCESS_REPLAY = None
 
@@ -577,6 +580,9 @@ def _actual_roster_future_use(predictions, targets, cutoff, *, full=False):
                         for clock in clocks
                     ):
                         violations.add((target["match_id"], side, source))
+            seen = (_inputs(prediction).get("referee") or {}).get("captured_utc")
+            if seen is not None and utc(seen) >= limit:
+                violations.add((target["match_id"], "referee", "captured_utc"))
     return len(violations)
 
 
@@ -726,7 +732,8 @@ class Replay:
         features = None
         if corpus is None:
             features = self.feature_cache
-            if sum(map(len, features.values())) >= MAX_FEATURE_CACHE_ENTRIES:
+            if (stored := sum(map(len, features.values()))) >= MAX_FEATURE_CACHE_ENTRIES:
+                LOG.warning("存着的近况和积分形势有 %d 条，到了上限，倒掉重算", stored)
                 if self.metric_profile == FULL_METRIC_PROFILE:
                     for entries in features.values():
                         personnel = entries.get("personnel_lru")
@@ -870,6 +877,7 @@ class Replay:
 
     def _selection_data_week(self, week, plan, selected):
         cutoff, batch = week
+        last_history = []
 
         def prepare_arm(arm):
             return self._new_fold(
@@ -878,6 +886,7 @@ class Replay:
                 neutral_venues=self.neutral_venues if arm.use_neutral_venues else NeutralVenues(),
                 captured_training_only=arm.captured_training_only,
                 disabled_features=arm.disabled,
+                last_history=last_history,
             )
 
         comparison = plan.get("strict_training_weighted_absence", plan["strict_training_absence"])
@@ -1038,27 +1047,30 @@ class Replay:
             for prediction in context.fold.predict(trial, targets, use_absences=False)
         ]
         if self.metric_profile == FULL_METRIC_PROFILE:
-            # Display only. Every other prediction above keeps the rosters seen by the cutoff.
-            later = context.later_absences(targets)
-            changed = context.fold.predict(trial, list(later.values())) if later else []
-            rows = [dict(row, used=False) for row in predictions[primary]]
-            for index, row in zip(later, changed, strict=True):
-                rows[index] = dict(row, used=True)
-            predictions["later_absences"] = [
-                {
-                    key: row[key]
-                    for key in (
-                        "probabilities",
-                        "expected_home_goals",
-                        "expected_away_goals",
-                        "used",
-                    )
-                }
-                for row in rows
-            ]
+            # Display only. Every other prediction above keeps what was seen by the cutoff.
+            found = {"later_absences": context.later_absences(targets)}
+            if "referee" in trial.extras:
+                found["later_referees"] = context.later_referees(targets)
+            for name, later in found.items():
+                changed = context.fold.predict(trial, list(later.values())) if later else []
+                rows = [dict(row, used=False) for row in predictions[primary]]
+                for index, row in zip(later, changed, strict=True):
+                    rows[index] = dict(row, used=True)
+                predictions[name] = [
+                    {
+                        key: row[key]
+                        for key in (
+                            "probabilities",
+                            "expected_home_goals",
+                            "expected_away_goals",
+                            "used",
+                        )
+                    }
+                    for row in rows
+                ]
         if trial.personnel_mode == "expected" and context.personnel.expected is not None:
             receipt = next(entry for entry in coefficients if entry["variant"] == primary)
-            receipt["expected_lineup_models"] = context.personnel.expected.receipts()
+            receipt["expected_lineup_models"] = context.personnel.receipts(trial.extras)
         same_team_inputs = _same_team_ablation(self.corpus.first_team_technical_utc, cutoff, trial)
         audit = dict(
             sample=[],

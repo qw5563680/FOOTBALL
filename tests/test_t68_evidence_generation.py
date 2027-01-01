@@ -292,9 +292,11 @@ def test_cloud_identity_evidence_entry_persists_only_small_artifacts(  # noqa: F
     evidence_meta = json.loads((clean / "feed_manifest.json").read_bytes())
     record = evidence_meta["collection"]["identity_evidence"]
     assert record["status"] == "complete" and record["codes"] == ["98"]
-    # Both backfills record the fixture once. Its metadata stays in the
+    # All three backfills record the fixture once. Its metadata stays in the
     # catalogue as capture evidence, never as a second fixture response.
-    audits = ("state/audit/apif_round_sources.csv", "state/audit/apif_shootout_sources.csv")
+    audits = tuple(
+        f"state/audit/apif_{name}_sources.csv" for name in ("round", "shootout", "referee")
+    )
     rows = []
     for name in audits:
         with (clean / name).open(encoding="utf-8", newline="") as stream:
@@ -303,8 +305,8 @@ def test_cloud_identity_evidence_entry_persists_only_small_artifacts(  # noqa: F
         assert row["sha256"] == hashlib.sha256(before[row["path"]]).hexdigest()
         assert row["inserted"] == "0" and row["stamp"] == ""
         rows.append(row)
-    fixture, shootout = rows
-    assert shootout["path"] == fixture["path"]
+    fixture, shootout, referee = rows
+    assert shootout["path"] == fixture["path"] == referee["path"]
     metadata = fixture["path"] + ".meta.json"
     assert evidence_meta["files"][metadata] == hashlib.sha256(before[metadata]).hexdigest()
     assert datetime.fromisoformat(shootout["fetched_at_utc"]) == datetime.fromisoformat(
@@ -312,6 +314,7 @@ def test_cloud_identity_evidence_entry_persists_only_small_artifacts(  # noqa: F
     )
     assert json.loads(fixture["reasons"]) == {"缺编号或轮次": 1}
     assert json.loads(shootout["reasons"]) == {"无点球字段": 1}
+    assert json.loads(referee["reasons"]) == {"没写裁判": 1}
     # Nothing else changed outside the evidence directory and export artifacts.
     for p in clean.rglob("*"):
         if not p.is_file():

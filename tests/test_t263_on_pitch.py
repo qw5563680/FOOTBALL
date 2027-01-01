@@ -393,10 +393,14 @@ def test_every_input_starts_in_and_leaves_only_when_clearly_better_without():
     assert run({"shape": 0.0004})[0]["t164-b"] == EXTRAS
     kept = tuple(item for item in EXTRAS if item != "shape")
     assert run({"shape": 0.0006})[0]["t164-b"] == kept
-    # Together the other four cost enough. The missing men's minutes only ever leave alone.
-    assert run(dict.fromkeys(EXTRAS, 0.0004))[0]["t164-a"] == ("absent_minutes",)
-    assert run({"absent_minutes": 0.0006})[0]["t164-b"] == EXTRAS[:-1]
-    assert run(dict.fromkeys(EXTRAS, 0.01) | {"video": -0.01})[0]["t164-a"] == ("video",)
+    # Together the others cost enough. The missing men's minutes only ever leave alone.
+    # The referee never leaves. The owner said so.
+    kept = "absent_minutes", "referee"
+    assert run(dict.fromkeys(EXTRAS, 0.0004))[0]["t164-a"] == kept
+    kept = tuple(item for item in EXTRAS if item != "absent_minutes")
+    assert run({"absent_minutes": 0.0006})[0]["t164-b"] == kept
+    kept = "video", "referee"
+    assert run(dict.fromkeys(EXTRAS, 0.01) | {"video": -0.01})[0]["t164-a"] == kept
 
 
 def test_columns_line_up_with_their_names_and_signed_signals_come_last():
@@ -435,6 +439,10 @@ def test_columns_line_up_with_their_names_and_signed_signals_come_last():
         "other_today_defense",
         "own_absent_minutes",
         "other_absent_minutes",
+        "own_left_minutes",
+        "other_left_minutes",
+        "own_joined_minutes",
+        "other_joined_minutes",
     )
     assert own["own_recent_attack"] == 1 and own["other_recent_defense"] == -20
     assert own["own_today_attack"] == 3
@@ -481,8 +489,10 @@ def test_comparison_takes_each_input_out_alone():
         shape=(("roster", "shape"), ("roster",)),
         video=(("roster", "shape", "video"), ("roster", "shape")),
         absent_minutes=(("roster", "shape", "absent_minutes"), ("roster", "shape")),
+        transfers=(("roster", "shape", "transfers"), ("roster", "shape")),
+        referee=(("roster", "shape", "referee"), ("roster", "shape")),
     )
-    assert [plan[item].enabled for item in EXTRAS] == [True, False, True, False, False]
+    assert [item for item in EXTRAS if plan[item].enabled] == ["roster", "shape"]
 
 
 def test_this_match_is_compared_at_the_month_start_and_before_kickoff():
@@ -700,7 +710,8 @@ def test_health_report_lists_only_the_years_that_have_something():
     years = {"2022": dict(bench=0), "2024": dict(bench=2, event_pages=1, stitched=1)}
     receipt = dict(matches=1, stints=2, players=24)
     listed = dict(sides=0, average=None)
-    added = dict(years=years, on_pitch=receipt, absent_minutes=listed)
+    moves = dict(rows=1, years={})
+    added = dict(years=years, on_pitch=receipt, absent_minutes=listed, transfers=moves)
     text = "\n".join(_added(dict(added, month_utc="2024-09-01T00:00:00+00:00")))
     assert "2022" not in text and "| 2024 | 2 | 1 | 0 | 0 | 1 |" in text
     assert "2024-09 用的在场攻防分" in text
@@ -716,8 +727,10 @@ def _small_fold(injury_database, **kwargs):
         load_corpus,
         prepare_fold,
     )
+    from test_t263_transfers import write_transfers
 
     _past_players(injury_database)
+    write_transfers(injury_database.parent)
     corpus = load_corpus(injury_database, with_absences=True)
     context = prepare_fold(
         corpus,
@@ -786,8 +799,12 @@ def test_added_inputs_leave_everything_else_of_a_fold_alone(injury_database):
         slots = fold.inputs(trial, targets)[0]["personnel"]
         for side in ("home", "away"):
             names = {*model._EXTRA_VALUES, "usual_matches", "nominal_attack", "nominal_defense"}
+            names |= {"nominal_joined_minutes"}
+            if "transfers" not in trial.extras:
+                names -= {"left_minutes", "joined_minutes", "nominal_joined_minutes"}
             names -= {"absent_minutes"} - {*trial.extras}
             assert set(slots[side].pop("extras")) == names
+            assert slots[side].pop("transfers", None) is None
         assert slots == plain
     readers = [
         context.personnel.lineups(fold.rows, at, 10, 180, 900, False, trial.extras)
@@ -819,7 +836,7 @@ def test_a_match_without_rosters_is_the_same_match_with_absences_left_out(injury
 
     def both(nominal):
         values = dict.fromkeys(model._EXTRA_VALUES, 0.5)
-        values.update(nominal_attack=nominal, nominal_defense=nominal)
+        values.update(nominal_attack=nominal, nominal_defense=nominal, nominal_joined_minutes=0.5)
         fold._target_inputs.clear()
         fold._personnel = lambda *_, **__: dict(home=dict(extras=values), away={})
         return [fold.predict(trial, [target], use_absences=use)[0] for use in (False, True)]
@@ -925,7 +942,7 @@ def test_full_replay_starts_with_every_input_and_writes_what_it_kept(replayed):
     asked = [
         step["trials"] for step in choice["candidate_rounds"] if step["coordinate"] == "extras"
     ]
-    assert len(asked) == len(choice["candidates"]) * (len(EXTRAS) + 1)
+    assert len(asked) == len(choice["candidates"]) * len(EXTRAS)  # The referee has no round.
     assert asked[0][0]["config"]["extras"] == [*EXTRAS] and len(asked[0]) == 2
     version = read_version_parameters("t164-v99", path=replayed / "goal_pricing_t164-v99.json")
     assert version.trial == choice["candidates"][choice["primary"]]

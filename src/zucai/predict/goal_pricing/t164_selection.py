@@ -45,9 +45,10 @@ AXES = (
 # taken out alone, and at last all together. An input stays unless that is clearly better.
 # The minutes of missing men sit that last round out: no roster in the selection window was
 # captured before kickoff, so what the others cost must not take these along.
+# The referee has no round at all. The owner decided that he stays in, whatever he gains.
 EXTRA_AXES = (
-    *(("extras", (item,)) for item in EXTRAS),
-    ("extras", tuple(item for item in EXTRAS if item != "absent_minutes")),
+    *(("extras", (item,)) for item in EXTRAS if item != "referee"),
+    ("extras", tuple(item for item in EXTRAS if item not in ("absent_minutes", "referee"))),
 )
 
 

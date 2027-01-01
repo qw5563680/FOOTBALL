@@ -19,6 +19,7 @@ import zstandard
 
 from zucai.artifact_github import restore_reserve
 from zucai.github_api import GitHubApi, GitHubRateLimited
+from zucai.predict.goal_pricing import t263_referees, t263_transfers
 from zucai.stats_audit import audit_files
 from zucai.stats_release import ReleaseStore, sha256
 
@@ -35,6 +36,8 @@ def sidecars(database):
             root / ROWS,
             root / "state/audit/injuries_ingest_audit.csv",
             *(audit_files(ingest) or [ingest]),
+            *t263_transfers.list_files(root),
+            *t263_referees.list_files(root),
         )
     }
 
@@ -156,7 +159,16 @@ def _restore(archive, root, release):
 
     source = root / "feeds.db"
     restore_feeds(archive, source)
-    restore_technical_database(source, root / "zucai.db", root / ROWS, release=release)
+    # Every name would read as unknown, and nobody would notice.
+    # Check every month before distributing the archive to the workers.
+    if not sum(1 for _ in t263_referees.sightings(root)):
+        raise ValueError("这份存档里没有裁判名字，大考不能跑")
+    restore_technical_database(
+        source, root / "zucai.db", root / ROWS, release=release, transfers=False
+    )
+    # The daily run may go on without the transfer list. An exam that has one may not.
+    if (root / t263_transfers.MANIFEST).exists():
+        t263_transfers.stage(root, release=release)
     source.unlink()
 
 

@@ -174,7 +174,7 @@ def test_national_approved_alias_and_alternative_do_not_record_use(seeded, monke
         assert session.get(Team, 1).aliases == session.get(Team, 2).aliases == []
 
 
-def test_identity_mismatch_still_raises_only_for_offered_matches(seeded, monkeypatch):
+def test_identity_mismatch_is_counted_when_paused_and_named_when_offered(seeded, monkeypatch):
     engine, _, _ = seeded
     with session_scope(engine) as session:
         _prior(session)
@@ -183,8 +183,10 @@ def test_identity_mismatch_still_raises_only_for_offered_matches(seeded, monkeyp
         _, meta = _fetch(_body())
     assert meta["paused_skipped"] == {"identity_mismatch": 1, "unknown_team": 1}
     capture_at(monkeypatch, AT + timedelta(minutes=5))
-    with pytest.raises(ValueError, match="在售场次与原有主客队身份不符"):
-        _fetch(_body(selling=True))
+    (saved, _), meta = _fetch(_body(selling=True))
+    assert saved == 1, "The other offered match is kept"
+    (lost,) = meta["schedule_rejected"]
+    assert lost["match_id"] == KEY and lost["reason"].endswith("在售场次与原有主客队身份不符")
     with session_scope(engine) as session:
         assert session.get(Match, KEY).home_team_id == 3
 

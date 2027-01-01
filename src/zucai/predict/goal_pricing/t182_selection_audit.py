@@ -43,6 +43,8 @@ _MISSING_EVIDENCE = {
     "shape": "缺至少五场十一个人位置都全的首发",
     "video": "缺至少五场事件记录，或这个赛事没有录像裁判的记录",
     "absent_minutes": "缺截点前已核对的赛前伤停名单，或最近十场里有上场时间的不到五场",
+    "transfers": "转会名单里没有这两队，或最近十场里看得清首发的不到三场",
+    "referee": "截点前、开球前的赛程页上没写裁判，或这个人以前没有数得出黄牌的比赛",
 }
 _EXTRA_LABELS = {
     "roster": "替补席和红牌停赛（只用来猜首发）",
@@ -50,6 +52,8 @@ _EXTRA_LABELS = {
     "shape": "阵型变化",
     "video": "被录像裁判取消的进球",
     "absent_minutes": "缺的人平时踢多少分钟",
+    "transfers": "谁转走了、谁转来了",
+    "referee": "裁判平时黄牌多不多",
 }
 
 
@@ -240,6 +244,8 @@ def _availability(target, inputs, training, neutral_venues):
         "shape": any(values.get("defenders") is not None for values in extras),
         "video": any(values.get("cancelled_for") is not None for values in extras),
         "absent_minutes": any(values.get("absent_minutes") is not None for values in extras),
+        "transfers": any(values.get("left_minutes") is not None for values in extras),
+        "referee": bool((inputs.get("referee") or {}).get("matches")),
         "absence_count": any(slot["known"] for slot in inputs["absence"].values()),
         "weighted_absence": weighted
         or any(

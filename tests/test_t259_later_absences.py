@@ -182,3 +182,19 @@ def test_one_known_side_already_keeps_the_official_roster(injury_database, monke
     known = {"listed": True, "missing_n": 0}
     targets = [dict(target, home_absence=known), dict(target, away_absence=known)]
     assert context.later_absences(targets) == {}
+
+
+def test_a_later_roster_of_one_side_is_enough(injury_database, monkeypatch):
+    _past_players(injury_database)
+    context, targets = _fold(injury_database, EXAM)
+    known = dict(
+        listed=True, missing_n=2, source="backfilled", available_utc=utc("2024-12-01T00:00Z")
+    )
+    cells = dict(home_absence=known, away_absence=dict(listed=False, missing_n=None))
+    monkeypatch.setattr(AbsenceHistory, "later_players", lambda *args: (((10, 12), None), cells))
+    [later] = context.later_absences(targets).values()
+    assert later["absence_roster"] == {"home": (10, 12), "away": None}
+    for trial in TRIALS:
+        [entry] = context.fold.inputs(trial, [later])
+        assert entry["absence"]["home"] == dict(known=True, missing_n=2)
+        assert entry["absence"]["away"] == dict(known=False, missing_n=None)

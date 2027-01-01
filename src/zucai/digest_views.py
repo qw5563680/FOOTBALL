@@ -329,6 +329,7 @@ def formal_fallback_lines(run):
         "goal_pricing_failed": "计算失败",
         "goal_pricing_parameters_missing": "新版本参数文件缺失",
         "goal_pricing_parameters_invalid": "新版本参数文件校验失败",
+        "goal_pricing_transfers_missing": "转会名单没有还原",
     }
     label = f"{messages[reason]}，`{reason}`" if reason in messages else "计算失败"
     if previous := run.get("previous_model_version"):
@@ -1233,19 +1234,25 @@ def header_lines(
     results_failed = jc.get("results_status") == "failed" or "results" in failed_stages
     run = jc.get("run_id")
     checked = jc.get("schedule_updated_utc")
-    if (
-        not schedule_failed
-        and jc.get("official_empty_roster") is True
-        and checked
-        and _instant(checked) <= now
-    ):
+    if not schedule_failed and checked and _instant(checked) <= now:
         current = (
             jc_sync_status != "skipped"
             and jc_publish_status == "success"
             and same_collection_attempt(run, run_id, jc_sync_run_id)
         )
         label = "本次" if current else "归档最近一次"
-        lines.append(f"{label}竞彩官方当前没有在售名单。")
+        if jc.get("official_empty_roster") is True:
+            lines.append(f"{label}竞彩官方当前没有在售名单。")
+        if rejected := jc.get("schedule_rejected"):
+            lines.append(
+                f"{label}竞彩在售名单有 {len(rejected)} 场没存进库，新赔率也没有，别的场次照常："
+                + "；".join(
+                    f"{_text(row['jc_num'])} {_text(row['home'])} 对 {_text(row['away'])}"
+                    f"（{_text(row['league'])}），{_text(row['reason'])}"
+                    for row in rejected
+                )
+                + "。"
+            )
     backup = collection.get("jc_backup") or {}
     backup_lines = _backup_header_lines(
         backup,

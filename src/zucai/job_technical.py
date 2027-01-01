@@ -10,14 +10,16 @@ from dataclasses import asdict
 from pathlib import Path
 from time import monotonic
 
-from zucai.predict.goal_pricing import technical
+from zucai.predict.goal_pricing import t263_transfers, technical
 from zucai.predict.goal_pricing.technical import TechnicalRestoreError
 from zucai.run_resources import MemoryExceeded, supervise
 from zucai.sources.base import _atomic_write
 from zucai.stats_archive import ROWS_MANIFEST
-from zucai.stats_release import ReleaseStore, sha256, validate_name, validate_tag
+from zucai.stats_release import PublicAssets as _PublicAttachments
+from zucai.stats_release import ReleaseStore, sha256
 
 LOG = logging.getLogger(__name__)
+TRANSFER_SECONDS = 3 * 60
 
 
 def _write(path, data):
@@ -28,21 +30,11 @@ def _identity(run):
     return {key: run[key] for key in ("run_id", "database_sha256", "feed_manifest_sha256")}
 
 
-class _PublicAttachments(ReleaseStore):
-    """Trial has no secrets. Fetch the same assets without the REST inventory quota."""
-
-    def __init__(self):
-        super().__init__(token="")
-        self.session.trust_env = False
-
-    def _asset_url(self, asset):
-        tag, name = asset
-        validate_tag(tag)
-        validate_name(name)
-        return f"https://github.com/{self.repository}/releases/download/{tag}/{name}"
-
-    def download(self, tag, name, dest):
-        return self._download_asset((tag, name), dest)
+def _release(cache):
+    if cache:
+        return technical._LocalRelease(Path(cache))
+    trial = os.getenv("ZUCAI_OPERATION") == "trial" or os.getenv("GITHUB_JOB") == "trial"
+    return _PublicAttachments() if trial else ReleaseStore()
 
 
 def _restore(root):
@@ -53,12 +45,6 @@ def _restore(root):
     manifest, digest = _goal_pricing_technical_source(
         Path(request["archive"]), run, root, restore=True
     )
-    cache = request["cache"]
-    release = technical._LocalRelease(Path(cache)) if cache else None
-    if release is None and (
-        os.getenv("ZUCAI_OPERATION") == "trial" or os.getenv("GITHUB_JOB") == "trial"
-    ):
-        release = _PublicAttachments()
     db = root / "restored.db"
     inputs = technical.restore_technical_database(
         request["database"],
@@ -66,8 +52,9 @@ def _restore(root):
         manifest,
         expected_database_sha256=run["database_sha256"],
         expected_manifest_sha256=digest,
-        release=release,
-        shard_cache=cache,
+        release=_release(request["cache"]),
+        shard_cache=request["cache"],
+        transfers=False,
     )
     # restore_rows has already checked every row against the pinned snapshot.
     # Seal both the verified SQLite bytes and the (possibly redirected) proof.
@@ -123,6 +110,20 @@ def prepare(root, archive, database, run, *, cache, timeout, limit):
         root.mkdir(exist_ok=True)
     report["seconds"] = monotonic() - start
     _write(root / "receipt.json", {**identity, **report})
+    if not report.get("reason") and (root / t263_transfers.MANIFEST).exists():
+        _fetch_transfers(root)
+
+
+def _fetch_transfers(root):
+    """The library is already sealed. A download that hangs may only cost the list itself."""
+    try:
+        supervise(
+            [sys.executable, "-m", "zucai.job_technical", "transfers", str(root)],
+            "转会名单",
+            timeout=TRANSFER_SECONDS,
+        )
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        LOG.warning("转会名单没有还原，要用它的版本这一班出不来：%s", exc)
 
 
 def require_ready(root, run):
@@ -221,7 +222,11 @@ def final_check(state):
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    root = Path(sys.argv[1])
+    root = Path(sys.argv[-1])
+    if sys.argv[1] == "transfers":
+        cache = json.loads((root / "request.json").read_bytes())["cache"]
+        technical.stage_transfers(root, _release(cache))
+        return
     try:
         _restore(root)
     except TechnicalRestoreError as exc:
