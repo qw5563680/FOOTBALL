@@ -60,6 +60,9 @@ CONSERVATIVE = "conservative"
 THREE_HOURS = "three_hours"
 POLICIES = (CONSERVATIVE, THREE_HOURS)
 _SIDES = ("home", "away")
+# One training pass already visits 32,462 league-days and 46,935 revision keys.
+# Keep a pass of each, including room for the next 90,000 domestic matches.
+_HISTORY_CACHE_ENTRIES = 150_000
 _RED_CARDS = ("red card", "second yellow card", "yellow red card")
 _SOURCE_RANK = {source: rank for rank, source in enumerate(SOURCES)}
 _7_DAYS = pd.Timedelta(days=7)
@@ -668,7 +671,7 @@ def _whole_event_page(rows, pages, cutoff):
     return tuple((item, seen) for item, seen in rows if item.key in keys), stamp
 
 
-@lru_cache(maxsize=8192)
+@lru_cache(maxsize=_HISTORY_CACHE_ENTRIES)
 def _season_start(kickoff_day, league, *, legacy):
     season = season_for(kickoff_day, league, legacy=legacy)
     return season_bounds(season, league, legacy=legacy)[0]
@@ -1190,7 +1193,7 @@ class HistoryCorpus:
 
     @cached_property
     def _cached_technical_revisions(self):
-        return lru_cache(maxsize=32768)(self._technical_revisions)
+        return lru_cache(maxsize=_HISTORY_CACHE_ENTRIES)(self._technical_revisions)
 
     def _technical_revisions(
         self, match_id, members, metric_profile=LEGACY_METRIC_PROFILE, equivalents=()

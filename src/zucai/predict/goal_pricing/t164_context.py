@@ -473,7 +473,9 @@ def prepare_fold(
     neutral_venues=None,
     captured_training_only=False,
     disabled_features=(),
+    last_history=None,
 ):
+    """last_history: a list of its own for each cutoff, kept by folds that differ in more."""
     from zucai.predict.goal_pricing.t164_model import CandidateFold
     from zucai.predict.goal_pricing.t164_players import PlayerHistory
     from zucai.predict.goal_pricing.technical_form import TechnicalFormHistory
@@ -501,9 +503,14 @@ def prepare_fold(
         feature_cache = feature_cache.setdefault(key, {})
     if full_metrics:
         venues = neutral_venues if neutral_venues is not None else NeutralVenues.read()
-        history = full_history(
-            corpus, cutoff, neutral_venues=venues, captured_training_only=captured_training_only
-        )
+        choices = dict(captured_training_only=captured_training_only)
+        kept = [] if last_history is None else last_history
+        # Folds only read these rows. Most arms of one week learn from the very same ones.
+        if not kept or kept[0] is not venues or kept[1] != choices:
+            kept.clear()
+            rows = full_history(corpus, cutoff, neutral_venues=venues, **choices)
+            kept.extend((venues, choices, rows))
+        history = kept[2]
     else:
         venues = None
         history = corpus.view(cutoff, extended_technical=True)
