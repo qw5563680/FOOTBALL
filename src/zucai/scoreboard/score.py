@@ -81,36 +81,88 @@ def load_forecasts(archive: Path, as_of: datetime, *, publications=None) -> list
     return rows
 
 
-def formal_model_periods(runs, publications, as_of, *, with_times=False):
-    """Beijing generation dates of official batches already visible at this cutoff."""
+def formal_history(runs, publications, as_of, *, with_times=False):
+    """Separate actual freezes from changes of the regular, non-standby version."""
     at = instant(as_of)
     stamps = defaultdict(list)
+    regular = []
     for run in runs:
-        name = frozen_formal_model(run).name
+        model = frozen_formal_model(run)
         for entry in run["forecasts"].values():
-            published = publications.get(frozen_batch_path(entry), {}).get("published_utc")
+            path = frozen_batch_path(entry)
+            published = publications.get(path, {}).get("published_utc")
             generated = instant(entry["generated_utc"])
-            if published and generated <= at and instant(published) <= at:
-                stamps[name].append(generated)
-    mixed = bool(stamps.get(DIXON_COLES) and stamps.get(GOAL_PRICING))
+            if not published or generated > at:
+                continue
+            released = instant(published)
+            if released > at:
+                continue
+            stamps[model.version or DIXON_COLES].append(generated)
+            if (
+                model.version
+                and generated <= released
+                and entry.get("mode", run.get("mode", "prematch")) == "prematch"
+                and not run.get("formal_fallback_reason")
+                and not entry.get("formal_fallback_reason")
+            ):
+                regular.append((generated, released, path, model.version))
+
+    current, changes = None, []
+    for generated, _, _, version in sorted(regular):
+        if current and current != version:
+            changes.append((generated.astimezone(BEIJING).date(), current, version))
+        current = version
+
+    return periods_for_stamps(stamps, current, with_times=with_times), changes
+
+
+def periods_for_stamps(stamps, current, *, with_times=False):
+    """Keep the original goal-pricing key unless multiple versions have been observed."""
+    versions = sorted(stamps.keys() - {DIXON_COLES}, key=lambda v: (min(stamps[v]), v))
     periods = {}
-    for name in (DIXON_COLES, GOAL_PRICING):
-        if not stamps[name]:
+    for key in (DIXON_COLES, *versions):
+        if key not in stamps:
             continue
-        first, last = min(stamps[name]), max(stamps[name])
+        first, last = min(stamps[key]), max(stamps[key])
         period = {
             "first_date": first.astimezone(BEIJING).date().isoformat(),
             "last_date": last.astimezone(BEIJING).date().isoformat(),
         }
-        if with_times and mixed:
+        if with_times and DIXON_COLES in stamps and versions:
             period.update(
                 first_generated_utc=first.isoformat(), last_generated_utc=last.isoformat()
             )
+        if key != DIXON_COLES and len(versions) > 1:
+            period["current"] = key == current
+        name = GOAL_PRICING if key != DIXON_COLES and len(versions) == 1 else key
         periods[name] = period
     return periods
 
 
+def formal_model_periods(runs, publications, as_of, *, with_times=False):
+    """Beijing generation dates of official batches already visible at this cutoff."""
+    return formal_history(runs, publications, as_of, with_times=with_times)[0]
+
+
+def has_goal_periods(periods):
+    return any(key != DIXON_COLES for key in periods)
+
+
+def formal_group(row, periods):
+    """Use the version actually frozen on a score or prediction, including standbys."""
+    name = row.get("formal_model", row.get("model_name", DIXON_COLES))
+    version = row.get("formal_model_version", row.get("model_version"))
+    return version if name == GOAL_PRICING and version in periods else name
+
+
 def formal_period_label(name, period):
+    if "current" in period:
+        first = date.fromisoformat(period["first_date"])
+        start = f"{first.month} 月 {first.day} 日"
+        if period["current"]:
+            return f"新模型（{name}），自 {start}起"
+        last = date.fromisoformat(period["last_date"])
+        return f"上一个模型（{name}），{start}到 {last.month} 月 {last.day} 日"
     old = name == DIXON_COLES
     last_or_first = "last" if old else "first"
     day = date.fromisoformat(period[f"{last_or_first}_date"])
@@ -601,18 +653,18 @@ def summarize_scores(scored, as_of, *, active_keys=None, forecast_rows=None):
 
 def summarize_formal_scores(scored, as_of, *, active_keys, forecast_rows, periods, runs=()):
     """Report the last official prediction per match under its own frozen model."""
-    split = GOAL_PRICING in periods
+    split = has_goal_periods(periods)
     names = periods if split else (DIXON_COLES,)
     summaries = {}
     for name in names:
-        group = [row for row in scored if row["model_name"] == name] if split else scored
+        group = [row for row in scored if formal_group(row, periods) == name] if split else scored
         summaries[name] = summarize_scores(
             group, as_of, active_keys=active_keys, forecast_rows=forecast_rows
         )
     # Legacy leagues can have no fixtures at all, including failed training runs.
     empty = _aggregate([])
     for run in runs:
-        name = frozen_formal_model(run).name
+        name = formal_group(run, periods)
         if name not in summaries or instant(run["generated_utc"]) > instant(as_of):
             continue
         for league, model in run["leagues"].items():

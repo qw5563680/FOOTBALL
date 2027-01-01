@@ -26,14 +26,19 @@ from zucai.digest_display import (
     _text,
 )
 from zucai.digest_odds import batch_odds_lines, collection_lines, odds_time, same_collection_attempt
-from zucai.formal_model import DIXON_COLES, GOAL_PRICING, frozen_formal_model
+from zucai.formal_model import GOAL_PRICING, frozen_formal_model
 from zucai.market_blend import MODEL_NAME as BLEND_MODEL_NAME
 from zucai.predict.derive import ttg
 from zucai.predict.hafu_share import HAFU_LABELS, HAFU_SELECTIONS, HAFU_TIER_LABELS
 from zucai.prediction_disclosure import prior_footnote, prior_label
 from zucai.scoreboard.render import MARKET_SCORE_ANCHOR, MARKET_SCORE_LABELS, MARKET_SCORE_TITLE
 from zucai.scoreboard.render import number as scoreboard_number
-from zucai.scoreboard.score import enrich_prior_disclosures, formal_period_label
+from zucai.scoreboard.score import (
+    enrich_prior_disclosures,
+    formal_group,
+    formal_period_label,
+    has_goal_periods,
+)
 from zucai.upset import cell as upset_cell
 from zucai.upset_review import table as upset_review_table
 
@@ -923,7 +928,7 @@ def review_sections(
             rows.setdefault(row["match_id"], {**row, **matches.get(row["match_id"], {})})
     lines = ["## 复盘（本周已开球）", ""]
     periods = formal_periods or (summary or {}).get("formal_model_periods", {})
-    if GOAL_PRICING in periods:
+    if has_goal_periods(periods):
         sfc_upsets = list(sfc_upsets)
         market_groups = (summary or {}).get("market_scores", {}).get("by_formal_model", {})
         for name, period in periods.items():
@@ -931,8 +936,7 @@ def review_sections(
             group = {
                 key: row
                 for key, row in rows.items()
-                if (key in latest or key in observations)
-                and row.get("formal_model", DIXON_COLES) == name
+                if (key in latest or key in observations) and formal_group(row, periods) == name
             }
             markets = (
                 dict(summary, market_scores=market_groups[name]) if name in market_groups else None
@@ -948,7 +952,7 @@ def review_sections(
                     [
                         (row, actual)
                         for row, actual in sfc_upsets
-                        if row.get("formal_model", DIXON_COLES) == name
+                        if formal_group(row, periods) == name
                     ],
                     upset_matches,
                     repository,

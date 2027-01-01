@@ -40,7 +40,9 @@ from zucai.scoreboard.paper import (
 )
 from zucai.scoreboard.render import render_scoreboard
 from zucai.scoreboard.score import (
+    formal_history,
     formal_model_periods,
+    has_goal_periods,
     instant,
     load_forecasts,
     prematch_rows,
@@ -180,7 +182,8 @@ def run(archive: Path, *, as_of=None, replay_days=None):
     )
     pending_history = {}
     publications = publication_times(archive, forecast_manifest, pending=pending_history)
-    periods = formal_model_periods(runs, publications, at)
+    periods, changes = formal_history(runs, publications, at)
+    split = has_goal_periods(periods)
     visible_runs = [run for run in runs if instant(run["generated_utc"]) <= at]
     latest_run = max(
         visible_runs, key=lambda r: (instant(r["generated_utc"]), r["run_id"]), default={}
@@ -397,7 +400,7 @@ def run(archive: Path, *, as_of=None, replay_days=None):
         "input_manifests": final_inputs,
         "probability": probability,
         "market_scores": market_summary,
-        **({"formal_model_periods": periods} if GOAL_PRICING in periods else {}),
+        **({"formal_model_periods": periods} if split else {}),
         "accounts": accounts,
         "sfc": sfc_summary,
         "audit": audit,
@@ -426,7 +429,7 @@ def run(archive: Path, *, as_of=None, replay_days=None):
             summary,
             formal_model_periods=formal_model_periods(runs, publications, at, with_times=True),
         )
-        if DIXON_COLES in periods and GOAL_PRICING in periods
+        if DIXON_COLES in periods and split
         else summary
     )
     markdown = (
@@ -468,8 +471,9 @@ def run(archive: Path, *, as_of=None, replay_days=None):
         latest_run=latest_run,
     )
     if as_of is None and replay_days is None:
-        monthly.update(archive, forecasts, at)
-        monthly_review.update(archive, forecasts, at, review_quotes)
+        current = next((key for key, period in periods.items() if period.get("current")), None)
+        monthly.update(archive, forecasts, at, current_version=current)
+        monthly_review.update(archive, forecasts, at, review_quotes, changes=changes)
     try:
         from zucai.web_research_score import update as update_web_research
 
@@ -483,7 +487,7 @@ def run(archive: Path, *, as_of=None, replay_days=None):
         "、".join(
             f"{name} 前瞻 {value['total']['n']} 场" for name, value in probability_groups.items()
         )
-        if GOAL_PRICING in periods
+        if split
         else f"前瞻 {probability['total']['n']} 场"
     )
     LOG.info(

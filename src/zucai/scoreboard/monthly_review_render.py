@@ -9,6 +9,8 @@ counts as a miss.
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 
+from zucai.formal_model import GOAL_PRICING
+
 SIDES = dict(h="主胜", d="平", a="客胜")
 HALVES = dict(h="胜", d="平", a="负")
 KINDS = (
@@ -415,13 +417,28 @@ def _every(rows):
     )
 
 
-def month_page(month, rows, old, record, months, at=None):
+def _switch_lines(month, record, changes):
+    def tally(version):
+        for model in record["models"]:
+            if model["name"] == GOAL_PRICING and version in model["versions"]:
+                return f"{model['count']} 场中 {model['hits']} 场"
+        return "0 场中 0 场"
+
+    for day, before, after in changes:
+        if f"{day:%Y-%m}" == month:
+            yield f"这个月 {day.day} 号换的模型：换以前 {tally(before)}，换以后 {tally(after)}。"
+            yield ""
+            return  # One notice per month, even if the previous version resumes later.
+
+
+def month_page(month, rows, old, record, months, at=None, *, changes=()):
     """``old`` is the month before. ``at`` is set only while the month is still running, so the
     page of a finished month stays byte-identical until one of its numbers changes."""
     leagues = _by_league(rows)
     scored = [r for r in rows if r.get("score") is not None and r.get("score_pick")]
     running = f"这个月还没过完，数到北京时间 {at}。" if at else ""
     out = [marker(month), _around(months, month), "", f"# {month_name(month)}复盘", ""]
+    out.extend(_switch_lines(month, record, changes))
     out += [
         f"只数竞彩卖的比赛，每一场用开球前最后报的那一版。只对照，不下注。{running}",
         "",
@@ -489,7 +506,7 @@ def index_page(months, at, current):
     return "\n".join(out).rstrip() + "\n"
 
 
-def build(months, records, at):
+def build(months, records, at, *, changes=()):
     """Return ``{file stem: text}``; a month without a finished match has no page."""
     months = {
         month: sorted(rows, key=lambda r: (r["kick"], r["home"]))
@@ -502,7 +519,9 @@ def build(months, records, at):
     pages = {"index": index_page(months, stamp, current)}
     for month, rows in months.items():
         old, running = months.get(_before(month), []), stamp if month == current else None
-        pages[month] = month_page(month, rows, old, records[month], months, running)
+        pages[month] = month_page(
+            month, rows, old, records[month], months, running, changes=changes
+        )
     return pages
 
 

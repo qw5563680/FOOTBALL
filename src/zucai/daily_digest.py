@@ -75,8 +75,10 @@ from zucai.scoreboard.command import read_state
 from zucai.scoreboard.paper import PAPER_PAUSE_NOTICE, paper_orders_paused, settled_on
 from zucai.scoreboard.score import (
     enrich_prior_disclosures,
+    formal_group,
     formal_model_periods,
     formal_period_label,
+    has_goal_periods,
 )
 from zucai.sfc_digest import published_reports
 from zucai.sfc_digest import section as sfc_section
@@ -119,6 +121,34 @@ def _switch_lines(switch, batch, today):
     ]
 
 
+def _hand_list_lines(archive, batch, today):
+    """Only the latest published official batch can supply today's optional census."""
+    if (
+        not batch.get("goal_pricing_path")
+        or not (batch.get("formal_model_version") or "").startswith("t164")
+        or _day(batch["generated_utc"]) != today
+    ):
+        return []
+    labels = {
+        "adjustments": "官方调整",
+        "conferences": "美职分区名单",
+        "league_tables": "积分榜",
+        "venues": "中立场表",
+    }
+    try:
+        path = _path(archive, batch["goal_pricing_path"])
+        lists = json.loads(path.read_bytes())["hand_lists"]
+        total, counts = lists["problems"], lists["problem_counts"]
+        if type(total) is not int or total <= 0 or not isinstance(counts, dict):
+            return []
+        if any(type(counts[key]) is not int or counts[key] < 0 for key in labels):
+            return []
+    except (KeyError, OSError, TypeError, ValueError):
+        return []
+    detail = "，".join(f"{label} {counts[key]}" for key, label in labels.items())
+    return [f"手写名单与积分榜要处理 {total} 条：{detail}。", ""]
+
+
 def _published_score_view(archive, summary, scored, forecast_rows, runs, periods, at):
     """Revalidate cumulative views against the official receipts visible to this report."""
     from zucai.scoreboard.score import (
@@ -139,7 +169,7 @@ def _published_score_view(archive, summary, scored, forecast_rows, runs, periods
         if key not in scored_keys or key in eligible_keys
     ]
     corrected = set(summary["audit"]["active_keys"]) & scored_keys != previous_scored
-    split = GOAL_PRICING in periods
+    split = has_goal_periods(periods)
     was_split = "by_formal_model" in summary.get("probability", {})
     if split or was_split:
         if split:
@@ -149,7 +179,8 @@ def _published_score_view(archive, summary, scored, forecast_rows, runs, periods
         future = _instant(summary["as_of_utc"]) > at
         if future:
             summary["audit"]["active_keys"] = sorted(eligible_keys)
-        if corrected or split != was_split or future:
+        groups = summary.get("probability", {}).get("by_formal_model", {})
+        if corrected or split != was_split or future or (split and groups.keys() != periods.keys()):
             active = set(summary["audit"]["active_keys"])
             summary["probability"] = summarize_formal_scores(
                 scored,
@@ -233,10 +264,10 @@ def _settlement_sections(scored, summary, batches, yesterday, repository, *, for
     lines = ["## 昨日结算", ""]
     periods = (summary or {}).get("formal_model_periods", {})
     probability = (summary or {}).get("probability", {})
-    if GOAL_PRICING in periods:
+    if has_goal_periods(periods):
         for name, period in periods.items():
             lines.extend([f"### {formal_period_label(name, period)}", ""])
-            group = [row for row in rows if row["model_name"] == name]
+            group = [row for row in rows if formal_group(row, periods) == name]
             lines.extend(
                 _settlement_group(
                     group,
@@ -248,7 +279,7 @@ def _settlement_sections(scored, summary, batches, yesterday, repository, *, for
             )
     else:
         lines.extend(_settlement_group(rows, names, probability, yesterday, repository))
-    if GOAL_PRICING not in periods:
+    if not has_goal_periods(periods):
         lines.extend([_paper_profit_line(summary), ""])
     return lines
 
@@ -389,7 +420,7 @@ def _paper_sections(ledger, summary, pending, previous, at, repository, *, pause
     day = _day(at)
     profit_line = (
         [_paper_profit_line(summary, old_model=True), ""]
-        if GOAL_PRICING in (summary or {}).get("formal_model_periods", {})
+        if has_goal_periods((summary or {}).get("formal_model_periods", {}))
         else []
     )
     if not paused:
@@ -879,7 +910,9 @@ def generate(
                 batch = load_frozen_batch(archive, entry, allow_unknown_odds_time=True)
                 batch["predictions"] = formal_predictions(batch)
                 context = formal_row_context(batch)
-                formal_batches.append((path, batch))
+                formal_batches.append(
+                    (path, dict(batch, goal_pricing_path=entry.get("goal_pricing_path")))
+                )
                 forecast_rows.extend(
                     {
                         **row,
@@ -1137,6 +1170,7 @@ def generate(
         *weekly_lines,
         *formal_fallback_lines(formal_batch if formal_batch else training_run),
         *_switch_lines(switch, formal_batch, today),
+        *_hand_list_lines(archive, formal_batch, today),
         *national_header,
         watchdog_line(watchdog),
         "",
