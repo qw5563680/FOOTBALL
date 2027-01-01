@@ -622,26 +622,11 @@ def publish_rows(
 
             check_stats(db, visit=write_row)
         snapshot = snapshot_rows.result()
-        verified_shards = {}
-        if previous and previous.get("row_shards"):
-            with closing(
-                _download_shards(previous, Path(temporary), release, shard_cache=shard_cache)
-            ) as prepared:
-                _apply(
-                    db,
-                    prepared,
-                    database,
-                    scoped=scoped,
-                    verify_only=True,
-                    redirects=redirects,
-                    period_relabel=period_relabel,
-                    team_corrections=team_corrections,
-                    fd_seasons=fd_seasons,
-                )
-            for shard in previous["row_shards"]:
-                scope = (shard["league"], shard["provider_season"])
-                verified_shards.setdefault(scope, []).append(shard)
-        shards = []
+        earlier = {}
+        for shard in (previous or {}).get("row_shards", ()):
+            earlier.setdefault((shard["league"], shard["provider_season"]), []).append(shard)
+        built = []
+        unchanged = set()
         for (league, season), (compressed, _stream, counts) in sorted(groups.items()):
             slug = re.sub(r"[^a-zA-Z0-9-]", "", league) or "league"
             slug += "-" + hashlib.sha256(league.encode()).hexdigest()[:8]
@@ -653,19 +638,45 @@ def publish_rows(
             expected = dict(name=name, size=compressed.stat().st_size, sha256=digest, **metadata)
             asset = next(
                 (
-                    shard.copy()
-                    for shard in verified_shards.get((league, season), ())
+                    shard
+                    for shard in earlier.get((league, season), ())
                     if all(shard[field] == value for field, value in expected.items())
                 ),
                 None,
             )
+            built.append((asset, compressed, name, metadata))
+            if asset is not None and team_corrections is None:
+                # The manifest guarantees a unique (tag, name) for each published shard.
+                unchanged.add((asset["tag"], asset["name"]))
+        if earlier:
+            with closing(
+                _download_shards(previous, Path(temporary), release, shard_cache=shard_cache)
+            ) as prepared:
+                # Each file passes the size and hash checks before we skip its lazy row stream.
+                to_verify = (
+                    (shard, stream)
+                    for shard, stream in prepared
+                    if (shard["tag"], shard["name"]) not in unchanged
+                )
+                _apply(
+                    db,
+                    to_verify,
+                    database,
+                    scoped=scoped,
+                    verify_only=True,
+                    redirects=redirects,
+                    period_relabel=period_relabel,
+                    team_corrections=team_corrections,
+                    fd_seasons=fd_seasons,
+                )
+        shards = []
+        for asset, compressed, name, metadata in built:
             if asset is None:
                 target = out / name
                 os.replace(compressed, target)
                 asset = upload_verified(release, tag, target)
                 keep_uploaded(shard_cache, asset, target)
-                asset.update(metadata)
-            shards.append(asset)
+            shards.append(asset | metadata)
         receipts = publish_receipts(database.parent, previous, release, tag)
         block = {
             "version": 3,
