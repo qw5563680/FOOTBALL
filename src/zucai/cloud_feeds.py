@@ -966,6 +966,9 @@ def collect_jc(
         result["schedule_updated_utc"] = metadata["captured_utc"]
         if metadata.get("official_empty_roster"):
             result["official_empty_roster"] = True
+        if metadata.get("schedule_rejected"):
+            # The page itself was read. What it lost is named here, not counted as an error.
+            result["schedule_rejected"] = metadata["schedule_rejected"]
         if metadata.get("backup_reconciliations"):
             result["_backup_reconciliations"] = metadata["backup_reconciliations"]
     except (RequestException, ValueError, KeyError, TypeError) as exc:
