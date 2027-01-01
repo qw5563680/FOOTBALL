@@ -10,6 +10,7 @@ from zucai.db import get_engine, init_db, session_scope
 from zucai.league_registry import daily_provider_config, provider_config
 from zucai.nations import LEAGUE as NATIONS_LEAGUE
 from zucai.nations import identities
+from zucai.referees import record_referees
 from zucai.sources.api_common import LocalValidationError
 from zucai.sources.api_football import LEAGUES, ApiFootball
 from zucai.sources.apif_aliases import validate_approvals
@@ -201,6 +202,7 @@ def fetch_apif(
                 audit_unattached_scores(
                     audit_dir, "apif", games, [*result["suspected"], *result["held"]], sha
                 )
+                record_referees(audit_dir, raw, seen)
                 _unmatched_teams(
                     Path(audit_dir) / "apif_unmatched_teams.csv", result["unmatched_names"], seen
                 )

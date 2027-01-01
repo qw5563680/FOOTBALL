@@ -335,7 +335,8 @@ def test_daily_apis_uses_only_public_release_and_cli_reuses_audit(db, tmp_path, 
         http.get(f"https://github.com/offline/football/releases/download/{TAG}/{RAW}", body=zipfile)
         cloud_feeds.main()
         assert backfill_shootouts(target)["inserted"] == 0
-        assert len(http.calls) == 2
+        # The list once, the package twice: for the shoot-outs, then for the referees.
+        assert len(http.calls) == 3
         assert all("Authorization" not in call.request.headers for call in http.calls)
     meta = cloud_feeds.archive_info(archive)
     assert meta["match_shootouts"]["count"] == 1
