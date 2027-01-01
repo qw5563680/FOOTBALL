@@ -64,10 +64,14 @@ def _competition_kinds():
     for code, entry in registry["providers"]["apif"].items():
         if not entry.get("history_only") or entry["status"] != "verified":
             continue
-        if categories.get(code, {}).get("category") == "club/men/senior/first":
-            config = entry["config"]
-            if config["api_type"] in {"League", "Cup"}:
-                kinds.setdefault(config["league"], config["api_type"].lower())
+        config = entry["config"]
+        # Cups between countries stay with "other", like the ones the master table lists.
+        if (
+            categories.get(code, {}).get("category") == "club/men/senior/first"
+            and config["api_type"] in {"League", "Cup"}
+            and config.get("api_country") != "World"
+        ):
+            kinds.setdefault(config["league"], config["api_type"].lower())
     return kinds
 
 

@@ -10,7 +10,6 @@ from zucai.national_team_scope import (
     RENAMED_NATIONAL_PREFIX,
     classified_senior_competitions,
     jc_national_competitions,
-    senior_competitions,
 )
 from zucai.nations import (
     LEAGUE,
@@ -21,7 +20,7 @@ from zucai.nations import (
 )
 from zucai.sources.teams import normalize_team
 
-TARGET_CODES = (1, 4, 10, 32, 960, 1222)
+TARGET_CODES = (1, 4, 10, 32, 849, 913, 960, 1222)
 CATEGORY = SENIOR_CATEGORY
 
 
@@ -81,7 +80,7 @@ def scoped_national_aliases(aliases, source_sha, *, decisions=None):
     }
     if not origins and not direct:
         return new_senior_aliases(aliases, decisions=decisions)
-    senior = senior_competitions()
+    senior = classified_senior_competitions()
     effective = dict(aliases)
     bindings = set()
     for code in TARGET_CODES:

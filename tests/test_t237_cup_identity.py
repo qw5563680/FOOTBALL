@@ -47,6 +47,27 @@ def test_identity_only_rounds(league, label, rank, group):
     assert cup_stage("英锦标赛", "Group Stage - 10") == (60, True)
 
 
+@pytest.mark.parametrize(
+    ("league", "label", "stage"),
+    [
+        ("南美杯", "Qualification Round 1", (1, False)),
+        ("非洲冠军联赛", "Regular season - 6", (56, True)),
+        ("非洲联合会杯", "Caf Confederation Cup - 6", (56, True)),
+        ("大洋洲冠军联赛", "Ofc Champions League - 3", (53, True)),
+        ("大洋洲冠军联赛", "Preliminary", (0, False)),
+        ("阿联酋卡塔尔超级杯", "Qatar - Final", (206, False)),
+        ("中美洲俱乐部杯", "Play-In Round", (100, False)),
+        ("美墨联赛杯", "Group Stage", (50, True)),
+        ("大洋洲职业联赛", "Leaders Group", (50, True)),
+        ("美墨联赛杯", "Third place", (205, False)),
+    ],
+)
+def test_rounds_of_the_competitions_between_countries(league, label, stage):
+    from zucai.identity_cups import cup_stage
+
+    assert cup_stage(league, label) == stage
+
+
 def _game(offset, label, **kwargs):
     return apif.game(
         **(
