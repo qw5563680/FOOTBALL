@@ -570,6 +570,7 @@ def test_an_exam_records_the_list_it_read(tmp_path):
 
 
 def test_an_exam_stops_when_its_list_cannot_be_fetched(tmp_path, monkeypatch):
+    from test_t263_halves import write_halves
     from test_t263_strictness import write_referees
     from zucai import cloud_feeds
     from zucai.predict.goal_pricing import t245_restore
@@ -581,6 +582,7 @@ def test_an_exam_stops_when_its_list_cannot_be_fetched(tmp_path, monkeypatch):
     def feeds(archive, source):
         source.write_bytes(b"")
         write_referees(source.parent)
+        write_halves(source.parent)
         if archive == kept:
             (source.parent / MANIFEST).write_bytes((archive / MANIFEST).read_bytes())
 

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from zucai.predict.goal_pricing import t263_transfers
+from zucai.predict.goal_pricing import t263_halves, t263_transfers
 from zucai.referees import FILES as REFEREES
 from zucai.stats_archive import (
     INDEX_FILE,
@@ -255,6 +255,10 @@ def main(argv=None):
                 audit = stage / "state/audit" / source.relative_to(directory)
                 audit.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, audit)
+        for source in t263_halves.list_files(args.manifest.parent.parent):
+            half = stage / t263_halves.FOLDER / source.name
+            half.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, half)
         people = args.manifest.parent / Path(t263_transfers.MANIFEST).name
         if people.exists():
             (stage / "state").mkdir(exist_ok=True)

@@ -579,6 +579,9 @@ def _actual_roster_future_use(predictions, targets, cutoff, *, full=False):
             seen = (_inputs(prediction).get("referee") or {}).get("captured_utc")
             if seen is not None and utc(seen) >= limit:
                 violations.add((target["match_id"], "referee", "captured_utc"))
+            for side, halves in (_inputs(prediction).get("halves") or {}).items():
+                if halves["latest_utc"] is not None and utc(halves["latest_utc"]) >= limit:
+                    violations.add((target["match_id"], side, "halves"))
     return len(violations)
 
 

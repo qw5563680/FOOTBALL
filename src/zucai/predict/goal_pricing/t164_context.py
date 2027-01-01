@@ -22,6 +22,7 @@ from zucai.predict.goal_pricing.model import (
     fit_pair,
 )
 from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
+from zucai.predict.goal_pricing.t263_halves import Halves
 from zucai.predict.goal_pricing.t263_referees import Referees
 
 _SIDES = ("home", "away")
@@ -273,11 +274,17 @@ class PersonnelAdapter:
         """The men of this fold's training matches, for the names of its targets."""
         return Referees(self.players.referees, history, cutoff, self._pitch())
 
+    def halves(self, history, cutoff, form):
+        """How this fold's matches went half by half, in the windows of its recent form."""
+        return Halves(self.players.halves, history, cutoff, form, self.players._members)
+
     def receipts(self, extras):
         """What the chosen version read, for the exam and for the day's document."""
         receipt = self.expected.receipts()
         if "referee" in extras:
             receipt["referees"] = self.players.referees.receipt
+        if "halves" in extras:
+            receipt["halves"] = self.players.halves.receipt
         return receipt
 
     def lineups(

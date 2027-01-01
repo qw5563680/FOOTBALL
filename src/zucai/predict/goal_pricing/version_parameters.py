@@ -18,7 +18,16 @@ DIRECTORY = Path(__file__).resolve().parents[4] / "data/model"
 VERSION = re.compile(r"t164-(?:pre|v[1-9][0-9]*)")
 OWNER_PERSONNEL_MODE = "expected"
 # Inputs added by T263, always written in this order.
-EXTRAS = ("roster", "on_pitch", "shape", "video", "absent_minutes", "transfers", "referee")
+EXTRAS = (
+    "roster",
+    "on_pitch",
+    "shape",
+    "video",
+    "absent_minutes",
+    "transfers",
+    "referee",
+    "halves",
+)
 TRIAL_FIELDS = {
     "variant",
     "shrinkage",

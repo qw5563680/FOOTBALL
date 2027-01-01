@@ -19,6 +19,7 @@ from zucai.predict.goal_pricing.version_parameters import EXTRAS
 NOW = utc("2025-03-01T00:00:00Z")
 FOUR = "roster", "on_pitch", "shape", "video"
 FIVE = (*FOUR, "absent_minutes")
+PEOPLE = (*FIVE, "transfers")
 TAUGHT = {
     "absence_own_known",
     "absence_other_known",
@@ -36,6 +37,8 @@ TAUGHT = {
     "other_absent_minutes",
     "referee_goals",
     "referee_home",
+    "own_first_half",
+    "other_first_half",
 }
 
 
@@ -139,7 +142,7 @@ def listed_fold(monkeypatch):
 
 
 def test_only_more_or_fewer_than_the_usual_training_side_counts(listed_fold):
-    fold, trial, usual = listed_fold, _trial(EXTRAS[:-1]), 3.5 / 3
+    fold, trial, usual = listed_fold, _trial(PEOPLE), 3.5 / 3
     kept = _named(trial, fold._training_personnel(trial))
     expected_rows = [
         [1, usual - 2, 1, 0.5 - usual],
@@ -204,7 +207,7 @@ def _same(one, other):
     assert (one.intercept, one.reference) == (other.intercept, other.reference)
 
 
-@pytest.mark.parametrize("extras", [EXTRAS, EXTRAS[:-1], FOUR, ("shape",)])
+@pytest.mark.parametrize("extras", [EXTRAS, PEOPLE, FOUR, ("shape",)])
 def test_the_other_half_borrows_what_leagues_learn_about_who_plays(extras):
     trial, league = _trial(extras), np.arange(6000) % 2 == 0
     fields = sum(model._full_personnel_fields(trial), ())

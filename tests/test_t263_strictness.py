@@ -40,7 +40,7 @@ from zucai.referees import FILES, store_referees
 
 NOW = utc("2024-09-02T00:00:00Z")  # A Monday.
 DAY, HOUR = timedelta(days=1), timedelta(hours=1)
-BEFORE = EXTRAS[:-1]
+BEFORE = tuple(item for item in EXTRAS if item != "referee")
 UNKNOWN = dict(name=None, captured_utc=None, matches=0, strictness=0.0)
 OLIVER = "M. Oliver, England"
 
