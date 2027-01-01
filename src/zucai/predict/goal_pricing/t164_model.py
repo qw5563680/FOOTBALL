@@ -10,7 +10,7 @@ import pandas as pd
 
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.absence_history import BACKFILL_SOURCES
-from zucai.predict.goal_pricing.model import _absence_values, score_matrix
+from zucai.predict.goal_pricing.model import _absence_values, at_home, score_matrix
 from zucai.predict.goal_pricing.same_level_form import WINDOWS
 from zucai.predict.goal_pricing.t157_model import (
     SHRINKAGES,
@@ -103,9 +103,13 @@ _EXTRA_COLUMNS = {
     ),
 }
 _MINUTES = ("own_absent_minutes", "other_absent_minutes")
-# Who plays this match and who misses it. Cups, European and national matches with a
-# roster are far too few to learn it from, so they borrow what the leagues teach.
+# One number for both sides: what it does to all goals, and to those of the side at home.
+# It needs no flag. An unknown referee reads zero, and whether a page names him says nothing.
+_REFEREE = ("referee_goals", "referee_home")
+# Who plays this match, who misses it and who referees it. Cups, European and national matches
+# with a roster are far too few to learn it from, so they borrow what the leagues teach.
 _LEAGUE_TAUGHT = {
+    *_REFEREE,
     *_FULL_KNOWN,
     *_FULL_LINEUP_KNOWN,
     *_PERSONNEL_FIELDS["expected"],
@@ -257,7 +261,10 @@ def _full_personnel_fields(trial):
         free = tuple(f"{name}_known" for name, _ in columns)
         free += tuple(name for name, sign in columns if not sign)
         signed = tuple(name for name, sign in columns if sign)
-        return _FULL_KNOWN + _FULL_LINEUP_KNOWN + free, _PERSONNEL_FIELDS[mode] + signed
+        free = _FULL_KNOWN + _FULL_LINEUP_KNOWN + free
+        if "referee" in trial.extras:
+            free = _REFEREE + free
+        return free, _PERSONNEL_FIELDS[mode] + signed
     unknown = _FULL_KNOWN
     if mode != "count":
         unknown += _FULL_UNSEEN + _FULL_WEIGHTED_KNOWN
@@ -346,7 +353,7 @@ def _league_taught(trial):
     return [i - len(fields) for i, name in enumerate(fields) if name in _LEAGUE_TAUGHT]
 
 
-def _full_personnel_columns(trial, counts, evidence, *, use_absences, disabled):
+def _full_personnel_columns(trial, counts, evidence, *, use_absences, disabled, referee=(0.0, 0.0)):
     mode = trial.personnel_mode
     absent = trial.use_absence_counts and use_absences and "absence_count" not in disabled
     weighted = use_absences and not {"weighted_absence", "player_strength"} & disabled
@@ -374,8 +381,11 @@ def _full_personnel_columns(trial, counts, evidence, *, use_absences, disabled):
                     for who, count in zip(("own", "other"), counts[i], strict=True)
                 },
             )
+            # One man for both sides. What he does for the side at home he takes from the other.
+            strictness, lean = referee
             rows.append(
                 [
+                    *([strictness, -lean if i else lean] if "referee" in trial.extras else ()),
                     *used,
                     *used,
                     *free,
@@ -573,14 +583,23 @@ class CandidateFold(FormCandidateFold):
             **roster,
         )
 
-    def _personnel_columns(self, trial, row, at, evidence, *, use_absences, training=False):
+    @cached_property
+    def referees(self):
+        """Who refereed what, as known at this cutoff. Every trial reads the same answer."""
+        return self.personnel.referees(self.rows, self.cutoff)
+
+    def _personnel_columns(
+        self, trial, row, at, evidence, *, use_absences, training=False, strictness=0.0
+    ):
         if self.full_profile:
+            first, second = at_home(row)
             columns = _full_personnel_columns(
                 trial,
                 _full_absence_counts(row, at, training=training),
                 evidence,
                 use_absences=use_absences,
                 disabled=self.disabled_features,
+                referee=(strictness, strictness * (first - second)),
             )
             if "absent_minutes" in trial.extras and not training:
                 columns, _ = _against_usual(trial, columns, self.usual_absent_minutes(trial))
@@ -676,7 +695,10 @@ class CandidateFold(FormCandidateFold):
             first_possible = getattr(
                 self.personnel, "first_strength_cutoff", self.rows[0]["kickoff_utc"]
             )
-            for row in self.rows:
+            referees = np.zeros(len(self.rows))
+            if "referee" in trial.extras:
+                referees = self.referees.training
+            for row, strictness in zip(self.rows, referees, strict=True):
                 at = utc(row["kickoff_utc"])
                 has_personnel = trial.personnel_mode != "count" and not (
                     first_possible is None or at < first_possible
@@ -708,6 +730,7 @@ class CandidateFold(FormCandidateFold):
                         evidence,
                         use_absences=True,
                         training=True,
+                        strictness=strictness,
                     )
                 )
             if "absent_minutes" in trial.extras:
@@ -870,6 +893,7 @@ class CandidateFold(FormCandidateFold):
             bool(trial.extras),
             "roster" in trial.extras,
             "transfers" in trial.extras,
+            "referee" in trial.extras,
             "absent_minutes" in trial.extras,
         )
         if key not in self._target_inputs:
@@ -884,6 +908,8 @@ class CandidateFold(FormCandidateFold):
                     for slot in people.values():
                         del slot["extras"]["absent_minutes"]
                 entry = {"form": form, "motivation": motive, "personnel": people}
+                if "referee" in trial.extras:
+                    entry["referee"] = self.referees.evidence(row)
                 if self.full_profile and all_evidence:
                     counts = _full_absence_counts(row, at, training=False)[0]
                     entry.update(
@@ -928,6 +954,7 @@ class CandidateFold(FormCandidateFold):
                         at,
                         entry["personnel"],
                         use_absences=use_absences,
+                        strictness=entry["referee"]["strictness"] if "referee" in entry else 0.0,
                     ),
                 )
             )

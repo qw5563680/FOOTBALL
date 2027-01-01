@@ -576,6 +576,9 @@ def _actual_roster_future_use(predictions, targets, cutoff, *, full=False):
                         for clock in clocks
                     ):
                         violations.add((target["match_id"], side, source))
+            seen = (_inputs(prediction).get("referee") or {}).get("captured_utc")
+            if seen is not None and utc(seen) >= limit:
+                violations.add((target["match_id"], "referee", "captured_utc"))
     return len(violations)
 
 
@@ -1027,27 +1030,30 @@ class Replay:
             for prediction in context.fold.predict(trial, targets, use_absences=False)
         ]
         if self.metric_profile == FULL_METRIC_PROFILE:
-            # Display only. Every other prediction above keeps the rosters seen by the cutoff.
-            later = context.later_absences(targets)
-            changed = context.fold.predict(trial, list(later.values())) if later else []
-            rows = [dict(row, used=False) for row in predictions[primary]]
-            for index, row in zip(later, changed, strict=True):
-                rows[index] = dict(row, used=True)
-            predictions["later_absences"] = [
-                {
-                    key: row[key]
-                    for key in (
-                        "probabilities",
-                        "expected_home_goals",
-                        "expected_away_goals",
-                        "used",
-                    )
-                }
-                for row in rows
-            ]
+            # Display only. Every other prediction above keeps what was seen by the cutoff.
+            found = {"later_absences": context.later_absences(targets)}
+            if "referee" in trial.extras:
+                found["later_referees"] = context.later_referees(targets)
+            for name, later in found.items():
+                changed = context.fold.predict(trial, list(later.values())) if later else []
+                rows = [dict(row, used=False) for row in predictions[primary]]
+                for index, row in zip(later, changed, strict=True):
+                    rows[index] = dict(row, used=True)
+                predictions[name] = [
+                    {
+                        key: row[key]
+                        for key in (
+                            "probabilities",
+                            "expected_home_goals",
+                            "expected_away_goals",
+                            "used",
+                        )
+                    }
+                    for row in rows
+                ]
         if trial.personnel_mode == "expected" and context.personnel.expected is not None:
             receipt = next(entry for entry in coefficients if entry["variant"] == primary)
-            receipt["expected_lineup_models"] = context.personnel.expected.receipts()
+            receipt["expected_lineup_models"] = context.personnel.receipts(trial.extras)
         same_team_inputs = _same_team_ablation(self.corpus.first_team_technical_utc, cutoff, trial)
         audit = dict(
             sample=[],

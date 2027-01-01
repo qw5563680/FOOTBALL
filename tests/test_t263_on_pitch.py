@@ -394,10 +394,13 @@ def test_every_input_starts_in_and_leaves_only_when_clearly_better_without():
     kept = tuple(item for item in EXTRAS if item != "shape")
     assert run({"shape": 0.0006})[0]["t164-b"] == kept
     # Together the others cost enough. The missing men's minutes only ever leave alone.
-    assert run(dict.fromkeys(EXTRAS, 0.0004))[0]["t164-a"] == ("absent_minutes",)
+    # The referee never leaves. The owner said so.
+    kept = "absent_minutes", "referee"
+    assert run(dict.fromkeys(EXTRAS, 0.0004))[0]["t164-a"] == kept
     kept = tuple(item for item in EXTRAS if item != "absent_minutes")
     assert run({"absent_minutes": 0.0006})[0]["t164-b"] == kept
-    assert run(dict.fromkeys(EXTRAS, 0.01) | {"video": -0.01})[0]["t164-a"] == ("video",)
+    kept = "video", "referee"
+    assert run(dict.fromkeys(EXTRAS, 0.01) | {"video": -0.01})[0]["t164-a"] == kept
 
 
 def test_columns_line_up_with_their_names_and_signed_signals_come_last():
@@ -487,8 +490,9 @@ def test_comparison_takes_each_input_out_alone():
         video=(("roster", "shape", "video"), ("roster", "shape")),
         absent_minutes=(("roster", "shape", "absent_minutes"), ("roster", "shape")),
         transfers=(("roster", "shape", "transfers"), ("roster", "shape")),
+        referee=(("roster", "shape", "referee"), ("roster", "shape")),
     )
-    assert [plan[item].enabled for item in EXTRAS] == [True, False, True, False, False, False]
+    assert [item for item in EXTRAS if plan[item].enabled] == ["roster", "shape"]
 
 
 def test_this_match_is_compared_at_the_month_start_and_before_kickoff():
@@ -938,7 +942,7 @@ def test_full_replay_starts_with_every_input_and_writes_what_it_kept(replayed):
     asked = [
         step["trials"] for step in choice["candidate_rounds"] if step["coordinate"] == "extras"
     ]
-    assert len(asked) == len(choice["candidates"]) * (len(EXTRAS) + 1)
+    assert len(asked) == len(choice["candidates"]) * len(EXTRAS)  # The referee has no round.
     assert asked[0][0]["config"]["extras"] == [*EXTRAS] and len(asked[0]) == 2
     version = read_version_parameters("t164-v99", path=replayed / "goal_pricing_t164-v99.json")
     assert version.trial == choice["candidates"][choice["primary"]]
