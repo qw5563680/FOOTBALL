@@ -43,6 +43,8 @@ from zucai.sources.sporttery import BEIJING
 LOG = logging.getLogger(__name__)
 DIRECTORY = "scoreboard/weekly"
 STEM = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})(?:-([2-9]|[1-9][0-9]+))?")
+# By then the last matches of the week are over and a run that scores has collected them.
+READY = timedelta(hours=4)
 
 
 def parse_day(value):
@@ -325,6 +327,16 @@ def _known_cards(root, day):
         raise ValueError("每周成绩单缺少成对归档或序号")
     key = f"{day}-{max_sequence}" if max_sequence > 1 else str(day)
     return max_sequence, _read_card(root, key)
+
+
+def due(archive, now=None):
+    """Return the newest Friday whose week is over and still has no card, else None."""
+    now = instant(now or datetime.now(UTC))
+    day = now.astimezone(BEIJING).date()
+    day -= timedelta(days=(day.weekday() - 4) % 7)
+    if now < _cutoff(day) + READY:
+        day -= timedelta(days=7)
+    return None if _known_cards(_path(Path(archive), DIRECTORY), day)[0] else day
 
 
 def _read_card(root, stem):
