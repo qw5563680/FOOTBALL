@@ -27,6 +27,9 @@ from zucai.fd_collection import FD_COLLECTION_FILE, read_fd_success
 from zucai.fd_stats_archive import export_fd_links, restore_fd_links, validate_fd_links_manifest
 from zucai.fd_stats_links import FD_LINK_FILE
 from zucai.kickoff_moves import MOVE_FILE, export_moves, restore_moves, validate_moves_manifest
+from zucai.referee_backfill import SOURCES as REFEREE_SOURCES
+from zucai.referee_backfill import backfill_referees
+from zucai.referees import FILES as REFEREE_FILES
 from zucai.result_source_identity import (
     RESULT_IDENTITY_FILE,
     export_result_identities,
@@ -832,6 +835,8 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             "state/audit/apif_score_doubts.csv",
             "state/audit/apif_unattached_scores.csv",
             "state/audit/fdorg_unattached_scores.csv",
+            *(f"state/audit/{name}" for name in REFEREE_FILES),
+            REFEREE_SOURCES,
             "state/audit/jc_new_teams.csv",
             "state/audit/apif_identity_guard.csv",
             "state/audit/apif_scoped_identity_merges.csv",
@@ -1888,6 +1893,7 @@ def main():
     shootouts = backfill_shootouts(
         target, known=verified_files, processed_at=processed_at, store=store
     )
+    backfill_referees(target, known=verified_files, processed_at=processed_at, store=store)
     if store is not None:
         LOG.info(
             "点球补旧读入新包 %d 个，合计补入 %d 行", shootouts["packages"], shootouts["inserted"]
