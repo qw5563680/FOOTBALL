@@ -467,8 +467,12 @@ def prepare_fold(
     captured_training_only=False,
     disabled_features=(),
     last_history=None,
+    base_fits=None,
 ):
-    """last_history: a list of its own for each cutoff, kept by folds that differ in more."""
+    """last_history: a list of its own for each cutoff, kept by folds that differ in more.
+
+    base_fits: the base pairs by cutoff and parameters, for folds that learn from equal rows.
+    """
     from zucai.predict.goal_pricing.t164_model import CandidateFold
     from zucai.predict.goal_pricing.t164_players import PlayerHistory
     from zucai.predict.goal_pricing.technical_form import TechnicalFormHistory
@@ -514,10 +518,14 @@ def prepare_fold(
         personnel = PersonnelAdapter(corpus, players, technical, cache, venues)
         personnel.attach_snapshot_reader()
     earned = technical.earned_at(cutoff)
-    try:
-        without_absences, with_absences = fit_pair(history, cutoff, parameters, earned=earned)
-    except AbsenceFitError as exc:
-        without_absences, with_absences = exc.baseline, None
+    base_fits = {} if base_fits is None else base_fits
+    if (cutoff, parameters) not in base_fits:
+        try:
+            pair = fit_pair(history, cutoff, parameters, earned=earned)
+        except AbsenceFitError as exc:
+            pair = exc.baseline, None
+        base_fits[cutoff, parameters] = pair
+    without_absences, with_absences = base_fits[cutoff, parameters]
     baseline = with_absences or without_absences
     if players is None:
         if database is None:

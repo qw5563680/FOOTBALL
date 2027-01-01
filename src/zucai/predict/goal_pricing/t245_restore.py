@@ -383,24 +383,28 @@ def _work(job, options, part, attempt, name):
 def _monitor(command, deadline, peaks):
     """Only the parent's own timeout is a relay handoff. Never mask a child exit code."""
     from zucai.predict.goal_pricing.t164_replay import resources, update_resources
+    from zucai.run_resources import _stop, _terminate_with_worker
 
-    with subprocess.Popen(command) as child:
-        while True:
-            update_resources(peaks, resources("."))
-            remaining = deadline - time.time()
-            if remaining <= 0:
-                if child.poll() is not None:
+    # A cancellation must unwind the monitor and stop the whole leg, not request a handoff.
+    with _terminate_with_worker(), subprocess.Popen(command, start_new_session=True) as child:
+        try:
+            while True:
+                update_resources(peaks, resources("."))
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    if child.poll() is not None:
+                        break
+                    return False
+                try:
+                    child.wait(timeout=min(remaining, 2))
                     break
-                child.kill()
-                child.wait()
-                return False
-            try:
-                child.wait(timeout=min(remaining, 2))
-                break
-            except subprocess.TimeoutExpired:
-                pass
-        if child.returncode:
-            raise subprocess.CalledProcessError(child.returncode, command)
+                except subprocess.TimeoutExpired:
+                    pass
+            if child.returncode:
+                raise subprocess.CalledProcessError(child.returncode, command)
+        finally:
+            if child.returncode != 0:
+                _stop(child, ())  # All fits belong to this worker's process group.
     return True
 
 
