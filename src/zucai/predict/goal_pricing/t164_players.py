@@ -6,7 +6,7 @@ from array import array
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
-from functools import lru_cache, partial
+from functools import cached_property, lru_cache, partial
 from math import isfinite
 from pathlib import Path
 
@@ -28,6 +28,7 @@ from zucai.predict.goal_pricing.history import (
     effective_technical_time,
 )
 from zucai.predict.goal_pricing.model import _visible
+from zucai.predict.goal_pricing.t263_transfers import TransferHistory, TransfersMissing
 from zucai.stats_audit import iter_audit
 from zucai.stats_match_identity import earlier_edition, matches_provider_fixture
 
@@ -750,7 +751,17 @@ def _archived_lineup(rows, captures, cutoff, *, pregame, with_positions=False):
 class PlayerHistory:
     """One read-only archive scan for both offline replay and online inference."""
 
-    def __init__(self, records, fixtures, links, absences, lineup_captures, *, full_metrics=False):
+    def __init__(
+        self,
+        records,
+        fixtures,
+        links,
+        absences,
+        lineup_captures,
+        *,
+        full_metrics=False,
+        transfers=None,
+    ):
         self._records = records
         self._fixtures = fixtures
         self._source_links = tuple(links)
@@ -762,6 +773,7 @@ class PlayerHistory:
         if full_metrics:
             self._absences = self._absences.full
         self._lineup_captures = lineup_captures
+        self._read_transfers = transfers
         self.full_metrics = full_metrics
         self.feature_names = FULL_PLAYER_FEATURES if full_metrics else PLAYER_FEATURES
         self._player_available = self._available_from(players_only=True)
@@ -771,6 +783,13 @@ class PlayerHistory:
         self._revision_clocks = {}
         self._match_cache = {}
         self.swapped_pages = ()
+
+    @cached_property
+    def transfers(self):
+        """Who left and who joined each team. Only versions with this input open the list."""
+        if self._read_transfers is None:
+            raise TransfersMissing("这份球员历史没有带转会名单")
+        return self._read_transfers()
 
     def _available_from(self, *, players_only):
         available = {}
@@ -857,6 +876,7 @@ class PlayerHistory:
                     absences,
                     captures,
                     full_metrics=full_metrics,
+                    transfers=partial(TransferHistory.read, path),
                 )
                 history.swapped_pages = tuple(sorted(turned))
                 return history
@@ -899,6 +919,7 @@ class PlayerHistory:
             ),
             captures,
             full_metrics=self.full_metrics,
+            transfers=lambda: self.transfers.truncated(at),
         )
 
     def _members(self, target, cutoff):

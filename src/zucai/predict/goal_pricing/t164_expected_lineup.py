@@ -259,6 +259,7 @@ def predict_lineup(
     details=True,
     save_design=None,
     roster=False,
+    gone=frozenset(),
 ):
     """The nominal selection also supplies the on-pitch comparison without absences."""
     if not clear(games):
@@ -267,7 +268,7 @@ def predict_lineup(
         return dict(reason="学把握的样本不够")
 
     def rank(excluded):
-        pool = _pool(games, kickoff, league, excluded, positions, roster)
+        pool = _pool(games, kickoff, league, gone.union(excluded or ()), positions, roster)
         if not pool:
             return []
         features = np.asarray([values for _, values in pool.values()], dtype=float)
@@ -298,7 +299,7 @@ def predict_lineup(
             replacements=[p for p in xi if p not in nominal],
             names={str(p): names.get(p) for p in set(nominal + xi)},
             previous=list(games[0].starters),
-            returning=sorted(games[0].missing.difference(missing or ())),
+            returning=sorted(games[0].missing.difference(missing or (), gone)),
         )
     return result
 
@@ -333,8 +334,8 @@ class ExpectedLineups:
     """
 
     roster = False
-    # Whole event pages and month-start scores, read only for the added inputs.
-    pitch = scores_at = None
+    # Whole event pages, month-start scores and transfers, read only for the added inputs.
+    pitch = scores_at = transfers = None
 
     def __init__(
         self,
@@ -349,6 +350,7 @@ class ExpectedLineups:
         roster=False,
         pitch=None,
         scores_at=None,
+        transfers=None,
     ):
         self.players = players
         self.cutoff = cutoff
@@ -358,6 +360,7 @@ class ExpectedLineups:
         if pitch is not None:
             self.roster, self.pitch, self.scores_at = roster, pitch, scores_at
             self.pitch_receipts = {}
+            self.transfers, self._played_before = transfers, {}
         # A new read of the archive gets a new token, even for the same path.
         # Only roll forward. Leave old readers their own tables on a reset.
         scope = players.cache_token, captured_only
@@ -536,6 +539,10 @@ class ExpectedLineups:
                 break
         return games
 
+    def _gone(self, team, at, games):
+        """Men who have left this club can neither start for it nor be missed by it."""
+        return frozenset() if self.transfers is None else self.transfers.gone(team, at, games)
+
     def _label_design(self, row, side, missing):
         kickoff = row["kickoff_utc"]
         team = row[f"{side}_id"]
@@ -553,7 +560,8 @@ class ExpectedLineups:
         if not clear(games):
             return None
         lines = self.positions(month_of(kickoff))
-        pool = _pool(games, kickoff, row["league"], missing, lines, self.roster)
+        absent = self._gone(team, kickoff, games).union(missing)
+        pool = _pool(games, kickoff, row["league"], absent, lines, self.roster)
         if not pool:
             return None
         return tuple(pool), np.asarray([values for _, values in pool.values()], dtype=float)
@@ -631,6 +639,8 @@ class ExpectedLineups:
         )
         if self.pitch is not None:
             receipt["on_pitch"] = dict(sorted(self.pitch_receipts.items()))
+        if self.transfers is not None:
+            receipt["transfers"] = self.transfers.receipt
         return receipt
 
     def predict(self, target, team, at, missing, positions, *, details=True):
@@ -669,6 +679,7 @@ class ExpectedLineups:
             details=details,
             save_design=save_design if not details and at == kickoff else None,
             roster=self.roster,
+            gone=self._gone(team, min(at, kickoff), games),
         )
         result.update(month=month.isoformat(), group=group)
         return result
@@ -723,15 +734,25 @@ class ExpectedLineups:
             absence_evidence=absence,
         )
         if self.pitch is not None:
+            when = min(at, target["kickoff_utc"])
             if recent is None:
-                recent = self.recent(team, min(at, target["kickoff_utc"]))
+                recent = self.recent(team, when)
+            gone = self._gone(team, when, recent)
+            absent = None if missing is None else set(missing) - gone
             scores, usual = self.scores_at(squads.cutoff), squads.teams.get(team, ())
             slot["extras"] = dict(
                 **scores.evidence(team, xi, recent, usual),
                 **shape_evidence(recent),
                 **video_evidence(recent, scores.video_leagues),
-                **minutes_evidence(missing, recent),
+                **minutes_evidence(absent, recent),
             )
+            if self.transfers is not None:
+                moved, who = self.transfers.evidence(
+                    team, when, recent, gone, missing, self.recent, self._played_before
+                )
+                slot["extras"].update(moved)
+                if details:
+                    slot["transfers"] = who
             if details:
                 self.pitch_receipts[squads.cutoff.isoformat()] = scores.receipt
                 # The eleven without the roster. Predictions that leave absences out read it.

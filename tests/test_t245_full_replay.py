@@ -16,6 +16,7 @@ from zucai.db import get_engine, session_scope
 from zucai.models import MatchStat
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing import t150_absences, t164_replay
+from zucai.predict.goal_pricing.t263_transfers import list_files
 from zucai.stats_audit import audit_files
 
 VERSION = "t164-v99"
@@ -96,6 +97,8 @@ def _windows(monkeypatch, dates):
 @pytest.fixture
 def inputs(archive, tmp_path, monkeypatch):
     """Everything replaced here belongs to the sample. The program itself stays untouched."""
+    from test_t263_transfers import write_transfers
+
     _add_ablated_metrics(archive)
     _windows(monkeypatch, WINDOWS)
     monkeypatch.setattr(t150_absences, "EXAMPLE", "fd:target")
@@ -133,11 +136,13 @@ def inputs(archive, tmp_path, monkeypatch):
     monkeypatch.setattr(t164_replay, "T157_SELECTION_SHA", _digest(selection))
 
     base = archive.parent
+    write_transfers(base)
     ingest = base / "state/audit/stats_ingest_audit.csv"
     sidecars = (
         base / "state/stats_rows_manifest.json",
         base / "state/audit/injuries_ingest_audit.csv",
         *(audit_files(ingest) or [ingest]),
+        *list_files(base),
     )
     receipt = tmp_path / "reconstruction.json"
     _save(

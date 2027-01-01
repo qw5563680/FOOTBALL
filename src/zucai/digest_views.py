@@ -329,6 +329,7 @@ def formal_fallback_lines(run):
         "goal_pricing_failed": "计算失败",
         "goal_pricing_parameters_missing": "新版本参数文件缺失",
         "goal_pricing_parameters_invalid": "新版本参数文件校验失败",
+        "goal_pricing_transfers_missing": "转会名单没有还原",
     }
     label = f"{messages[reason]}，`{reason}`" if reason in messages else "计算失败"
     if previous := run.get("previous_model_version"):
