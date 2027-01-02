@@ -25,7 +25,7 @@ GitHub 正常的时候，每天的预测一个数不变、运行时间不变；�
 - 做的人：Codex，哪个窗口拿照任务表那一行。分支 `codex/T303-upload-waits-longer`，一个 PR，标题 `【AI交接】T303: 传技术附件遇到 GitHub 一时出错，多等几分钟再放弃`。
 - **今天的主干上就能开工，不用等别的 PR。**
 - 审查：DeepSeek；合并前核对：核对窗口。不改任何存下来的东西，能整个退回。
-- 要改的文件：`src/zucai/stats_release.py`（只动 `ReleaseStore.upload`，加一个记 5 分钟的成员）、新测试文件 `tests/test_t303_upload_waits_longer.py`、`tests/test_stats_release.py` 和 `tests/test_t227_release_retry.py` 各改一条（见验收甲第 1 条）、`docs/ARCHITECTURE.md` 讲长期库重试的那一段补一两句。要动别的文件，在 PR 里写明为什么。附一是参考改法，不是必须照抄，做到「范围」就行。
+- 要改的文件：`src/zucai/stats_release.py`（只动 `ReleaseStore.upload`，加一个记 5 分钟的成员）、新测试文件 `tests/test_t303_upload_waits_longer.py`、`tests/test_stats_release.py`、`tests/test_t227_release_retry.py`、`tests/test_artifact_originals.py` 各改一条（见验收甲第 1 条）、`docs/ARCHITECTURE.md` 讲长期库重试的那一段补一两句。要动别的文件，在 PR 里写明为什么。附一是参考改法，不是必须照抄，做到「范围」就行。
 - 合并以后跟一班 `operation=daily`（存技术数据、存模型包都走这里），能和挨着合的共用。
 - **大考的试跑和真跑中间别合。**
 
@@ -42,7 +42,8 @@ GitHub 正常的时候，每天的预测一个数不变、运行时间不变；�
    - `model_packages.py` 第 279 行（模型包）、`experimental_archive.py` 第 274 行（实验线存档）、`predict/experiments/injury_command.py` 第 529 行；
    - `pregame_lineups.py` 第 90、236 行（开球前首发）、`artifact_originals.py` 第 200、201 行（原件搬家）；
    - `stats_release.py` 自己的第 122 行（校验清单）、第 749 行（原始网页包 `publish_raw`，几条探路命令也走它）。
-   - Claude 看了这 12 处前后的代码：传失败都是把错往外抛、这一次存不算数，没看到「这一份不行接着传下一份」的（`experimental_archive.py` 整段包着一个 `except`，失败只记一笔，正式预测照留）。开球前首发那两处再往外有没有别的兜着、一趟里会不会连着等好几份，Claude 没逐行跟，请在 PR 里确认（见验收甲第 4 条）。
+   - 传失败以后，多数地方是把错往外抛、这一次存不算数。**有一处会接着传下一份**：原件搬家（`artifact_originals.py` 第 250 行）把这一天的失败记一笔，接着搬下一天，用的是同一个库对象（第 44 行起的 `BAD_ARCHIVE` 里有 `OSError`，连不上、5 开头都算在里面）。这一处是审查窗口 01-02 看出来的，Claude 写第一版时漏了。`experimental_archive.py` 整段包着一个 `except`，失败只记一笔，正式预测照留。开球前首发那两处再往外有没有别的兜着，Claude 没逐行跟，请在 PR 里确认（见验收甲第 4 条）。
+   - 开球前首发还有一个 1 分钟的门（`pregame_lineups.py` 第 100–104 行）：登记那一份存上去超过 1 分钟，这一回就不问接口了（`LineupWindowMissed`）。多等一轮（前后一共 47 秒上下）还来得及，多等到第二轮就来不及。审查窗口看的后果：这一回算用掉一次，这一场隔 15 分钟再问，一场最多问 6 次；现在主干是这一轮失败、最多 5 分钟后下一轮重来。后果这半句 Claude 没逐行核。影响小，照样做，记进埋点。
    - 另有三个不碰 GitHub 的替身也有 `upload`：`artifact_packages.py` 第 112 行、`experimental_archive.py` 第 166 行、`stats_benchmark.py` 第 32 行。不受影响。
 3. 补采传失败以后（`src/zucai/stats_batch.py` 第 1878–1896 行）：记「技术归档失败，该批数据库/游标未提交」，原因码照 `stats_failures.py` 第 108 行给 `ARCHIVE_UPLOAD_FAILED`。补采是满 15 分钟或 600 次请求存一遍（T238），所以一回失败最多白问一批。
 4. 真碰上过几回：Claude 只知道 T227 记的那一回（第 125 次补采，12-18）。别的班次有没有，Claude 没逐班翻日志。
@@ -53,8 +54,9 @@ GitHub 正常的时候，每天的预测一个数不变、运行时间不变；�
    - 读库、建库、列清单、传完取回来核，这几步四次用完抛出来的 5 开头或者连不上，同样算，同样多等。
    - 每多来一轮，**先把这个库的清单缓存作废、重新列一遍**，再照原样走 `_upload_once`：到了的认下不重传，没到的重传，同名不同内容的照旧拒绝。
 2. 时间有顶：同一个 `ReleaseStore` 上，从头一回进到「多等」算起，过了 5 分钟就不再开新的一轮，把最后那个错原样抛出去。等完一觉醒来已经过了 5 分钟，也不再传。
-   - 多等以后传上去了，这 5 分钟清掉，下一回出错重新算。
-   - 一直没传上去，这 5 分钟不清：同一个库对象上后面再传，四次试完就抛，不再多等。
+   - **哪一份传上去了，这 5 分钟就清掉**，下一回出错重新算。多等以后传上去的算，一次就传上去的也算。
+   - 一直没有哪一份传上去，这 5 分钟不清：同一个库对象上后面再传，四次试完就抛，不再多等，直到有一份传上去为止。
+   - 为什么不能只在「多等以后传上去」才清：原件搬家那一处，头一天等满 5 分钟没传上，后一天一次就传上去了，钟要是不清，一个钟头以后再出错就一轮都不多等了（审查窗口试出来的）。
 3. 别的错不多等，原样抛：`ReleaseRejectedError`（4 开头）、`GitHubRateLimited`、「同名文件哈希冲突」、上传回执大小或指纹不符、本地读写出错。
 4. 全程不发 DELETE。传到一半留下的同名空文件（GitHub 文档叫 `starter`）照旧拒绝、不删、不盖（T78、T227 定的）。
 5. 日志：每多等一回写一行，点名哪个库哪份文件、这一回的原因（错误类名，有状态码带状态码）、等几秒、第几轮；多等以后传上去了写一行「传上去了，多等了几轮、一共多等多少秒」；到顶放弃写一行。日志里不许出现凭证和带签名的地址。T227 那几行日志照旧（每一轮四次用完各有一行「长期库传附件失败」）。
@@ -71,7 +73,7 @@ GitHub 正常的时候，每天的预测一个数不变、运行时间不变；�
 
 ## 写单时查过的三样（`AGENTS.md`）
 
-1. **几张单会不会改到同一个文件**：开着的 #647、#676、#679、#681、#685 里，没有一张改 `src/zucai/stats_release.py`、`tests/test_stats_release.py`、`tests/test_t227_release_retry.py`（Claude 01-02 19:22 对着各 PR 的改动文件查的）。`docs/ARCHITECTURE.md` 五张都改，段不同，谁后合谁先把主干合进来。
+1. **几张单会不会改到同一个文件**：开着的 #647、#676、#679、#681、#685 里，没有一张改 `src/zucai/stats_release.py`、`tests/test_stats_release.py`、`tests/test_t227_release_retry.py`、`tests/test_artifact_originals.py`（Claude 01-02 19:22、20:02 对着各 PR 的改动文件查的）。`docs/ARCHITECTURE.md` 五张都改，段不同，谁后合谁先把主干合进来。
 2. **数是不是同一种数法**：这一张不出新的统计数。「现状」第 2 条的 12 处是在主干上搜 `upload_verified(` 数的，定义那一行不算。
 3. **实现者拿不拿得到同一份数据**：测试全用假回答（`responses`），不联网、不真等（把 `stats_release` 里的 `time` 换成假钟，和 `tests/test_t302_restore_waits_longer.py` 一个办法）。
 
@@ -81,11 +83,12 @@ GitHub 正常的时候，每天的预测一个数不变、运行时间不变；�
 
 ### 甲、交审以前（Codex）
 
-1. 全套测试全过；`ruff check src tests`、`ruff format --check src tests` 过。**老测试只有两条要改**，都钉着「一直出错只等 `[2, 5, 10]`」，做对了它们一定会败，**它们不败说明没做对**：
+1. 全套测试全过；`ruff check src tests`、`ruff format --check src tests` 过。**老测试只有三条要改**，都钉着「一直出错只等 `[2, 5, 10]`」，做对了它们一定会败，**它们不败说明没做对**：
    - `tests/test_stats_release.py` 的 `test_an_upload_that_keeps_failing_gives_up_with_the_network_error`（第 445 行起）；
-   - `tests/test_t227_release_retry.py` 的 `test_upload_failure_keeps_final_http_error`（第 216 行起）里 503 那一种。
+   - `tests/test_t227_release_retry.py` 的 `test_upload_failure_keeps_final_http_error`（第 216 行起）里 503 那一种；
+   - `tests/test_artifact_originals.py` 的 `test_bounded_retry_rechecks_uploads_and_counts_each_read_once`（第 757 行起）里 `[502-POST-4]` 那一种（审查窗口 01-02 跑出来的，Claude 第一版漏了）。
    - 改的只是等的秒数、请求的回数、「长期库传附件失败」那一行出现几回；最后抛的是哪个错、原因的字面照旧。别的老测试一条不改，特别是 `test_no_overwrite_or_delete_after_incomplete_upload`、`test_recheck_before_resending`、`test_reconcile_release_creation`。
-2. 新测试至少有这几条（附一里有 18 条，管着前 10 样），先在没改的主干上只放测试跑一遍，把没过的输出贴出来：
+2. 新测试至少有这几条（附一里有 19 条，管着前 11 样），先在没改的主干上只放测试跑一遍，把没过的输出贴出来：
    - 传的那一下连回四次 500／599／连不上／等回答超时，再过一轮就好了：等的是 2、5、10、30，一共传了 5 回，每回传的都是整份文件。
    - 四次 502 以后，等的那 30 秒里文件其实到了：重列清单认下，不再传。
    - 一直 503：等的是 2、5、10、30、2、5、10、60、2、5、10、120、2、5、10，然后抛 `ReleaseHttpError`，全程没有 DELETE。
@@ -96,10 +99,23 @@ GitHub 正常的时候，每天的预测一个数不变、运行时间不变；�
    - 5 分钟的顶：头一份一直没传上去，同一个库对象上再传第二份，只等 2、5、10。
    - 多等以后传上去了，过一个钟头再出错，照样有完整的一轮。
    - 每一下都等到超时（每回 120 秒）：只多来一轮；等完一觉已经过了 5 分钟：不再传。
+   - 头一份一直没传上，第二份一次就传上去了，过一个钟头第三份先坏四次再好：第三份照样多等一轮（等 2、5、10、30）。只在「多等以后传上去」才清钟的写法，这一条会败。
    - **附一没有、要你补的**：建库那一下连不上（这个月的库还没有）；经 `stats_rows.publish_rows` 走一遍，先出错、多等一轮以后存成功，清单和不出错时一样；经补采那条路一直出错，原因码还是 `ARCHIVE_UPLOAD_FAILED`。
    - 日志那三种各有一条断言，日志里没有凭证、没有 `https://`。
-3. 把改法逐处改坏，至少七处，每一处写明是哪条测试抓住的。要有这几样：不重列清单、没有 5 分钟的顶、传上去以后不清钟、每次传都重新算 5 分钟、4 开头的也多等了、只多等一轮、等过头了还接着传。
+3. 把改法逐处改坏，至少八处，每一处写明是哪条测试抓住的。要有这几样：不重列清单、没有 5 分钟的顶、传上去以后不清钟、只在多等以后传上去才清钟、每次传都重新算 5 分钟、4 开头的也多等了、只多等一轮、等过头了还接着传。
 4. PR 里写一张时间账，照程序里的常数算：GitHub 一直回 5 开头、一直连不上、一直等到超时，这三种情况下传一份文件最坏各多花多久；再对着用到它的每个作业的时限写一遍够不够（`.github/workflows/football-feeds.yml` 里各作业的 `timeout-minutes`，`.github/workflows/football-pregame-lineups.yml` 第 62 行的 350 分钟）。Claude 算的见「试过的」，请重算。再写明：一次运行里最坏会连着等几份（「现状」第 2 条那 12 处，各自传失败以后还会不会接着传别的）。
+   - 时限更紧的四处也要写进去（审查窗口 01-02 点出来的；时限那一列 Claude 对过工作流文件，「看到的」那一列是审查窗口的话，Claude 没重核）：
+
+     | 地方 | 时限 | 审查窗口看到的 |
+     | --- | --- | --- |
+     | `football-stats-tail.yml` 第 58 行（补采，第 125 次就坏在这里，传得最多） | 作业 270 分钟（第 72 行给程序的期限是 265 分钟） | 满 240 分钟停采，最后一次存只剩 30 分钟 |
+     | `football-originals.yml` 第 25 行（原件搬家） | 作业 180 分钟 | 程序 165 分钟停，留 15 分钟收尾；每一下都等到超时那种最坏 17 分钟，不够 |
+     | `football-feeds.yml` 第 490 行（每周取积分榜） | 这一步 10 分钟 | 01-01 真取那一回用了 190 秒；一直回 5 开头再加 278 秒，够；每一下都等到超时那种不够 |
+     | `football-feeds.yml` 第 1613 行（存模型包） | 这一步 15 分钟，里面那条命令最多 895 秒 | 到点被掐，和传失败一样只记一笔 |
+
+   - 不够的那几格不用改程序，在 PR 里写明白就行：真到那一步，是被时限掐掉，不是程序自己报失败。
+   - GitHub 时好时坏的时候没有总的顶：每传上一份钟就清一次，下一份出错又有完整的 5 分钟。要每一份都连坏四次才碰得上，这一张不另加一道，写进时间账。
+   - 次数账也写一笔：一份一直传不上，比现在多列 12 遍清单、多传 12 回；审查窗口算的是 827 份的库一遍清单要翻 9 页，最坏多花约 120 次 GitHub 接口次数（Claude 没重算）。
 
 ### 乙、合并以前（核对窗口，断网；能和别的一起核）
 
@@ -116,25 +132,28 @@ GitHub 正常的时候，每天的预测一个数不变、运行时间不变；�
 
 ## 以后要补（同时记在任务表 #228 的埋点）
 
-- 传到一半留在库里的同名空文件，程序照旧拒绝、不删。文件名带着内容指纹的那几种（技术数据行包、球员档案），留下一个空的就会一直挡着同样内容再传；没见过、没试过。GitHub 文档写着这种空文件可以放心删，要不要让程序自己删，得所有者定，另出单。
+- 传到一半留在库里的同名空文件，程序照旧拒绝、不删。文件名带着内容指纹的那几种（技术数据行包、球员档案），留下一个空的就会一直挡着同样内容再传；没见过、没试过。**这种情况这一张帮不上**：等 2 秒就报冲突，不多等。审查窗口 01-02 数过 `stats-raw-202612`（827 份）、`stats-raw-202701`（353 份），这种空文件 0 个（它数的，Claude 没重数）；别的库没数。GitHub 文档写着这种空文件可以放心删，要不要让程序自己删，得所有者定，另出单。
 - 别的读（看库的用量、挑月度库、列首发的日子、取原件包、取模型包）遇到 GitHub 出错多久放弃、放弃的后果各是什么，Claude 还是没逐处查。
 - 往数据分支推提交那一头遇到 GitHub 出错怎么等，Claude 没查。
 - 除了第 125 次补采，别的班次有没有传失败过，Claude 没逐班翻日志。
+- 开球前首发那个 1 分钟的门（「现状」第 2 条）：哪一回因为多等错过了这一问，记一笔；多了再看要不要让那一处少等。
+- 传上去了、回执断在半路（回 201 但内容不完整）：也算「GitHub 那一头出错」，多等 30 秒重列清单认下，不传第二回；现在主干是当场报错。审查窗口试过，Claude 没重试。真碰上了记一笔。
 
 ## 试过的
 
-- Claude 01-02 19:25（副本，断网）：附一贴在主干 `817cf902d5e1f91c39aaafb7cf6abf6ac97b44b1` 上，树是 `7d0c05d482cde42032f785fa1c71b50ba1079f31`；`ruff check src tests`、`ruff format --check src tests` 过。
-- 只放测试、不放程序：`tests/test_stats_release.py`、`tests/test_t227_release_retry.py`、`tests/test_t303_upload_waits_longer.py` 三份，败 14 条、过 90 条。败的是验收甲第 1 条点名的两条老测试，加新测试 18 条里的 12 条；新测试里不靠程序也过的 6 条，是「4 开头不多等」四条和「同名文件照旧拒绝」两条。
-- 放上程序：上面三份加 `tests/test_stats_batch.py`、`tests/test_t141_people_rows.py`、`tests/test_t153_scoped_technical_rows.py`、`tests/test_t153_technical_callers.py`、`tests/test_t283_download_ahead.py`、`tests/test_t302_restore_waits_longer.py`，九份 207 条全过。
-- 把附一改坏七处（验收甲第 3 条列的那七样），每一处都有新测试败。
-- 时间账（Claude 照常数算的，没实测）：传一份文件，一直回 5 开头或者一直连不上，现在 17 秒放弃，改完多等 30、60、120 秒，一共多花 261 秒上下；每一下都等到 120 秒超时，现在最坏 497 秒，改完只多来一轮，最坏 1,024 秒（17 分钟上下）。
-- **没做的**：整库上的用时、真的 GitHub；`publish_rows`、补采那两条路多等以后的样子（留给验收甲第 2 条要补的那三条）。整套测试写单时在跑，结果写在开单的 PR 上。
+- 第一版（头提交 `6b0b9da3d68f2e19d9f1d08c325738e4b1411ab8`）审查窗口 01-02 19:40 看过（#686 的评论 8305993378），改了三处：老测试要改的是三条不是两条；5 分钟的钟改成哪一份传上去都清；时间账补四处更紧的时限。下面的数都是改完以后重跑的。
+- Claude 01-02 19:51（副本，断网）：附一贴在主干 `817cf902d5e1f91c39aaafb7cf6abf6ac97b44b1` 上，树是 `bda6723e5da48d78b6ec5d37be840dc8d5884307`；`ruff check src tests`、`ruff format --check src tests` 过。
+- 只放测试、不放程序：`tests/test_stats_release.py`、`tests/test_t227_release_retry.py`、`tests/test_t303_upload_waits_longer.py`、`tests/test_artifact_originals.py` 四份，败 16 条、过 166 条。败的是验收甲第 1 条点名的三条老测试，加新测试 19 条里的 13 条；新测试里不靠程序也过的 6 条，是「4 开头不多等」四条和「同名文件照旧拒绝」两条。
+- 放上程序：`tests/` 下面提到 `stats_release`、`ReleaseStore`、`upload_verified` 的 46 份测试，960 条全过。
+- 把附一改坏八处（验收甲第 3 条列的那八样），每一处都有新测试败。
+- 时间账（Claude 照常数算的，没实测）：传一份文件，一直回 5 开头或者一直连不上，现在 17 秒放弃，改完多等 30、60、120 秒，一共多花 261 秒上下（前后 278 秒）；每一下都等到 120 秒超时，现在最坏 497 秒，改完只多来一轮，最坏 1,024 秒（17 分钟上下）。
+- **没做的**：整库上的用时、真的 GitHub；`publish_rows`、补采那两条路多等以后的样子（留给验收甲第 2 条要补的那三条）。整套测试改完以后重跑，结果写在开单的 PR 上。
 
-## 附一 参考改法（Claude 写的；4 个文件，加 272 减 5；323 行，SHA-256 `d440cdb79a921c03e91fba6bc8dfd30ce7ff07d117c05b78d23fc6857f4f6b83`，含末尾换行；贴在主干 `817cf902d5e1f91c39aaafb7cf6abf6ac97b44b1` 上）
+## 附一 参考改法（Claude 写的；5 个文件，加 303 减 6；366 行，SHA-256 `b26ba3ecb3cf67761e34c96298afe3cb6cf7dd1dbb3976ad1f0d90b9a3ee3fcb`，含末尾换行；贴在主干 `817cf902d5e1f91c39aaafb7cf6abf6ac97b44b1` 上）
 
 ```diff
 diff --git a/src/zucai/stats_release.py b/src/zucai/stats_release.py
-index bf96327..d794e3b 100644
+index bf96327..6ba700c 100644
 --- a/src/zucai/stats_release.py
 +++ b/src/zucai/stats_release.py
 @@ -224,6 +224,7 @@ class ReleaseStore:
@@ -181,6 +200,7 @@ index bf96327..d794e3b 100644
 +                        continue
 +                LOG.warning("%s/%s 多等已到上限，放弃（%s）", tag, path.name, outage)
 +                raise
++        self._upload_until = None  # Any file getting through ends the outage.
 +        if started is not None:
 +            LOG.info(
 +                "%s/%s 传上去了，多等了 %d 轮，一共多等 %.0f 秒",
@@ -189,13 +209,31 @@ index bf96327..d794e3b 100644
 +                number - 1,
 +                time.monotonic() - started,
 +            )
-+            self._upload_until = None
 +        return saved
 +
 +    def _upload(self, tag, path):
          with _ReleaseAction("传附件", f"{tag}/{path.name}") as action:
              for attempt, wait in enumerate((*RETRY_WAITS, None), 1):
                  action.attempts = attempt
+diff --git a/tests/test_artifact_originals.py b/tests/test_artifact_originals.py
+index 7a5b891..72508c0 100644
+--- a/tests/test_artifact_originals.py
++++ b/tests/test_artifact_originals.py
+@@ -771,7 +771,13 @@ def test_bounded_retry_rechecks_uploads_and_counts_each_read_once(
+ 
+     service.request = failed
+     assert service.sweep().errors
+-    assert waits == [2, 5, 10][: attempts - 1]
++    # T303: an upload outage gets three more rounds.
++    again = (30, 60, 120) if (status, method) == (502, "POST") else ()
++    expected = [2, 5, 10][: attempts - 1]
++    for wait in again:
++        expected += [wait, 2, 5, 10]
++    assert waits == expected
++    attempts *= 1 + len(again)
+     assert (
+         sum(p.endswith("/zip" if method == "GET" else "/example") for p in service.calls)
+         == attempts
 diff --git a/tests/test_stats_release.py b/tests/test_stats_release.py
 index 804e780..74bc03f 100644
 --- a/tests/test_stats_release.py
@@ -239,10 +277,10 @@ index 932b704..f9ff85a 100644
  @pytest.mark.parametrize("result", ["found", "absent", "race", "failure", "rejected"])
 diff --git a/tests/test_t303_upload_waits_longer.py b/tests/test_t303_upload_waits_longer.py
 new file mode 100644
-index 0000000..e2012b1
+index 0000000..1f41d7f
 --- /dev/null
 +++ b/tests/test_t303_upload_waits_longer.py
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,237 @@
 +"""T303: wait out a GitHub outage before giving up on a Release upload."""
 +
 +import logging
@@ -423,6 +461,30 @@ index 0000000..e2012b1
 +        responses.post(UPLOAD, status=503)
 +    responses.post(UPLOAD, status=201, json=ASSET | {"name": "b.zst"})
 +    assert store.upload(TAG, second)["name"] == "b.zst"
++    assert clock.waits == [2, 5, 10, 30]
++
++
++@responses.activate
++def test_any_upload_getting_through_ends_the_window(store, tmp_path, clock):
++    _start()
++    for _ in range(16):
++        responses.post(UPLOAD, status=503)
++    responses.post(UPLOAD, status=201, json=ASSET | {"name": "b.zst"})
++    for _ in range(4):
++        responses.post(UPLOAD, status=503)
++    responses.post(UPLOAD, status=201, json=ASSET | {"name": "c.zst"})
++    first, second, third = (tmp_path / name for name in ("a.zst", "b.zst", "c.zst"))
++    for path in (first, second, third):
++        path.write_bytes(BODY)
++    with pytest.raises(ReleaseHttpError):
++        store.upload(TAG, first)
++    assert clock.waits == FOUR_ROUNDS
++    clock.waits.clear()
++    # A file that goes straight through also ends the outage.
++    assert store.upload(TAG, second)["name"] == "b.zst"
++    assert clock.waits == []
++    clock.now += 3600
++    assert store.upload(TAG, third)["name"] == "c.zst"
 +    assert clock.waits == [2, 5, 10, 30]
 +
 +
