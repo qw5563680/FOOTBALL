@@ -15,7 +15,15 @@ from zucai.report.sfc import (
     pick_nine_multi_plan,
     requires_frozen_lineup,
 )
-from zucai.scoreboard.score import formal_period_label, instant, outcome, result_reason
+from zucai.scoreboard.score import (
+    formal_group,
+    formal_period_label,
+    has_goal_periods,
+    instant,
+    outcome,
+    periods_for_stamps,
+    result_reason,
+)
 from zucai.sfc_okooo_names import is_okooo
 from zucai.sfc_reports import read_reports
 from zucai.sfc_sequence import known_official, period_windows, verification_at
@@ -282,11 +290,23 @@ def _statistics(records):
 
 
 def _formal_statistics(records, periods):
-    if GOAL_PRICING not in periods and all(r.get("formal_model") != GOAL_PRICING for r in records):
-        return _statistics(records)
+    if not has_goal_periods(periods):
+        # Standalone diagnostics may have only the frozen settlements to go on.
+        stamps, regular = {}, []
+        for record in records:
+            version = frozen_formal_model(record).version
+            if version:
+                stamp = instant(record["report_generated_utc"])
+                stamps.setdefault(version, []).append(stamp)
+                if not record.get("formal_fallback_reason"):
+                    regular.append((stamp, version))
+        if not stamps:
+            return _statistics(records)
+        current = max(regular)[1] if regular else None
+        periods = {**periods, **periods_for_stamps(stamps, current)}
     groups = {}
-    for name in (DIXON_COLES, GOAL_PRICING):
-        group = [r for r in records if frozen_formal_model(r).name == name]
+    for name in dict.fromkeys((DIXON_COLES, *periods)):
+        group = [r for r in records if formal_group(r, periods) == name]
         period = periods.get(name)
         if period is None:
             if not group:
@@ -314,9 +334,10 @@ def _add_multi_statistics(summary, archive, records, pick_nine):
     ):
         for record in candidates:
             report = _referenced_report(archive, record)
-            model = frozen_formal_model(
-                report.get("forecast_batch", {}) if report is not None else record
-            ).name
+            frozen = report.get("forecast_batch", {}) if report is not None else record
+            model = formal_group(
+                frozen_formal_model(frozen).fields(), summary.get("by_formal_model", {})
+            )
             cap = report.get(cap_field) if report is not None else None
             if type(cap) is not int or cap < 1:
                 cap = None
@@ -352,7 +373,7 @@ def _add_multi_statistics(summary, archive, records, pick_nine):
         formal_groups = summary["by_formal_model"] = {}
         if records:
             formal_groups[DIXON_COLES] = _statistics(records)
-    for model in (DIXON_COLES, GOAL_PRICING):
+    for model in dict.fromkeys((DIXON_COLES, *formal_groups, *groups)):
         if model not in formal_groups and model not in groups:
             continue
         section = formal_groups.setdefault(model, _statistics([]))

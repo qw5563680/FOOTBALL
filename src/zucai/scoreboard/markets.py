@@ -11,11 +11,10 @@ from statistics import fmean
 
 import numpy as np
 
-from zucai.formal_model import GOAL_PRICING
 from zucai.league_registry import load_registry
 from zucai.predict.derive import crs, ttg
 from zucai.predict.hafu_share import HAFU_SELECTIONS, ht_outcome_from_scores
-from zucai.scoreboard.score import instant, outcome
+from zucai.scoreboard.score import formal_group, has_goal_periods, instant, outcome
 
 SCORE_BUCKETS = tuple(crs([[1.0]]))
 TOTAL_GOALS_BUCKETS = tuple(ttg([[1.0]]))
@@ -377,9 +376,9 @@ def summarize_markets(rows, *, missing_matrix):
 
 def summarize_formal_markets(market_rows, visible_scores, periods, *, missing_matrix=None):
     """Join legacy and current sidecars to exactly the official W/D/L scores in view."""
-    names = {row["record_id"]: row["model_name"] for row in visible_scores}
+    names = {row["record_id"]: formal_group(row, periods) for row in visible_scores}
     pairs = [row for row in market_rows if row["record_id"] in names]
-    if GOAL_PRICING not in periods:
+    if not has_goal_periods(periods):
         missing = len(names) - len(pairs) if missing_matrix is None else missing_matrix
         return summarize_markets(pairs, missing_matrix=missing)
     groups = defaultdict(list)

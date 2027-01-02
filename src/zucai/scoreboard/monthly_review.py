@@ -111,7 +111,7 @@ def rows(matches, markets, forecasts, prices):
     }
 
 
-def update(archive, forecasts, at, prices):
+def update(archive, forecasts, at, prices, *, changes=()):
     """Never stop the scoreboard; any failure keeps the pages of the last good run."""
     if prices is None:
         return
@@ -122,6 +122,7 @@ def update(archive, forecasts, at, prices):
             rows(matches, markets, forecasts, prices),
             doc["months"],
             instant(at).astimezone(BEIJING),
+            changes=changes,
         )
         _path(archive, "scoreboard/monthly_review").mkdir(exist_ok=True)
         files = {

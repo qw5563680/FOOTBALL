@@ -188,14 +188,14 @@ def build(archive, forecasts, at):
     ), matches
 
 
-def update(archive, forecasts, at):
+def update(archive, forecasts, at, *, current_version=None):
     """Keep the prior report intact on any read, render or publication failure."""
     try:
         doc, matches = build(archive, forecasts, at)
         pages = _path(archive, "scoreboard/monthly")
         files = {
             _path(archive, f"scoreboard/monthly/{month}.md"): monthly_render.detail(
-                month, data, matches[month], at
+                month, data, matches[month], at, current_version=current_version
             ).encode()
             for month, data in doc["months"].items()
         }

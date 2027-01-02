@@ -131,9 +131,11 @@ def _table(title, columns, rows, *, heading="##"):
     ]
 
 
-def _model(model):
+def _model(model, current_version=None):
     label = "旧模型" if model["name"] == DIXON_COLES else "现在的模型"
     versions = model["versions"]
+    if model["name"] != DIXON_COLES and current_version and current_version not in versions:
+        label = "上一个模型"
     version = _text(versions[0]) if len(versions) == 1 else f"{len(versions)} 个训练版本"
     return f"{label}（{_text(model['name'])}，{version}）"
 
@@ -233,7 +235,7 @@ def _issue_section(block):
     return lines
 
 
-def detail(month, data, rows, at):
+def detail(month, data, rows, at, *, current_version=None):
     first = date.fromisoformat(month + "-01")
     last = first.replace(day=monthrange(first.year, first.month)[1])
     local = instant(at).astimezone(BEIJING)
@@ -259,7 +261,7 @@ def detail(month, data, rows, at):
     lines += _table(
         f"用过的模型（{len(data['models'])} 个）",
         ("模型", "场数", "猜中"),
-        [(_model(r), r["count"], r["hits"]) for r in data["models"]],
+        [(_model(r, current_version), r["count"], r["hits"]) for r in data["models"]],
     )
     for m in data["models"]:
         if len(m["versions"]) > 1:
