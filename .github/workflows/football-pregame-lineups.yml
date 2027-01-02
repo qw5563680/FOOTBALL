@@ -83,6 +83,7 @@ jobs:
             /state/stats_coverage.json
             /state/stats_backfill_cursor.json
             /state/stats_backfill_cursor/meta.json
+            /state/catalogue/latest.json
             /state/apif_fixture_index.jsonl
             /state/teams.jsonl
             /state/matches.jsonl
@@ -144,12 +145,41 @@ jobs:
               return False
 
 
-          def refresh():
+          def git_environment():
               # Send the token only to GitHub, only for these Git children, never in argv.
               auth = base64.b64encode(("x-access-token:" + os.environ["GITHUB_TOKEN"]).encode())
-              env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_CONFIG_COUNT="1",
+              return dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_CONFIG_COUNT="1",
                          GIT_CONFIG_KEY_0="http.https://github.com/.extraheader",
                          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic " + auth.decode())
+
+
+          def directory(root):
+              from hashlib import sha256
+              from zucai.stats_scope import LATEST, copy_directory
+
+              def fetch(name):
+                  # Raw bytes, including the final newline. Never widen the sparse checkout.
+                  try:
+                      return subprocess.check_output(
+                          ["git", "-C", str(root), "show", "HEAD:" + name],
+                          env=git_environment(), timeout=45, stderr=subprocess.DEVNULL,
+                      )
+                  except subprocess.SubprocessError as exc:
+                      raise OSError("目录下载失败") from exc
+
+              def read(name):
+                  files = json.loads((root / "feed_manifest.json").read_bytes())["files"]
+                  expected = files[name]
+                  raw = (root / name).read_bytes() if name == LATEST else fetch(name)
+                  if sha256(raw).hexdigest() != expected:
+                      raise ValueError("目录文件指纹不符")
+                  return raw
+
+              copy_directory(root, read)
+
+
+          def refresh():
+              env = git_environment()
 
               def git(root, *args):
                   return subprocess.check_output(
@@ -159,14 +189,17 @@ jobs:
               try:
                   rev = git(ARCHIVE, "ls-remote", "--exit-code", "origin", BRANCH).split()[0]
                   if rev == git(ARCHIVE, "rev-parse", "HEAD"):
+                      directory(ARCHIVE)
                       return
                   # Keep the sparse patterns and cached objects. A broken fetch or lazy
                   # checkout cannot leave half of the new snapshot in the working tree.
                   with tempfile.TemporaryDirectory(dir=".") as folder:
                       new, old = Path(folder) / "new", Path(folder) / "old"
-                      shutil.copytree(ARCHIVE, new, symlinks=True)
+                      shutil.copytree(ARCHIVE, new, symlinks=True,
+                                      ignore=shutil.ignore_patterns("apif-raw.json", "apif-meta.json"))
                       git(new, "fetch", "--no-tags", "--depth=1", "--filter=blob:none", "origin", rev)
                       git(new, "checkout", "--detach", rev)
+                      directory(new)
                       ARCHIVE.rename(old)
                       try:
                           new.rename(ARCHIVE)
@@ -237,6 +270,9 @@ jobs:
 
 
           if __name__ == "__main__":
+              import logging
+              logging.basicConfig(level=logging.INFO)
+              directory(ARCHIVE)
               raise SystemExit(watch(sys.argv[1]))
           PY
       - name: Collect official starting lineups to the dedicated Release

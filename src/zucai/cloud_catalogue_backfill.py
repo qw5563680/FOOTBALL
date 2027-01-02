@@ -121,9 +121,16 @@ def catalogue_scopes(root, provider, codes=None, first=None, last=None, *, regis
     for code in selected:
         row, config = catalogue.get(code), eligible[code]["config"]
         if row is None:
+            if provider == "apif" and codes is not None:
+                raise ValueError(f"{code} 最新目录没有该已核准ID，须人工核对")
             missing.append(dict(code=code, reason="最新目录没有该已核准ID；尚不能认定接口无"))
             continue
         if config.get("api_name") and config["api_name"] != row.get("name"):
+            if provider == "apif" and codes is None:
+                from zucai.stats_scope import RENAMED
+
+                missing.append(dict(code=code, reason=RENAMED))
+                continue
             raise ValueError(f"{code} 目录名称与已核准映射不符，须人工核对")
         years = _years(row)
         if provider == "apif" and eligible[code].get("history_only"):

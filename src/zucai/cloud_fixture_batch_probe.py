@@ -23,7 +23,7 @@ from zucai.sources.fd_audit import append_unique
 from zucai.stats_audit import iter_audit
 from zucai.stats_direct import technical_competitions
 from zucai.stats_schedule import fixture_season_region, match_units, plan
-from zucai.stats_scope import DETAILS, catalogue_supports
+from zucai.stats_scope import DETAILS, catalogue_supports, read_directory, use_directory
 
 AUDIT = "state/audit/apif_fixture_batch_probes.csv"
 QUOTA = "state/api_football_quota.json"
@@ -399,6 +399,11 @@ def _save_audit(path, rows):
 
 def collect_fixture_batch_probe(database, run_id, *, now=None):
     require_probe_actions()
+    with use_directory(read_directory(Path(database).parent)):
+        return _collect(database, run_id, now=now)
+
+
+def _collect(database, run_id, *, now):
     if not re.fullmatch(r"[1-9][0-9]*-[1-9][0-9]*", run_id):
         raise ValueError("fixture-batch 探测运行编号无效")
     root = Path(database).parent

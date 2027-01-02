@@ -18,6 +18,7 @@ from zucai.stats_direct import direct_league_id, pregame_context, stored_teams, 
 from zucai.stats_match_identity import WINDOW, groups_from_links
 from zucai.stats_release import sha256
 from zucai.stats_schedule import _seasons, plan, pregame_links, unit, unsupported
+from zucai.stats_scope import read_directory, use_directory
 
 COVERAGE = "state/stats_coverage.json"
 QUOTA = "state/api_football_quota.json"
@@ -237,7 +238,9 @@ class FixtureRoutes:
             self.cursor = json.loads(checked(archive, feed, meta).read_bytes())["metadata"]
         elif CURSOR_FILE in feed["files"]:
             self.cursor = json.loads(checked(archive, feed, CURSOR_FILE).read_bytes())
-        self.selection = plan(None, None, "lineups", now)
+        self.directory = read_directory(archive, files=feed["files"])
+        with use_directory(self.directory):
+            self.selection = plan(None, None, "lineups", now)
         self.teams = None
         self.seasons = None
 
@@ -257,16 +260,17 @@ class FixtureRoutes:
             key = row["match_id"] if row else self.direct[fixture]
             route = Route(fixture, games[key], peers, row is None)
             members = [games[k] for k in groups.get(key, {key}) | peers]
-            _candidate(
-                route,
-                row,
-                members,
-                self.teams,
-                self.now,
-                self.selection,
-                self.cursor,
-                self.seasons.get(key) if route.direct else None,
-            )
+            with use_directory(self.directory):
+                _candidate(
+                    route,
+                    row,
+                    members,
+                    self.teams,
+                    self.now,
+                    self.selection,
+                    self.cursor,
+                    self.seasons.get(key) if route.direct else None,
+                )
             yield route
 
 

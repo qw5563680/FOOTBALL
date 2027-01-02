@@ -30,6 +30,7 @@ def legacy_injury_catalogue(monkeypatch):
     """The T120 fixture only has injury responses for its original two leagues."""
     from zucai import stats_scope
 
+    monkeypatch.setattr(stats_scope, "ALWAYS_ASK_INJURIES", INJURY_LEAGUES)
     supports = stats_scope.catalogue_supports
 
     def legacy_supports(league_id, season, endpoint):
