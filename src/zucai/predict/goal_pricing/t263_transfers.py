@@ -5,6 +5,7 @@ known: the day after the transfer date, or later when the project saw it later.
 """
 
 import sqlite3
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from contextlib import closing
 from functools import cache
@@ -103,6 +104,8 @@ class TransferHistory:
             self._teams[number].append(team)
         self._moves = moves
         self._men = moves[:, 0].copy()
+        # T304: each man's rows are read once, and an answer is kept for as long as it holds.
+        self._rows, self._answers = {}, {}
         self._leavers, self._newcomers = (
             table[np.lexsort(table.T[::-1])].T.copy()
             for table in (moves[moves[:, column] > 0][:, [column, 1, 0]] for column in (2, 3))
@@ -147,9 +150,21 @@ class TransferHistory:
         His rows of one day are one move. A club he both joins and leaves that day is a stop
         on the way. Two destinations say that he left, not where he plays.
         """
-        begin, end = np.searchsorted(self._men, (player, player + 1))
+        if player not in self._rows:
+            begin, end = np.searchsorted(self._men, (player, player + 1))
+            rows = self._moves[begin:end].tolist()
+            self._rows[player] = rows, sorted(row[4] for row in rows)
+        rows, known = self._rows[player]
+        # Between two moments at which a row of his became known, nothing he is asked changes.
+        key = player, club, bisect_left(known, at)
+        if key not in self._answers:
+            self._answers[key] = self._scan(rows, club, at)
+        return self._answers[key]
+
+    @staticmethod
+    def _scan(rows, club, at):
         last = None
-        rows = (row for row in self._moves[begin:end].tolist() if row[4] < at)
+        rows = (row for row in rows if row[4] < at)
         for day, group in groupby(rows, key=itemgetter(1)):
             origins, targets = map(set, zip(*(row[2:4] for row in group), strict=True))
             left, joined = origins - targets - {0}, targets - origins - {0}
