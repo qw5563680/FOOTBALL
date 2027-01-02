@@ -304,7 +304,16 @@ def fit_earned_goals(rows, cutoff=None, *, extended=False, metric_profile=LEGACY
         else None
     )
     at = None if cutoff is None else utc(cutoff)
-    rows = rows if at is None else _visible(rows, at)
+    if at is not None:
+        # Most matches have no technical page, and nothing below reads them.
+        rows = _visible(
+            (
+                row
+                for row in rows
+                if row.get("stat_tier", "none") in STAT_TIERS or row.get("team_blank_counts")
+            ),
+            at,
+        )
     for row in rows:
         if blank_counts is not None:
             seen = row.get("team_blank_available_utc")
