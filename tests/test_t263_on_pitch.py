@@ -491,6 +491,7 @@ def test_comparison_takes_each_input_out_alone():
         absent_minutes=(("roster", "shape", "absent_minutes"), ("roster", "shape")),
         transfers=(("roster", "shape", "transfers"), ("roster", "shape")),
         referee=(("roster", "shape", "referee"), ("roster", "shape")),
+        halves=(("roster", "shape", "halves"), ("roster", "shape")),
     )
     assert [item for item in EXTRAS if plan[item].enabled] == ["roster", "shape"]
 

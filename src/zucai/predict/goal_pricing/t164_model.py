@@ -106,10 +106,14 @@ _MINUTES = ("own_absent_minutes", "other_absent_minutes")
 # One number for both sides: what it does to all goals, and to those of the side at home.
 # It needs no flag. An unknown referee reads zero, and whether a page names him says nothing.
 _REFEREE = ("referee_goals", "referee_home")
+# How far each attack leans towards the first half, and how far those who meet this defense do.
+# They need no flag either. Without measured halves a side reads zero, like an even one.
+_HALVES = ("own_first_half", "other_first_half")
 # Who plays this match, who misses it and who referees it. Cups, European and national matches
 # with a roster are far too few to learn it from, so they borrow what the leagues teach.
 _LEAGUE_TAUGHT = {
     *_REFEREE,
+    *_HALVES,
     *_FULL_KNOWN,
     *_FULL_LINEUP_KNOWN,
     *_PERSONNEL_FIELDS["expected"],
@@ -262,6 +266,8 @@ def _full_personnel_fields(trial):
         free += tuple(name for name, sign in columns if not sign)
         signed = tuple(name for name, sign in columns if sign)
         free = _FULL_KNOWN + _FULL_LINEUP_KNOWN + free
+        if "halves" in trial.extras:
+            free = _HALVES + free
         if "referee" in trial.extras:
             free = _REFEREE + free
         return free, _PERSONNEL_FIELDS[mode] + signed
@@ -353,7 +359,16 @@ def _league_taught(trial):
     return [i - len(fields) for i, name in enumerate(fields) if name in _LEAGUE_TAUGHT]
 
 
-def _full_personnel_columns(trial, counts, evidence, *, use_absences, disabled, referee=(0.0, 0.0)):
+def _full_personnel_columns(
+    trial,
+    counts,
+    evidence,
+    *,
+    use_absences,
+    disabled,
+    referee=(0.0, 0.0),
+    halves=((0.0, 0.0), (0.0, 0.0)),
+):
     mode = trial.personnel_mode
     absent = trial.use_absence_counts and use_absences and "absence_count" not in disabled
     weighted = use_absences and not {"weighted_absence", "player_strength"} & disabled
@@ -386,6 +401,7 @@ def _full_personnel_columns(trial, counts, evidence, *, use_absences, disabled, 
             rows.append(
                 [
                     *([strictness, -lean if i else lean] if "referee" in trial.extras else ()),
+                    *((halves[i][0], halves[1 - i][1]) if "halves" in trial.extras else ()),
                     *used,
                     *used,
                     *free,
@@ -588,8 +604,22 @@ class CandidateFold(FormCandidateFold):
         """Who refereed what, as known at this cutoff. Every trial reads the same answer."""
         return self.personnel.referees(self.rows, self.cutoff)
 
+    @cached_property
+    def halves(self):
+        """Who leaned towards the first half, as known at this cutoff and as of each match."""
+        return self.personnel.halves(self.rows, self.cutoff, self.form)
+
     def _personnel_columns(
-        self, trial, row, at, evidence, *, use_absences, training=False, strictness=0.0
+        self,
+        trial,
+        row,
+        at,
+        evidence,
+        *,
+        use_absences,
+        training=False,
+        strictness=0.0,
+        halves=((0.0, 0.0), (0.0, 0.0)),
     ):
         if self.full_profile:
             first, second = at_home(row)
@@ -600,6 +630,7 @@ class CandidateFold(FormCandidateFold):
                 use_absences=use_absences,
                 disabled=self.disabled_features,
                 referee=(strictness, strictness * (first - second)),
+                halves=halves,
             )
             if "absent_minutes" in trial.extras and not training:
                 columns, _ = _against_usual(trial, columns, self.usual_absent_minutes(trial))
@@ -698,7 +729,10 @@ class CandidateFold(FormCandidateFold):
             referees = np.zeros(len(self.rows))
             if "referee" in trial.extras:
                 referees = self.referees.training
-            for row, strictness in zip(self.rows, referees, strict=True):
+            halves = np.zeros((len(self.rows), 2, 2))
+            if "halves" in trial.extras:
+                halves = self.halves.training
+            for row, strictness, leans in zip(self.rows, referees, halves, strict=True):
                 at = utc(row["kickoff_utc"])
                 has_personnel = trial.personnel_mode != "count" and not (
                     first_possible is None or at < first_possible
@@ -731,6 +765,7 @@ class CandidateFold(FormCandidateFold):
                         use_absences=True,
                         training=True,
                         strictness=strictness,
+                        halves=leans,
                     )
                 )
             if "absent_minutes" in trial.extras:
@@ -894,6 +929,7 @@ class CandidateFold(FormCandidateFold):
             "roster" in trial.extras,
             "transfers" in trial.extras,
             "referee" in trial.extras,
+            "halves" in trial.extras,
             "absent_minutes" in trial.extras,
         )
         if key not in self._target_inputs:
@@ -910,6 +946,8 @@ class CandidateFold(FormCandidateFold):
                 entry = {"form": form, "motivation": motive, "personnel": people}
                 if "referee" in trial.extras:
                     entry["referee"] = self.referees.evidence(row)
+                if "halves" in trial.extras:
+                    entry["halves"] = self.halves.evidence(row)
                 if self.full_profile and all_evidence:
                     counts = _full_absence_counts(row, at, training=False)[0]
                     entry.update(
@@ -955,6 +993,12 @@ class CandidateFold(FormCandidateFold):
                         entry["personnel"],
                         use_absences=use_absences,
                         strictness=entry["referee"]["strictness"] if "referee" in entry else 0.0,
+                        halves=[
+                            (slot["attack"], slot["defense"])
+                            for slot in (entry["halves"][side] for side in SIDES)
+                        ]
+                        if "halves" in entry
+                        else ((0.0, 0.0), (0.0, 0.0)),
                     ),
                 )
             )

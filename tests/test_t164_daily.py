@@ -75,7 +75,7 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
     if version != "t164-pre":
         fields.update(("absence", "coach", "neutral_venue"))
     if version == "t164-v4":
-        fields.add("referee")
+        fields.update(("referee", "halves"))
     assert row["status"] == "predicted" and row["t164_inputs"].keys() == fields
     assert row["model_version"] == version
     if guessed:
@@ -84,9 +84,9 @@ def test_daily_full_version_uses_replay_inference_and_freezes_all_current_inputs
         receipt = doc["expected_lineup_models"]
         if version == "t164-v4":
             assert receipt["transfers"] == {"sha256": shard["sha256"], "rows": shard["rows"]}
-            assert receipt["referees"]["files"] == 0
+            assert receipt["referees"]["files"] == receipt["halves"]["files"] == 0
         else:
-            assert not {"transfers", "referees"} & receipt.keys()
+            assert not {"transfers", "referees", "halves"} & receipt.keys()
         assert len(receipt["fields"]) == (26 if version == "t164-v4" else 20)
         assert len(receipt["months"][slot["month"]]["groups"]) == 4
     for values in next(
@@ -359,16 +359,21 @@ def test_bad_report_does_not_poison_next_batch_at_same_cutoff(daily_database, mo
     assert "problem_counts" in docs["next"]["hand_lists"]
 
 
-def test_unreadable_referees_leave_the_day_on_the_requested_version(
-    daily_database, tmp_path, caplog
+@pytest.mark.parametrize("extra", ["referee", "halves"])
+def test_an_unreadable_file_leaves_the_day_on_the_requested_version(
+    daily_database, tmp_path, caplog, extra
 ):
+    from test_t263_halves import NOTHING, write_halves
     from test_t263_strictness import UNKNOWN, write_referees
-    from zucai.referees import FILES
 
+    receipt, unknown, write, message = dict(
+        referee=("referees", UNKNOWN, write_referees, "裁判的名字没有还原"),
+        halves=("halves", NOTHING, write_halves, "上下半场的数没有还原"),
+    )[extra]
     version = "t164-v4"
     params = dict(selected_document(), model_version=version, metric_profile=FULL_METRIC_PROFILE)
     params["selected_configuration"].update(
-        personnel_mode="expected", use_absence_counts=False, extras=["referee"]
+        personnel_mode="expected", use_absence_counts=False, extras=[extra]
     )
     path = tmp_path / f"goal_pricing_{version}.json"
     write_version_parameters(path, params)
@@ -377,7 +382,7 @@ def test_unreadable_referees_leave_the_day_on_the_requested_version(
     shell = _shell(engine)
     engine.dispose()
 
-    def build():
+    def build(files=0):
         batches, docs = formal.build_formal_batches(
             daily_database,
             [shell],
@@ -391,14 +396,17 @@ def test_unreadable_referees_leave_the_day_on_the_requested_version(
         )
         batch, doc = batches[shell["batch_id"]], docs[shell["batch_id"]]
         assert batch["formal_model_version"] == version
-        assert doc["expected_lineup_models"]["referees"]["files"] == 0
+        assert doc["expected_lineup_models"][receipt]["files"] == files
         row = next(row for row in batch["predictions"] if row["match_id"] == KNOWN)
-        assert row["status"] == "predicted" and row["t164_inputs"]["referee"] == UNKNOWN
+        assert row["status"] == "predicted" and row["t164_inputs"][extra] == unknown
         return row["score_matrix"]
 
     missing = build()
-    [good] = write_referees(daily_database.parent)
-    (good.parent / FILES[0]).write_bytes(b"broken csv")
+    [path] = write(daily_database.parent)
+    good = path.read_bytes()
+    path.write_bytes(b"broken file")
     caplog.clear()
     assert build() == missing
-    assert caplog.text.count("裁判的名字没有还原") == 1
+    assert caplog.text.count(message) == 1
+    path.write_bytes(good)
+    assert build(files=1) == missing

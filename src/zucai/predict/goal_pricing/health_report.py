@@ -251,6 +251,8 @@ LABELS = {
     "transfers": "转会",
     "left": "平均走了几个踢满的人",
     "joined": "平均来了几个踢满的人",
+    "halves": "上下半场",
+    "with_halves": "有上下半场分开的数",
     "referees": "裁判",
     "men": "认出的裁判",
     "named": "写着裁判",
@@ -698,6 +700,25 @@ def _added(added):
     return lines
 
 
+def _halves(found):
+    if found is None:
+        return []  # A document from before this input.
+    if "reason" in found:
+        return ["", f"上下半场没数：{found['reason']}。"]
+    names = ("matches", "with_halves")
+    return [
+        "",
+        "训练比赛里，上下半场分开的数：",
+        "",
+        "| UTC 年 | " + " | ".join(map(_label, names)) + " |",
+        "|---|" + "---:|" * len(names),
+        *(
+            f"| {year} | " + " | ".join(str(counts[name]) for name in names) + " |"
+            for year, counts in sorted(found["years"].items())
+        ),
+    ]
+
+
 def _referees(found):
     if found is None:
         return []  # A document from before this input.
@@ -948,5 +969,6 @@ def render(doc):
     )
     lines.extend(_swapped(doc["swapped_pages"]))
     lines.extend(_added(doc["added_inputs"]))
+    lines.extend(_halves(doc["added_inputs"].get("halves")))
     lines.extend(_referees(doc["added_inputs"].get("referees")))
     return "\n".join(lines) + "\n"

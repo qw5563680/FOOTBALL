@@ -19,6 +19,7 @@ from zucai.predict.goal_pricing.model import FULL_METRIC_PROFILE
 from zucai.predict.goal_pricing.national_targets import route_national_target
 from zucai.predict.goal_pricing.neutral_venues import NeutralVenues
 from zucai.predict.goal_pricing.t164_context import DailySchedule, prepare_fold
+from zucai.predict.goal_pricing.t263_halves import HalfHistory
 from zucai.predict.goal_pricing.t263_referees import RefereeHistory
 from zucai.predict.goal_pricing.version_parameters import (
     VersionParameters,
@@ -251,6 +252,7 @@ def build_attachments(
     read_seconds = perf_counter() - started if measure else None
     contexts, documents, cache = {}, {}, {}
     referees = RefereeHistory.for_day(database) if "referee" in trial.extras else None
+    halves = HalfHistory.for_day(database) if "halves" in trial.extras else None
     checks = {}
     for batch in batches:
         cutoff = utc(batch["as_of_utc"])
@@ -275,6 +277,8 @@ def build_attachments(
             if referees is not None:
                 # The frozen pages are common to all batches. Each fold resolves names anew.
                 context.personnel.players.referees = referees
+            if halves is not None:
+                context.personnel.players.halves = halves
             if on_fitted is not None:
                 on_fitted(cutoff, context.history, context.baseline)
             contexts[cutoff] = context, perf_counter() - started if measure else None

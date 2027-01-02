@@ -425,6 +425,7 @@ def added_inputs(pitch, rows, cutoff):
         on_pitch=pitch.scores(month, known).receipt,
         absent_minutes=_absent_minutes(pitch.players, rows, cutoff),
         transfers=_transfers(pitch.players, rows, cutoff),
+        halves=_halves(pitch.players, rows, cutoff),
         referees=_referees(pitch, rows, cutoff),
     )
 
@@ -467,6 +468,20 @@ def _transfers(players, rows, cutoff):
             for left, joined in [zip(*sides, strict=True)]
         },
     )
+
+
+def _halves(players, rows, cutoff):
+    """By year, the matches measured half by half by this cutoff."""
+    history = players.halves
+    if not history.receipt["files"]:
+        return dict(reason="库旁边没有上下半场的文件")
+    years = defaultdict(lambda: Counter(matches=0, with_halves=0))
+    for row in rows:
+        counts = years[str(row["kickoff_utc"].year)]
+        counts["matches"] += 1
+        page = history.page(players._members(row, cutoff), cutoff.value)
+        counts["with_halves"] += page is not None
+    return dict(years={year: dict(counts) for year, counts in years.items()})
 
 
 def _referees(pitch, rows, cutoff):
