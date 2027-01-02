@@ -226,9 +226,17 @@ def test_upload_failure_keeps_final_http_error(status, store, file, waits, caplo
     if status == 503:
         assert type(caught.value) is ReleaseHttpError
         assert failure_reason(caught.value) == "Release HTTP 503: busy 4"
-    assert waits == list(RETRY_WAITS[: attempts - 1]) and len(responses.calls) == 1 + 2 * attempts
-    [line] = failures(caplog)
-    assert f"传附件失败：{TAG}/{NAME}" in line and f"HTTP {status}，共试 {attempts} 次" in line
+    # T303: an outage gets three more rounds, each listing again before sending.
+    rounds = 4 if status == 503 else 1
+    expected = [*RETRY_WAITS, 30, *RETRY_WAITS, 60, *RETRY_WAITS, 120, *RETRY_WAITS]
+    assert waits == (expected if status == 503 else [])
+    assert len(responses.calls) == 1 + 2 * attempts * rounds
+    lines = failures(caplog)
+    assert len(lines) == rounds
+    assert all(
+        f"传附件失败：{TAG}/{NAME}" in line and f"HTTP {status}，共试 {attempts} 次" in line
+        for line in lines
+    )
 
 
 @pytest.mark.parametrize("result", ["found", "absent", "race", "failure", "rejected"])

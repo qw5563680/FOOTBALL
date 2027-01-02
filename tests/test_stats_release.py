@@ -453,8 +453,9 @@ def test_an_upload_that_keeps_failing_gives_up_with_the_network_error(tmp_path, 
     responses.post(upload, body=requests.ConnectionError("reset"))
     with pytest.raises(requests.ConnectionError) as caught:
         ReleaseStore("owner/repo", "t").upload("stats-raw-202611", path)
-    assert waits == list(RETRY_WAITS) and failure_reason(caught.value) == "网络请求失败"
-    assert sum(c.request.method == "POST" for c in responses.calls) == len(RETRY_WAITS) + 1
+    rounds = [*RETRY_WAITS, 30, *RETRY_WAITS, 60, *RETRY_WAITS, 120, *RETRY_WAITS]
+    assert waits == rounds and failure_reason(caught.value) == "网络请求失败"
+    assert sum(c.request.method == "POST" for c in responses.calls) == 4 * (len(RETRY_WAITS) + 1)
 
 
 @responses.activate
