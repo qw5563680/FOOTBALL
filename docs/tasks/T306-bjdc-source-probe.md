@@ -30,7 +30,7 @@
 
 ## 现状（行号照主干 `b71f08187aed5f5cf44f5ffaee997da51eb4e860`）
 
-1. 探公开页面的程序：`src/zucai/backup_source_probe.py`。第 24 行 `CANDIDATES` 现在只有澳客的竞彩页一家（T90、T97 探过，结论在 `docs/DATA_SOURCES.md` 第 2153 行起）。每家先读 `robots.txt`（第 176–203 行 `_robots`），不许读的路径不请求（第 215–217 行），每家最多读 3 页（第 18 行 `PAGE_LIMIT`），两次请求至少隔 3 秒（第 21 行 `MIN_INTERVAL`），响应最大 2 MiB（`okooo_probe.py` 第 22 行 `LIMIT`），不跟跳转（同文件第 148–157 行 `_get`）。
+1. 探公开页面的程序：`src/zucai/backup_source_probe.py`。第 24 行 `CANDIDATES` 现在只有澳客的竞彩页一家（T90、T97 探过，结论在 `docs/DATA_SOURCES.md` 第 2153 行起）。每家先读 `robots.txt`（第 176–202 行 `_robots`），不许读的路径不请求（第 215–217 行），每家最多读 3 页（第 18 行 `PAGE_LIMIT`），两次请求至少隔 3 秒（第 21 行 `MIN_INTERVAL`），响应最大 2 MiB（`okooo_probe.py` 第 22 行 `LIMIT`），不跟跳转（同文件第 148–157 行 `_get`）。
 2. 看页面的程序：`src/zucai/backup_source_pages.py`。第 76–84 行 `_document` 先按 UTF-8 解，解不了按 GB18030 解（500 网是老式中文编码，走得通）。第 23–26 行 `_PURPOSE` 只认 14 场和竞彩两种用途。第 70–72 行把样本裁到 3 场、表格片段 5 行：对北单不够，这一回要整张表。
 3. Claude 2027-01-03 凌晨用普通的网页读取工具读到的（不是采集机读的，**以这一次探到的为准**）：
    - `https://trade.500.com/robots.txt`：只有 `User-agent: *` 一组。和北单有关的禁令是 `/bjdc/project_dgck.php`、`/bjdc/inc/readfile.php?step=*`、`/bjdc/inc/readfiletxt.php?step=*`；`/bjdc/` 这一页本身没禁。
