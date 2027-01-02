@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from statistics import fmean
 
-from zucai import daily_picks
+from zucai import daily_picks, digest_sizes
 from zucai.api_missed_dates import MISSED_DATES_FILE, missed_date_lines
 from zucai.apif_budget import utc_stamp
 from zucai.archive_originals import scan as scan_originals
@@ -1205,6 +1205,7 @@ def generate(
         *filter(None, [standings_digest(archive, at)]),
         f"采集归档 UTC：{_text(feed.get('created_utc'))}；"
         f"记分板截点 UTC：{_text((summary or {}).get('as_of_utc'))}。",
+        *digest_sizes.size_lines(archive),
         "缺失状态不推断为成功；以下均为已归档快照，不代表实时信息。",
         *daily_picks.section(archive, at, selection),
         *monthly_render.section(archive, at, repository),
