@@ -1,4 +1,4 @@
-"""Create empty first-team rows in the full reconcile transaction. Never bind a source."""
+"""Create or rename first-team rows in the full reconcile transaction. Never bind a source."""
 
 import re
 from datetime import UTC, datetime
@@ -12,6 +12,15 @@ from zucai.sources.apif_aliases import validate_approvals
 from zucai.sources.apif_ingest import _Teams
 from zucai.sources.football_data import read_json
 from zucai.sources.teams import normalize_team
+
+
+def _valid_former_names(names):
+    if not isinstance(names, list):
+        return False
+    try:
+        return all(isinstance(old, str) and normalize_team(old) == old for old in names)
+    except ValueError:  # Normalization can leave an empty name.
+        return False
 
 
 def _approved(row, categories):
@@ -39,6 +48,7 @@ def _approved(row, categories):
         or normalize_team(name) != name
         or ":" in name
         or _category_veto(name, category)
+        or not _valid_former_names(row.get("former_names", []))
     ):
         raise ValueError("一线队建档批准、类别或规范名无效")
     return key, name, categories[code]["league"]
@@ -54,32 +64,44 @@ def create_first_teams(session, path, aliases):
     ):
         raise ValueError("一线队建档清单格式无效")
     if not document["decisions"]:
-        return 0
+        return 0, 0
 
     categories = load_categories(load_registry())
     lookup = _Teams(session, {})
-    ids, names, pending = set(), set(), []
+    ids, names, pending, renamed = set(), set(), [], []
     for row in document["decisions"]:
         key, name, league = _approved(row, categories)
-        if key in ids or name.casefold() in names:
+        former = row.get("former_names", [])
+        labels = [label.casefold() for label in (name, *former)]
+        if key in ids or names.intersection(labels) or len(set(labels)) < len(labels):
             raise ValueError("一线队建档编号或规范名重复")
         ids.add(key)
-        names.add(name.casefold())
+        names.update(labels)
         # A decision is for this stored provider ID only. Never recreate a retired row.
         temporary = f"apif:team:{key}"
         source = lookup.one(temporary)
-        if source is None or source.name != temporary:
+        has_source = source is not None and source.name == temporary
+        if not has_source and not former:
+            continue
+        bound = lookup.one(f"apif:{league}:team:{key}")
+        rename = bound is not None and bound.name in former
+        if not has_source and not rename:
             continue
         entry = aliases.get(league, {}).get(key, {})
         if (
             not isinstance(entry, dict)
             or entry.get("status") != "approved"
             or entry.get("binding_scope", {}).get("category", row["category"]) != row["category"]
+            # The new name may already be an alias. Still require the exact approved name.
+            or (rename and entry.get("canonical") != name)
         ):
             raise ValueError(f"一线队建档与已批准的赛事对照不符：{league}/{key}")
         canonical = entry.get("canonical")
         existing = lookup.one(name)
-        bound = lookup.one(f"apif:{league}:team:{key}")
+        if rename and (existing is None or existing is bound):
+            # This very club got another name. Its row keeps the ID, and the old name as an alias.
+            renamed.append((bound, name))
+            continue
         if (
             bound is not None
             and bound is existing
@@ -95,6 +117,9 @@ def create_first_teams(session, path, aliases):
             raise ValueError(f"一线队建档规范名或来源编号已被占用：{name}")
         if existing is None:
             pending.append(Team(name=name, aliases=[]))
+    for team, name in renamed:
+        team.aliases = [*(alias for alias in team.aliases if alias != name), team.name]
+        team.name = name
     session.add_all(pending)
     session.flush()
-    return len(pending)
+    return len(pending), len(renamed)

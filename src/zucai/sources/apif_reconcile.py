@@ -46,6 +46,7 @@ from zucai.sources.football_data_org import COMPETITIONS_PATH
 
 LOG = logging.getLogger(__name__)
 FIRST_TEAM_APPROVALS = CONFIG_ROOT / "identity_reviews/t237-first-team-approvals.json"
+FIRST_TEAM_COUNTS = ("created_first_teams", "renamed_first_teams")
 _DEFAULT_CONFIG_PATHS = {"apif": APIF_LEAGUES, "fdorg": COMPETITIONS_PATH}
 FIELDS = (
     "run_id",
@@ -496,9 +497,10 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None, _dai
             if _preview is None and _daily is None:
                 report["coverage_before"] = _coverage(session)
                 # Flush before the provider lookups and the raw SQLite club index take snapshots.
-                created = create_first_teams(session, FIRST_TEAM_APPROVALS, formal["apif"])
-                if created:
-                    report["created_first_teams"] = created
+                counts = create_first_teams(session, FIRST_TEAM_APPROVALS, formal["apif"])
+                for field, count in zip(FIRST_TEAM_COUNTS, counts, strict=True):
+                    if count:
+                        report[field] = count
             excluded = excluded_database_matches(session, exclusions)
             provisional = [
                 t
@@ -906,7 +908,7 @@ def reconcile(database, run_id, *, allow_legacy_reuse=False, _preview=None, _dai
                                 evidence, ensure_ascii=False, sort_keys=True
                             )
                 report["failed_groups"] = list(waiting.values())
-            if not merged and not report.get("created_first_teams"):
+            if not merged and not any(report.get(field) for field in FIRST_TEAM_COUNTS):
                 # A rejected savepoint must not increment SQLite's change counter.
                 session.rollback()
             for provider, rows in audits.items():
