@@ -31,6 +31,9 @@ MAX_RELEASE_NUMBER = 99
 # Seconds between attempts after transport errors or HTTP 5xx.
 # The separate GitHub rate handler repeats only an explicit rejection.
 RETRY_WAITS = (2, 5, 10)
+# GitHub may be down for longer than that. A whole restore is worth a few minutes more.
+OUTAGE_WAITS = (30, 60, 120)
+OUTAGE_SECONDS = 5 * 60
 IDLE_RECONNECT = 60
 # A restore reads over a thousand small files. Six connections took a fifth of the time of one.
 DOWNLOAD_WORKERS = 6
@@ -657,13 +660,61 @@ def fetch(release, assets):
                 yield assets[index][2]
             else:
                 return
+    # All files share the deadline, but each gets its normal download even after it expires.
+    until = None
     for tag, name, dest, _ in assets:
-        try:
-            release.download(tag, name, dest)
-        except Exception:
-            Path(dest).unlink(missing_ok=True)
-            raise
+        started = None
+        for number, wait in enumerate((*OUTAGE_WAITS, None), 1):
+            try:
+                release.download(tag, name, dest)
+                break
+            except Exception as exc:
+                Path(dest).unlink(missing_ok=True)
+                outage = _outage(exc)
+                if outage is None:
+                    raise
+                now = time.monotonic()
+                if started is None:
+                    started = now
+                if until is None:
+                    until = now + OUTAGE_SECONDS
+                if wait is not None and now + wait < until:
+                    LOG.warning(
+                        "%s/%s 还是取不到（%s），%d 秒后再取，第 %d 轮",
+                        tag,
+                        name,
+                        outage,
+                        wait,
+                        number,
+                    )
+                    time.sleep(wait)
+                    if time.monotonic() < until:
+                        continue
+                LOG.warning("%s/%s 多等已到上限，放弃（%s）", tag, name, outage)
+                raise
+        if started is not None:
+            LOG.info(
+                "%s/%s 取到了，多等了 %d 轮，一共多等 %.0f 秒",
+                tag,
+                name,
+                number - 1,
+                time.monotonic() - started,
+            )
         yield dest
+
+
+def _outage(error):
+    """Report just the transient cause, even when wrapped by the technical reader."""
+    for cause in (error, error.__cause__):
+        if isinstance(cause, ReleaseRejectedError):
+            return None
+        if isinstance(cause, ReleaseHttpError):
+            if 500 <= cause.status_code < 600:
+                return f"{type(cause).__name__}，HTTP {cause.status_code}"
+            return None
+        if isinstance(cause, requests.RequestException):
+            return type(cause).__name__
+    return None
 
 
 def publish_raw(raw_root, out, *, release, tag, run_id):

@@ -15,6 +15,7 @@ from zucai.sources.base import _atomic_write
 from zucai.stats_archive import validate_asset
 from zucai.stats_people_store import PEOPLE_COLUMNS, migrate_people
 from zucai.stats_release import (
+    fetch,
     keep_uploaded,
     sha256,
     upload_checksums,
@@ -118,7 +119,7 @@ def _read_rows(shard, working, release, shard_cache):
     if not path.exists():
         if release is None:
             raise ValueError(f"本地缺少人员技术附件 {shard['name']}")
-        release.download(shard["tag"], shard["name"], path)
+        (path,) = fetch(release, [(shard["tag"], shard["name"], path, shard["sha256"])])
     if path.is_symlink() or path.stat().st_size != shard["size"] or sha256(path) != shard["sha256"]:
         raise ValueError("人员技术档案分片 SHA256 或大小不符")
     try:

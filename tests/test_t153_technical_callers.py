@@ -239,9 +239,9 @@ def test_technical_restore_logs_the_release_failure_before_translation(
         )
     assert caught.value.reason_code == "technical_restore_failed"
     assert isinstance(caught.value.__cause__, ReleaseHttpError)
-    assert not dest.exists() and waits == [2, 5, 10]
+    assert not dest.exists() and waits == [2, 5, 10, 30, 2, 5, 10, 60, 2, 5, 10, 120, 2, 5, 10]
     name = assets[int(responses.calls[-1].request.url.split("/")[-1]) - 1]["name"]
     assert str(caught.value) == f"无法取得清单所列的技术附件 {tag.name}/{name}"
     assert [r.message for r in caplog.records if r.message.startswith("长期库")] == [
         f"长期库取附件失败：{tag.name}/{name}，ReleaseHttpError，HTTP 503，共试 4 次"
-    ]
+    ] * 4
