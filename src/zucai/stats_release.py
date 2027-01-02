@@ -224,6 +224,7 @@ class ReleaseStore:
         self._api = api if api is not None else GitHubApi()
         self._releases = {}
         self._asset_index = {}
+        self._upload_until = None  # One outage budget until an upload gets through.
 
     def _patience(self):
         """Seconds to wait for an answer, and between attempts."""
@@ -497,6 +498,50 @@ class ReleaseStore:
         path = Path(path)
         _asset_tag(tag)
         validate_name(path.name)
+        started = None
+        for number, wait in enumerate((*OUTAGE_WAITS, None), 1):
+            try:
+                saved = self._upload_round(tag, path)
+                break
+            except Exception as exc:
+                outage = _outage(exc)
+                if outage is None:
+                    raise
+                now = time.monotonic()
+                if started is None:
+                    started = now
+                if self._upload_until is None:
+                    self._upload_until = now + OUTAGE_SECONDS
+                if wait is not None and now + wait < self._upload_until:
+                    LOG.warning(
+                        "%s/%s 还是传不上（%s），%d 秒后重查清单再传，第 %d 轮",
+                        tag,
+                        path.name,
+                        outage,
+                        wait,
+                        number,
+                    )
+                    time.sleep(wait)
+                    if time.monotonic() < self._upload_until:
+                        # The listing may predate a file that did arrive.
+                        release = self._releases.get(tag)
+                        if release is not None:
+                            self._asset_index.pop(int(release["id"]), None)
+                        continue
+                LOG.warning("%s/%s 多等已到上限，放弃（%s）", tag, path.name, outage)
+                raise
+        self._upload_until = None  # Any file getting through ends the outage.
+        if started is not None:
+            LOG.info(
+                "%s/%s 传上去了，多等了 %d 轮，一共多等 %.0f 秒",
+                tag,
+                path.name,
+                number - 1,
+                time.monotonic() - started,
+            )
+        return saved
+
+    def _upload_round(self, tag: str, path: Path) -> dict:
         with _ReleaseAction("传附件", f"{tag}/{path.name}") as action:
             for attempt, wait in enumerate((*RETRY_WAITS, None), 1):
                 action.attempts = attempt

@@ -771,7 +771,13 @@ def test_bounded_retry_rechecks_uploads_and_counts_each_read_once(
 
     service.request = failed
     assert service.sweep().errors
-    assert waits == [2, 5, 10][: attempts - 1]
+    # T303: an upload outage gets three more rounds.
+    again = (30, 60, 120) if (status, method) == (502, "POST") else ()
+    expected = [2, 5, 10][: attempts - 1]
+    for wait in again:
+        expected += [wait, 2, 5, 10]
+    assert waits == expected
+    attempts *= 1 + len(again)
     assert (
         sum(p.endswith("/zip" if method == "GET" else "/example") for p in service.calls)
         == attempts
