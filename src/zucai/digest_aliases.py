@@ -5,7 +5,7 @@ import io
 import json
 import re
 
-from zucai.digest_display import BEIJING, _text
+from zucai.digest_display import BEIJING, _day, _text
 from zucai.forecast_archive import _path
 from zucai.predict.goal_pricing.new_teams import LIST, SCORE
 from zucai.scoreboard.score import instant
@@ -65,23 +65,42 @@ def _program_step(row):
     )
 
 
-def pending_name_lines(archive, feed, now, *, run_id=None):
-    """List pending entries and the name decisions made in this collection."""
-    path = "state/alias_candidates/jc.json"
-    candidates = json.loads(_path(archive, path).read_bytes()) if path in feed["files"] else {}
-    at = instant(now)
-    feed_run = feed.get("run")
-    program = {}
+def current_program(archive, feed):
     if LIST in feed["files"]:
         text = _path(archive, LIST).read_text(encoding="utf-8")
         # A later top-up changes the run of the feed, but reads no new matches.
         collection = feed.get("collection", {})
         runs = {part.get("run_id") for key in ("apif", "jc") if (part := collection.get(key))}
-        program = {
+        return {
             row["team_id"]: row
             for row in csv.DictReader(io.StringIO(text, newline=""), strict=True)
-            if row["run_id"] in (runs or {feed_run})
+            if row["run_id"] in (runs or {feed.get("run")})
         }
+    return {}
+
+
+def collection_days(feed, at, run_id):
+    """The first and last day of this run's own collection, else the day of the report.
+
+    A run that collects before midnight writes its report after it.
+    """
+    parts = [feed.get("collection", {}).get(key) or {} for key in ("apif", "jc")]
+    days = [
+        _day(part["observed_utc"])
+        for part in parts
+        if run_id and part.get("run_id") == run_id and part.get("observed_utc")
+    ] or [_day(at)]
+    return min(days), max(days)
+
+
+def pending_name_lines(archive, feed, now, *, run_id=None, daily=False):
+    """List pending entries and the name decisions made in this collection."""
+    path = "state/alias_candidates/jc.json"
+    candidates = json.loads(_path(archive, path).read_bytes()) if path in feed["files"] else {}
+    at = instant(now)
+    feed_run = feed.get("run")
+    program = current_program(archive, feed)
+    since, today = collection_days(feed, at, run_id)
     pending, resolved, named = [], [], set()
     for league, names in sorted(candidates.items()):
         for name, entry in sorted(names.items()):
@@ -115,7 +134,17 @@ def pending_name_lines(archive, feed, now, *, run_id=None):
             if row is not None and (not steps or row["reason"] in ("", SCORE)):
                 steps.append(_program_step(row))
             step = "；".join(steps) or "从未处置，待审查者核对"
-            pending.append(f"- {label}，首次比赛 {_text(first.get('match_id'))}：{step}。")
+            detail = f"- {label}，首次比赛 {_text(first.get('match_id'))}：{step}。"
+            if daily and (row is None or row["reason"]):
+                day = _day(first["captured_utc"])
+                age = f"（第 {(today - day).days + 1} 天）" if day < since else ""
+                action = (
+                    "请看证据，确认是不是同一支队"
+                    if conclusion not in _REVIEW_STEPS
+                    else "请按上面的处置结论跟进"
+                )
+                detail += f"要你看{age}，{action}。"
+            pending.append(detail)
 
     lines = []
     if pending:

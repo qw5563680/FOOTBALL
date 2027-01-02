@@ -44,7 +44,7 @@ football-data.co.uk 只按归一后的原名查本来源其他联赛，国家取
 
 每天采集和并队后重查已认的组。新撞车列出两场和时差，轮次缺失或淘汰后再上场列出涉及的比赛编号，均保留原绑定。数据分支
 `state/audit/apif_identity_review.csv`、`state/audit/fd_identity_review.csv` 随采集清单校验、还原，按来源、编号或原名、赛事保存当前待核原因、
-场数、例子和首次出现的北京时间日期 `first_seen`。日报只写球队总数，有新增再写新增数。
+场数、例子和首次出现的北京时间日期 `first_seen`。日报写明当天的新增和还有疑问的队，已认后撞车的两场都踢完才报。
 没有生效来源可借的球队仍走原审批。批准或登记排除后重新生成清单。
 
 审计的 `alias_source` 标明本赛事批准或程序自己认。后者附来源条目、查过的场数、最近两场和时差。
@@ -52,6 +52,31 @@ football-data.co.uk 只按归一后的原名查本来源其他联赛，国家取
 `state/audit/apif_scoped_identity_merges.csv`。涉及技术分片的普通合并在后者另留
 `ordinary_identity_merged` 凭据，供 T154 试恢复和冻结读取共同核对。
 赛程重核沿用归档原件与 `stats_link_audit.csv`，不重新请求赛程，也不改变伤停原始观察时间。
+
+## T237-4 乙 每天认队的记录
+
+以下文件放在 `state/audit/`，随采集清单一起校验、还原。都只读手上的比赛和存档，不增加请求。
+
+- `apif_daily_teams.csv` 是这一次的清点。按来源、赛事和编号或原名记录队名、队号、原因、
+  例子比赛、首次发现日期和认出日期。有比赛记录时，例子列出北京日期、对阵双方和场次编号。
+  编号是各接口自己的，不能跨接口通用。
+  `review` 请所有者看，`wait` 等轮次，`auto` 已认出，`hidden` 是已认后两场还没都踢完的撞车。
+  `unsold`、`history` 留下没卖的队名，日报只报本班采集日新来的和累计的数量。原名和时间取各来源的
+  `*_unmatched_teams.csv`，比赛以库内非取消行和 `apif_held_unbound.csv` 为准。
+- `apif_auto_teams.csv` 留每组自动认队时的来源赛事、队名、例子比赛和北京日期。
+  首次清点前已认的标 `existing`，不猜早先的批准日期。以后退出当前清单也保留证据。
+  每日并队若获准启用，每组还在 `apif_identity_merges.csv` 或 `fdorg_identity_merges.csv`
+  中留下班号、来源条目、`daily_utc` 和 `match_ids`。没并成的说明随 `collection.jc.merge_notice` 进日报。
+- `jc_full_names.csv` 逐场记竞彩简称、官方全名、认出的正式名和队号、主客、赛事、开球及采集时间。
+  官方全名在开售页取 `homeTeamAllName`、`awayTeamAllName`，开奖页取 `allHomeTeam`、`allAwayTeam`。
+  和比赛一起提交或回滚。新队借老比赛的原始见证仍只写甲的 `jc_new_teams.csv`。
+  竞彩待核提示根据泛称赛事的同场证明消掉时，`state/alias_candidates/jc.json` 的
+  `resolution.provider_matches` 保留相应的接口比赛号。
+
+所有者否定整组沿用时，在 `src/zucai/identity_veto.py` 的 `EXCLUDED` 登记这份清单中的
+`(provider, league, number)` 和决定出处。接口用编号，football-data 用原名，`jc-full` 用简称。
+以后不再自动沿用这组。已并的比赛留在原处。单场错号仍登记在
+`data/api_football/identity_exclusions.json`，甲的见证也要扣掉这些比赛。
 
 ## T237-4 甲 竞彩新队的三份清单
 

@@ -689,3 +689,65 @@ def test_started_fixture_is_excluded_not_labelled_missing_model():
     )
     assert "球队模型未生成（预测截点时已开赛）" in text
     assert "无模型：预测截点时已开赛" not in text
+
+
+def test_new_teams_are_dated_by_the_run_that_writes_the_report(
+    digest_archive, tmp_path, monkeypatch
+):
+    import zucai.daily_digest as module
+
+    asked = []
+    monkeypatch.setattr(module, "team_lines", lambda *_, **kw: asked.append(kw) or ["头一句"])
+    text = module.generate(digest_archive, tmp_path / "daily", now=NOW, run_id="night").read_text()
+    assert asked == [{"run_id": "night"}] and "头一句" in text
+
+
+def test_a_broken_team_list_costs_its_own_lines_and_not_the_report(
+    digest_archive, tmp_path, monkeypatch, caplog
+):
+    import zucai.daily_digest as module
+    from zucai.digest_notify import _report_header
+
+    def write(name, lines):
+        monkeypatch.setattr(module, "team_lines", lines)
+        return module.generate(digest_archive, tmp_path / name, now=NOW, run_id="night").read_text()
+
+    whole = write("whole", lambda *_, **kw: ["今天没有新冒出来的队。"])
+    missing = "新冒出来的队这一节没写成，别的照旧。"
+    text = write("broken", lambda *_, **kw: {}["kind"])
+    assert text == whole.replace("今天没有新冒出来的队。", missing) != whole
+    assert "没写成（KeyError" in caplog.text
+    # The short comment keeps the line, and what comes after it, as on any other day.
+    assert _report_header(text) == _report_header(whole).replace("今天没有新冒出来的队。", missing)
+    assert missing in _report_header(text)
+
+
+def test_team_notice_survives_a_weekly_card_in_the_short_comment(
+    digest_archive, tmp_path, monkeypatch
+):
+    import zucai.daily_digest as module
+    from zucai.digest_notify import GITHUB_BODY_LIMIT, _comment_body
+
+    monkeypatch.setattr("zucai.scoreboard.weekly.digest_card", lambda *_: "weekly/report.md")
+    monkeypatch.setattr(module, "team_lines", lambda *_args, **_kw: {}["kind"])
+    text = module.generate(digest_archive, tmp_path / "daily", now=NOW).read_text()
+    overlong = text.replace("\n## ", "\n" + "长" * GITHUB_BODY_LIMIT + "\n## ", 1)
+    assert len(overlong) > GITHUB_BODY_LIMIT
+    short = _comment_body(overlong, "https://example.com/full")
+    assert "新冒出来的队这一节没写成，别的照旧。" in short
+    assert "本周成绩单已出。" in short
+
+
+def test_broken_shared_team_evidence_does_not_block_the_report(
+    digest_archive, tmp_path, monkeypatch
+):
+    import zucai.daily_digest as module
+
+    def broken(*_):
+        raise ValueError("本班认队清单有误")
+
+    monkeypatch.setattr("zucai.digest_aliases.current_program", broken)
+    monkeypatch.setattr("zucai.digest_teams.current_program", broken)
+    text = module.generate(digest_archive, tmp_path / "daily", now=NOW).read_text()
+    assert text.count("新冒出来的队这一节没写成，别的照旧。") == 1
+    assert "采集状态：" in text and "\n## " in text

@@ -58,7 +58,7 @@ from zucai.shootout_sources import PENDING as SHOOTOUT_PENDING
 from zucai.shootout_sources import SCAN as SHOOTOUT_SCAN
 from zucai.sources.results import ResultRowsRejected, fetch_results
 from zucai.sources.sporttery import BEIJING, fetch_schedule
-from zucai.sources.sporttery_aliases import JC_OTHER_NAME_USES
+from zucai.sources.sporttery_aliases import FULL_NAMES, JC_OTHER_NAME_USES
 from zucai.stats_archive import (
     INDEX_FILE,
     ROWS_MANIFEST,
@@ -845,8 +845,11 @@ def restore_feeds(archive: Path, dest: Path) -> dict:
             "state/audit/jc_skipped.csv",
             "state/alias_candidates/jc.json",
             JC_OTHER_NAME_USES,
+            FULL_NAMES,
             "state/jc_fixture_backup.json",
             "state/audit/apif_identity_review.csv",
+            "state/audit/apif_daily_teams.csv",
+            "state/audit/apif_auto_teams.csv",
             "state/audit/apif_identity_crosscheck.csv",
             "state/audit/apif_identity_matches.csv",
             "state/audit/fd_identity_review.csv",
@@ -1430,6 +1433,10 @@ def main():
             result,
         )
         return
+    if args.command in {"sync", "apis", "reconcile", "scoped-reconcile"}:
+        from zucai.identity_review import before_first_collection
+
+        known_groups = before_first_collection(target)
     if args.command == "apis":
         # Keep Unix-only API quota dependencies out of the Windows sporttery path.
         from zucai.cloud_apis import collect_apis
@@ -1827,6 +1834,11 @@ def main():
         from zucai.source_result_reconcile import reconcile_source_results
         from zucai.source_results_audit import audit_source_results
 
+        if args.command == "sync":
+            from zucai.sources.apif_reconcile import merge_daily
+
+            if notice := merge_daily(target, args.run_id):
+                collection["jc"]["merge_notice"] = notice
         checked_at = datetime.now(UTC)
         links = reconcile_source_results(target, checked_at)
         from zucai.cross_day_decisions import apply_decisions
@@ -1908,7 +1920,7 @@ def main():
     if args.command in {"sync", "apis", "reconcile", "scoped-reconcile"}:
         from zucai.identity_review import write_review
 
-        write_review(target, datetime.now(BEIJING).date())
+        write_review(target, datetime.now(BEIJING).date(), previously_known=known_groups)
     manifest = export_feeds(
         target,
         archive,

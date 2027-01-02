@@ -50,6 +50,8 @@ class GameResult:
     raw_sha256: str = ""
     raw_location: str = ""
     kickoff_captured_utc: datetime | None = None
+    home_full: str | None = None
+    away_full: str | None = None
 
 
 class SportteryResults(Source[GameResult]):
@@ -111,6 +113,8 @@ class SportteryResults(Source[GameResult]):
             ft,
             half,
             team_ids=(int(item["homeTeamId"]), int(item["awayTeamId"])),
+            home_full=item.get("allHomeTeam"),
+            away_full=item.get("allAwayTeam"),
         )
 
     def day_results(self, day: date) -> list[tuple[GameResult, datetime]]:

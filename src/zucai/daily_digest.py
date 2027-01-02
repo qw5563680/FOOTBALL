@@ -42,6 +42,7 @@ from zucai.digest_display import (
 from zucai.digest_experimental_activity import activity as experimental_activity
 from zucai.digest_history import source_hashes, version_context
 from zucai.digest_national import national_digest_lines
+from zucai.digest_teams import team_lines
 from zucai.digest_views import (
     forecast_sections as _forecast_sections,
 )
@@ -67,7 +68,7 @@ from zucai.formal_model import (
     frozen_formal_model,
 )
 from zucai.frozen_models import load_frozen_batch
-from zucai.identity_review import review_lines
+from zucai.identity_review import DAILY_FILE, review_lines
 from zucai.prediction_disclosure import prior_footnote, prior_label
 from zucai.pregame_schedule import daily_line
 from zucai.scoreboard import monthly_render
@@ -1158,6 +1159,13 @@ def generate(
             experiment_lines = ["", "## 实验模型"]
     displayed_ids = set()
     training_run = (manifest or {}).get("runs", {}).get(run_id)
+    pending_teams = []
+    try:
+        pending_teams = pending_name_lines(archive, feed, at, run_id=run_id, daily=True)
+        team_summary, *team_details = team_lines(archive, feed, at, run_id=run_id)
+    except Exception as exc:  # The rest of the report must still come out.
+        LOG.error("新冒出来的队这一节没写成（%s：%s），别的照旧", type(exc).__name__, exc)
+        team_summary, team_details = "新冒出来的队这一节没写成，别的照旧。", []
     weekly_lines = []
     if card := digest_card(archive, weekly_scorecard, today):
         weekly_lines.append(f"本周成绩单已出。{_link(card, repository)}")
@@ -1168,6 +1176,7 @@ def generate(
         f"# 每日摘要 {today}（北京时间）",
         "",
         *weekly_lines,
+        team_summary,
         *formal_fallback_lines(formal_batch if formal_batch else training_run),
         *_switch_lines(switch, formal_batch, today),
         *_hand_list_lines(archive, formal_batch, today),
@@ -1200,8 +1209,9 @@ def generate(
         f"采集状态：{states}。",
         daily_line(archive, feed, official_catalog, coverage, at),
         *(missed_date_lines(archive, at) if MISSED_DATES_FILE in feed["files"] else []),
-        *pending_name_lines(archive, feed, at, run_id=run_id),
-        *review_lines(archive, feed, today),
+        *pending_teams,
+        *team_details,
+        *([] if DAILY_FILE in feed["files"] else review_lines(archive, feed, today)),
         *filter(None, [standings_digest(archive, at)]),
         f"采集归档 UTC：{_text(feed.get('created_utc'))}；"
         f"记分板截点 UTC：{_text((summary or {}).get('as_of_utc'))}。",

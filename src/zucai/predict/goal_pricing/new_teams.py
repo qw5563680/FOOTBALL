@@ -380,8 +380,16 @@ def _score(row):
 def _clash(around, witnesses):
     """A wrong number on the provider's page usually shows as two matches in two days."""
     same = {key for w in witnesses for key in (w.match_id, w.provider_match_id)}
+
+    def pairing(at, row):
+        return at, row.home_team_id, row.away_team_id
+
+    # The 14-match pool keeps a row of its own for a match the provider also lists.
+    witnessed = {
+        pairing(at, row) for at, row in around if {row.match_id, row.counterpart_id} & same
+    }
     return any(
-        abs(at - witness.kickoff) < CLASH and same.isdisjoint((row.match_id, row.counterpart_id))
+        abs(at - witness.kickoff) < CLASH and pairing(at, row) not in witnessed
         for witness in witnesses
         for at, row in around
     )

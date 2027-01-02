@@ -535,6 +535,24 @@ def test_two_new_teams_do_not_share_their_busy_days(store):
     assert (found[6].reason, found[6].borrowed_id) == (new_teams.CLASHED, 7)
 
 
+def test_a_second_row_of_the_same_match_is_not_another_match(store):
+    session, _ = store
+    _match(session, "c500:900", KNOWN, STORED)
+    assert _judge(session).reason is None
+    # Another opponent in the same minute is what a wrong number looks like.
+    _match(session, "c500:901", STORED, OTHER)
+    assert _judge(session).reason == new_teams.CLASHED
+
+
+@pytest.mark.parametrize(
+    ("home", "away", "hours"), [(STORED, KNOWN, 0), (KNOWN, STORED, 24), (KNOWN, STORED, -1)]
+)
+def test_the_same_two_teams_at_another_time_or_turned_round_still_count(store, home, away, hours):
+    session, _ = store
+    _match(session, "c500:900", home, away, KICKOFF + pd.Timedelta(hours=hours))
+    assert _judge(session).reason == new_teams.CLASHED
+
+
 def test_only_teams_without_a_number_or_a_history_are_judged(store):
     session, _ = store
     session.commit()
