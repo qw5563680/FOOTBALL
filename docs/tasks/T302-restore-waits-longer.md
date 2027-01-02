@@ -71,7 +71,7 @@ GitHub 正常的时候，每天的预测一个数不变、运行时间不变；�
 
 ## 写单时查过的三样（`AGENTS.md`）
 
-1. **几张单会不会改到同一个文件**：开着的 #642、#647、#654、#675、#676、#679、#681 里，没有一张改 `src/zucai/stats_release.py`、`src/zucai/stats_people_rows.py`、`tests/test_t153_technical_callers.py`（Claude 01-02 10:35 对着各 PR 的改动文件查的；#676 改的是 `predict/goal_pricing/technical.py`，这一张不碰）。`docs/ARCHITECTURE.md` 好几张都改，段不同，谁后合谁先把主干合进来。T301 不碰这个文件。
+1. **几张单会不会改到同一个文件**：开着的 #642、#647、#654、#675、#676、#679、#681 里，没有一张改 `src/zucai/stats_release.py`、`src/zucai/stats_people_rows.py`、`tests/test_t153_technical_callers.py`（Claude 01-02 10:30 对着各 PR 的改动文件查的；#676 改的是 `predict/goal_pricing/technical.py`，这一张不碰）。`docs/ARCHITECTURE.md` 好几张都改，段不同，谁后合谁先把主干合进来。T301 不碰这个文件。
 2. **数是不是同一种数法**：「现状」第 2 条是运行日志原文；第 3 条的两个数是核对窗口和 T227 数的，数法各见出处，Claude 没重数。这一张不出新的统计数。
 3. **实现者拿不拿得到同一份数据**：测试全用假回答（`responses`），不联网、不真等（把 `time.sleep` 和钟换成假的）。第 646 班的日志仓库是公开的，用运行编号取得到。
 
@@ -118,7 +118,7 @@ GitHub 正常的时候，每天的预测一个数不变、运行时间不变；�
 ## 试过的
 
 - 审查窗口（#682 的评论 8296842203）：照这张单子原来的字面写了一份，库直接交给 `fetch` 会等 30、60、120；经过 `_ReleaseReader` 那一层，一轮都没等就抛了。所以有「范围」第 1 条看 `__cause__` 那一句。它拿假的库试了附一 13 种情形，都对（它的数，Claude 没重做）。
-- Claude 01-02 10:35：附一贴在主干 `6058a17c14e9c7959b9fbe44fb71bf86493d605d` 上，树是 `17a32765ef850badc0abf12893a85f8ad844b9d5`；副本上断网跑 `tests/test_t283_download_ahead.py`、`tests/test_t153_technical_callers.py`、`tests/test_t227_release_retry.py`、`tests/test_stats_release.py`：122 条过，败 1 条，就是验收甲第 1 条点名的那一条。没跑整套测试。
+- Claude 01-02 10:30：附一贴在主干 `6058a17c14e9c7959b9fbe44fb71bf86493d605d` 上，树是 `17a32765ef850badc0abf12893a85f8ad844b9d5`；副本上断网跑 `tests/test_t283_download_ahead.py`、`tests/test_t153_technical_callers.py`、`tests/test_t227_release_retry.py`、`tests/test_stats_release.py`：122 条过，败 1 条，就是验收甲第 1 条点名的那一条。没跑整套测试。
 
 ## 附一 参考改法（审查窗口写的；1 个文件，58 行，SHA-256 `66e7e3e69f6a541af5fc1919ee147de2d2a7210a634ca9bf04e32a10be6b91ae`，含末尾换行；贴在主干 `6058a17c14e9c7959b9fbe44fb71bf86493d605d` 上）
 
