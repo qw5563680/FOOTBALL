@@ -1066,6 +1066,11 @@ class PlayerHistory:
             self._match_cache[key] = self._prepare_match(members, kickoff, at)
         return self._match_cache[key]
 
+    def release_matches(self):
+        """Let go of every prepared match. A later fold prepares what it needs again."""
+        self._revision_clocks.clear()
+        self._match_cache.clear()
+
     def _prepare_match(self, members, kickoff, at):
         census = _blank_census()
         appearances = self._match_appearances(members, kickoff, at, counts=census)

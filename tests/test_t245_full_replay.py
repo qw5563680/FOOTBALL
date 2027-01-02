@@ -215,15 +215,24 @@ def test_checkpoint_keeps_the_values_of_an_uninterrupted_replay(inputs, tmp_path
                 assert _rows(out / name) == _rows(whole / name)
             else:
                 assert (out / name).read_bytes() == (whole / name).read_bytes(), name
+    # The spot checks read a finished week from its file, where number keys have become text.
+    audits = [
+        json.loads((out / "manifest.json").read_bytes())["audit"] for out in (whole, fresh, resumed)
+    ]
+    assert audits[0] == audits[1] == audits[2] and audits[0]["checked"]
+    assert not audits[0]["truncation_mismatches"] + audits[0]["outcome_mismatches"]
 
 
 def test_comparison_holds_one_set_of_fits_and_one_copy_at_a_time(inputs, monkeypatch):
+    from types import SimpleNamespace
+
     prepare, compare = t164_replay.Replay._new_fold, t164_replay.Replay.compare
-    folds, alive, held, copies = [], [], [], []
+    folds, alive, held, copies, left, trims = [], [], [], [], [], []
+    system = SimpleNamespace(malloc_trim=trims.append)
 
     def comparing(self, *arguments):
         # Selection is over. Only the folds and fits of the comparison count below.
-        folds.clear(), alive.clear(), held.clear(), copies.clear()
+        folds.clear(), alive.clear(), held.clear(), copies.clear(), left.clear()
         return compare(self, *arguments)
 
     def former(*arguments, build=t164_replay.T157Fold, **options):
@@ -236,17 +245,24 @@ def test_comparison_holds_one_set_of_fits_and_one_copy_at_a_time(inputs, monkeyp
             results = options["corpus"]._results
             later = results.loc[results.kickoff_utc >= cutoff, "home_goals"]
             copies.append((dict(options["cache"]), sorted(set(later))))
+            stores = [self.component_cache, self.feature_cache, self.legacy_feature_cache]
+            if "players" in options:  # The other copy reads, and fills, the shared history.
+                history = self._player_history()
+                stores += [history._match_cache, history._revision_clocks]
+            left.append((len(held), sum(map(len, stores))))
         fold = prepare(self, cutoff, parameters, **options)
         folds.append(ref(fold.technical))
         alive.append(sum(item() is not None for item in folds))
-        held.append(
-            {key[2] for cache in (self.component_cache, self.feature_cache) for key in cache}
-        )
+        if "corpus" not in options:
+            held.append(
+                {key[2] for cache in (self.component_cache, self.feature_cache) for key in cache}
+            )
         return fold
 
     monkeypatch.setattr(t164_replay.Replay, "compare", comparing)
     monkeypatch.setattr(t164_replay.Replay, "_new_fold", counted)
     monkeypatch.setattr(t164_replay, "T157Fold", former)
+    monkeypatch.setattr(t164_replay, "ctypes", SimpleNamespace(CDLL=lambda _: system))
     # The recent form of a fold is a reference cycle through its own lru_cache.
     # Only a collection that the program asks for may free it here.
     gc.disable()
@@ -262,6 +278,10 @@ def test_comparison_holds_one_set_of_fits_and_one_copy_at_a_time(inputs, monkeyp
     assert order == [(name,) for name in t164_replay.TEAM_ABLATIONS for _ in range(2)]
     # Both copies start from nothing remembered: one without later scores, one with wrong ones.
     assert copies == [({}, []), ({}, [7])] * 2
+    # They wait for the last week, and by then the folds they check have left nothing behind.
+    assert left == [(len(held), 0)] * 4
+    # What they held goes back to the system before the first copy and before the second.
+    assert trims == ([0] * 4 if sys.platform == "linux" else [])
 
 
 def test_each_ablation_equals_a_fold_prepared_on_its_own(inputs, monkeypatch):
@@ -560,14 +580,23 @@ def test_global_sample_before_slicing_and_identity_ablations(monkeypatch):
         regularization=10,
     )
     choice = dict(parameters={}, candidates={"t164-a": args}, primary="t164-a")
-    seen = []
+    seen, checks = [], []
 
     def collect(method, folds, *args):
         if method == "_ablation_week":
             assert not folds
+        elif method == "_holdout_week":
+            return [
+                ([dict(predictions={"t164-a": row["match_id"]}) for row in week], [], {})
+                for _, week, _ in folds
+            ]
         else:
-            for _, week, sample in folds:
+            # A check gets its own matches, each with what the finished week says about it.
+            checks.append(len(folds))
+            for _, week, sample, given in folds:
                 seen.extend(week[i]["match_id"] for i in sample)
+                kept = {i: item for i, item in enumerate(given["t164-a"]) if item is not None}
+                assert kept == {i: week[i]["match_id"] for i in sample}
         return ()
 
     worker._weeks = collect
@@ -575,7 +604,12 @@ def test_global_sample_before_slicing_and_identity_ablations(monkeypatch):
     for number in (1, 2, 3):
         worker.shard("holdout", choice, end, (number, 1), None)
     expected = sorted(np.random.default_rng(164).choice(240, size=200, replace=False))
-    assert seen == [rows[key]["match_id"] for key in expected]
+    assert seen == [rows[key]["match_id"] for key in expected] and checks == [1, 1, 1]
+    # Two whole folds are rebuilt only for a week with a sampled match.
+    monkeypatch.setattr(t164_replay, "AUDIT_SIZE", 1)
+    for number in (1, 2, 3):
+        worker.shard("holdout", choice, end, (number, 1), None)
+    assert sorted(checks[3:]) == [0, 0, 1]
     worker.shard("ablation", choice, end, (1, 3), "saves")
     worker.trial_weeks = [[1, 1], [2, 1]]
     assert worker.fixtures(t164_replay.HOLDOUT_START, end) == rows[80:160]

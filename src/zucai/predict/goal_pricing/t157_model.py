@@ -3,6 +3,7 @@
 import hashlib
 from bisect import bisect_left
 from dataclasses import dataclass
+from itertools import pairwise
 
 import numpy as np
 from scipy.optimize import minimize
@@ -241,6 +242,18 @@ def _minimize_to_rest(objective, bounds):
     return result
 
 
+def _mean_squares(features, weights, width=8):
+    """A few columns at a time. One alone would be added up in another order, so none is."""
+    columns = features.shape[1]
+    edges = [*range(0, max(columns - 1, 1), width), columns]
+    return np.concatenate(
+        [
+            np.average(features[:, left:right] ** 2, axis=0, weights=weights)
+            for left, right in pairwise(edges)
+        ]
+    )
+
+
 def _fit_correction(
     features,
     truth,
@@ -255,12 +268,16 @@ def _fit_correction(
     form_columns=_FORM_COLUMNS,
     regularization=1,
     positive_tail=0,
+    spent=False,
 ):
-    """Constrain A's full-window reference on the original feature scale."""
+    """Constrain A's full-window reference on the original feature scale.
+
+    spent: the caller needs these features no more, so their own memory takes the scaled ones.
+    """
     old_weight = weights / weights.sum()
-    scales = np.sqrt(np.average(features**2, axis=0, weights=old_weight))
+    scales = np.sqrt(_mean_squares(features, old_weight))
     scales[scales < 1e-6] = 1.0
-    scaled = features / scales
+    scaled = np.divide(features, scales, out=features if spent else None)
     ratio_scale = 1 / scales[:ratio_columns]
     ratios = scaled.shape[1]
     # The last coordinates are intercept, reference multiplier and shortage slope.
@@ -542,6 +559,7 @@ class CandidateFold:
                     shortages[pick],
                     variant=trial.variant,
                     league=domestic,
+                    spent=True,  # Picked rows are a copy.
                 )
                 for domestic, pick in ((True, league), (False, ~league))
                 if pick.any()

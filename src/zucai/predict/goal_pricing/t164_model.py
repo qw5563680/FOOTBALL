@@ -222,6 +222,17 @@ def _form_columns(values, families):
     return np.column_stack((*ratios, *counts, *unknown))
 
 
+def _rows_of(parts, pick):
+    """The picked rows of every part side by side, without all rows side by side before."""
+    rows = np.flatnonzero(pick)
+    table = np.empty((len(rows), sum(part.shape[1] for part in parts)))
+    left = 0
+    for part in parts:
+        table[:, left : left + part.shape[1]] = part[rows]
+        left += part.shape[1]
+    return table
+
+
 def _personnel_columns(mode, counts, evidence, *, use_absences):
     def known(value):
         return 0.0 if value is None or not np.isfinite(value) else float(value)
@@ -763,12 +774,10 @@ class CandidateFold(FormCandidateFold):
         trial = replace(trial, widen=True, draws=False)
         if trial not in self._fit:
             form, shortages, league, references = self._training_form(trial)
-            features = np.column_stack(
-                (
-                    form,
-                    self._training_context(trial.motivation, references),
-                    self._training_personnel(trial),
-                )
+            parts = (
+                form,
+                self._training_context(trial.motivation, references),
+                self._training_personnel(trial),
             )
             base, strength, offset, weights, truth = self._training_baseline()
             if trial.variant == "t164-a":
@@ -783,7 +792,7 @@ class CandidateFold(FormCandidateFold):
             for domestic, pick in ((True, league), (False, ~league)):
                 if not pick.any():
                     continue
-                design, start = features[pick], offset[pick]
+                design, start = _rows_of(parts, pick), offset[pick]
                 if borrows := bool(taught) and not domestic:
                     lent = fitted[True].slopes[taught] if fitted else np.zeros(len(taught))
                     start = start + design[:, taught] @ lent
@@ -800,6 +809,7 @@ class CandidateFold(FormCandidateFold):
                     ratio_columns=ratio_count,
                     form_columns=2 * ratio_count,
                     positive_tail=len(positive_personnel),
+                    spent=True,
                 )
                 if borrows:
                     part.slopes[taught] = lent
@@ -807,7 +817,8 @@ class CandidateFold(FormCandidateFold):
             rates = offset.copy()
             for domestic, part in fitted.items():
                 pick = league == domestic
-                rates[pick] += part.changes(features[pick], strength[pick], shortages[pick])
+                design = _rows_of(parts, pick)
+                rates[pick] += part.changes(design, strength[pick], shortages[pick])
             self._training_rates[trial] = np.clip(rates, -40, 35).reshape(-1, 2)
         return self._fit[trial]
 

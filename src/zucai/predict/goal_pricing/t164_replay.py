@@ -1,6 +1,7 @@
 """Freeze T164 selection and replay both variants without writing the formal model."""
 
 import argparse
+import ctypes
 import gc
 import hashlib
 import json
@@ -12,7 +13,7 @@ import shutil
 import subprocess
 import sys
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import asdict, is_dataclass, replace
 from importlib.metadata import version as package_version
 from itertools import repeat
@@ -139,12 +140,38 @@ def _job_key(value):
     return value
 
 
+def _give_memory_back():
+    """Collect what nobody uses any more and return it to the system, which glibc does not."""
+    gc.collect()
+    if sys.platform == "linux":
+        with suppress(AttributeError):
+            ctypes.CDLL(None).malloc_trim(0)
+
+
+def _as_saved(value):
+    """Exact bytes, with every key as text and in the order that a week's file gives back."""
+    return _json(json.loads(_json(value)))
+
+
+def _spot_checks(job, rows, names):
+    """The sampled matches of one finished week, with what they were given there."""
+    cutoff, batch, sample = job
+    if not sample:
+        return []
+    given = {
+        name: [row["predictions"][name] if i in sample else None for i, row in enumerate(rows)]
+        for name in names
+    }
+    return [(cutoff, batch, sample, given)]
+
+
 STAGES = {
     "_base_week": "基准",
     "_candidate_week": "候选",
     "_selection_data_week": "选参明细",
     "_ablation_week": "去掉一样",
     "_holdout_week": "留出",
+    "_audit_week": "抽查",
 }
 LOCK_FILES = ("selection.json", "t164-base.json", "selection.sha256")
 
@@ -931,7 +958,7 @@ class Replay:
             for name, trial in variants.items():
                 rebuilt = context.fold.predict(trial, targets)
                 for index, row in zip(sample, rebuilt, strict=True):
-                    if _json(view(row)) != _json(view(observed[name][index])):
+                    if _as_saved(view(row)) != _as_saved(view(observed[name][index])):
                         audit[mismatches].append([batch[index]["match_id"], name])
 
         # Each copy carries a whole fold with its own monthly fits. Two at once do not fit.
@@ -943,7 +970,7 @@ class Replay:
             schedule=self.schedule.truncated(cutoff),
             players=self._player_history().truncated(cutoff, **visibility),
         )
-        gc.collect()
+        _give_memory_back()
         rebuild(
             [dict(row, **dict.fromkeys(ACTUAL_FIELDS, 7)) for row in subset],
             _inputs,
@@ -1002,7 +1029,7 @@ class Replay:
         return masked.fold.probabilities(trial, masked.targets(batch))
 
     def _holdout_week(self, week, parameters, variants, primary):
-        cutoff, batch, checked = week
+        cutoff, batch, _ = week
         predictions = self._former_predictions(cutoff, batch, parameters)
         self._keep_caches(())
         context = self._new_fold(cutoff, parameters)
@@ -1062,9 +1089,6 @@ class Replay:
             receipt["expected_lineup_models"] = context.personnel.receipts(trial.extras)
         same_team_inputs = _same_team_ablation(self.corpus.first_team_technical_utc, cutoff, trial)
         audit = dict(
-            sample=[],
-            truncation_mismatches=[],
-            outcome_mismatches=[],
             used_after_cutoff=future_rows_used(context.history, cutoff)
             + self._target_future_use(targets, cutoff)
             + _actual_roster_future_use(
@@ -1084,11 +1108,6 @@ class Replay:
                 cutoff,
                 receipts=identities,
             )
-        if checked:
-            # The spot checks rebuild two whole folds of their own. Let go of this one first.
-            del context
-            gc.collect()
-            self._verify_fold(cutoff, batch, parameters, variants, predictions, checked, audit)
         evidence = []
         for index, fixture in enumerate(batch):
             row = {name: items[index] for name, items in predictions.items()}
@@ -1114,6 +1133,20 @@ class Replay:
             if identities:
                 evidence[-1]["identity_receipt"] = identities[index]
         return evidence, coefficients, audit
+
+    def _audit_week(self, week, parameters, variants, primary):
+        """Rebuild two whole folds of their own for the sampled matches of one week."""
+        cutoff, batch, sample, given = week
+        # They share nothing with the folds they check, so nothing of those has to stay.
+        for cache in (self.component_cache, self.feature_cache, self.legacy_feature_cache):
+            cache.clear()
+        self._player_history().release_matches()
+        _give_memory_back()
+        audit = dict(
+            sample=[], truncation_mismatches=[], outcome_mismatches=[], used_after_cutoff=0
+        )
+        self._verify_fold(cutoff, batch, parameters, variants, given, sample, audit)
+        return audit
 
     @staticmethod
     def _audit_jobs(folds):
@@ -1150,7 +1183,13 @@ class Replay:
                 return [[cutoff.isoformat() for cutoff, _ in group] for group in (earlier, folds)]
             if phase == "holdout":
                 jobs = _slice(self._audit_jobs(folds), *window)
-                result = self._weeks("_holdout_week", jobs, parameters, variants, primary)
+                weeks = self._weeks("_holdout_week", jobs, parameters, variants, primary)
+                checks = [
+                    check
+                    for job, (rows, *_) in zip(jobs, weeks, strict=True)
+                    for check in _spot_checks(job, rows, variants)
+                ]
+                result = self._weeks("_audit_week", checks, parameters, variants, primary)
             else:
                 weeks = self._ablation_folds(_slice(folds, *window), trial)
                 result = self._weeks("_ablation_week", weeks, parameters, trial, feature)
@@ -1193,7 +1232,9 @@ class Replay:
                 }
                 result = self._weeks("_holdout_week", jobs, parameters, variants, primary)
                 offset = 0
-                for (cutoff, _, _), (rows, terms, week_audit) in zip(jobs, result, strict=True):
+                checks = []
+                for job, (rows, terms, week_audit) in zip(jobs, result, strict=True):
+                    cutoff = job[0]
                     blind = comparisons.blind(cutoff)
                     for index, row in enumerate(rows):
                         key = row["match_id"]
@@ -1211,8 +1252,7 @@ class Replay:
                             )
                         )
                     coefficients.writelines(_json(row) for row in terms)
-                    for key in ("sample", "truncation_mismatches", "outcome_mismatches"):
-                        audit[key].extend(week_audit[key])
+                    checks.extend(_spot_checks(job, rows, variants))
                     audit["used_after_cutoff"] += week_audit["used_after_cutoff"]
                     if "target_evidence" in week_audit:
                         totals = audit.setdefault("target_evidence", {})
@@ -1222,6 +1262,10 @@ class Replay:
                         audit["team_ablation_reused_cutoffs_utc"].append(cutoff.isoformat())
                     offset += len(rows)
                     LOG.info("T164 对比累计 %d/%d 场", offset, len(fixtures))
+                for found in self._weeks("_audit_week", checks, parameters, variants, primary):
+                    audit["used_after_cutoff"] += found["used_after_cutoff"]
+                    for key in ("sample", "truncation_mismatches", "outcome_mismatches"):
+                        audit[key].extend(found[key])
         finally:
             engine.dispose()
         audit.update(
