@@ -109,7 +109,10 @@ TECHNICAL_CLOCK = "t148-v1/conservative"
 # below one fold's own rows empties the store before every fold, which then computes them all again.
 MAX_FEATURE_CACHE_ENTRIES = 1_500_000
 SOURCE_ROOT = Path(__file__).resolve().parents[4]
+# One fit keeps one core busy and a relay machine has four.
+FIT_PROCESSES = 4
 _PROCESS_REPLAY = None
+_PROCESS_FIT = None
 
 
 def _init_worker(replay):
@@ -119,7 +122,36 @@ def _init_worker(replay):
 
 
 def _fold_job(method, arguments, week):
+    # Week workers own separate copies. Clearing the parent's cache cannot free theirs.
+    if method != "_base_week":
+        _PROCESS_REPLAY.base_inputs.clear()
     return getattr(_PROCESS_REPLAY, method)(week, *arguments)
+
+
+def _init_fit(fit):
+    global _PROCESS_FIT
+    _PROCESS_FIT = fit
+    # A collection would write to, and so copy, every object shared with the parent.
+    gc.disable()
+    threadpool_limits(limits=1)
+
+
+def _fit_job(item):
+    return _PROCESS_FIT(item)
+
+
+def _spread(fit, items, processes):
+    """fit(item) for every item in order, in children that read this process's memory."""
+    processes = min(processes, FIT_PROCESSES, len(items))
+    if processes < 2:
+        return [fit(item) for item in items]
+    with ProcessPoolExecutor(
+        max_workers=processes,
+        mp_context=get_context("fork"),
+        initializer=_init_fit,
+        initargs=(fit,),
+    ) as pool:
+        return list(pool.map(_fit_job, items))
 
 
 def _save(path, data):
@@ -645,7 +677,10 @@ class Replay:
         self.component_cache = {}
         self.feature_cache = {}
         self.legacy_feature_cache = {}
+        self.base_inputs = {}
+        self.base_fits = {}
         self.base_losses = {}
+        self.fit_processes = 1
         self.candidate_losses = {}
         self.executor = None
         self.checkpoint = None
@@ -789,8 +824,7 @@ class Replay:
             return (getattr(self, method)(week, *args) for week in folds)
         return self.executor.map(_fold_job, repeat(method), repeat(args), folds)
 
-    def _base_week(self, week, params):
-        cutoff, batch = week
+    def _base_arrays(self, cutoff, batch):
         if self.metric_profile == FULL_METRIC_PROFILE:
             from zucai.predict.goal_pricing.t164_context import full_history, full_targets
 
@@ -803,19 +837,27 @@ class Replay:
             inputs = prepare(rows, cutoff, earned=self._technical_history().earned_at(cutoff))
         else:
             _, targets, inputs = self._old_fold(cutoff, batch)
+        return targets, inputs
+
+    def _base_week(self, week, params):
+        cutoff, batch = week
+        # No base parameter changes the arrays, so a week serves every round: some 30 MB each.
+        key = (cutoff, tuple(row["match_id"] for row in batch))
+        if key not in self.base_inputs:
+            self.base_inputs[key] = self._base_arrays(cutoff, batch)
+        targets, inputs = self.base_inputs[key]
         realized = _known_picks(batch)
-        scores = []
-        for configuration in params:
+
+        def measure(configuration):
             try:
                 _, model = fit_pair(inputs, cutoff, configuration)
             except AbsenceFitError as exc:
                 if self.metric_profile != FULL_METRIC_PROFILE:
                     raise
                 model = exc.baseline
-            scores.append(
-                _score((crs(model.predict_score_matrix(target)) for target in targets), realized)
-            )
-        return scores
+            return _score((crs(model.predict_score_matrix(target)) for target in targets), realized)
+
+        return _spread(measure, params, self.fit_processes)
 
     def _loss_scope(self, folds):
         # On a fixed corpus the ordered fixtures and cutoffs determine the
@@ -839,7 +881,8 @@ class Replay:
     def _candidate_week(self, week, parameters, candidates):
         cutoff, batch = week
         realized = _known_picks(batch)
-        context = self._new_fold(cutoff, parameters)
+        # Every round learns from the same rows, so the base of a week is fitted once.
+        context = self._new_fold(cutoff, parameters, base_fits=self.base_fits)
         targets = context.targets(batch)
         return [
             _score(context.fold.score_probabilities(trial, targets), realized)
@@ -847,6 +890,7 @@ class Replay:
         ]
 
     def score_candidates(self, folds, parameters, candidates):
+        self.base_inputs.clear()  # The base rounds are over. Make room.
         first = self._player_history().first_player_observation
         latest = max(cutoff for cutoff, _ in folds)
         equivalent = [_player_trial(trial, first, latest) for trial in candidates]
@@ -1520,6 +1564,7 @@ def run(
         legacy_schedule=legacy_schedule,
     )
     worker.trial_weeks = trial
+    worker.fit_processes = FIT_PROCESSES if workers == 1 else 1
     full_receipt = {}
     if full:
         neutral = worker.neutral_venues
