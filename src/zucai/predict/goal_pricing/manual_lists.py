@@ -45,6 +45,7 @@ OUTCOMES = {
     "fixture_matched": (OK, "单场规则对上了"),
     "fixture_absent": (PROBLEM, "日期在截点以前，没有一场对得上"),
     "fixture_pending": (LISTED, "日期在截点以后，目标里还没有"),
+    "playoff_by_round": (OK, "这一场自己带着轮次，本来就不进表"),
 }
 _ACTIONS = {
     "ruling_by_id": "改判",
@@ -70,7 +71,9 @@ def _failed(results, error):
     return _sides(game) if game else None
 
 
-def _playoff_outcome(zone, game, by_id, written, clubs, ended):
+def _playoff_outcome(zone, game, by_id, by_round, written, clubs, ended):
+    if game is None and by_round:
+        return "playoff_by_round"
     if game is None:
         return "playoff_missing" if ended else "playoff_pending"
     if by_id and written != (game.home_name, game.away_name):
@@ -83,7 +86,7 @@ def _playoff_outcome(zone, game, by_id, written, clubs, ended):
     return "playoff_by_id" if by_id else "playoff_by_names"
 
 
-def _rulings(zone, active, audit, games, aliases, clubs, *, ended, results):
+def _rulings(zone, active, audit, games, aliases, clubs, *, ended, results, outside=()):
     """Classify every list entry from the same lookups that the table builder makes."""
     owners = _owners(games)
     unique = _unique(owners)
@@ -123,8 +126,9 @@ def _rulings(zone, active, audit, games, aliases, clubs, *, ended, results):
             if original is not None:
                 row["found"] = dict(match=original.match_id, **_sides(original))
             if change.kind == "playoff":
+                by_round = change.match_id in outside or (*written, change.kickoff_utc) in outside
                 outcome = (
-                    _playoff_outcome(zone, original, by_id, written, clubs, ended)
+                    _playoff_outcome(zone, original, by_id, by_round, written, clubs, ended)
                     if games
                     else "season_empty"
                 )
@@ -182,10 +186,30 @@ class TableCensus(LeagueTables):
         self.details = {}
         self.notes = {}
         self.cutoff = cutoff
+        rows = list(rows)
+        self.outside = self._outside(rows, zones, rounds or {})
         super().__init__(rows, zones, rounds)
         for key, zone in zones.items():
             if key not in self.details and zone.adjustments:
                 self._inspect(key, zone, [], [], [])
+
+    def _outside(self, rows, zones, rounds):
+        """Known fixtures that their own round keeps out of a table with listed play-offs."""
+        listed = {
+            k for k, zone in zones.items() if any(a.kind == "playoff" for a in zone.adjustments)
+        }
+        leagues = {league for league, _ in listed}
+        found = defaultdict(set)
+        for row in rows:
+            if row["league"] not in leagues or row.get("available_utc") is None:
+                continue
+            kickoff = utc(row["kickoff_utc"])
+            key = row["league"], season_for(kickoff, row["league"])
+            label = row.get("round_name") or rounds.get(row["match_id"])
+            known = self.cutoff is None or utc(row["available_utc"]) < self.cutoff
+            if key in listed and known and not zones[key].accepts(label):
+                found[key] |= {row["match_id"], (row.get("home"), row.get("away"), kickoff)}
+        return found
 
     def _build_checkpoints(self, rows, zone):
         stamps, states = super()._build_checkpoints(rows, zone)
@@ -249,7 +273,15 @@ class TableCensus(LeagueTables):
                 item["in_table"] = item["team_id"] in table.clubs
         ended = self.cutoff is None or season_bounds(key[1], key[0])[1] <= self.cutoff
         rulings = _rulings(
-            zone, active, audit, games, aliases, table.clubs, ended=ended, results=results
+            zone,
+            active,
+            audit,
+            games,
+            aliases,
+            table.clubs,
+            ended=ended,
+            results=results,
+            outside=self.outside[key],
         )
         for a in zone.adjustments:
             if a in active:

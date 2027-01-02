@@ -147,6 +147,10 @@ SEASON = ("中超", "2025")
 BOUNDARY = season_bounds(SEASON[1], SEASON[0])[1]
 ROWS = season(*SEASON)
 EXTRA = game("extra", "中超", "2025-03-08", 1, 4)
+# The provider's own copy arrives later. Its round alone keeps it out of the table.
+LABELLED = dict(EXTRA, match_id="late", round_name="Relegation Round")
+# A second club of the same name: the rule finds nobody, and the game stays in the table.
+TWIN = dict(ROWS[1], match_id="twin", home_id=9, home=EXTRA["home"])
 
 
 def with_rule(row, **override):
@@ -174,6 +178,24 @@ def with_rule(row, **override):
         (ROWS, with_rule(ROWS[2]), utc("2025-03-10T00:00Z"), "playoff_by_id", "ok"),
         ([*ROWS, EXTRA], with_rule(EXTRA, home="错名"), BOUNDARY, "names_differ", "problem"),
         ([], with_rule(EXTRA), BOUNDARY, "season_empty", "problem"),
+        ([*ROWS, LABELLED], with_rule(EXTRA), BOUNDARY, "playoff_by_round", "ok"),
+        ([*ROWS, LABELLED], with_rule(LABELLED, home="错名"), BOUNDARY, "playoff_by_round", "ok"),
+        ([*ROWS, LABELLED], with_rule(EXTRA, home="错名"), BOUNDARY, "playoff_missing", "problem"),
+        (
+            [*ROWS, TWIN, dict(EXTRA, match_id="late")],
+            with_rule(EXTRA),
+            BOUNDARY,
+            "playoff_missing",
+            "problem",
+        ),
+        # At the very moment of its result it is not known yet.
+        (
+            [*ROWS, LABELLED],
+            with_rule(EXTRA),
+            utc(EXTRA["available_utc"]),
+            "playoff_pending",
+            "listed",
+        ),
     ],
 )
 def test_playoff_health_report(rows, zones, cutoff, outcome, status):
@@ -185,6 +207,17 @@ def test_playoff_health_report(rows, zones, cutoff, outcome, status):
     text = "\n".join(render_section(report))
     assert "附加赛不进表" in text and "不适用" in text
     assert manual_lists.OUTCOMES[outcome][1] in text
+
+
+def test_round_kept_beside_the_row_says_the_same_and_leaves_the_table_alone():
+    rows, zones = [*ROWS, dict(LABELLED, round_name=None)], with_rule(EXTRA)
+    census = TableCensus(iter(rows), zones, {"late": "Relegation Round"}, cutoff=BOUNDARY)
+    [entry] = census.notes[SEASON]["rulings"]
+    assert (entry["outcome"], entry["match"]) == ("playoff_by_round", "extra")
+    assert census.played == TableCensus(ROWS, {SEASON: ZONE}, cutoff=BOUNDARY).played
+    # Without any round the rule itself is still needed.
+    [entry] = TableCensus(rows, zones, cutoff=BOUNDARY).notes[SEASON]["rulings"]
+    assert entry["outcome"] == "playoff_by_names"
 
 
 def test_playoff_self_check_rejects_a_different_audit_decision(monkeypatch):
