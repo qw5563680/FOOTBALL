@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 
 from zucai.predict.base import utc
 from zucai.predict.goal_pricing.absence_history import BACKFILL_SOURCES
+from zucai.predict.goal_pricing.learned_competitions import extra_competitions
 from zucai.predict.goal_pricing.model import (
     Parameters,
     _known_coach_changes,
@@ -34,6 +35,8 @@ _MISSING_EVIDENCE = {
     "home_sd": "缺截点前可用的历史赛果",
     "open_sd": "缺截点前可用的历史赛果",
     "national_sd": "不是国家队的比赛，或缺截点前可用的历史赛果",
+    "extra_nations": "两队都没在新补的国家队赛事里踢过",
+    "extra_clubs": "两队都没在新补的俱乐部国际赛事里踢过",
     "half_life": "缺截点前可用的历史赛果",
     "roster": "缺至少三场看得清的首发，没法猜",
     "on_pitch": "缺至少三场看得清的首发，没法和近来比",
@@ -163,6 +166,14 @@ def comparison_plan(parameters, trial, base_trials, *, neutral_empty):
             replace(chosen, parameters=replace(parameters, **{key: off})),
             active != off,
         )
+    for key, label in (
+        ("extra_nations", "新补的国家队赛事"),
+        ("extra_clubs", "新补的俱乐部国际赛事"),
+    ):
+        use, without = (
+            replace(chosen, parameters=replace(parameters, **{key: read})) for read in (True, False)
+        )
+        result[key] = Comparison(label, use, without, getattr(parameters, key))
     if trial.personnel_mode == "expected":
         for item, label in _EXTRA_LABELS.items():
             pair = [
@@ -201,6 +212,14 @@ def _training_coverage(history, cutoff):
             if absence.get("source") in BACKFILL_SOURCES and absence.get("missing_n") is not None:
                 backfilled_absences.add(team)
     return clubs, previous_season, backfilled_absences, changed_teams
+
+
+def _seen_in_extras(history):
+    """Teams with a match in the competitions T279 added, under the switch that reads them."""
+    return {
+        switch: {row[f"{side}_id"] for row in history if row["league"] in leagues for side in SIDES}
+        for switch, leagues in extra_competitions().items()
+    }
 
 
 def _availability(target, inputs, training, neutral_venues):
@@ -275,6 +294,7 @@ def measure_arms(prepare, batch, arms, neutral_venues, *, training_absence_count
         context = prepare(group[0])
         targets = context.targets(batch)
         training = _training_coverage(context.history, context.cutoff)
+        seen = _seen_in_extras(context.history)
         for arm in group:
             predictions = context.fold.predict(arm.trial, targets)
             if training_absence_counts is not None and arm in training_absence_counts:
@@ -284,13 +304,10 @@ def measure_arms(prepare, batch, arms, neutral_venues, *, training_absence_count
             evidence = []
             for target, prediction in zip(targets, predictions, strict=True):
                 inputs = prediction["t164_inputs"]
-                evidence.append(
-                    (
-                        prediction["probabilities"],
-                        _availability(target, inputs, training, neutral_venues),
-                        inputs["personnel"],
-                    )
-                )
+                sides = {target[f"{side}_id"] for side in SIDES}
+                covered = _availability(target, inputs, training, neutral_venues)
+                covered |= {switch: not sides.isdisjoint(teams) for switch, teams in seen.items()}
+                evidence.append((prediction["probabilities"], covered, inputs["personnel"]))
             yield arm, evidence
 
 

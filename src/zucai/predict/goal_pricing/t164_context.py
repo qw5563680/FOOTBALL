@@ -14,6 +14,7 @@ from zucai.predict.base import utc
 from zucai.predict.goal_pricing.absence_history import BACKFILL_SOURCES
 from zucai.predict.goal_pricing.daily import _target_absences
 from zucai.predict.goal_pricing.known_schedule import MotivationSchedule
+from zucai.predict.goal_pricing.learned_competitions import switched_off
 from zucai.predict.goal_pricing.model import (
     _EXTRA_TEAM_FEATURES,
     FULL_METRIC_PROFILE,
@@ -28,10 +29,14 @@ _SIDES = ("home", "away")
 _INCLUSIVE = pd.Timedelta(nanoseconds=1)
 
 
-def full_history(corpus, cutoff, *, neutral_venues, captured_training_only=False):
+def full_history(
+    corpus, cutoff, *, neutral_venues, captured_training_only=False, left_out=frozenset()
+):
     """Use T148 training availability, with a pregame-only comparison arm."""
     cutoff = utc(cutoff)
-    rows = corpus.view(cutoff, extended_technical=True, metric_profile=FULL_METRIC_PROFILE)
+    rows = corpus.view(
+        cutoff, extended_technical=True, metric_profile=FULL_METRIC_PROFILE, left_out=left_out
+    )
     for row in rows:
         for side in _SIDES:
             key = f"{side}_absence"
@@ -496,7 +501,9 @@ def prepare_fold(
         feature_cache = feature_cache.setdefault(key, {})
     if full_metrics:
         venues = neutral_venues if neutral_venues is not None else NeutralVenues.read()
-        choices = dict(captured_training_only=captured_training_only)
+        choices = dict(
+            captured_training_only=captured_training_only, left_out=switched_off(parameters)
+        )
         kept = [] if last_history is None else last_history
         # Folds only read these rows. Most arms of one week learn from the very same ones.
         if not kept or kept[0] is not venues or kept[1] != choices:

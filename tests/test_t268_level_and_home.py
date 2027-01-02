@@ -82,9 +82,10 @@ def test_formal_parameters_keep_five_fields_and_widths_must_be_valid():
     five = dict(half_life_days=730, mix=0.5, shrink=0.3, season_discount=1.0, coach_discount=1.0)
     assert model.read_parameters(five) == Parameters(**five)
     assert asdict(model.read_parameters(five)) == five
-    nine = five | dict(level_sd=0.3, home_sd=0.0, open_sd=0.05, national_sd=0.0)
-    assert model.read_parameters(nine) == LevelParameters(**nine)
-    assert asdict(model.read_parameters(nine)) == nine
+    widths = dict(level_sd=0.3, home_sd=0.0, open_sd=0.05, national_sd=0.0)
+    eleven = five | widths | dict(extra_nations=False, extra_clubs=True)
+    assert model.read_parameters(eleven) == LevelParameters(**eleven)
+    assert asdict(model.read_parameters(eleven)) == eleven
     nan = float("nan")
     for wrong in (dict(level_sd=-0.1), dict(home_sd=nan), dict(open_sd=nan), dict(open_sd=-1)):
         with pytest.raises(ValueError, match="参数无效"):
@@ -241,7 +242,8 @@ def test_unseen_team_takes_the_same_group_level_in_all_three_readers(rows):
 def test_full_search_starts_with_all_pulls_on_and_drops_them_only_when_clearly_worse():
     names = [name for name, _ in FULL_BASE_COORDINATES]
     widths = ["level_sd", "home_sd", "open_sd", "national_sd"]
-    assert names == [*(name for name, _ in COORDINATES), *widths]
+    switches = ["extra_nations", "extra_clubs"]
+    assert names == [*(name for name, _ in COORDINATES), *widths, *switches]
     chosen, trials = select_parameters(
         lambda candidates: [0.0] * len(candidates), coordinates=FULL_BASE_COORDINATES
     )

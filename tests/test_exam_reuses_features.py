@@ -12,6 +12,7 @@ from test_t212_cache_order import archive as archive
 from test_t263_transfers import write_transfers
 from zucai.predict.goal_pricing import history, t164_context, t164_replay
 from zucai.predict.goal_pricing.absence_replay import BASELINE
+from zucai.predict.goal_pricing.learned_competitions import extra_competitions
 from zucai.predict.goal_pricing.neutral_venues import NeutralVenues, _Edition
 from zucai.predict.goal_pricing.replay import _json
 from zucai.predict.goal_pricing.selection import select_parameters
@@ -166,7 +167,8 @@ def test_arms_of_a_week_learn_from_one_set_of_rows(library, monkeypatch):
 
     def counted(*args, **kwargs):
         rows = original(*args, **kwargs)
-        built.append((kwargs["captured_training_only"], rows, repr(rows)))
+        choices = (kwargs["captured_training_only"], kwargs["left_out"])
+        built.append((choices, rows, repr(rows)))
         return rows
 
     def measure():
@@ -178,8 +180,17 @@ def test_arms_of_a_week_learn_from_one_set_of_rows(library, monkeypatch):
 
     monkeypatch.setattr(t164_context, "full_history", counted)
     shared = measure()
-    # The chosen rows, those without the neutral list, pregame rosters only, the chosen again.
-    assert [captured_only for captured_only, _, _ in built] == [False, False, True, False] * 2
+    extra = extra_competitions()
+    chosen = (False, frozenset())
+    assert [choices for choices, _, _ in built] == [
+        chosen,
+        chosen,  # Different neutral venues.
+        (True, frozenset()),  # Pregame rosters only.
+        chosen,
+        (False, extra["extra_nations"]),
+        (False, extra["extra_clubs"]),
+        chosen,
+    ] * 2
     assert all(repr(rows) == before for _, rows, before in built), "A fold only reads them"
 
     new_fold = Replay._new_fold
